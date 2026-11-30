@@ -306,15 +306,6 @@ export class ManagedRuntimeClient {
   }
 }
 
-export class ManagedRuntimeEventSink {
-  constructor(private readonly client: ManagedRuntimeClient) {
-  }
-
-  async emit(event: ManagedExecutionEventV1): Promise<void> {
-    await this.client.appendEvents([event]);
-  }
-}
-
 async function readBoundedResponse(response: Response, maximumBytes: number): Promise<string> {
   const contentLength = Number(response.headers.get('content-length'));
   if (Number.isFinite(contentLength) && contentLength > maximumBytes) {

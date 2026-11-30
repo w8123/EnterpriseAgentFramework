@@ -1,5 +1,3 @@
-type TagType = 'success' | 'info' | 'warning' | 'danger'
-
 /** Workflow 业务形态。 */
 const WORKFLOW_KIND_LABELS: Record<string, string> = {
   GENERAL: '通用流程',
@@ -53,13 +51,6 @@ export function formatWorkflowStatusLabel(status?: string | null): string {
   if (status == null || status === '') return '草稿'
   const key = status.toUpperCase()
   return WORKFLOW_STATUS_LABELS[key] ?? status
-}
-
-export function workflowStatusTagType(status?: string | null): TagType {
-  const key = (status || 'DRAFT').toUpperCase()
-  if (key === 'ACTIVE') return 'success'
-  if (key === 'ARCHIVED') return 'info'
-  return 'warning'
 }
 
 export function formatWorkflowDefinitionAuthorityLabel(definitionAuthority?: string | null): string {

@@ -65,6 +65,15 @@
     },
     {
       "category": "violation",
+      "file": "src/views/api/components/HttpEgressHostDialog.vue",
+      "line": 11,
+      "message": "Application-owned form does not declare its validation owner.",
+      "remediation": "Add noValidate/novalidate and implement the canonical validation contract.",
+      "ruleId": "form.novalidate-missing",
+      "severity": "error"
+    },
+    {
+      "category": "violation",
       "file": "src/views/settings/MemoryIdentityAdmin.vue",
       "line": 27,
       "message": "Application-owned form does not declare its validation owner.",
@@ -104,10 +113,10 @@
   "projectRoot": "D:\\work\\EnterpriseAgentFramework-dev\\ai-admin-front",
   "schemaVersion": 1,
   "summary": {
-    "errors": 11,
-    "total": 11,
+    "errors": 12,
+    "total": 12,
     "unresolved": 0,
-    "violations": 11,
+    "violations": 12,
     "warnings": 0
   }
 }

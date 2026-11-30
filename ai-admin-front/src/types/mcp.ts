@@ -6,19 +6,6 @@ export type McpClientState = 'ACTIVE' | 'ROTATED' | 'REVOKED' | 'EXPIRED'
 export type McpCallDirection = 'OUTBOUND' | 'INBOUND'
 export type McpRiskLevel = 'READ' | 'WRITE' | 'PAGE_ACTION' | 'IRREVERSIBLE' | 'UNKNOWN'
 
-/** MCP 开放统计指标，由服务端聚合接口提供。 */
-export interface McpHubOverview {
-  publications: number
-  publishedPublications: number
-  activeClients: number
-  expiringCredentials: number
-  outboundCalls: number
-  outboundSuccessRate: number
-  outboundP95Ms: number | null
-  /** M2 预留，当前恒 0。 */
-  inboundCalls: number
-}
-
 /** 对外发布聚合根。 */
 export interface McpPublication {
   id: number

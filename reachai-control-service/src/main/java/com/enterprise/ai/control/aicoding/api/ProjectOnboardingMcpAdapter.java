@@ -59,6 +59,9 @@ public class ProjectOnboardingMcpAdapter implements McpPlatformProjectOnboarding
         if (!(rawId instanceof Number projectId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "项目尚未注册，请先完成首次注册授权和 SDK 注册");
         }
+        if ("PENDING".equals(project.get("sdkRegistrationStatus"))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "项目待接入，请启动业务服务完成 SDK 首次注册后再创建接入任务");
+        }
         ResponseEntity<?> response = scope.run(actor.session(), request ->
                 console.list(projectId.longValue(), code, "PROJECT_ONBOARDING", null, 200, request));
         if (response.getBody() instanceof List<?> existing) {

@@ -62,18 +62,6 @@ export function normalizePageActionRequest(value: unknown, fallbackPageKey?: str
   }
 }
 
-export async function executePageActionRequest(
-  request: unknown,
-  bridge: EafPageBridge,
-  handledPageActions: Set<string>,
-  responseMetadata?: Record<string, unknown>,
-): Promise<PageActionResult | null> {
-  const normalized = normalizePageActionRequest(request, pageKeyFromMetadata(responseMetadata))
-  if (!normalized?.requestId) return null
-  if (handledPageActions.has(normalized.requestId)) return null
-  return runPageActionBridge(normalized, bridge, responseMetadata, handledPageActions)
-}
-
 /**
  * completion 与 pending poll 共用：按 requestId 保证 onEvent / Bridge / result POST 精确一次。
  * 支持 in-flight Promise 去重，避免并发双执行。
@@ -466,17 +454,6 @@ export async function postPageActionResult(
   return accepted?.requestId === result.requestId
     && accepted?.actionKey === result.actionKey
     && accepted?.status === result.status
-}
-
-export async function claimPageActionExecution(
-  apiBase: string,
-  sessionId: string,
-  token: string,
-  request: Pick<PageActionDispatchRequest, 'requestId' | 'actionKey'>,
-  fetchImpl: typeof fetch = fetch,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  return (await claimPageActionExecutionDetails(apiBase, sessionId, token, request, fetchImpl, signal)).claimed
 }
 
 async function claimPageActionExecutionDetails(

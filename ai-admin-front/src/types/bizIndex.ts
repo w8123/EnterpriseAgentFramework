@@ -1,12 +1,3 @@
-/** 字段定义中的单个字段 */
-export interface FieldDef {
-  name: string
-  label: string
-  type: string
-  required: boolean
-  indexed: boolean
-}
-
 /** 业务索引实体 */
 export interface BizIndex {
   id: number

@@ -91,10 +91,11 @@ class RegistryEnrollmentPersistenceTest {
     @Test void registrationComponentRequiresItsCallerTransaction() {
         var registration=context.getBean(RegistryProjectRegistrationService.class);
         assertTrue(AopUtils.isAopProxy(registration));
-        var issued=enrollment.create("orders",7L);
+        var issued=issue("orders");
         assertThrows(org.springframework.transaction.IllegalTransactionStateException.class,
                 ()->registration.registerProject(request("orders",600),issued.enrollmentToken(),null));
-        assertEquals(0,projects.selectCount(null));assertEquals(0,credentials.selectCount(null));
+        assertEquals("PENDING", projects.selectOne(null).getSdkRegistrationStatus());
+        assertEquals(0,credentials.selectCount(null));
         assertNull(tokens.selectOne(null).getConsumedAt());
     }
 
@@ -254,7 +255,12 @@ class RegistryEnrollmentPersistenceTest {
     }
 
     private RegistryProjectResponse register(){
-        return registry.registerProject(request("orders",600),enrollment.create("orders",7L).enrollmentToken(),null);
+        return registry.registerProject(request("orders",600),issue("orders").enrollmentToken(),null);
+    }
+
+    private RegistryEnrollmentService.IssuedEnrollment issue(String projectCode) {
+        return enrollment.create(new RegistryEnrollmentService.EnrollmentProject(
+                projectCode, null, null, null, null, null, null, null, null, null), 7L);
     }
 
     private void race(String concurrentSql,Runnable policy) throws Exception {
@@ -287,7 +293,7 @@ class RegistryEnrollmentPersistenceTest {
             var barrier=firstProjectReads;
             if(barrier!=null && "query".equals(invocation.getMethod().getName())
                     && statement.getId().equals(ScanProjectMapper.class.getName()+".selectList")
-                    && result instanceof List<?> rows && rows.isEmpty()){
+                    && !statement.getBoundSql(invocation.getArgs()[1]).getSql().endsWith("FOR UPDATE")){
                 synchronizedProjectReads.incrementAndGet();
                 barrier.await(10,java.util.concurrent.TimeUnit.SECONDS);
             }
@@ -299,13 +305,18 @@ class RegistryEnrollmentPersistenceTest {
         assertOneProjectAfterConcurrentRegistration(true);
     }
 
-    @Test void differentEnrollmentTokensCannotCreateTwoProjectsWithTheSameNormalizedCode() throws Exception {
+    @Test void legacyEnrollmentTokensCannotCreateTwoProjectsWithTheSameNormalizedCode() throws Exception {
         assertOneProjectAfterConcurrentRegistration(false);
     }
 
     private void assertOneProjectAfterConcurrentRegistration(boolean sharedToken) throws Exception {
-        String first=enrollment.create("orders",7L).enrollmentToken();
-        String second=sharedToken ? first : enrollment.create(" ORDERS ",7L).enrollmentToken();
+        String first=issue("orders").enrollmentToken();
+        String second=sharedToken ? first : issue(" ORDERS ").enrollmentToken();
+        Long pendingId = projects.selectOne(null).getId();
+        if (!sharedToken) {
+            jdbc.update("UPDATE capability_registry_enrollment_token SET project_id=NULL, revoked_at=NULL");
+            jdbc.update("DELETE FROM capability_scan_project");
+        }
         gate.firstProjectReads=new java.util.concurrent.CyclicBarrier(2);
         var executor=java.util.concurrent.Executors.newFixedThreadPool(2);
         List<Object> results;
@@ -318,7 +329,7 @@ class RegistryEnrollmentPersistenceTest {
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(5,java.util.concurrent.TimeUnit.SECONDS));
         }
-        assertEquals(2,gate.synchronizedProjectReads.get(),"both registration transactions must observe the missing project");
+        assertEquals(2,gate.synchronizedProjectReads.get(),"both registration transactions read before the first commit");
         assertEquals(1,projects.selectCount(null),"one stable project code must identify one project even when enrollment tokens and names differ");
         assertEquals(1,credentials.selectCount(null));
         var winners=results.stream().filter(RegistryProjectResponse.class::isInstance).map(RegistryProjectResponse.class::cast).toList();
@@ -326,9 +337,8 @@ class RegistryEnrollmentPersistenceTest {
         assertEquals(1,results.stream().filter(RuntimeException.class::isInstance).count());
         var rejected=results.stream().filter(RuntimeException.class::isInstance).map(RuntimeException.class::cast).findFirst().orElseThrow();
         assertInstanceOf(IllegalArgumentException.class,rejected);
-        assertEquals(sharedToken ? "registry enrollment token has already been used"
-                : "registry project registration conflicts with an existing project",rejected.getMessage());
         var winner=winners.get(0);
+        if (sharedToken) assertEquals(pendingId, winner.projectId());
         assertEquals(winner.projectId(),projects.selectOne(null).getId());
         assertEquals(winner.projectId(),credentials.selectOne(null).getProjectId());
         assertEquals(winner.appKey(),credentials.selectOne(null).getAppKey());
@@ -346,9 +356,15 @@ class RegistryEnrollmentPersistenceTest {
     }
 
     @Test void firstRegistrationCommitsCredentialAndConsumedTokenAndSignedRetryDoesNotReissue() throws Exception {
-        var issued=enrollment.create("orders",7L);
+        var issued=issue("orders");
+        var pending=projects.selectOne(null);
+        assertEquals("PENDING", pending.getSdkRegistrationStatus());
+        assertEquals(pending.getId(), tokens.selectOne(null).getProjectId());
+        assertEquals(0, credentials.selectCount(null));
         assertNotEquals(issued.enrollmentToken(),tokens.selectOne(null).getTokenDigest());
         var response=registry.registerProject(request("orders",600),issued.enrollmentToken(),null);
+        assertEquals(pending.getId(), response.projectId());
+        assertEquals("REGISTERED", projects.selectOne(null).getSdkRegistrationStatus());
         assertNotNull(tokens.selectOne(null).getConsumedAt());
         assertEquals(1,projects.selectCount(null));assertEquals(1,credentials.selectCount(null));
         assertEquals(response.appKey(),credentials.selectOne(null).getAppKey());
@@ -359,13 +375,13 @@ class RegistryEnrollmentPersistenceTest {
     }
 
     @Test void lostEnrollmentResponseCanRecoverThroughCredentialRotationWithoutReusingToken() throws Exception {
-        var token=enrollment.create("orders",7L);
+        var token=issue("orders");
         var lost=registry.registerProject(request("orders",600),token.enrollmentToken(),null);
         Long credentialId=credentials.selectOne(null).getId();
         var consumedAt=tokens.selectOne(null).getConsumedAt();
         assertThrows(IllegalArgumentException.class,
                 ()->registry.registerProject(request("orders",600),token.enrollmentToken(),null));
-        assertThrows(IllegalArgumentException.class,()->enrollment.create("orders",7L));
+        assertThrows(RegistryEnrollmentService.EnrollmentConflictException.class,()->issue("orders"));
 
         var replacement=context.getBean(RegistrySecurityService.class).savePrimaryCredential(
                 lost.projectId(),"orders","rak_operator_recovery_test","ras_operator_recovery_test");
@@ -384,33 +400,89 @@ class RegistryEnrollmentPersistenceTest {
 
     @Test void policyPersistenceFailureRollsBackTokenProjectAndCredentialThenSameTokenCanRetry() {
         Assumptions.assumeTrue(mysql==null,"Constraint failure injection uses the H2 fixture");
-        var issued=enrollment.create("orders",7L);
+        var issued=issue("orders");
+        Long pendingId = projects.selectOne(null).getId();
         jdbc.execute("ALTER TABLE capability_registry_project_credential ADD CONSTRAINT reject_policy CHECK (token_ttl_seconds < 1000)");
         assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
                 ()->registry.registerProject(request("orders",1200),issued.enrollmentToken(),null));
-        assertEquals(0,projects.selectCount(null));assertEquals(0,credentials.selectCount(null));
+        assertEquals("PENDING", projects.selectById(pendingId).getSdkRegistrationStatus());
+        assertEquals(0, credentials.selectCount(null));
         assertNull(tokens.selectOne(null).getConsumedAt());
         jdbc.execute("ALTER TABLE capability_registry_project_credential DROP CONSTRAINT reject_policy");
-        registry.registerProject(request("orders",1200),issued.enrollmentToken(),null);
+        assertEquals(pendingId, registry.registerProject(request("orders",1200),issued.enrollmentToken(),null).projectId());
         assertEquals(1,projects.selectCount(null));assertEquals(1,credentials.selectCount(null));
         assertNotNull(tokens.selectOne(null).getConsumedAt());
     }
 
     @Test void wrongProjectAndExpiredTokenCannotCreateProjectOrConsumeEnrollment() {
-        var issued=enrollment.create("orders",7L);
+        var issued=issue("orders");
         assertThrows(IllegalArgumentException.class,()->registry.registerProject(request("other",600),issued.enrollmentToken(),null));
         jdbc.update("UPDATE capability_registry_enrollment_token SET expires_at=?",java.time.LocalDateTime.now().minusMinutes(1));
         assertThrows(IllegalArgumentException.class,()->registry.registerProject(request("orders",600),issued.enrollmentToken(),null));
-        assertEquals(0,projects.selectCount(null));assertEquals(0,credentials.selectCount(null));
+        assertEquals("PENDING", projects.selectOne(null).getSdkRegistrationStatus());
+        assertEquals(0, credentials.selectCount(null));
         assertNull(tokens.selectOne(null).getConsumedAt());
     }
 
     @Test void existingProjectCannotBeRegisteredAgainWithEnrollmentInsteadOfSignature() {
-        var issued=enrollment.create("orders",7L);
+        var issued=issue("orders");
         registry.registerProject(request("orders",600),issued.enrollmentToken(),null);
         assertThrows(IllegalArgumentException.class,()->registry.registerProject(request("orders",900),issued.enrollmentToken(),null));
         assertEquals(1,projects.selectCount(null));assertEquals(1,credentials.selectCount(null));
         assertEquals(600,credentials.selectOne(null).getTokenTtlSeconds());
+    }
+
+    @Test void reissuePreservesProjectSettingsAndRevokesOnlyAfterExplicitRequest() {
+        var first = enrollment.create(new RegistryEnrollmentService.EnrollmentProject(
+                " Orders ", "订单管理", "dev", "订单团队", "PROJECT", "http://orders.local", "/api", "php", true, null), 7L);
+        var pending = projects.selectOne(null);
+        assertEquals("PENDING", pending.getSdkRegistrationStatus());
+        assertEquals("订单管理", pending.getName());
+        assertEquals("订单团队", pending.getOwner());
+        assertEquals("php", pending.getSdkLanguage());
+        assertThrows(RegistryEnrollmentService.EnrollmentConflictException.class, () ->
+                enrollment.create(new RegistryEnrollmentService.EnrollmentProject(
+                        "orders", "重复项目", null, null, null, null, null, null, true, null), 7L));
+        assertThrows(RegistryEnrollmentService.EnrollmentConflictException.class, () ->
+                enrollment.create(new RegistryEnrollmentService.EnrollmentProject(
+                        "other", null, null, null, null, null, null, null, null, pending.getId()), 7L));
+        assertNull(tokens.selectOne(null).getRevokedAt());
+        var replacement = enrollment.create(new RegistryEnrollmentService.EnrollmentProject(
+                "orders", null, null, null, null, null, null, null, null, pending.getId()), 7L);
+        assertEquals(1, projects.selectCount(null));
+        assertEquals(pending, projects.selectById(pending.getId()));
+        assertThrows(IllegalArgumentException.class,
+                () -> registry.registerProject(request("orders", 600), first.enrollmentToken(), null));
+        assertEquals(pending.getId(), registry.registerProject(request("orders",600),
+                replacement.enrollmentToken(), null).projectId());
+        assertEquals("php", projects.selectById(pending.getId()).getSdkLanguage());
+    }
+
+    @Test void aNewTokenCannotBeUsedForADeletedProjectId() {
+        var issued = issue("orders");
+        Long pendingId = projects.selectOne(null).getId();
+        projects.deleteById(pendingId);
+
+        assertThrows(RegistryEnrollmentService.EnrollmentConflictException.class, () ->
+                enrollment.create(new RegistryEnrollmentService.EnrollmentProject(
+                        "orders", null, null, null, null, null, null, null, null, pendingId), 7L));
+        assertThrows(IllegalArgumentException.class,
+                () -> registry.registerProject(request("orders", 600), issued.enrollmentToken(), null));
+        assertEquals(0, projects.selectCount(null));
+        assertEquals(0, credentials.selectCount(null));
+        assertNull(tokens.selectOne(null).getConsumedAt());
+    }
+
+    @Test void newIssuanceRevokesAStillValidLegacyTokenForTheCode() {
+        var legacy = issue("orders");
+        jdbc.update("UPDATE capability_registry_enrollment_token SET project_id=NULL");
+        jdbc.update("DELETE FROM capability_scan_project");
+        var current = issue("orders");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> registry.registerProject(request("orders", 600), legacy.enrollmentToken(), null));
+        assertEquals(projects.selectOne(null).getId(),
+                registry.registerProject(request("orders", 600), current.enrollmentToken(), null).projectId());
     }
 
     private ProjectRegisterRequest request(String project,int ttl){

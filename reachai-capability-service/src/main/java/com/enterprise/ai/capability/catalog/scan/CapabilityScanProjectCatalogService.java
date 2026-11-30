@@ -21,6 +21,7 @@ import com.enterprise.ai.agent.capability.catalog.semantic.SemanticDocEntity;
 import com.enterprise.ai.agent.capability.catalog.semantic.SemanticDocMapper;
 import com.enterprise.ai.agent.registry.RegistryCredentialEntity;
 import com.enterprise.ai.agent.registry.RegistryCredentialMapper;
+import com.enterprise.ai.agent.registry.RegistryEnrollmentService;
 import com.enterprise.ai.agent.registry.RegistrySecurityService;
 import com.enterprise.ai.capability.aicoding.AiCodingAccessKeys;
 import com.enterprise.ai.capability.catalog.CapabilitySourceOwnership;
@@ -54,6 +55,7 @@ public class CapabilityScanProjectCatalogService {
     private final ScanModuleMapper scanModuleMapper;
     private final SemanticDocMapper semanticDocMapper;
     private final RegistryCredentialMapper registryCredentialMapper;
+    private final RegistryEnrollmentService registryEnrollmentService;
     private final RegistrySecurityService registrySecurityService;
     private final CapabilityScanProjectBlockerService scanProjectBlockerService;
     private final ToolDefinitionMapper toolDefinitionMapper;
@@ -74,16 +76,19 @@ public class CapabilityScanProjectCatalogService {
     }
 
     public List<ScanProjectEntity> list() {
-        return list(null, null, null);
+        return list(null, null, null, null);
     }
 
-    public List<ScanProjectEntity> list(String keyword, String projectKind, String status) {
+    public List<ScanProjectEntity> list(String keyword, String projectKind, String status, String sdkRegistrationStatus) {
         String keywordText = trimToNull(keyword);
         String normalizedProjectKind = StringUtils.hasText(projectKind)
                 ? projectKind.trim().toUpperCase(Locale.ROOT)
                 : null;
         String normalizedStatus = StringUtils.hasText(status)
                 ? status.trim().toLowerCase(Locale.ROOT)
+                : null;
+        String normalizedSdkStatus = StringUtils.hasText(sdkRegistrationStatus)
+                ? sdkRegistrationStatus.trim().toUpperCase(Locale.ROOT)
                 : null;
         return scanProjectMapper.selectList(new LambdaQueryWrapper<ScanProjectEntity>()
                 .and(StringUtils.hasText(keywordText), wrapper -> wrapper
@@ -98,6 +103,7 @@ public class CapabilityScanProjectCatalogService {
                         .like(ScanProjectEntity::getBaseUrl, keywordText))
                 .eq(StringUtils.hasText(normalizedProjectKind), ScanProjectEntity::getProjectKind, normalizedProjectKind)
                 .eq(StringUtils.hasText(normalizedStatus), ScanProjectEntity::getStatus, normalizedStatus)
+                .eq(StringUtils.hasText(normalizedSdkStatus), ScanProjectEntity::getSdkRegistrationStatus, normalizedSdkStatus)
                 .orderByDesc(ScanProjectEntity::getUpdateTime)
                 .orderByDesc(ScanProjectEntity::getId));
     }
@@ -129,15 +135,22 @@ public class CapabilityScanProjectCatalogService {
         return entity;
     }
 
+    @Transactional
     public ScanProjectEntity update(Long id, ScanProjectUpsertRequest request) {
-        ScanProjectEntity entity = get(id);
+        ScanProjectEntity entity = getForPendingUpdate(id);
         validateRequest(request);
         java.util.Optional<ScanProjectEntity> duplicate = findByName(request.name());
         if (duplicate.isPresent() && !duplicate.get().getId().equals(id)) {
             throw new IllegalArgumentException("Scan project already exists: " + request.name());
         }
         String previousProjectCode = entity.getProjectCode();
+        String previousProjectKind = entity.getProjectKind();
         applyRequest(entity, request);
+        if (RegistryEnrollmentService.isPending(entity)
+                && (!Objects.equals(previousProjectCode, entity.getProjectCode())
+                || !Objects.equals(previousProjectKind, entity.getProjectKind()))) {
+            throw new IllegalArgumentException("待接入项目的编码和接入方式不可更改");
+        }
         scanProjectMapper.updateById(entity);
         if (!String.valueOf(previousProjectCode).equals(String.valueOf(entity.getProjectCode()))) {
             registrySecurityService.syncCredentialProjectCode(entity.getId(), entity.getProjectCode());
@@ -147,6 +160,9 @@ public class CapabilityScanProjectCatalogService {
 
     public ScanProjectEntity updateRegistryCredential(Long id, ScanProjectRegistryCredentialSaveRequest request) {
         ScanProjectEntity entity = get(id);
+        if (RegistryEnrollmentService.isPending(entity)) {
+            throw new IllegalArgumentException("请先完成 SDK 首次注册，再管理项目凭据");
+        }
         if (request == null) {
             throw new IllegalArgumentException("Registry credential is required");
         }
@@ -162,8 +178,9 @@ public class CapabilityScanProjectCatalogService {
         return primaryCredential(projectCode) != null;
     }
 
+    @Transactional
     public ScanProjectEntity updateScanSettings(Long id, ScanSettings settings) {
-        ScanProjectEntity entity = get(id);
+        ScanProjectEntity entity = getForPendingUpdate(id);
         try {
             entity.setScanSettings(objectMapper.writeValueAsString(settings == null ? ScanSettings.defaults() : settings));
         } catch (JsonProcessingException ex) {
@@ -171,6 +188,17 @@ public class CapabilityScanProjectCatalogService {
         }
         scanProjectMapper.updateById(entity);
         return entity;
+    }
+
+    private ScanProjectEntity getForPendingUpdate(Long id) {
+        ScanProjectEntity project = get(id);
+        if (RegistryEnrollmentService.isPending(project)) {
+            project = scanProjectMapper.selectByIdForUpdate(id);
+            if (project == null) {
+                throw new IllegalArgumentException("Scan project does not exist: " + id);
+            }
+        }
+        return project;
     }
 
     public Map<String, Object> readinessFacts(Long projectId) {
@@ -199,6 +227,9 @@ public class CapabilityScanProjectCatalogService {
                 .eq(ScanModuleEntity::getProjectId, projectId));
         registryCredentialMapper.delete(Wrappers.<RegistryCredentialEntity>lambdaQuery()
                 .eq(RegistryCredentialEntity::getProjectId, projectId));
+        if (RegistryEnrollmentService.isPending(entity)) {
+            registryEnrollmentService.revokeActiveTokens(entity.getProjectCode());
+        }
         scanProjectMapper.deleteById(entity.getId());
     }
 
@@ -295,6 +326,7 @@ public class CapabilityScanProjectCatalogService {
         ScanPreparation prepared = shortTransaction(() -> {
             scanProjectMapper.lockCapabilityChanges(projectId);
             ScanProjectEntity project = get(projectId);
+            requireSdkRegisteredForScan(project);
             requireScanAllowed(projectId);
             return new ScanPreparation(project, scanRevision(project));
         });
@@ -324,11 +356,18 @@ public class CapabilityScanProjectCatalogService {
         if (blockers != null && blockers.blocked()) throw new ScanProjectBlockedException(blockers);
     }
 
+    private void requireSdkRegisteredForScan(ScanProjectEntity project) {
+        if (RegistryEnrollmentService.isPending(project)) {
+            throw new SdkRegistrationPendingException();
+        }
+    }
+
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
     public SingleSourceRefreshResult rescanSingleTool(Long projectId, Long scanToolId) {
         ScanPreparation prepared = shortTransaction(() -> {
             scanProjectMapper.lockCapabilityChanges(projectId);
             ScanProjectEntity project = get(projectId);
+            requireSdkRegisteredForScan(project);
             requireCatalogWritable(getTool(projectId, scanToolId, true));
             return new ScanPreparation(project, scanRevision(project));
         });
@@ -379,6 +418,12 @@ public class CapabilityScanProjectCatalogService {
 
     public static class ScanResultStaleException extends IllegalStateException {
         public ScanResultStaleException(String message) { super(message); }
+    }
+
+    static final class SdkRegistrationPendingException extends IllegalStateException {
+        SdkRegistrationPendingException() {
+            super("请先完成 SDK 首次注册，再扫描项目");
+        }
     }
 
     public static class ScanExecutionFailedException extends IllegalStateException {

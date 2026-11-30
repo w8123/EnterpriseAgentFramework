@@ -101,6 +101,7 @@ const pageWorkbenchController = read(
   repositoryRoot,
 )
 const taskDetailPanel = read('src/components/ai-coding/AiCodingTaskDetailPanel.vue')
+const taskTimeline = read('src/components/ai-coding/AiCodingTaskTimeline.vue')
 const artifactEvidence = read('src/components/ai-coding/AiCodingArtifactEvidence.vue')
 const aiCodingPresentation = read('src/utils/aiCodingPresentation.ts')
 const aiCodingGoalSelection = read('src/utils/aiCodingGoalSelection.ts')
@@ -870,7 +871,7 @@ expectMatches(
   /ai-task-drawer-header[\s\S]*?刷新[\s\S]*?<\/el-button>/,
   'PageAssistantWizard task drawer header refresh',
 )
-expectIncludes(taskDetailPanel, "RESULT_APPLIED: '结果已应用'", 'AiCodingTaskDetailPanel')
+expectIncludes(taskTimeline, "RESULT_APPLIED: '结果已应用'", 'AiCodingTaskTimeline')
 expectExcludes(taskDetailPanel, '$env:LOCALAPPDATA\\\\ReachAI\\\\ai-coding-sessions', 'AiCodingTaskDetailPanel')
 expectIncludes(artifactEvidence, '真实浏览器材料', 'AiCodingArtifactEvidence')
 expectIncludes(artifactEvidence, 'AI 报告通过', 'AiCodingArtifactEvidence')

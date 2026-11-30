@@ -37,7 +37,7 @@ class CapabilitySourcePagePersistenceTest {
         var session = new SqlSessionTemplate(factory.getObject());
         var tools = spy(session.getMapper(ScanProjectToolMapper.class));
         var service = new CapabilityScanProjectCatalogService(session.getMapper(ScanProjectMapper.class), tools,
-                session.getMapper(ScanModuleMapper.class), null, null, null, null, null, null,
+                session.getMapper(ScanModuleMapper.class), null, null, null, null, null, null, null,
                 new ObjectMapper(), null, null, null, null);
         var page = service.sourcePage(7L, 2, 5, "来源-", 10L, false, null, null);
         assertEquals(25, page.total()); assertEquals(2, page.current()); assertEquals(5, page.records().size());

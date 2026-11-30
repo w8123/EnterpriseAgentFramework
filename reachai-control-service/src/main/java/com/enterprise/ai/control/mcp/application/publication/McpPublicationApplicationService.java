@@ -110,7 +110,7 @@ public class McpPublicationApplicationService {
 
     /** Design-time preview: resolves every enabled item without freezing anything. */
     public List<Map<String, Object>> resolvePreview(long publicationId) {
-        McpPublication publication = require(publicationId);
+        require(publicationId);
         List<Map<String, Object>> preview = new ArrayList<>();
         for (McpPublicationItem item : publicationRepository.findItems(publicationId)) {
             Map<String, Object> row = new LinkedHashMap<>();

@@ -3,10 +3,11 @@ import type {
   CapabilityDiffReviewItem,
   CapabilityChangePage,
   ProjectInstance,
+  RegistryEnrollmentRequest,
   RegistryEnrollmentToken,
 } from '@/types/registry'
-export function issueRegistryEnrollment(projectCode: string) {
-  return controlRequest.post<RegistryEnrollmentToken>('/api/platform/registry-enrollments', { projectCode })
+export function issueRegistryEnrollment(request: RegistryEnrollmentRequest) {
+  return controlRequest.post<RegistryEnrollmentToken>('/api/platform/registry-enrollments', request, { errorFeedback: 'local' })
 }
 
 export function listRegistryProjectInstances(projectCode: string) {

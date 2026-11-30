@@ -8,6 +8,7 @@
 
 | 方向 | 方法和路径 | 内容 |
 | --- | --- | --- |
+| 平台控制台 → ReachAI | `POST /api/platform/registry-enrollments` | 签发一次性接入令牌并创建待接入项目，或为已有待接入项目补发令牌 |
 | 宿主 → ReachAI | `POST /api/registry/projects/register` | `projectCode`、`name`、`baseUrl` 等；首次使用 `X-ReachAI-Registry-Enrollment-Token`，后续使用项目签名 |
 | 宿主 → ReachAI | `POST /api/registry/projects/{projectCode}/instances/heartbeat` | 实例 `instanceId`、`baseUrl`、`sdkVersion` 和 `metadata` |
 | 宿主 → ReachAI | `POST /api/registry/projects/{projectCode}/instances/offline` | 请求体提供 `instanceId`，按项目签名 |
@@ -17,7 +18,11 @@
 | 宿主浏览器 → 宿主 | `POST /reachai/embed/token` | 业务登录态解析与短期令牌 broker，浏览器只提交页面上下文 |
 | 宿主 → ReachAI | `POST /api/embed/token/exchange`、`POST /api/embed/token/business-session/revoke` | 项目签名及正文签名；业务身份、会话绑定和退出撤销 |
 
-首次注册的响应包含 `appKey`、`appSecret`，后续注册不再返回密钥。凭据需要受保护的持久存储；首次响应丢失或写入失败时，必须核实项目凭据并走恢复流程，不能假设重用一次性 token 会再次返回密钥。
+签发请求必须提供 `projectCode`，可提供 `name`、`environment`、`owner`、`visibility`、`baseUrl`、`contextPath` 和 `sdkLanguage`。`sdkLanguage` 可选 `java`、`csharp`、`python`、`node`、`go` 或 `php`。控制台创建项目时传 `createOnly: true`，编码已存在时返回 409。补发时提交项目编码和 `projectId`，记录已更换或注册成功时返回 409。Control 通过 `POST /internal/capability/registry/enrollments` 委托 Capability 签发，平台 AI 连接经本人按项目编码审批后也使用同一签发入口。补发成功后，该项目此前未使用的接入令牌失效。签发响应中的令牌有效期为 72 小时，可成功使用一次。
+
+项目列表和详情通过 `sdkRegistrationStatus` 表示 SDK 注册状态，`PENDING` 表示待接入，`REGISTERED` 表示已注册，状态和 `sdkLanguage` 都允许为空。SDK 首次注册消费有效令牌，并将对应待接入项目更新为 `REGISTERED`，项目标识保持一致。
+
+首次注册的响应包含 `appKey`、`appSecret`，后续注册使用现有凭据签名。凭据需要受保护的持久存储。首次响应丢失或写入失败时，核实项目状态和凭据存储，并按凭据恢复流程处理。
 
 业务方法清单是项目范围的完整来源快照，扫描失败或清单不完整时不能发送空清单冒充成功。能力稳定名在项目内唯一；每个项目、能力名和来源对应同一个业务方法，不因类或语言变化生成新身份。`metadata.assetType` 明确为 `BUSINESS_METHOD`，具体注册结构以 [RegistryContracts](../../reachai-capability-service/src/main/java/com/enterprise/ai/agent/registry/RegistryContracts.java) 和 [参数定义](../../reachai-capability-service/src/main/java/com/enterprise/ai/agent/capability/catalog/tool/definition/ToolDefinitionParameter.java)为准。能力声明包含读写影响、身份要求及输入参数，`apply` 不赋予 SDK 跳过接纳规则的权限。
 

@@ -23,10 +23,6 @@ export function turnState(turn: ConversationTurn, runsAvailable: boolean): TurnS
   return { tone: 'failed', label: '没有回答' }
 }
 
-export function conversationHasProblem(conversation: ConversationSummary): boolean {
-  return (conversation.failedRunCount ?? 0) > 0 || (conversation.openRunCount ?? 0) > 0
-}
-
 /** 对话列表里的状态徽标。 */
 export function conversationBadge(conversation: ConversationSummary): { label: string; type: 'danger' | 'warning' | 'success' | 'info' } {
   if ((conversation.failedRunCount ?? 0) > 0) return { label: `${conversation.failedRunCount} 轮失败`, type: 'danger' }

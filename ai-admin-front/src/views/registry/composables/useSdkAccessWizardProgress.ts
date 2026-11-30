@@ -19,7 +19,6 @@ export type SdkAccessWizardStepKey =
   | 'gateway'
   | 'backend-check'
   | 'frontend'
-  | 'acceptance'
 
 export interface SdkAccessWizardManualChecks {
   starter: boolean
@@ -28,10 +27,10 @@ export interface SdkAccessWizardManualChecks {
   gateway: boolean
   sync: boolean
   frontend: boolean
-  acceptance: boolean
 }
 
-const SDK_CHECK_KEYS = ['REGISTRY_CREDENTIAL', 'INSTANCE_HEARTBEAT', 'SDK_SYNC_CALLBACK']
+const SDK_SYNC_CHECK_KEYS = ['REGISTRY_CREDENTIAL', 'SDK_SYNC_CALLBACK']
+const SDK_CHECK_KEYS = [...SDK_SYNC_CHECK_KEYS, 'INSTANCE_HEARTBEAT']
 
 export interface UseSdkAccessWizardProgressDeps {
   activeStep: Ref<SdkAccessWizardStepKey>
@@ -73,6 +72,9 @@ export function useSdkAccessWizardProgress(deps: UseSdkAccessWizardProgressDeps)
   const canConfirmSync = computed(() =>
     manualSdkCheck.value?.status === 'PASS' && deps.onlineInstanceCount.value > 0,
   )
+  const syncEvidencePassed = computed(() => SDK_SYNC_CHECK_KEYS.every((key) =>
+    manualSdkCheck.value?.checks.some((item) => item.key === key && item.status === 'PASS'),
+  ))
 
   const steps = computed(() => {
     const starterRegistered = deps.instances.value.length > 0
@@ -106,19 +108,13 @@ export function useSdkAccessWizardProgress(deps: UseSdkAccessWizardProgressDeps)
         key: 'backend-check' as const,
         title: '启动、同步与自检',
         desc: '启动服务，检查实例心跳、签名回调和能力目录中的同步结果。',
-        done: canConfirmSync.value && checks.sync,
+        done: starterRegistered && syncEvidencePassed.value && checks.sync,
       },
       {
         key: 'frontend' as const,
         title: '嵌入业务页面',
         desc: '需要页面对话时，配置 Agent、安装 Embed Chat SDK 并挂载对话。',
         done: Boolean(deps.embedTokenPath.value.trim() && checks.frontend),
-      },
-      {
-        key: 'acceptance' as const,
-        title: '真实业务验收',
-        desc: '使用真实业务测试账号验证身份、授权、业务结果，以及本次接入的页面功能。',
-        done: checks.acceptance,
       },
     ].map((step, index) => ({
       ...step,

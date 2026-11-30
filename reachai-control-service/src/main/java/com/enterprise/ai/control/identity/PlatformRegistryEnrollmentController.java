@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.identity;
 
+import com.enterprise.ai.control.identity.CapabilityRegistryEnrollmentGateway.EnrollmentProject;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -11,7 +12,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Map;
 
-/** Platform-admin API that returns a 72-hour one-time SDK enrollment token once. */
+/** Enrolls a pending SDK project and returns its one-time token. */
 @RestController
 @RequiredArgsConstructor
 public class PlatformRegistryEnrollmentController {
@@ -22,11 +23,12 @@ public class PlatformRegistryEnrollmentController {
 
     @PostMapping("/api/platform/registry-enrollments")
     public ResponseEntity<RegistryEnrollmentView> issue(HttpServletRequest request,
-                                                         @RequestBody(required = false) RegistryEnrollmentCommand command) {
+                                                         @RequestBody(required = false) EnrollmentProject command) {
         String projectCode = command == null ? null : command.projectCode();
         PlatformAuthenticatedSession actor = requireProjectWrite(request, projectCode);
         try {
-            CapabilityRegistryEnrollmentGateway.IssuedEnrollment issued = enrollmentGateway.issue(actor, projectCode);
+            if (command == null) throw new IllegalArgumentException("projectCode is required");
+            CapabilityRegistryEnrollmentGateway.IssuedEnrollment issued = enrollmentGateway.issue(actor, command);
             auditService.record(actor, "REGISTRY_ENROLLMENT_ISSUED", "REGISTRY_PROJECT", issued.projectCode(),
                     Map.of("projectCode", issued.projectCode(), "ttlHours", issued.ttlHours()));
             return ResponseEntity.status(HttpStatus.CREATED).body(new RegistryEnrollmentView(
@@ -45,9 +47,6 @@ public class PlatformRegistryEnrollmentController {
         }
         return requestAuthorization.requireResourcePermission(
                 request, PlatformPermissions.PLATFORM_WRITE, "PROJECT", null, projectCode.trim());
-    }
-
-    public record RegistryEnrollmentCommand(String projectCode) {
     }
 
     public record RegistryEnrollmentView(String enrollmentToken, String projectCode, String expiresAt, int ttlHours) {

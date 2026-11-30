@@ -1,5 +1,5 @@
 // 平台管理员篇的截图。
-import { loginReachai, mark, openReachai, settle } from './helpers.mjs'
+import { loginReachai, openReachai, settle } from './helpers.mjs'
 
 export const adminShots = [
   {

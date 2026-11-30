@@ -17,7 +17,6 @@ import type {
   McpEmployeeAccessView,
   McpEmployeeConnection,
   McpEmployeeConnectionPage,
-  McpHubOverview,
   McpItemPageView,
   McpPrecheckReport,
   McpPublication,
@@ -28,12 +27,6 @@ import type {
   McpResolvePreviewRow,
 } from '@/types/mcp'
 const ROOT = '/api/mcp'
-
-// ===== 总览 =====
-
-export function getMcpHubOverview(days?: number) {
-  return controlRequest.get<McpHubOverview>(`${ROOT}/overview`, { params: { days } })
-}
 
 // ===== 发布管理 =====
 
@@ -197,13 +190,6 @@ export function getAiDecisionRoutes(params: { days?: number; projectCode?: strin
 /** 主动感知：员工在业务系统里的操作、搜索和失败。 */
 export function getActivityReport(params: { days?: number; projectCode?: string }, signal?: AbortSignal) {
   return controlRequest.get<ActivityReport>(`${ROOT}/usage/activity`, { params, signal, errorFeedback: 'local' })
-}
-
-export function getActivitySetting(projectCode: string) {
-  return controlRequest.get<ActivitySetting>(`${ROOT}/usage/activity/settings`, {
-    params: { projectCode },
-    errorFeedback: 'local',
-  })
 }
 
 export function updateActivitySetting(projectCode: string, data: Partial<ActivitySetting>) {

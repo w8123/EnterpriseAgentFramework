@@ -1,8 +1,9 @@
 import { reactive, ref } from 'vue'
+import type { RegistrySdkLanguage } from '@/types/registry'
 import type { SdkAccessWizardManualChecks, SdkAccessWizardStepKey } from './useSdkAccessWizardProgress'
 
 export type SdkAccessMode = 'manual' | 'ai-coding'
-export type SdkAccessLanguage = 'java' | 'csharp' | 'python' | 'node' | 'go' | 'php'
+export type SdkAccessLanguage = RegistrySdkLanguage
 
 export const sdkAccessLanguageOptions = [
   { value: 'java', label: 'Java / Spring' },
@@ -26,7 +27,6 @@ export function useSdkAccessWizardUiState() {
     gateway: false,
     sync: false,
     frontend: false,
-    acceptance: false,
   }
   const manualChecks = reactive({ ...defaultManualChecks })
 

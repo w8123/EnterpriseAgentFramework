@@ -67,6 +67,7 @@ class CapabilityScanProjectCatalogServiceTest {
                     scanModuleMapper,
                     semanticDocMapper,
                     registryCredentialMapper,
+                    mock(com.enterprise.ai.agent.registry.RegistryEnrollmentService.class),
                     registrySecurityService,
                     scanProjectBlockerService,
                     toolDefinitionMapper,
@@ -379,6 +380,27 @@ class CapabilityScanProjectCatalogServiceTest {
 
 
 
+
+    @Test
+    void pendingSdkProjectCannotBeScannedRenamedByCodeOrGivenManualCredentials() {
+        ScanProjectEntity project = project();
+        project.setProjectKind("REGISTERED");
+        project.setSdkRegistrationStatus("PENDING");
+        when(scanProjectMapper.selectById(7L)).thenReturn(project);
+        when(scanProjectMapper.selectByIdForUpdate(7L)).thenReturn(project);
+
+        assertThrows(CapabilityScanProjectCatalogService.SdkRegistrationPendingException.class,
+                () -> service.rescan(7L));
+        assertThrows(IllegalArgumentException.class, () -> service.updateRegistryCredential(7L,
+                new CapabilityScanProjectCatalogService.ScanProjectRegistryCredentialSaveRequest("key", "secret")));
+        assertThrows(IllegalArgumentException.class, () -> service.update(7L,
+                new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
+                        "Orders", "changed-code", "REGISTERED", "dev", null, "PRIVATE",
+                        "http://orders.local", "", null, null)));
+
+        verifyNoInteractions(scannerClient, registrySecurityService);
+        verify(scanProjectMapper, never()).updateById(any());
+    }
 
     @Test
     void rescansProjectAndMarksMissingRowsRemoved() {

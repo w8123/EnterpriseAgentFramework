@@ -19,6 +19,7 @@ import type {
 import type { SdkAccessLanguage, SdkAccessMode } from './useSdkAccessWizardUiState'
 import { instanceMatchesSdkLanguage } from './useSdkAccessWizardProgress'
 import { aiCodingExecutionIsTerminal } from '@/utils/aiCodingPresentation'
+import type { ProjectSdkAccessState, SdkBusinessConnectionState } from '../sdkAccessWizardViewModel'
 
 export interface AiOnboardingDisplayStep {
   stepKey: string
@@ -66,14 +67,9 @@ export function useSdkAccessWizardData(deps: UseSdkAccessWizardDataDeps) {
   const loadError = ref('')
   const aiTaskLoadError = ref('')
   const taskLastUpdatedAt = ref<Date | null>(null)
+  const instancesObservedAt = ref<number | null>(null)
   const taskRefreshFailed = ref(false)
   const instanceRefreshFailed = ref(false)
-  const taskRefreshError = computed(() =>
-    taskRefreshFailed.value && instanceRefreshFailed.value
-      ? '任务和实例状态刷新失败，当前显示上次成功的数据。'
-      : taskRefreshFailed.value ? '任务状态刷新失败，当前显示上次成功的数据。'
-        : instanceRefreshFailed.value ? '实例状态刷新失败，当前显示上次成功的数据。' : '',
-  )
   const checking = ref(false)
   const aiOnboardingManifest = ref<AiOnboardingManifest | null>(null)
   const checkResult = ref<SdkAccessCheckResponse | null>(null)
@@ -82,6 +78,7 @@ export function useSdkAccessWizardData(deps: UseSdkAccessWizardDataDeps) {
   let onboardingTaskLoadSequence = 0
   let selfCheckSequence = 0
   let backgroundRefreshSequence = 0
+  let instanceReadSequence = 0
 
   const onboardingTask = computed<AiCodingTask | null>(
     () => preferredOnboardingTask(taskKernel.tasks.value),
@@ -192,6 +189,16 @@ export function useSdkAccessWizardData(deps: UseSdkAccessWizardDataDeps) {
   const taskPlatformReadiness = computed(
     () => taskLanguageMatches.value ? (currentOnboardingTaskDetail.value?.readiness || []) : [],
   )
+  // Java and C# task checks use the current project callback evidence. Other
+  // SDKs deliberately withhold that proof from their language-specific gates.
+  const projectCallbackFromTask = computed(() =>
+    detectedSdkLanguage.value === 'java' || detectedSdkLanguage.value === 'csharp'
+      ? currentOnboardingTaskDetail.value?.readiness.find((item) => item.key === 'SDK_CALLBACK_READY')
+      : undefined,
+  )
+  const projectCallbackFromCheck = computed(() =>
+    checkResult.value?.readiness.find((item) => item.key === 'SDK_CALLBACK_READY'),
+  )
   const selfCheckReadiness = computed(() =>
     taskPlatformReadiness.value.length
       ? taskPlatformReadiness.value
@@ -260,6 +267,53 @@ export function useSdkAccessWizardData(deps: UseSdkAccessWizardDataDeps) {
   const onlineInstanceCount = computed(
     () => instances.value.filter((item) => item.status === 'ONLINE').length,
   )
+  const businessConnectionState = computed<SdkBusinessConnectionState>(() => {
+    if (!isSdkBackedProject.value || instanceRefreshFailed.value) return 'unknown'
+    return onlineInstanceCount.value > 0 ? 'connected' : 'disconnected'
+  })
+  const projectSdkAccessState = computed<ProjectSdkAccessState>(() => {
+    if (!isSdkBackedProject.value) return 'unknown'
+
+    const instanceListKnown = instancesObservedAt.value !== null
+    if (instanceListKnown && !instances.value.length && !instanceRefreshFailed.value) return 'unregistered'
+
+    const callback = aiTaskLoadError.value || taskRefreshFailed.value
+      ? projectCallbackFromCheck.value ?? projectCallbackFromTask.value
+      : projectCallbackFromTask.value ?? projectCallbackFromCheck.value
+    const credential = checkResult.value?.checks.find((item) => item.key === 'REGISTRY_CREDENTIAL')
+    const credentialMissing = credential ? credential.status !== 'PASS' : project.value?.registryCredentialConfigured === false
+    const registered = instances.value.length > 0 || (!instanceListKnown && (
+      Boolean(currentOnboardingTaskDetail.value?.readiness.some((item) =>
+        item.key === 'CODE_READY' && item.status === 'PASS',
+      )) || Boolean(checkResult.value?.checks.some((item) =>
+        item.key === 'INSTANCE_HEARTBEAT' && (item.status === 'PASS' || item.status === 'WARN'),
+      ))
+    ))
+
+    if (registered && callback?.status === 'PASS' && !credentialMissing) return 'connected'
+    if (!registered || (!callback && !credentialMissing)) return 'unknown'
+    return 'incomplete'
+  })
+
+  async function refreshProjectInstances(
+    requestedProjectCode: string,
+    canApply: () => boolean,
+  ) {
+    const sequence = ++instanceReadSequence
+    const isCurrent = () => sequence === instanceReadSequence
+      && requestedProjectCode === projectCode.value && canApply()
+
+    try {
+      const { data } = await listRegistryProjectInstances(requestedProjectCode)
+      if (!isCurrent()) return
+      instances.value = data
+      instancesObservedAt.value = Date.now()
+      instanceRefreshFailed.value = false
+    } catch (error) {
+      if (isCurrent()) instanceRefreshFailed.value = true
+      throw error
+    }
+  }
 
   async function loadOnboardingTask(projectId: number) {
     const currentLoadSequence = ++onboardingTaskLoadSequence
@@ -293,8 +347,10 @@ export function useSdkAccessWizardData(deps: UseSdkAccessWizardDataDeps) {
     selfCheckSequence += 1
     onboardingTaskLoadSequence += 1
     backgroundRefreshSequence += 1
+    instanceReadSequence += 1
     project.value = null
     instances.value = []
+    instancesObservedAt.value = null
     aiOnboardingManifest.value = null
     checkResult.value = null
     checking.value = false
@@ -323,16 +379,12 @@ export function useSdkAccessWizardData(deps: UseSdkAccessWizardDataDeps) {
         projectMissing.value = true
         return
       }
-      const [{ data: detail }, { data: instanceRows }] =
-        await Promise.all([
-          getScanProjectDetail(matched.id),
-          listRegistryProjectInstances(
-            matched.projectCode || requestedProjectCode,
-          ),
-        ])
+      const [{ data: detail }] = await Promise.all([
+        getScanProjectDetail(matched.id),
+        refreshProjectInstances(requestedProjectCode, () => currentLoadSequence === loadSequence).catch(() => undefined),
+      ])
       if (currentLoadSequence !== loadSequence) return
       project.value = detail
-      instances.value = instanceRows
       const [, manifest] = await Promise.all([
         loadOnboardingTask(detail.id).catch(() => undefined),
         getAiOnboardingManifest(detail.id)
@@ -341,6 +393,11 @@ export function useSdkAccessWizardData(deps: UseSdkAccessWizardDataDeps) {
       ])
       if (currentLoadSequence !== loadSequence) return
       aiOnboardingManifest.value = manifest
+      if (isSdkBackedProject.value && !projectCallbackFromTask.value) {
+        // Show platform checks even before registration and retrieve persisted
+        // SDK sync evidence independently of task and heartbeat list requests.
+        await refreshProjectCheck(detail.id, () => currentLoadSequence === loadSequence).catch(() => undefined)
+      }
     } catch (error) {
       if (currentLoadSequence !== loadSequence) return
       clearWorkbenchData()
@@ -355,29 +412,32 @@ export function useSdkAccessWizardData(deps: UseSdkAccessWizardDataDeps) {
     }
   }
 
+  async function refreshProjectCheck(projectId: number, canApply: () => boolean) {
+    const { data } = await runSdkAccessCheck(projectId)
+    if (canApply()) checkResult.value = data
+  }
+
   async function runCheck() {
     const currentProject = project.value
     if (!currentProject?.id) return
+    const currentProjectCode = currentProject.projectCode || projectCode.value
     const currentCheckSequence = ++selfCheckSequence
+    const isCurrent = () => currentCheckSequence === selfCheckSequence
+      && project.value?.id === currentProject.id
+      && projectCode.value === currentProjectCode
     checking.value = true
     try {
-      const [{ data }, { data: currentInstances }] = await Promise.all([
-        runSdkAccessCheck(currentProject.id),
-        listRegistryProjectInstances(currentProject.projectCode || projectCode.value),
+      const [platform, heartbeat] = await Promise.allSettled([
+        refreshProjectCheck(currentProject.id, isCurrent),
+        refreshProjectInstances(currentProjectCode, isCurrent),
+        loadOnboardingTask(currentProject.id),
       ])
-      if (
-        currentCheckSequence !== selfCheckSequence
-        || project.value?.id !== currentProject.id
-      ) return
-      checkResult.value = data
-      instances.value = currentInstances
-      instanceRefreshFailed.value = false
-      ElMessage.info('已读取平台自检结果')
-      await loadOnboardingTask(currentProject.id).catch(() => undefined)
-    } catch (error) {
-      if (currentCheckSequence !== selfCheckSequence) return
-      checkResult.value = null
-      ElMessage.error((error as Error).message || '平台接入自检失败')
+      if (!isCurrent()) return
+      if (platform.status === 'rejected') {
+        ElMessage.error((platform.reason as Error).message || '平台接入自检失败')
+      } else if (heartbeat.status === 'fulfilled') {
+        ElMessage.info('已读取平台自检结果')
+      }
     } finally {
       if (currentCheckSequence === selfCheckSequence) {
         checking.value = false
@@ -403,21 +463,15 @@ export function useSdkAccessWizardData(deps: UseSdkAccessWizardDataDeps) {
       && project.value?.id === currentProject.id
       && projectCode.value === currentProject.projectCode
       && !loading.value && !checking.value && !taskKernel.loading.value && !taskKernel.detailLoading.value
-    const [taskResult, instanceResult] = await Promise.allSettled([
+    const [taskResult] = await Promise.allSettled([
       taskKernel.refreshTasksInBackground(
         { projectId: currentProject.id, taskKind: 'PROJECT_ONBOARDING', limit: 20 },
         preferredOnboardingTask,
         stillCurrent,
       ),
-      listRegistryProjectInstances(currentProject.projectCode),
+      refreshProjectInstances(currentProject.projectCode, stillCurrent),
     ])
     if (!stillCurrent()) return
-    if (instanceResult.status === 'fulfilled') {
-      instances.value = instanceResult.value.data
-      instanceRefreshFailed.value = false
-    } else {
-      instanceRefreshFailed.value = true
-    }
     if (taskResult.status === 'fulfilled' && taskResult.value) {
       aiTaskLoadError.value = ''
       taskLastUpdatedAt.value = new Date()
@@ -426,10 +480,10 @@ export function useSdkAccessWizardData(deps: UseSdkAccessWizardDataDeps) {
       taskRefreshFailed.value = true
     }
     if (taskResult.status === 'rejected') throw taskResult.reason
-  }
-
-  async function retryTaskRefresh() {
-    await refreshOnboardingTaskInBackground(() => true)
+    if (isSdkBackedProject.value
+      && !projectCallbackFromTask.value && !projectCallbackFromCheck.value) {
+      await refreshProjectCheck(currentProject.id, stillCurrent).catch(() => undefined)
+    }
   }
 
   async function retryOnboardingTaskLoad() {
@@ -479,10 +533,12 @@ export function useSdkAccessWizardData(deps: UseSdkAccessWizardDataDeps) {
     loadError,
     aiTaskLoadError,
     taskLastUpdatedAt,
-    taskRefreshError,
+    taskRefreshFailed,
+    instanceRefreshFailed,
     checking,
     aiOnboardingManifest,
     onboardingTask,
+    onboardingTasks: taskKernel.tasks,
     detectedSdkLanguage,
     effectiveSdkLanguage,
     onboardingTaskDetail,
@@ -501,11 +557,13 @@ export function useSdkAccessWizardData(deps: UseSdkAccessWizardDataDeps) {
     checkResult,
     isSdkBackedProject,
     onlineInstanceCount,
+    instancesObservedAt,
+    businessConnectionState,
+    projectSdkAccessState,
     loadAll,
     runCheck,
     refreshOnboardingTask,
     refreshOnboardingTaskInBackground,
-    retryTaskRefresh,
     retryOnboardingTaskLoad,
     answerOnboardingQuestion,
     verifyOnboardingAcceptanceReadiness,

@@ -1,19 +1,28 @@
 <template>
-  <div class="sdk-access-page project-workbench-page workbench-page--list" :class="theme === 'dark' ? 'is-dark-skin' : 'is-light-skin'">
+  <div class="sdk-access-page project-workbench-page workbench-page--list" :class="[theme === 'dark' ? 'is-dark-skin' : 'is-light-skin', { 'sdk-access-page--ai': accessMode === 'ai-coding' }]">
     <span class="page-ambient-center" aria-hidden="true" />
-    <PageHeader variant="workbench" domain="project" presentation="plain" title="项目接入工作台" description="接入业务系统，核对 SDK 同步、业务身份和页面对话。">
+    <PageHeader
+      variant="workbench"
+      domain="project"
+      presentation="plain"
+      title="项目接入工作台"
+      :description="accessMode === 'manual' ? '接入业务系统，核对 SDK 同步、业务身份和页面对话。' : undefined"
+      :action-presentation="accessMode === 'manual' ? 'dock' : 'inline'"
+    >
       <template #meta>
-        <span>{{ project?.name || projectCode }} · {{ project?.projectCode || projectCode }} · SDK 接入</span>
+        <span v-if="project?.name && project.name !== projectCode">{{ project.name }} · </span>
+        <span>{{ project?.projectCode || projectCode }}</span>
         <LiquidGlassSelect v-if="accessMode === 'manual'" v-model="sdkLanguage" class="sdk-language-picker" aria-label="业务系统语言" dropdown-title="业务系统语言">
           <el-option v-for="option in sdkAccessLanguageOptions" :key="option.value" v-bind="option" />
         </LiquidGlassSelect>
-        <span v-else class="sdk-detected-language">{{ detectedSdkLanguage ? `技术栈：${detectedSdkLanguageLabel}` : '等待 AI 识别技术栈' }}</span>
+        <span v-else-if="detectedSdkLanguageLabel" class="sdk-detected-language">· {{ detectedSdkLanguageLabel }}</span>
       </template>
       <template #mode>
-        <div v-if="!projectMissing && !loadError" class="sdk-header-controls">
+        <div v-if="!projectMissing && !loadError && (!project || isSdkBackedProject)" class="sdk-header-controls">
           <HeaderModeSwitch
             v-model="accessMode"
             :options="accessModeOptions"
+            appearance="filled"
             aria-label="SDK 接入方式"
           />
         </div>
@@ -41,7 +50,7 @@
       @retry="loadAll"
     />
 
-    <main v-else class="access-workbench">
+    <main v-else-if="!project || isSdkBackedProject" class="access-workbench">
       <section v-show="accessMode === 'manual'" class="manual-access-pane wizard-shell">
         <section class="step-progress access-progress--refined" aria-label="SDK 接入步骤">
           <div class="access-progress">
@@ -281,14 +290,14 @@
                 </div>
               </div>
             </div>
-            <p v-if="!canConfirmSync">项目自检通过且所选语言实例在线后，可确认本次同步。</p>
-            <el-checkbox v-model="manualChecks.sync" :disabled="!canConfirmSync">我已核对本次同步的能力和契约变化</el-checkbox>
+            <p v-if="!canConfirmSync && !manualChecks.sync">项目自检通过且所选语言实例在线后，可确认本次同步。</p>
+            <el-checkbox v-model="manualChecks.sync" :disabled="!canConfirmSync && !manualChecks.sync">我已核对本次同步的能力和契约变化</el-checkbox>
             </template>
 
             <template v-else-if="activeStep === 'frontend'">
             <section class="config-section">
               <h3>1. 准备 Agent 与来源授权</h3>
-              <p>在 Agent 管理发布用于嵌入的 Agent，关联本项目并配置业务页面的来源域名、协议与端口。将实际使用的 Agent 标识填入示例。仅接入后端能力时，可继续到「真实业务验收」。</p>
+              <p>需要在业务页面嵌入助手时，在 Agent 管理发布并关联本项目的 Agent，配置页面来源，将实际使用的 Agent 标识填入示例。</p>
             </section>
             <section class="config-section">
               <h3>2. 安装 Embed Chat SDK</h3>
@@ -301,7 +310,7 @@
             </section>
             <section class="config-section">
               <h3>3. 在登录后的页面挂载对话</h3>
-              <p>在宿主页面添加 <code>&lt;div id="reachai-chat"&gt;&lt;/div&gt;</code>，填写实际页面标识和名称。组件卸载或退出登录时销毁对话。业务系统使用自定义 Broker 时，按实际路径、认证和请求格式适配。</p>
+              <p>在宿主页面添加 <code>&lt;div id="reachai-chat"&gt;&lt;/div&gt;</code>，填写实际页面标识和名称。登录后测试收发消息，退出时确认对话已销毁。业务系统使用自定义 Broker 时，按实际路径、认证和请求格式适配。</p>
               <el-form label-position="top" class="inline-form" novalidate>
                 <el-form-item label="Token Broker">
                   <el-input v-model="embedTokenPath" placeholder="/reachai/embed/token" />
@@ -315,23 +324,9 @@
                 @copy="copyText"
               />
               <el-link :href="embedGuideUrl" type="primary" target="_blank" rel="noopener noreferrer">查看挂载示例、页面动作与配置说明</el-link>
+              <p v-if="businessPageUrl"><el-link :href="businessPageUrl" type="primary" target="_blank" rel="noopener noreferrer">打开业务系统</el-link></p>
             </section>
             <el-checkbox v-model="manualChecks.frontend">我已在登录后的业务页面挂载对话</el-checkbox>
-            </template>
-
-            <template v-else-if="activeStep === 'acceptance'">
-            <section class="config-section">
-              <h3>以真实身份验证权限和业务结果</h3>
-              <p>开放业务方法时，将已同步并接纳的方法编排成 Workflow，发布后挂载到目标 Agent 或开放给员工 AI 工具。用有权限的业务测试账号调用，在 Trace 核对执行的方法与结果，并到原业务系统回读。再用无权限账号验证拒绝。接入写方法时，用测试数据验证确认、取消和实际写入结果。</p>
-              <el-link :href="workflowGuideUrl" type="primary" target="_blank" rel="noopener noreferrer">查看业务方法的 Workflow 接入</el-link>
-            </section>
-            <section class="config-section">
-              <h3>接入页面对话时，验证完整登录生命周期</h3>
-              <p>登录后确认入口可见、可以收发消息，再用两个账号核对数据和会话隔离。退出时确认对话已销毁，启用了会话绑定的令牌在后端撤销后无法继续使用。接入页面动作时，在真实页面执行并核对界面结果。</p>
-              <el-link v-if="businessPageUrl" :href="businessPageUrl" type="primary" target="_blank" rel="noopener noreferrer">打开业务系统</el-link>
-              <el-link v-else :href="embedGuideUrl" type="primary" target="_blank" rel="noopener noreferrer">查看页面验收场景</el-link>
-            </section>
-            <el-checkbox v-model="manualChecks.acceptance">我已在真实业务系统中验证本次接入范围</el-checkbox>
             </template>
             </div>
         </section>
@@ -346,192 +341,339 @@
       </section>
 
       <section v-show="accessMode === 'ai-coding'" class="ai-coding-access-pane">
-        <section class="ai-task-overview" :class="`is-${taskGuidance.tone}`">
-          <div class="ai-task-overview__indicator" aria-hidden="true"><span /></div>
-          <div class="ai-task-overview__content">
-            <div class="ai-task-overview__eyebrow">当前接入状态</div>
-            <h2>{{ taskGuidance.title }}</h2>
-            <p>{{ taskGuidance.description }}</p>
-            <div class="ai-task-overview__meta">
-              <span v-if="openTaskQuestions.length">{{ openTaskQuestions.length }} 个问题待回答</span>
-              <span v-if="onboardingTask">{{ aiTaskStateLabel }}</span>
-              <span v-if="taskLastUpdatedAt">任务读取于 {{ formatTaskTime(taskLastUpdatedAt) }}</span>
-              <span v-else>任务状态尚未读取</span>
-            </div>
+        <section class="ai-task-overview">
+          <div class="ai-task-overview__content" role="status">
+            <h2>{{ overview.title }}</h2>
+            <p v-if="overview.description">{{ overview.description }}</p>
           </div>
-          <div class="ai-task-overview__actions">
-            <AiHandoffButton
-              v-if="taskGuidance.action === 'start'"
-              scenario="project-workbench-onboarding"
+          <SdkBusinessConnectionIllustration
+            class="ai-task-overview__illustration"
+            :state="businessConnectionState"
+            :status-label="businessHeartbeatLabel"
+          />
+          <div v-if="overview.action !== 'none'" class="ai-task-overview__actions">
+            <LiquidGlassButton
+              v-if="overview.action === 'check'"
+              source="backdrop"
               type="primary"
+              :icon="Refresh"
+              :loading="checking"
+              :disabled="!project"
+              @click="runCheck"
+            >重新检查</LiquidGlassButton>
+            <LiquidGlassButton
+              v-else-if="overview.action === 'reload-task'"
+              type="primary"
+              :loading="taskLoading"
+              @click="retryOnboardingTaskLoad"
+            >重新加载任务</LiquidGlassButton>
+            <AiHandoffButton
+              v-else-if="showConnectionSteps"
+              scenario="project-workbench-onboarding"
               :context="{ projectCode: project?.projectCode || projectCode }"
+              :label="overview.action === 'resume' ? '继续接入' : '开始接入'"
+              source="backdrop"
+              type="primary"
             />
             <LiquidGlassButton
-              v-else-if="taskGuidance.action !== 'none'"
+              v-else-if="overview.action === 'task'"
+              source="backdrop"
               type="primary"
               @click="openTaskGuidance"
             >{{ taskActionLabel }}</LiquidGlassButton>
-            <AiHandoffButton
-              v-if="onboardingTask?.executionStatus === 'FAILED'"
-              scenario="project-workbench-onboarding"
-              :context="{ projectCode: project?.projectCode || projectCode }"
-            />
-            <el-button v-if="onboardingTask && taskGuidance.action !== 'detail'" text @click="openOnboardingTaskDetail">任务详情</el-button>
+            <LiquidGlassButton
+              v-if="panels.task === 'record'"
+              link
+              :icon="Document"
+              aria-haspopup="dialog"
+              @click="openTaskRecords"
+            >任务记录</LiquidGlassButton>
           </div>
         </section>
-        <aside class="ai-coding-side step-progress ai-progress-panel access-progress--refined" aria-label="AI Coding 接入进度">
-          <header class="ai-report-heading">
-            <span class="ai-report-heading__icon" aria-hidden="true"><el-icon><Document /></el-icon></span>
-            <span class="ai-report-heading__copy"><small>AI 任务</small><strong>接入报告</strong></span>
-            <span class="ai-report-heading__count"><strong>{{ aiReportAvailable ? aiAccessCompletedSteps : '—' }}</strong><small> / {{ aiAccessTotalSteps }} 已通过</small></span>
-          </header>
-          <p class="ai-report-note">{{ aiReportAvailable ? '以下状态来自 AI 已提交的接入报告。' : 'AI 提交接入报告后，这里会展示各项结果。' }}</p>
-          <div class="ai-progress-steps" role="list" aria-label="AI 接入步骤状态">
-            <div
-              v-for="(item, index) in aiDisplaySteps"
-              :key="item.stepKey"
-              class="progress-step ai-progress-step"
-              :class="{
-                active: item.status === 'RUNNING',
-                done: item.status === 'PASS',
-                warn: item.status === 'WARN',
-                fail: item.status === 'FAIL',
-                skipped: item.status === 'SKIPPED',
-              }"
-              role="listitem"
-            >
-              <span class="step-index">
-                <el-icon v-if="item.status === 'PASS'"><Check /></el-icon>
-                <span v-else class="step-dot" />
-              </span>
-              <span class="step-copy">
-                <span class="step-title-line">
-                  <span class="step-number">{{ index + 1 }}</span>
-                  <strong>{{ item.title }}</strong>
-                </span>
-                <small>{{ aiReportAvailable ? accessStatusLabel(item.status) : '待报告' }}</small>
-              </span>
-            </div>
-          </div>
-          <div class="ai-recent-activity">
-            <div class="ai-recent-activity__head"><span class="ai-recent-activity__dot" aria-hidden="true" /><strong>最近任务动态</strong></div>
-            <template v-if="latestTaskEvent">
-              <p>{{ latestTaskEvent.eventType === 'HANDOFF_ISSUED' ? '任务连接已准备' : latestTaskEvent.message }}</p>
-              <time>{{ formatTaskTime(latestTaskEvent.createdAt) }}</time>
-            </template>
-            <p v-else>任务开始后，最新进展会显示在这里。</p>
-          </div>
-        </aside>
 
-        <section class="ai-coding-main">
-          <span class="panel-glass-highlight" aria-hidden="true" />
-          <LiquidGlassNotice
-            v-if="aiTaskLoadError"
-            class="page-alert"
-            type="error"
-            source="backdrop"
-            :title="aiTaskLoadError"
-          >
-            <template #actions>
-              <LiquidGlassButton size="small" :loading="taskLoading" @click="retryOnboardingTaskLoad">
-                重新加载任务状态
-              </LiquidGlassButton>
-            </template>
-          </LiquidGlassNotice>
-          <div v-if="taskRefreshError" class="ai-refresh-warning" role="status">
-            <span>{{ taskRefreshError }}</span>
-            <el-button text size="small" :loading="taskLoading" @click="retryTaskRefresh">重试</el-button>
-          </div>
-
-          <section class="ai-coding-grid ai-coding-grid--single">
-            <div class="ai-coding-card">
-              <span class="card-glass-highlight" aria-hidden="true" />
-              <div class="ai-coding-card-inner">
-                <div class="ai-coding-card-head">
-                  <div>
-                    <span class="ai-section-eyebrow">REACHAI 观测</span>
-                    <h3>平台接入检查</h3>
-                    <p>项目配置、业务实例与授权对话的验证结果。</p>
-                  </div>
-                  <LiquidGlassButton size="small" :icon="Refresh" :loading="checking" @click="runCheck">重新检查</LiquidGlassButton>
-                </div>
-                <div
-                  v-if="selfCheckSource !== 'NONE'"
-                  class="ai-self-check-summary"
-                  :class="{ pass: selfCheckVerified }"
-                >
-                  <strong>
-                    {{
-                      selfCheckVerified ? '平台检查已通过' : '平台检查有待处理项'
-                    }}
-                  </strong>
-                  <span>
-                    {{ selfCheckSource === 'TASK' ? '项目事实与当前任务的授权会话分别判断' : '结果来自最近一次手动检查' }}
-                  </span>
-                </div>
-                <div v-if="readinessConcern" class="ai-check-attention" role="status">
-                  <span class="ai-check-attention__mark" aria-hidden="true">!</span>
-                  <span><strong>需要关注 · {{ readinessConcern.label }}</strong><small>{{ readinessConcern.message }}</small></span>
-                </div>
-                <div v-if="selfCheckReadiness.length" class="readiness-list ai-readiness-list">
-                  <div
-                    v-for="item in selfCheckReadiness"
-                    :key="item.key"
-                    class="readiness-row"
-                    :class="item.status.toLowerCase()"
-                  >
-                    <div class="readiness-row__head"><strong>{{ item.label }}</strong><span>{{ statusLabel(item.status) }}</span></div>
-                    <small>{{ item.message }}</small>
-                    <div class="readiness-row__source">{{ readinessSource(item) }}</div>
-                  </div>
-                </div>
-                <div v-else class="ai-self-check-empty">
-                  <span class="ai-self-check-glow" aria-hidden="true" />
-                  <img class="ai-self-check-shield" src="/sdk-access-self-check-shield.png" alt="" />
-                  <strong>尚无平台验证结果</strong>
-                  <p>完成 AI 接入后，任务验证结果会自动显示在这里；也可以发起一次手动自检。</p>
-                </div>
-                <div v-if="checkResult?.checks?.length" class="result-list ai-result-list">
-                  <div v-for="item in checkResult.checks" :key="item.key" class="result-row" :class="item.status.toLowerCase()">
-                    <span class="result-status">{{ statusLabel(item.status) }}</span>
-                    <span>
-                      <strong>{{ item.label }}</strong>
-                      <small>{{ item.message }}</small>
-                      <em v-if="item.evidence">{{ item.evidence }}</em>
-                    </span>
-                  </div>
-                </div>
+        <LiquidGlassCard v-if="showConnectionSteps" class="ai-connection-steps-panel" source="backdrop">
+          <h2 id="ai-connect-steps-title">{{ overview.action === 'resume' ? '怎么继续' : '怎么接入' }}</h2>
+          <ol class="ai-connect-steps" aria-labelledby="ai-connect-steps-title" role="list">
+            <li>
+              <div>
+                <strong>复制说明</strong>
+                <p>在弹窗里点「复制任务说明」。</p>
               </div>
+            </li>
+            <li>
+              <div>
+                <strong>{{ overview.action === 'resume' ? '发回原对话' : '发给 AI' }}</strong>
+                <p>{{ overview.action === 'resume' ? '把说明粘贴到上次用的 AI 对话。' : '打开业务系统的代码目录，把说明粘贴给已连接的 AI。' }}</p>
+              </div>
+            </li>
+            <li>
+              <div>
+                <strong>回来检查</strong>
+                <p>业务系统启动后，点「重新检查」。</p>
+              </div>
+            </li>
+          </ol>
+        </LiquidGlassCard>
+
+        <LiquidGlassNotice
+          v-if="(aiTaskLoadError || taskRefreshFailed) && overview.action !== 'reload-task'"
+          type="warning"
+          :title="taskRefreshFailed ? '任务状态刷新失败，当前显示上次成功的数据。' : '暂时读不到 AI Coding 任务。'"
+        >
+          <template #actions>
+            <LiquidGlassButton link :loading="taskLoading" @click="retryOnboardingTaskLoad">重试</LiquidGlassButton>
+          </template>
+        </LiquidGlassNotice>
+
+        <div class="ai-diagnostic-panels" :class="{
+          'ai-diagnostic-panels--with-task': panels.task === 'expanded',
+          'ai-diagnostic-panels--without-heartbeat': panels.heartbeat === 'hidden',
+          'ai-diagnostic-panels--with-history': showOfflineHistory,
+        }">
+          <LiquidGlassCard class="ai-workbench-panel ai-platform-checks" source="backdrop" aria-label="平台接入检查">
+            <header class="ai-panel-header ai-platform-checks__header">
+              <h2>平台接入检查</h2>
+              <LiquidGlassButton v-if="overview.action !== 'check'" link :icon="Refresh" :loading="checking" :disabled="!project" @click="runCheck">
+                重新检查
+              </LiquidGlassButton>
+            </header>
+            <template v-if="platformCheckItems.length">
+              <ul class="ai-check-list" role="list" aria-label="平台检查结果" aria-live="polite" :aria-busy="checking">
+                <li v-for="item in platformCheckItems" :key="item.key">
+                  <span>{{ platformCheckLabels[item.key] || item.label }}</span>
+                  <span class="ai-check-status" :data-status="item.status">{{ statusLabel(item.status) }}</span>
+                </li>
+              </ul>
+              <p v-if="!hasConversationCheck" class="ai-workbench-note">需要在业务页面嵌入助手时，请另行验证登录后对话。</p>
+              <p v-if="platformVerificationPending" class="ai-workbench-note" role="status">整体验证仍待确认。</p>
+              <LiquidGlassButton
+                class="ai-platform-checks__more"
+                link
+                aria-haspopup="dialog"
+                @click="checkDetailsVisible = true"
+              >排查详情</LiquidGlassButton>
+            </template>
+            <p v-else class="ai-workbench-note" role="status">
+              {{ loading ? '正在读取检查结果…' : '点「重新检查」读取平台检查。' }}
+            </p>
+          </LiquidGlassCard>
+
+          <LiquidGlassCard v-if="panels.task === 'expanded' && onboardingTask" class="ai-workbench-panel ai-task-summary-panel" source="backdrop" aria-label="AI Coding 任务">
+            <header class="ai-panel-header">
+              <h2>AI Coding 任务</h2>
+              <LiquidGlassButton class="ai-task-summary-panel__details" link aria-haspopup="dialog" @click="openOnboardingTaskDetail">
+                任务详情 <el-icon aria-hidden="true"><ArrowRight /></el-icon>
+              </LiquidGlassButton>
+            </header>
+            <div class="ai-task-summary-panel__identity">
+              <span class="ai-task-summary-panel__tool-icon" aria-hidden="true">
+                <span
+                  v-if="onboardingTask.executorProvider === 'CURSOR' && taskProviderIcon"
+                  class="ai-task-summary-panel__tool-mask"
+                  :style="{ maskImage: `url(${JSON.stringify(taskProviderIcon)})` }"
+                />
+                <img v-else-if="taskProviderIcon" :src="taskProviderIcon" alt="" width="26" height="26" />
+                <el-icon v-else :size="24"><Monitor /></el-icon>
+              </span>
+              <div class="ai-task-summary-panel__identity-copy">
+                <h3>{{ onboardingTask.title }}</h3>
+                <p>{{ aiCodingProviderLabel(onboardingTask.executorProvider) }}</p>
+              </div>
+              <el-tag :type="aiCodingExecutionStatusTagType(onboardingTask.executionStatus)" effect="light" size="small" round>
+                {{ aiCodingExecutionStatusLabel(onboardingTask.executionStatus) }}
+              </el-tag>
             </div>
-          </section>
-        </section>
+            <AiCodingTaskMetadata :task="onboardingTask" compact />
+            <ul v-if="aiReportAvailable" class="ai-progress-steps" role="list" aria-label="AI 接入结果">
+              <li v-for="item in aiDisplaySteps" :key="item.stepKey" class="ai-progress-step">
+                <div class="ai-progress-step__header">
+                  <strong>{{ item.title }}</strong>
+                  <span class="ai-check-status" :data-status="item.status">{{ accessStatusLabel(item.status) }}</span>
+                </div>
+                <p v-if="item.message" class="ai-workbench-note">{{ item.message }}</p>
+              </li>
+            </ul>
+            <p v-else class="ai-workbench-note ai-task-summary-panel__result">
+              <el-icon aria-hidden="true"><Document /></el-icon>
+              <span>{{ taskResultText }}</span>
+            </p>
+            <LiquidGlassButton
+              v-if="taskNeedsFollowUp && overview.action !== 'task'"
+              class="ai-task-summary-panel__follow-up"
+              link
+              aria-haspopup="dialog"
+              @click="openTaskGuidance"
+            >{{ taskActionLabel }}</LiquidGlassButton>
+          </LiquidGlassCard>
+
+          <LiquidGlassCard v-if="panels.task === 'expanded'" class="ai-workbench-panel ai-task-activity-panel" source="backdrop" aria-label="任务动态">
+            <header class="ai-panel-header">
+              <h2>任务动态</h2>
+              <LiquidGlassButton v-if="hiddenTaskEventCount" link aria-haspopup="dialog" @click="openTaskEvents">
+                查看全部 {{ taskEvents.length }} 条
+              </LiquidGlassButton>
+            </header>
+            <AiCodingTaskTimeline v-if="recentTaskEvents.length" :events="recentTaskEvents" compact>
+              <template v-if="hiddenTaskEventCount" #continuation>
+                <LiquidGlassButton
+                  class="ai-task-activity-panel__more"
+                  size="small"
+                  link
+                  :aria-label="`还有 ${hiddenTaskEventCount} 条任务动态，查看全部`"
+                  aria-haspopup="dialog"
+                  @click="openTaskEvents"
+                >
+                  <el-icon aria-hidden="true"><MoreFilled /></el-icon>
+                  <span>还有 {{ hiddenTaskEventCount }} 条</span>
+                </LiquidGlassButton>
+              </template>
+            </AiCodingTaskTimeline>
+            <p v-else class="ai-workbench-note" role="status">{{ emptyTaskActivityText }}</p>
+          </LiquidGlassCard>
+
+          <LiquidGlassCard v-if="panels.heartbeat !== 'hidden'" class="ai-workbench-panel ai-heartbeat-panel" source="backdrop" aria-label="业务服务心跳">
+            <header class="ai-panel-header">
+              <h2>
+                <svg class="ai-heartbeat-panel__icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path d="M1.5 10h4l2.4-6 3.7 12 2.4-6h4.5" stroke="currentColor"
+                    stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                业务服务心跳
+              </h2>
+              <span class="ai-heartbeat-panel__state" :data-state="panels.heartbeat" role="status">
+                {{ businessHeartbeatLabel }}
+              </span>
+            </header>
+            <p v-if="panels.heartbeat === 'unavailable'" class="ai-workbench-note" role="status">
+              暂时查不到业务服务的在线状态，点「重新检查」重试。
+            </p>
+            <SdkBusinessHeartbeatSignal
+              v-else
+              :key="projectCode"
+              :state="businessConnectionState"
+              :recorded-at="latestHeartbeatRecord"
+              :observed-at="loading ? null : instancesObservedAt"
+              :active="accessMode === 'ai-coding'"
+            />
+            <dl class="ai-workbench-facts">
+              <div>
+                <dt>在线实例数</dt>
+                <dd>{{ panels.heartbeat === 'unavailable' ? '—' : projectOnlineInstanceCount }}</dd>
+              </div>
+              <div v-if="panels.heartbeat === 'unavailable' && instancesObservedAt !== null">
+                <dt>上次成功读取</dt>
+                <dd><time :datetime="new Date(instancesObservedAt).toISOString()">{{ formatDateTime(instancesObservedAt) }}</time></dd>
+              </div>
+              <div>
+                <dt>{{ heartbeatRecordLabel }}</dt>
+                <dd>
+                  <time v-if="latestHeartbeatRecord" :datetime="latestHeartbeatRecord">{{ formatDateTime(latestHeartbeatRecord) }}</time>
+                  <span v-else>暂无记录</span>
+                </dd>
+              </div>
+            </dl>
+          </LiquidGlassCard>
+
+          <template v-if="showOfflineHistory && latestInstanceRecord">
+            <LiquidGlassCard class="ai-workbench-panel ai-access-info-panel" source="backdrop" aria-label="接入信息">
+              <header class="ai-panel-header"><h2>接入信息</h2></header>
+              <dl class="ai-workbench-facts">
+                <div>
+                  <dt>实例 ID</dt>
+                  <dd>{{ latestInstanceRecord.instanceId }}</dd>
+                </div>
+                <div v-if="latestInstanceRecord.sdkVersion">
+                  <dt>SDK 版本</dt>
+                  <dd>{{ latestInstanceRecord.sdkVersion }}</dd>
+                </div>
+                <div v-if="latestInstanceRecord.appVersion">
+                  <dt>应用版本</dt>
+                  <dd>{{ latestInstanceRecord.appVersion }}</dd>
+                </div>
+                <div v-if="onboardingTask">
+                  <dt>AI 接入任务</dt>
+                  <dd>{{ onboardingTask.title }} · {{ aiCodingProviderLabel(onboardingTask.executorProvider) }}</dd>
+                </div>
+              </dl>
+            </LiquidGlassCard>
+
+            <LiquidGlassCard class="ai-workbench-panel ai-recent-history-panel" source="backdrop" aria-label="最近动态">
+              <header class="ai-panel-header"><h2>最近动态</h2></header>
+              <AiCodingTaskTimeline v-if="offlineActivity.length" :events="offlineActivity" compact />
+              <p v-else class="ai-workbench-note">暂无可展示的接入动态。</p>
+            </LiquidGlassCard>
+          </template>
+
+        </div>
       </section>
     </main>
 
+    <AppDrawer v-model="checkDetailsVisible" title="接入排查详情" size="min(640px, 100%)">
+      <div class="ai-platform-checks__details">
+        <section v-if="selfCheckReadiness.length">
+          <h3>{{ selfCheckSource === 'TASK' ? '当前接入任务的检查' : '最近一次检查结果' }}</h3>
+          <ul class="ai-evidence-list" role="list">
+            <li v-for="item in selfCheckReadiness" :key="item.key">
+              <div><strong>{{ item.label }}</strong><span class="ai-check-status" :data-status="item.status">{{ statusLabel(item.status) }}</span></div>
+              <p>{{ item.message }}</p>
+              <small>{{ readinessSource(item) }}</small>
+            </li>
+          </ul>
+        </section>
+        <section v-if="checkResult?.checks?.length">
+          <h3>手动检查明细</h3>
+          <ul class="ai-evidence-list" role="list">
+            <li v-for="item in checkResult.checks" :key="item.key">
+              <div><strong>{{ item.label }}</strong><span class="ai-check-status" :data-status="item.status">{{ statusLabel(item.status) }}</span></div>
+              <p>{{ item.message }}</p>
+              <small v-if="item.evidence">{{ item.evidence }}</small>
+            </li>
+          </ul>
+        </section>
+      </div>
+    </AppDrawer>
+
     <AppDrawer
       v-model="taskDrawerVisible"
-      title="AI Coding 任务详情"
+      :title="taskDrawerTitle"
       size="720px"
       class="ai-onboarding-task-drawer"
       @opened="focusTaskAction"
     >
       <template #header="{ titleId, titleClass }">
         <div class="ai-task-drawer-header">
-          <h4 :id="titleId" :class="titleClass">AI Coding 任务详情</h4>
+          <h4 :id="titleId" :class="titleClass">{{ taskDrawerTitle }}</h4>
           <el-button
             :icon="Refresh"
-            :loading="taskActionBusy"
-            :disabled="!onboardingTaskDetail?.task?.taskId"
+            :loading="taskDrawerLoading"
+            :disabled="taskRecordMode ? !taskRecordId : !currentOnboardingTaskDetail"
             @click="handleOnboardingTaskRefresh"
           >
             刷新
           </el-button>
         </div>
       </template>
+      <LiquidGlassSelect
+        v-if="taskRecordMode && onboardingTasks.length > 1"
+        class="ai-task-record-selector"
+        :model-value="taskRecordId"
+        :disabled="taskRecordLoading"
+        aria-label="选择接入任务记录"
+        @update:model-value="loadTaskRecord"
+      >
+        <el-option
+          v-for="task in onboardingTasks"
+          :key="task.taskId"
+          :value="task.taskId"
+          :label="`${task.title} · ${formatDateTime(task.createdAt)}`"
+        />
+      </LiquidGlassSelect>
+      <LiquidGlassNotice v-if="taskRecordMode && taskRecordLoadFailed" type="warning" title="暂时读不到任务记录，可以点「刷新」重试。" />
       <AiCodingTaskDetailPanel
-        :detail="onboardingTaskDetail"
-        :loading="taskActionBusy"
+        :detail="taskDrawerDetail"
+        :loading="taskDrawerLoading"
         :busy="taskActionBusy"
+        :read-only="taskRecordMode"
         @refresh="handleOnboardingTaskRefresh"
         @answer="handleOnboardingTaskAnswer"
         @reissue="handleOnboardingTaskReissue"
@@ -552,6 +694,9 @@ import { issueAiCodingHandoff } from '@/api/aiCodingTasks'
 import type { AiCodingHandoffPackage } from '@/types/aiCodingTask'
 import AppDrawer from '@/components/common/AppDrawer.vue'
 import AiCodingTaskDetailPanel from '@/components/ai-coding/AiCodingTaskDetailPanel.vue'
+import AiCodingTaskMetadata from '@/components/ai-coding/AiCodingTaskMetadata.vue'
+import AiCodingTaskTimeline from '@/components/ai-coding/AiCodingTaskTimeline.vue'
+import { aiCodingProviderIcons } from '@/components/ai-coding/aiCodingProviderIcons'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -560,19 +705,24 @@ import {
   Check,
   Document,
   Download,
-  MagicStick,
-  Pointer,
+  Monitor,
+  MoreFilled,
   Refresh,
 } from '@element-plus/icons-vue'
 import { useTheme } from '@/composables/useTheme'
+import { useAiCodingTask } from '@/composables/useAiCodingTask'
+import { aiCodingExecutionIsTerminal, aiCodingExecutionStatusLabel, aiCodingExecutionStatusTagType, aiCodingProviderLabel } from '@/utils/aiCodingPresentation'
 import { normalizeBusinessPageUrl } from '@/utils/businessPageUrl'
+import { formatDateTime } from '@/utils/dateTime'
 import CodeSnippetBlock from '@/components/common/CodeSnippetBlock.vue'
-import { LiquidGlassButton, LiquidGlassNotice, LiquidGlassSelect } from '@/components/common/liquid-glass'
+import { LiquidGlassButton, LiquidGlassCard, LiquidGlassNotice, LiquidGlassSelect } from '@/components/common/liquid-glass'
 import HeaderModeSwitch, { type HeaderModeOption } from '@/components/common/HeaderModeSwitch.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ProjectRouteMissingState from '@/views/registry/components/ProjectRouteMissingState.vue'
 import ProjectWorkbenchLoadErrorState from '@/views/registry/components/ProjectWorkbenchLoadErrorState.vue'
 import SdkArtifactInstall from '@/views/registry/components/SdkArtifactInstall.vue'
+import SdkBusinessConnectionIllustration from '@/views/registry/components/SdkBusinessConnectionIllustration.vue'
+import SdkBusinessHeartbeatSignal from '@/views/registry/components/SdkBusinessHeartbeatSignal.vue'
 import { projectCapabilityWorkspaceLocation } from '@/views/capability/businessCapabilityRoutes'
 import { useSdkAccessWizardActions } from '@/views/registry/composables/useSdkAccessWizardActions'
 import { useSdkAccessWizardData } from '@/views/registry/composables/useSdkAccessWizardData'
@@ -589,17 +739,14 @@ import { useSdkAccessWizardLanguage } from '@/views/registry/composables/useSdkA
 import { sdkAccessLanguageOptions, useSdkAccessWizardUiState } from '@/views/registry/composables/useSdkAccessWizardUiState'
 import {
   aiAccessStepStatusLabel,
+  buildOfflineSdkActivity,
   embedGuideUrl,
   integrationGuideUrl,
+  resolveSdkAccessOverview,
+  resolveSdkAccessWorkbenchPanels,
   sdkAccessCheckStatusLabel,
   sdkGuideUrls,
-  workflowGuideUrl,
 } from '@/views/registry/sdkAccessWizardViewModel'
-import {
-  aiCodingConnectionStatusLabel,
-  aiCodingExecutionStatusLabel,
-} from '@/utils/aiCodingPresentation'
-
 const { theme } = useTheme()
 const router = useRouter()
 const javaCapabilitySnippet = `@ReachCapability(
@@ -612,8 +759,8 @@ public OrderView query(@ReachParam(name = "orderId", required = true) String ord
 }`
 
 const accessModeOptions: HeaderModeOption[] = [
-  { value: 'manual', label: '手动接入', icon: Pointer },
-  { value: 'ai-coding', label: 'AI Coding 接入', icon: MagicStick },
+  { value: 'ai-coding', label: 'AI Coding 接入' },
+  { value: 'manual', label: '手动接入' },
 ]
 
 const {
@@ -637,7 +784,8 @@ const {
   checking,
   aiOnboardingManifest,
   onboardingTask,
-  onboardingTaskDetail,
+  onboardingTasks,
+  currentOnboardingTaskDetail,
   detectedSdkLanguage,
   effectiveSdkLanguage,
   selfCheckReadiness,
@@ -645,22 +793,21 @@ const {
   selfCheckVerified,
   aiDisplaySteps,
   aiReportAvailable,
-  aiAccessCompletedSteps,
-  aiAccessTotalSteps,
-  latestTaskEvent,
-  openTaskQuestions,
   taskGuidance,
-  taskLastUpdatedAt,
-  taskRefreshError,
+  taskRefreshFailed,
+  instanceRefreshFailed,
   taskLoading,
   checkResult,
   isSdkBackedProject,
+  businessConnectionState,
+  projectSdkAccessState,
+  onlineInstanceCount: projectOnlineInstanceCount,
+  instancesObservedAt,
   loadAll,
   runCheck,
   refreshOnboardingTask,
   refreshOnboardingTaskInBackground,
   retryOnboardingTaskLoad,
-  retryTaskRefresh,
   answerOnboardingQuestion,
   verifyOnboardingAcceptanceReadiness,
   finishOnboardingAcceptance,
@@ -698,7 +845,6 @@ watch([sdkLanguage, projectCode], resetManualChecks)
 watch([gatewayBaseUrl, embedTokenPath], () => {
   manualChecks.gateway = false
   manualChecks.frontend = false
-  manualChecks.acceptance = false
 })
 
 const sdkGuideUrl = computed(() => sdkGuideUrls[sdkLanguage.value])
@@ -776,7 +922,26 @@ const {
 const { copyText } = useSdkAccessWizardActions()
 
 const taskDrawerVisible = ref(false)
+const checkDetailsVisible = ref(false)
 const taskActionBusy = ref(false)
+const taskRecordMode = ref(false)
+const taskRecordId = ref('')
+const taskRecordLoadFailed = ref(false)
+let taskRecordRequest = 0
+const {
+  selectedTaskDetail: taskRecordDetail,
+  detailLoading: taskRecordLoading,
+  refreshTask: refreshTaskRecord,
+  reset: clearTaskRecord,
+} = useAiCodingTask()
+const taskDrawerTitle = computed(() => taskRecordMode.value ? '任务记录' : 'AI Coding 任务详情')
+const taskDrawerLoading = computed(() => taskRecordMode.value ? taskRecordLoading.value : taskActionBusy.value)
+const taskDrawerDetail = computed(() => {
+  if (!taskRecordMode.value) return currentOnboardingTaskDetail.value
+  if (taskRecordDetail.value?.task.taskId === taskRecordId.value) return taskRecordDetail.value
+  return currentOnboardingTaskDetail.value?.task.taskId === taskRecordId.value
+    ? currentOnboardingTaskDetail.value : null
+})
 const claimDialogVisible = ref(false)
 const onboardingClaim = ref<AiCodingHandoffPackage | null>(null)
 let claimScopeGeneration = 0
@@ -815,7 +980,28 @@ async function openOnboardingTaskDetail() {
   focusTaskAction()
 }
 
-let pendingTaskAction: 'question' | 'acceptance' | 'verify' | null = null
+function openTaskRecords() {
+  const taskId = onboardingTask.value?.taskId
+  if (!taskId) return
+  taskRecordMode.value = true
+  taskRecordId.value = taskId
+  taskDrawerVisible.value = true
+  if (!taskDrawerDetail.value) void loadTaskRecord(taskId)
+}
+
+async function loadTaskRecord(taskId: string) {
+  if (!taskRecordMode.value || !onboardingTasks.value.some((task) => task.taskId === taskId)) return
+  const request = ++taskRecordRequest
+  taskRecordId.value = taskId
+  taskRecordLoadFailed.value = false
+  try {
+    await refreshTaskRecord(taskId)
+  } catch {
+    if (request === taskRecordRequest) taskRecordLoadFailed.value = true
+  }
+}
+
+let pendingTaskAction: 'question' | 'acceptance' | 'verify' | 'events' | null = null
 
 function openTaskGuidance() {
   const action = taskGuidance.value.action
@@ -823,9 +1009,22 @@ function openTaskGuidance() {
   void openOnboardingTaskDetail()
 }
 
+function openTaskEvents() {
+  pendingTaskAction = 'events'
+  void openOnboardingTaskDetail()
+}
+
 function focusTaskAction() {
   if (!pendingTaskAction || !taskDrawerVisible.value) return
   const drawer = document.querySelector<HTMLElement>('.ai-onboarding-task-drawer')
+  if (pendingTaskAction === 'events') {
+    const heading = drawer?.querySelector<HTMLElement>('.ai-task-events h3')
+    if (!heading) return
+    heading.scrollIntoView({ block: 'start' })
+    heading.focus({ preventScroll: true })
+    pendingTaskAction = null
+    return
+  }
   const target = pendingTaskAction === 'question'
     ? drawer?.querySelector<HTMLElement>('.ai-task-questions textarea')
     : [...(drawer?.querySelectorAll<HTMLButtonElement>('.ai-task-detail > footer button') || [])]
@@ -840,14 +1039,24 @@ function focusTaskAction() {
 }
 
 watch(taskDrawerVisible, (visible) => {
-  if (!visible) pendingTaskAction = null
-})
+  if (visible) return
+  pendingTaskAction = null
+  taskRecordRequest += 1
+  taskRecordMode.value = false
+  taskRecordId.value = ''
+  taskRecordLoadFailed.value = false
+  clearTaskRecord()
+}, { flush: 'sync' })
 
 watch(claimDialogVisible, (visible) => {
   if (!visible) onboardingClaim.value = null
 })
 
 async function handleOnboardingTaskRefresh() {
+  if (taskRecordMode.value) {
+    await loadTaskRecord(taskRecordId.value)
+    return
+  }
   await runTaskAction(
     () => refreshOnboardingTask(),
     '刷新任务详情失败',
@@ -860,7 +1069,7 @@ async function handleOnboardingTaskReissue(taskId: string) {
   onboardingClaim.value = null
   const response = await runTaskAction(() => issueAiCodingHandoff(taskId), '生成领取码失败')
   if (!response || scopeGeneration !== claimScopeGeneration || originProjectCode !== projectCode.value
-      || onboardingTaskDetail.value?.task.taskId !== taskId) return
+      || currentOnboardingTaskDetail.value?.task.taskId !== taskId) return
   onboardingClaim.value = response.data
   taskDrawerVisible.value = false
   claimDialogVisible.value = true
@@ -919,38 +1128,123 @@ async function handleOnboardingTaskCancel(taskId: string) {
 const statusLabel = sdkAccessCheckStatusLabel
 const accessStatusLabel = aiAccessStepStatusLabel
 
-const aiTaskStateLabel = computed(() => {
-  if (aiTaskLoadError.value) return '状态不可用'
-  const task = onboardingTask.value
-  if (!task) return '待创建'
-  const connection = aiCodingConnectionStatusLabel(task.connection.status)
-  const execution = aiCodingExecutionStatusLabel(task.executionStatus)
-  return `${connection} · ${execution}`
+const hasActionableTask = computed(() => Boolean(onboardingTask.value
+  && !aiCodingExecutionIsTerminal(onboardingTask.value.executionStatus)))
+const taskNeedsAttention = computed(() => {
+  const status = onboardingTask.value?.executionStatus
+  return status === 'READY' || status === 'RUNNING' || status === 'WAITING_USER'
 })
+const panels = computed(() => resolveSdkAccessWorkbenchPanels({
+  sdkState: projectSdkAccessState.value,
+  hasTask: Boolean(onboardingTask.value),
+  taskNeedsAttention: taskNeedsAttention.value,
+  businessConnectionState: businessConnectionState.value,
+  hasInstanceRecord: instances.value.length > 0,
+  heartbeatReadFailed: instanceRefreshFailed.value,
+}))
+const overview = computed(() => resolveSdkAccessOverview({
+  loading: loading.value,
+  sdkState: projectSdkAccessState.value,
+  businessConnectionState: businessConnectionState.value,
+  hasTask: Boolean(onboardingTask.value),
+  hasActionableTask: hasActionableTask.value,
+  heartbeatReadFailed: instanceRefreshFailed.value,
+  taskAction: taskGuidance.value.action,
+  taskInterrupted: onboardingTask.value?.connection.status === 'TIMED_OUT'
+    && taskGuidance.value.action === 'start' && taskGuidance.value.tone === 'warning',
+  taskLoadFailed: Boolean(aiTaskLoadError.value) || taskRefreshFailed.value,
+}))
+const showConnectionSteps = computed(() => overview.value.action === 'start' || overview.value.action === 'resume')
 
 const taskActionLabel = computed(() => ({
-  detail: '查看任务',
+  detail: '查看进度',
   question: '查看并回答',
   acceptance: '查看并验收',
   verify: '查看验证',
   none: '',
   start: '',
 }[taskGuidance.value.action]))
-
-const readinessConcern = computed(() => {
-  const items = selfCheckReadiness.value.filter((item) => item.status !== 'PASS')
-  return items.find((item) => item.status === 'FAIL')
-    || items.find((item) => item.key === 'RUNTIME_READY')
-    || items[0]
+const taskNeedsFollowUp = computed(() =>
+  ['question', 'acceptance', 'verify'].includes(taskGuidance.value.action),
+)
+const taskProviderIcon = computed(() =>
+  onboardingTask.value ? aiCodingProviderIcons[onboardingTask.value.executorProvider] : undefined,
+)
+const taskEvents = computed(() => currentOnboardingTaskDetail.value?.events || [])
+const recentTaskEvents = computed(() => taskEvents.value.slice(-3).reverse())
+// The registry returns project instances in descending record-time order.
+const latestInstanceRecord = computed(() => instances.value.find((item) => item.lastHeartbeatAt) ?? instances.value[0])
+const showOfflineHistory = computed(() => !loading.value && panels.value.heartbeat === 'offline'
+  && panels.value.task !== 'expanded' && Boolean(latestInstanceRecord.value))
+const offlineActivity = computed(() => buildOfflineSdkActivity(
+  latestInstanceRecord.value,
+  selfCheckReadiness.value,
+  taskEvents.value,
+))
+const hiddenTaskEventCount = computed(() => taskEvents.value.length - recentTaskEvents.value.length)
+const taskResultText = computed(() => {
+  if (currentOnboardingTaskDetail.value?.artifacts.length) return '结果已回传，可在任务详情中查看。'
+  if (currentOnboardingTaskDetail.value) return '结果尚未回传'
+  return aiTaskLoadError.value ? '暂时读不到任务结果。' : '正在读取任务结果…'
+})
+const emptyTaskActivityText = computed(() => {
+  if (currentOnboardingTaskDetail.value) return '暂无任务动态'
+  return aiTaskLoadError.value ? '暂时读不到任务动态。' : '正在读取任务动态…'
 })
 
-function formatTaskTime(value: Date | string) {
-  if (value instanceof Date) {
-    return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(value)
-  }
-  const match = value.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})/)
-  return match ? `${match[1]} ${match[2]}` : value || '暂无时间记录'
+const platformCheckItems = computed(() => {
+  const items = selfCheckReadiness.value.length ? selfCheckReadiness.value : checkResult.value?.checks ?? []
+  const heartbeatStatus = {
+    online: 'PASS',
+    offline: 'WARN',
+    unavailable: 'PENDING',
+    hidden: 'PENDING',
+  }[panels.value.heartbeat]
+  return items.map((item) => {
+    if (item.key !== 'RUNTIME_READY' && item.key !== 'INSTANCE_HEARTBEAT') return item
+    return { ...item, status: heartbeatStatus }
+  })
+})
+const hasConversationCheck = computed(() =>
+  platformCheckItems.value.some(({ key }) => key === 'E2E_READY' || key === 'EMBED_CONVERSATION_E2E'),
+)
+
+const platformCheckLabels: Record<string, string> = {
+  CODE_READY: '项目注册与配置',
+  RUNTIME_READY: '业务系统在线',
+  SDK_CALLBACK_READY: '业务能力同步',
+  E2E_READY: '登录后对话',
+  PROJECT: '项目已登记',
+  REGISTRY_CREDENTIAL: '接入凭据',
+  AI_CODING_ACCESS: 'AI 接入权限',
+  EMBED_SDK_ARTIFACT: '助手安装包',
+  SDK_SYNC_CALLBACK: '业务能力同步',
+  INSTANCE_HEARTBEAT: '业务系统在线',
+  EMBED_CONVERSATION_E2E: '登录后对话',
 }
+const platformVerificationPending = computed(() =>
+  hasConversationCheck.value && !selfCheckVerified.value && platformCheckItems.value.every((item) => item.status === 'PASS'),
+)
+
+const businessHeartbeatLabel = computed(() => {
+  if (loading.value) return '正在读取心跳'
+  if (instanceRefreshFailed.value) return '心跳读取失败'
+  if (businessConnectionState.value === 'connected') return '已在线'
+  if (businessConnectionState.value === 'unknown') return '暂时查不到在线状态'
+  return instances.value.length ? '未在线' : '还未注册'
+})
+
+const heartbeatRecordLabel = computed(() => ({
+  connected: '最近有效心跳',
+  disconnected: '最近实例记录',
+  unknown: '上次实例记录',
+}[businessConnectionState.value]))
+
+const latestHeartbeatRecord = computed(() =>
+  // The registry returns project instances in descending record-time order.
+  instances.value.find((item) => item.lastHeartbeatAt
+    && (businessConnectionState.value !== 'connected' || item.status === 'ONLINE'))?.lastHeartbeatAt,
+)
 
 function readinessSource(item: { evidence?: unknown }) {
   const evidence = item.evidence && typeof item.evidence === 'object'
@@ -961,9 +1255,10 @@ function readinessSource(item: { evidence?: unknown }) {
   if (typeof evidence?.observedAt !== 'string' || !evidence.observedAt) return `${scope} · 暂无时间记录`
   const timeLabel = evidence.timeKind === 'LAST_HEARTBEAT' ? '最近心跳'
     : evidence.timeKind === 'LAST_SUCCESSFUL_CALLBACK' ? '最近成功回调' : '记录时间'
-  return `${scope} · ${timeLabel} ${formatTaskTime(evidence.observedAt)}`
+  return `${scope} · ${timeLabel} ${formatDateTime(evidence.observedAt)}`
 }
 
+watch([projectCode, accessMode], () => { checkDetailsVisible.value = false }, { flush: 'sync' })
 watch(projectCode, () => {
   claimScopeGeneration += 1
   onboardingClaim.value = null

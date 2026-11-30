@@ -78,13 +78,17 @@ describe('AI 操作审核', () => {
     mocks.list.mockResolvedValue({ data: [connection] })
     mocks.listApprovals.mockResolvedValue({ data: [enrollment] })
     mocks.review.mockResolvedValue({ data: { ...enrollment, arguments: { contractVersion: 1, projectCode: 'orders',
+      name: '订单服务', baseUrl: 'https://orders.example.com', sdkLanguage: 'java',
       ttlHours: 72, invocationId: approval.invocationId } } })
     wrapper = mount(AiApprovals, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await flushPromises(); button('审核').click(); await flushPromises()
     expect(document.body.textContent).toContain('审核首次注册授权')
     expect(document.body.textContent).toContain('orders')
     expect(document.body.textContent).toContain('我的 Codex')
-    expect(document.body.textContent).toContain('有效 72 小时，仅可成功使用一次')
+    expect(document.body.textContent).toContain('重新签发会使原令牌失效')
+    expect(document.body.textContent).toContain('72 小时内可成功使用一次')
+    const enrollmentInput = JSON.parse(document.querySelector('[data-testid="approval-input"]')?.textContent ?? '{}')
+    expect(enrollmentInput).toMatchObject({ name: '订单服务', baseUrl: 'https://orders.example.com', sdkLanguage: 'java' })
     button('批准一次执行').click(); await flushPromises()
     expect(mocks.decide).toHaveBeenCalledWith('approval-1', 'review-digest', true)
   })

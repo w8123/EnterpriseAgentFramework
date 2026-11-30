@@ -30,7 +30,7 @@ class CapabilityMcpPlatformProjectCatalogAdapterTest {
         RestTemplate http = new RestTemplate();
         MockRestServiceServer server = MockRestServiceServer.createServer(http);
         String payload = """
-                [{"id":1,"projectCode":"orders","name":"订单","authApiKeyValue":"secret"},
+                [{"id":1,"projectCode":"orders","name":"订单","sdkRegistrationStatus":"PENDING","sdkLanguage":"java","authApiKeyValue":"secret"},
                  {"id":2,"projectCode":"billing","name":"账务","authApiKeyValue":"secret"},
                  {"id":3,"projectCode":"warehouse","name":"仓库","authApiKeyValue":"secret"}]
                 """;
@@ -46,7 +46,8 @@ class CapabilityMcpPlatformProjectCatalogAdapterTest {
 
         Map<?, ?> first = (Map<?, ?>) adapter.listProjects(actor, 0, 1).getBody();
         Map<?, ?> second = (Map<?, ?>) adapter.listProjects(actor, 1, 1).getBody();
-        assertEquals(List.of(Map.of("id", 1, "projectCode", "orders", "name", "订单")), first.get("projects"));
+        assertEquals(List.of(Map.of("id", 1, "projectCode", "orders", "name", "订单",
+                "sdkRegistrationStatus", "PENDING", "sdkLanguage", "java")), first.get("projects"));
         assertEquals(true, first.get("hasMore"));
         assertEquals(List.of(Map.of("id", 3, "projectCode", "warehouse", "name", "仓库")), second.get("projects"));
         assertEquals(false, second.get("hasMore"));

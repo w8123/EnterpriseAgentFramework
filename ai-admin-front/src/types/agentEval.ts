@@ -179,13 +179,6 @@ export interface EvalOpsExperimentDetail {
   resultsTruncated: boolean
 }
 
-export interface EvalOpsExperimentItemPage {
-  total: number
-  page: number
-  pageSize: number
-  items: EvalOpsExperimentItem[]
-}
-
 export interface EvalOpsExperimentCreateRequest {
   targetType: 'AGENT'
   targetId: string

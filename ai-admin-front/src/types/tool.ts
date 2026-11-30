@@ -39,38 +39,6 @@ export interface ToolInfo {
   catalogLinkMessage?: string | null
 }
 
-export interface ToolUpsertRequest {
-  name: string
-  title: string
-  description: string
-  parameters: ToolParameter[]
-  source: 'code' | 'scanner' | 'sdk' | 'manual'
-  sourceLocation?: string | null
-  httpMethod?: string | null
-  baseUrl?: string | null
-  contextPath?: string | null
-  endpointPath?: string | null
-  requestBodyType?: string | null
-  responseType?: string | null
-  projectId?: number | null
-  projectCode?: string | null
-  qualifiedName?: string | null
-  enabled: boolean
-}
-
-/** Tool 测试请求 */
-export interface ToolTestRequest {
-  args: Record<string, unknown>
-}
-
-/** Tool 测试结果 */
-export interface ToolTestResult {
-  success: boolean
-  result: string
-  errorMessage?: string
-  durationMs: number
-}
-
 /** Tool 列表查询（与 GET /api/tools 查询参数一致） */
 export interface ToolListQuery {
   current?: number

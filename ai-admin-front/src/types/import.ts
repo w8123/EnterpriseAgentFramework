@@ -1,20 +1,3 @@
-/** 切分策略枚举 */
-export type ChunkStrategyType = 'fixed_length' | 'paragraph' | 'semantic'
-
-/** 切分策略配置 */
-export interface ChunkConfig {
-  chunkStrategy: ChunkStrategyType
-  chunkSize: number
-  chunkOverlap: number
-}
-
-/** 高级参数 */
-export interface ExtraParams {
-  tags: string[]
-  deptId: string
-  overwrite: boolean
-}
-
 /** 单个 Chunk 条目 */
 export interface ChunkItem {
   index: number

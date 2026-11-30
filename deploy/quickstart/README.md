@@ -29,6 +29,18 @@ Windows PowerShell 用 `Copy-Item .env.example .env` 复制配置。按 `.env.ex
 
 Agent 初始化使用[共同修订协议](../../docs/protocols.md)：先读取当前修订，保存后使用返回的新修订发布；冲突或响应无法确认时停止，不自动重新读取并覆盖。核对实际配置后再决定是否重新执行初始化。Control 与 Runtime 必须同时支持该协议，旧服务不会回退到无修订写入口。
 
+## 运行芋道业务联测
+
+使用包含 `04-launch-acceptance-accounts.sql` 的全新一键体验数据库。初始化会创建两个演示员工，分别用于正常调用和权限拒绝。保留旧环境数据时，用独立 Compose 项目和空卷启动联测环境。
+
+在仓库根目录执行。若启动时加了 `-p`，给脚本同时传入对应的 `--compose-project`。使用自定义本机端口时传入 `--reachai` 和 `--yudao`。
+
+```bash
+python scripts/verify-yudao-launch-acceptance.py --confirm-disposable-demo --out yudao-integration-report.json
+```
+
+脚本直接使用员工 MCP，无需配置聊天模型。它比较库存查询和独立芋道接口的结果，检查审批前后及权限拒绝后的客户表，再用同一审批单验证重复请求。成功会保留一条带唯一测试名称的演示客户记录。JSON 报告包含项目、四项结果和平台证据编号，通过 `--out` 保存。
+
 ## 停止与排错
 
 ```bash
@@ -37,4 +49,4 @@ docker compose logs --tail=100
 docker compose down
 ```
 
-停止时默认保留数据卷；需要重新初始化时先确认数据归属和影响，不把删除卷作为常规重试。更详细的接入和验收见[芋道 ERP 接入实战](../../docs/developer/yudao-example.md)。
+停止时默认保留数据卷；需要重新初始化时先确认数据归属和影响，不把删除卷作为常规重试。更详细的接入和联测见[芋道 ERP 接入实战](../../docs/developer/yudao-example.md)。

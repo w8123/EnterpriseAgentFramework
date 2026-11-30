@@ -2,9 +2,7 @@ import type {
   ModelConnectionConfig,
   ModelCredentialSchemaField,
   ModelInstance,
-  ModelInstanceCreateRequest,
   ModelInstanceDraftTestRequest,
-  ModelInstanceFromTemplateRequest,
   ModelInstanceStatus,
   ModelInstanceUpdateRequest,
   ModelTemplate,
@@ -447,24 +445,6 @@ export function draftFromTemplate(template: ModelTemplate, nameHint?: string): M
   })
 }
 
-export function draftFromCustomOpenAi(modelType: ModelType = 'LLM'): ModelInstanceDraft {
-  return createEmptyDraft({
-    name: '',
-    provider: 'custom',
-    modelType,
-    modelName: '',
-    connection: applyPathForType(
-      {
-        baseUrl: '',
-        authHeader: 'Authorization',
-        authPrefix: 'Bearer',
-      },
-      modelType,
-    ),
-    templateId: null,
-  })
-}
-
 export function draftFromInstance(instance: ModelInstance): ModelInstanceDraft {
   const modelType = isSupportedModelType(instance.modelType) ? instance.modelType : 'LLM'
   const connection = normalizeConnection(instance.connection)
@@ -613,10 +593,9 @@ export function shouldShowDeepSeekThinking(provider?: string, modelName?: string
   return p === 'deepseek' || m.includes('deepseek')
 }
 
-export function buildConnectionForSubmit(
+function buildConnectionForSubmit(
   draft: ModelInstanceDraft,
   apiKeyInput: string,
-  options?: { omitEmptyApiKey?: boolean },
 ): ModelConnectionConfig {
   const connection = normalizeConnection(draft.connection)
   const pathKey = pathKeyForType(draft.modelType)
@@ -626,47 +605,14 @@ export function buildConnectionForSubmit(
   const key = apiKeyInput.trim()
   if (key) {
     connection.apiKey = key
-  } else if (options?.omitEmptyApiKey !== false) {
+  } else {
     delete connection.apiKey
   }
   return connection
 }
 
-export function buildCreateRequest(draft: ModelInstanceDraft, apiKeyInput: string): ModelInstanceCreateRequest {
-  const connection = buildConnectionForSubmit(draft, apiKeyInput, { omitEmptyApiKey: false })
-  if (!connection.apiKey && isApiKeyRequired(draft)) {
-    // keep empty; caller validates
-  }
-  assertNoProtectedOptions(draft.modelType, draft.defaultOptions)
-  return {
-    name: draft.name.trim(),
-    provider: draft.provider.trim(),
-    modelType: draft.modelType,
-    modelName: draft.modelName.trim(),
-    protocol: 'OPENAI_COMPATIBLE',
-    connection,
-    defaultOptions: draft.defaultOptions,
-    paramsSchema: draft.paramsSchema,
-    status: draft.status,
-    remark: draft.remark?.trim() || null,
-  }
-}
-
-export function buildFromTemplateRequest(draft: ModelInstanceDraft, apiKeyInput: string): ModelInstanceFromTemplateRequest {
-  const connection = buildConnectionForSubmit(draft, apiKeyInput, { omitEmptyApiKey: false })
-  assertNoProtectedOptions(draft.modelType, draft.defaultOptions)
-  return {
-    name: draft.name.trim(),
-    modelName: draft.modelName.trim(),
-    connection,
-    defaultOptions: draft.defaultOptions,
-    status: draft.status,
-    remark: draft.remark?.trim() || null,
-  }
-}
-
 export function buildUpdateRequest(draft: ModelInstanceDraft, apiKeyInput: string): ModelInstanceUpdateRequest {
-  const connection = buildConnectionForSubmit(draft, apiKeyInput, { omitEmptyApiKey: true })
+  const connection = buildConnectionForSubmit(draft, apiKeyInput)
   assertNoProtectedOptions(draft.modelType, draft.defaultOptions)
   return {
     name: draft.name.trim(),
@@ -691,7 +637,7 @@ export function buildDraftTestRequest(
   apiKeyInput: string,
   options?: { instanceId?: string },
 ): ModelInstanceDraftTestRequest {
-  const connection = buildConnectionForSubmit(draft, apiKeyInput, { omitEmptyApiKey: true })
+  const connection = buildConnectionForSubmit(draft, apiKeyInput)
   assertNoProtectedOptions(draft.modelType, draft.defaultOptions)
   return {
     id: options?.instanceId,
@@ -759,7 +705,7 @@ export function draftRuntimeFingerprint(draft: ModelInstanceDraft, apiKeyInput: 
     provider: draft.provider.trim(),
     modelType: draft.modelType,
     modelName: draft.modelName.trim(),
-    connection: buildConnectionForSubmit(draft, apiKeyInput, { omitEmptyApiKey: true }),
+    connection: buildConnectionForSubmit(draft, apiKeyInput),
     defaultOptions: draft.defaultOptions,
   })
 }

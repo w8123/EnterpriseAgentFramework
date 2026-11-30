@@ -58,6 +58,8 @@ replay_pid*
 .cursor/dbhub-ai-mysql.toml
 
 # ---- Frontend (ai-admin-front) ----
+/.vite/
+/node_modules/
 ai-admin-front/node_modules/
 ai-admin-front/dist/
 ai-admin-front/dist-sdk/

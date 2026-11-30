@@ -59,12 +59,6 @@ export function getProjectEvalOverview(projectCode?: string) {
   return controlRequest.get<ProjectEvalOverview>(ROOT, { params: { projectCode }, errorFeedback: 'local' })
 }
 
-export function getProjectEvalSetting(projectCode: string) {
-  return controlRequest.get<ProjectEvalSetting>(`${ROOT}/${encodeURIComponent(projectCode)}/setting`, {
-    errorFeedback: 'local',
-  })
-}
-
 export function saveProjectEvalSetting(projectCode: string, data: Partial<ProjectEvalSetting>) {
   return controlRequest.put<ProjectEvalSetting>(`${ROOT}/${encodeURIComponent(projectCode)}/setting`, data, {
     errorFeedback: 'local',

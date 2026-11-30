@@ -17,6 +17,8 @@ public class RegistryEnrollmentTokenEntity {
     @TableId(type = IdType.AUTO)
     private Long id;
 
+    private Long projectId;
+
     private String projectCode;
 
     private String tokenDigest;
@@ -26,6 +28,8 @@ public class RegistryEnrollmentTokenEntity {
     private LocalDateTime expiresAt;
 
     private LocalDateTime consumedAt;
+
+    private LocalDateTime revokedAt;
 
     private LocalDateTime createdAt;
 }

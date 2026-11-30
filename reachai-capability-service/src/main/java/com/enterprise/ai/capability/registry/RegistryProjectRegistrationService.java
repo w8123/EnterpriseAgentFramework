@@ -33,28 +33,39 @@ public class RegistryProjectRegistrationService {
         validateProjectRequest(request);
         String projectCode = RegistryEnrollmentService.normalizeProjectCode(request.projectCode());
         ScanProjectEntity project = findProject(projectCode);
-        boolean enrollmentRequested = StringUtils.hasText(enrollmentToken);
-        RegistryCredential issuedCredential = null;
-        if (project == null) {
-            if (!enrollmentRequested) {
+        if (project != null && RegistryEnrollmentService.isPending(project)) {
+            project = scanProjectMapper.selectByIdForUpdate(project.getId());
+            if (project == null || !projectCode.equals(project.getProjectCode())) {
+                throw new IllegalArgumentException("registry project changed during enrollment; retry registration");
+            }
+        }
+        boolean inserting = project == null;
+        boolean enrolling = inserting || RegistryEnrollmentService.isPending(project);
+        if (enrolling) {
+            if (!StringUtils.hasText(enrollmentToken)) {
                 throw new IllegalArgumentException("first registry registration requires a one-time enrollment token");
             }
-            registryEnrollmentService.consume(enrollmentToken, projectCode);
-            issuedCredential = registryEnrollmentService.issueCredential(null, projectCode);
+            if (inserting) {
+                registryEnrollmentService.checkLegacyToken(enrollmentToken, projectCode);
+            } else {
+                registryEnrollmentService.consume(enrollmentToken, projectCode, project.getId());
+            }
         } else {
             registrySecurityService.verifyRequired(projectCode, signatureHeaders);
         }
-        boolean inserting = project == null;
         boolean registrationChanged = inserting || registrationChanged(project, projectCode, request);
-        if (project == null) {
+        if (inserting) {
             project = new ScanProjectEntity();
             project.setCreateTime(LocalDateTime.now());
+        }
+        if (enrolling) {
             project.setAiCodingAccessKey(AiCodingAccessKeys.generate());
             project.setAiCodingAccessEnabled(true);
         }
         project.setName(request.name());
         project.setProjectCode(projectCode);
         project.setProjectKind("REGISTERED");
+        project.setSdkRegistrationStatus(RegistryEnrollmentService.REGISTERED);
         project.setEnvironment(defaultString(request.environment(), "default"));
         project.setOwner(request.owner());
         project.setVisibility(defaultString(request.visibility(), "PRIVATE"));
@@ -63,28 +74,21 @@ public class RegistryProjectRegistrationService {
         if (registrationChanged) {
             project.setUpdateTime(LocalDateTime.now());
         }
-        if (inserting) {
-            try {
+        try {
+            if (inserting) {
                 scanProjectMapper.insert(project);
-            } catch (DuplicateKeyException conflict) {
-                // The database owns code uniqueness across all enrollment tokens and project writers.
-                throw new IllegalArgumentException("registry project registration conflicts with an existing project");
+            } else if (registrationChanged) {
+                updateRegistrationMetadata(project, enrolling);
             }
-        } else if (registrationChanged) {
-            // Registration owns only these fields; do not write back a stale platform configuration.
-            scanProjectMapper.update(null, Wrappers.<ScanProjectEntity>lambdaUpdate()
-                    .eq(ScanProjectEntity::getId, project.getId())
-                    .set(ScanProjectEntity::getName, project.getName())
-                    .set(ScanProjectEntity::getProjectCode, project.getProjectCode())
-                    .set(ScanProjectEntity::getProjectKind, project.getProjectKind())
-                    .set(ScanProjectEntity::getEnvironment, project.getEnvironment())
-                    .set(ScanProjectEntity::getOwner, project.getOwner())
-                    .set(ScanProjectEntity::getVisibility, project.getVisibility())
-                    .set(ScanProjectEntity::getBaseUrl, project.getBaseUrl())
-                    .set(ScanProjectEntity::getContextPath, project.getContextPath())
-                    .set(ScanProjectEntity::getUpdateTime, project.getUpdateTime()));
+        } catch (DuplicateKeyException conflict) {
+            throw new IllegalArgumentException("registry project registration conflicts with an existing project");
         }
-        if (issuedCredential != null) {
+        RegistryCredential issuedCredential = null;
+        if (enrolling) {
+            if (inserting) {
+                registryEnrollmentService.consume(enrollmentToken, projectCode, project.getId());
+            }
+            issuedCredential = registryEnrollmentService.issueCredential(project.getId(), projectCode);
             registrySecurityService.savePrimaryCredential(project.getId(), project.getProjectCode(),
                     issuedCredential.appKey(), issuedCredential.appSecret());
         }
@@ -97,12 +101,31 @@ public class RegistryProjectRegistrationService {
         return toProjectResponse(project, issuedCredential);
     }
 
+    private void updateRegistrationMetadata(ScanProjectEntity project, boolean enrolling) {
+        // Registration owns only these fields; do not write back a stale platform configuration.
+        scanProjectMapper.update(null, Wrappers.<ScanProjectEntity>lambdaUpdate()
+                .eq(ScanProjectEntity::getId, project.getId())
+                .set(ScanProjectEntity::getName, project.getName())
+                .set(ScanProjectEntity::getProjectCode, project.getProjectCode())
+                .set(ScanProjectEntity::getProjectKind, project.getProjectKind())
+                .set(ScanProjectEntity::getSdkRegistrationStatus, project.getSdkRegistrationStatus())
+                .set(ScanProjectEntity::getEnvironment, project.getEnvironment())
+                .set(ScanProjectEntity::getOwner, project.getOwner())
+                .set(ScanProjectEntity::getVisibility, project.getVisibility())
+                .set(ScanProjectEntity::getBaseUrl, project.getBaseUrl())
+                .set(ScanProjectEntity::getContextPath, project.getContextPath())
+                .set(ScanProjectEntity::getUpdateTime, project.getUpdateTime())
+                .set(enrolling, ScanProjectEntity::getAiCodingAccessKey, project.getAiCodingAccessKey())
+                .set(enrolling, ScanProjectEntity::getAiCodingAccessEnabled, project.getAiCodingAccessEnabled()));
+    }
+
     private boolean registrationChanged(ScanProjectEntity project,
                                         String projectCode,
                                         ProjectRegisterRequest request) {
         return !Objects.equals(project.getName(), request.name())
                 || !Objects.equals(project.getProjectCode(), projectCode)
                 || !Objects.equals(project.getProjectKind(), "REGISTERED")
+                || !Objects.equals(project.getSdkRegistrationStatus(), RegistryEnrollmentService.REGISTERED)
                 || !Objects.equals(project.getEnvironment(), defaultString(request.environment(), "default"))
                 || !Objects.equals(project.getOwner(), request.owner())
                 || !Objects.equals(project.getVisibility(), defaultString(request.visibility(), "PRIVATE"))

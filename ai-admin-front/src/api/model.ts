@@ -12,7 +12,6 @@ import type {
   ModelCatalogSettingsRequest,
   ModelCatalogManualSyncResponse,
   ModelInstance,
-  ModelInstanceCreateRequest,
   ModelInstanceDraftTestRequest,
   ModelInstanceFromTemplateRequest,
   ModelInstanceListParams,
@@ -50,10 +49,6 @@ export function getModelInstances(params?: ModelInstanceListParams) {
 
 export function getModelInstance(id: string) {
   return modelRequest.get<ApiResult<ModelInstance>>(`/instances/${id}`)
-}
-
-export function createModelInstance(data: ModelInstanceCreateRequest) {
-  return modelRequest.post<ApiResult<ModelInstance>>('/instances', data)
 }
 
 export function createModelInstanceFromTemplate(templateId: string, data: ModelInstanceFromTemplateRequest) {
@@ -101,10 +96,6 @@ export function createProviderAccount(data: ModelProviderAccountRequest) {
 
 export function updateProviderAccount(id: string, data: ModelProviderAccountRequest) {
   return modelRequest.put<ApiResult<ModelProviderAccount>>(`${PROVIDER_ACCOUNTS}/${id}`, data)
-}
-
-export function deleteProviderAccount(id: string) {
-  return modelRequest.delete<ApiResult<void>>(`${PROVIDER_ACCOUNTS}/${id}`)
 }
 
 /** 不保存，用填写的地址和 Key 试取厂商模型列表 */

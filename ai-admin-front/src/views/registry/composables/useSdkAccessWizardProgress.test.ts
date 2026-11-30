@@ -76,7 +76,6 @@ describe('useSdkAccessWizardProgress', () => {
       expect(progress.steps.value.find((step) => step.key === 'backend-check')?.done).toBe(false)
       progress.manualChecks.sync = true
       expect(progress.steps.value.find((step) => step.key === 'backend-check')?.status).toBe('已确认')
-      expect(progress.steps.value.find((step) => step.key === 'acceptance')?.done).toBe(false)
     },
   )
 
@@ -98,17 +97,36 @@ describe('useSdkAccessWizardProgress', () => {
     expect(progress.steps.value[0]).toMatchObject({ status: '待处理', done: false })
   })
 
-  it('distinguishes platform registration from the remaining implementation and acceptance steps', () => {
+  it('distinguishes platform registration from the remaining SDK implementation steps', () => {
     const progress = createProgress()
     progress.manualChecks.gateway = true
     progress.instances.value = [javaInstance]
     progress.checkResult.value = projectCheck()
 
     expect(progress.steps.value.map((step) => step.key)).toEqual([
-      'starter', 'capabilities', 'identity', 'gateway', 'backend-check', 'frontend', 'acceptance',
+      'starter', 'capabilities', 'identity', 'gateway', 'backend-check', 'frontend',
     ])
     expect(progress.steps.value.find((step) => step.key === 'starter')?.status).toBe('已注册')
     expect(progress.steps.value.find((step) => step.key === 'gateway')?.status).toBe('已确认')
     expect(progress.completedStepCount.value).toBe(2)
+  })
+
+  it('keeps confirmed synchronization when the instance goes offline while signature evidence remains valid', () => {
+    const progress = createProgress()
+    progress.instances.value = [javaInstance]
+    progress.checkResult.value = projectCheck()
+    progress.manualChecks.sync = true
+
+    progress.instances.value = [{ ...javaInstance, status: 'OFFLINE' }]
+    const offlineCheck = projectCheck()
+    offlineCheck.checks.find((item) => item.key === 'INSTANCE_HEARTBEAT')!.status = 'WARN'
+    progress.checkResult.value = offlineCheck
+
+    expect(progress.canConfirmSync.value).toBe(false)
+    expect(progress.backendChecks.value.find((item) => item.label === '实例心跳')?.status).toBe('warn')
+    expect(progress.steps.value.find((step) => step.key === 'backend-check')?.done).toBe(true)
+
+    progress.checkResult.value = projectCheck('WARN')
+    expect(progress.steps.value.find((step) => step.key === 'backend-check')?.done).toBe(false)
   })
 })

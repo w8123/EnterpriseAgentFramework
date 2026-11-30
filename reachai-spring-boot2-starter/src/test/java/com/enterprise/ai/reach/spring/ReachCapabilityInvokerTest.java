@@ -325,17 +325,6 @@ class ReachCapabilityInvokerTest {
                 () -> invoker.invoke("infrastructure.op", null));
     }
 
-    private static boolean hasCause(Throwable t, Throwable expected) {
-        Throwable current = t;
-        while (current != null) {
-            if (current == expected) {
-                return true;
-            }
-            current = current.getCause();
-        }
-        return false;
-    }
-
     private static boolean hasCauseOfType(Throwable t, Class<? extends Throwable> expectedType) {
         Throwable current = t;
         while (current != null) {

@@ -33,44 +33,6 @@ export interface ConversationEventEnvelope<T = unknown> {
   data: T
 }
 
-export interface MessageDeltaData {
-  text: string
-  messageId?: string
-}
-
-export interface UiRequestedData {
-  uiRequest: unknown
-  messageId?: string
-}
-
-export interface PageActionRequestedData {
-  requestId: string
-  actionKey: string
-  title?: string
-  args?: Record<string, unknown>
-  confirm?: boolean
-  target?: Record<string, unknown>
-  metadata?: Record<string, unknown>
-}
-
-/** Coarse Embed-safe lifecycle status; it never carries Supervisor reasoning or tool arguments. */
-export interface TurnProgressData {
-  phase: 'plan' | 'replan' | 'workflow' | 'policy' | 'final_answer' | string
-  state: string
-  message: string
-}
-
-export interface TurnTerminalData {
-  answer?: string
-  uiRequest?: unknown
-  sessionId?: string
-  traceId?: string
-  metadata?: Record<string, unknown>
-  result?: unknown
-  message?: string
-  error?: string
-}
-
 export function isDebugEventType(type: string): boolean {
   return type.startsWith('debug.')
 }

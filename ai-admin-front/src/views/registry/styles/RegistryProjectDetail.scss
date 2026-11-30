@@ -19,6 +19,57 @@
   z-index: 1;
 }
 
+.registry-detail-page > :deep(.app-page-header) {
+  // 页头按钮直接落在壁纸上，保留按钮阴影与键盘焦点轮廓。
+  overflow: visible;
+
+  .app-page-header__main,
+  .app-page-header__trailing {
+    align-self: start;
+  }
+
+  .app-page-header__title-row {
+    min-height: var(--layout-page-header-leading-size);
+  }
+
+  .app-page-header__meta {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .header-meta-list dt {
+    white-space: nowrap;
+  }
+
+  .header-meta-list dd {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+.project-header-actions,
+.project-header-actions__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--layout-page-header-action-gap);
+  min-width: 0;
+}
+
+.business-system-entry-wrap {
+  display: inline-flex;
+}
+
+.business-system-entry.el-button {
+  min-width: 190px;
+  min-height: 46px;
+  padding-inline: 22px;
+  border-radius: var(--radius-md);
+  font-size: 15px;
+  font-weight: 700;
+}
+
 /* ── Workbench cards ── */
 .workbench-grid {
   display: grid;
@@ -221,6 +272,20 @@
 }
 
 /* ── Responsive ── */
+@media (width > 900px) {
+  .registry-detail-page > :deep(.app-page-header.has-leading.has-trailing) {
+    // 侧栏展开或窗口收窄时为项目名称和状态保留空间。
+    grid-template-columns: auto minmax(0, 1fr) fit-content(60%);
+  }
+}
+
+@media (max-width: 900px) {
+  .project-header-actions,
+  .project-header-actions__tools {
+    justify-content: flex-start;
+  }
+}
+
 @media (max-width: 1360px) {
   .workbench-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -230,6 +295,12 @@
 @media (max-width: 980px) {
   .workbench-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .registry-detail-page > :deep(.app-page-header__title) {
+    overflow-wrap: anywhere;
   }
 }
 

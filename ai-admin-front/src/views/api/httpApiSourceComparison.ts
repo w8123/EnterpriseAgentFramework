@@ -1,11 +1,5 @@
 import type { HttpApiContract, HttpApiSource } from '@/types/httpApi'
 
-export interface HttpApiSourceDifference {
-  path: string
-  label: string
-  values: Array<{ sourceId: number; text: string }>
-}
-
 /** Display-only comparison of owner-provided canonical facts; never decides eligibility or hashes. */
 export function compareHttpApiSources(sources: HttpApiSource[]) {
   const active = sources.filter(source => source.status !== 'REMOVED')

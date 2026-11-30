@@ -78,6 +78,9 @@ describe('useSdkAccessWizardData', () => {
     mocks.getScanProjectTools.mockResolvedValue({ data: [] })
     mocks.listRegistryProjectInstances.mockResolvedValue({ data: [] })
     mocks.getAiOnboardingManifest.mockResolvedValue({ data: {} })
+    mocks.runSdkAccessCheck.mockResolvedValue({
+      data: { projectId: 27, projectCode: 'demo-project', overallStatus: 'WARN', readiness: [], checks: [] },
+    })
     mocks.listAiCodingTasks.mockResolvedValue({ data: [] })
     mocks.getAiCodingTask.mockResolvedValue({
       data: {
@@ -93,6 +96,90 @@ describe('useSdkAccessWizardData', () => {
         artifacts: [],
       },
     })
+  })
+
+  it('keeps the SDK connected when the current task has expired and the instance is offline', async () => {
+    const task = { taskId: 'expired', executionStatus: 'CREATED', connection: { status: 'TIMED_OUT' } }
+    mocks.listAiCodingTasks.mockResolvedValue({ data: [task] })
+    mocks.getAiCodingTask.mockResolvedValue({ data: {
+      task,
+      readiness: [
+        { key: 'CODE_READY', status: 'PASS' },
+        { key: 'RUNTIME_READY', status: 'WARN' },
+        { key: 'SDK_CALLBACK_READY', status: 'PASS' },
+        { key: 'E2E_READY', status: 'PASS' },
+      ],
+      events: [], questions: [], artifacts: [],
+    } })
+    mocks.listRegistryProjectInstances.mockResolvedValue({ data: [{ instanceId: 'demo-1', status: 'OFFLINE' }] })
+    const data = createData()
+    await data.loadAll()
+
+    expect(data.projectSdkAccessState.value).toBe('connected')
+    expect(data.businessConnectionState.value).toBe('disconnected')
+    expect(data.aiReportAvailable.value).toBe(false)
+    expect(data.taskGuidance.value.title).toBe('AI 连接已中断')
+
+    mocks.listRegistryProjectInstances.mockRejectedValueOnce(new Error('heartbeat unavailable'))
+    await data.runCheck()
+    expect(data.projectSdkAccessState.value).toBe('connected')
+    expect(data.businessConnectionState.value).toBe('unknown')
+  })
+
+  it('recognizes a manual SDK connection without requiring an AI task or embedded conversation', async () => {
+    mocks.listRegistryProjectInstances.mockResolvedValue({ data: [{ instanceId: 'demo-1', status: 'ONLINE' }] })
+    mocks.runSdkAccessCheck.mockResolvedValue({ data: {
+      projectId: 27, projectCode: 'demo-project', overallStatus: 'WARN',
+      readiness: [
+        { key: 'CODE_READY', status: 'WARN' },
+        { key: 'SDK_CALLBACK_READY', status: 'PASS' },
+      ],
+      checks: [{ key: 'REGISTRY_CREDENTIAL', status: 'PASS' }, { key: 'AI_CODING_ACCESS', status: 'WARN' }],
+    } })
+    const data = createData()
+    await data.loadAll()
+
+    expect(mocks.runSdkAccessCheck).toHaveBeenCalledWith(27)
+    expect(data.projectSdkAccessState.value).toBe('connected')
+    expect(data.selfCheckVerified.value).toBe(false)
+  })
+
+  it('reads persisted SDK evidence when the initial heartbeat request fails without an AI task', async () => {
+    mocks.listRegistryProjectInstances.mockRejectedValueOnce(new Error('heartbeat unavailable'))
+    mocks.runSdkAccessCheck.mockResolvedValue({ data: {
+      projectId: 27, projectCode: 'demo-project', overallStatus: 'WARN',
+      readiness: [{ key: 'SDK_CALLBACK_READY', status: 'PASS' }],
+      checks: [{ key: 'REGISTRY_CREDENTIAL', status: 'PASS' }, { key: 'INSTANCE_HEARTBEAT', status: 'WARN' }],
+    } })
+    const data = createData()
+    await data.loadAll()
+
+    expect(data.projectSdkAccessState.value).toBe('connected')
+    expect(data.businessConnectionState.value).toBe('unknown')
+    expect(data.instanceRefreshFailed.value).toBe(true)
+    expect(data.instancesObservedAt.value).toBeNull()
+  })
+
+  it('distinguishes incomplete, unreadable and never registered SDK state', async () => {
+    mocks.listRegistryProjectInstances
+      .mockResolvedValueOnce({ data: [{ instanceId: 'demo-1', status: 'ONLINE' }] })
+      .mockRejectedValueOnce(new Error('registry unavailable'))
+    mocks.runSdkAccessCheck.mockResolvedValueOnce({ data: {
+      projectId: 27, projectCode: 'demo-project', overallStatus: 'WARN',
+      readiness: [{ key: 'SDK_CALLBACK_READY', status: 'PENDING' }],
+      checks: [{ key: 'REGISTRY_CREDENTIAL', status: 'PASS' }],
+    } })
+    const data = createData()
+    await data.loadAll()
+    expect(data.projectSdkAccessState.value).toBe('incomplete')
+
+    await data.loadAll()
+    expect(data.loadError.value).toBe('')
+    expect(data.projectSdkAccessState.value).toBe('unknown')
+    expect(data.businessConnectionState.value).toBe('unknown')
+
+    await data.loadAll()
+    expect(data.projectSdkAccessState.value).toBe('unregistered')
   })
 
   it('uses the task language in AI mode without overwriting the manual selection', async () => {
@@ -206,6 +293,7 @@ describe('useSdkAccessWizardData', () => {
     expect(data.detectedSdkLanguage.value).toBe('python')
     expect(data.selfCheckSource.value).toBe('TASK')
     expect(data.instances.value[0]?.status).toBe('ONLINE')
+    expect(data.businessConnectionState.value).toBe('connected')
     expect(mocks.createAiCodingTask).not.toHaveBeenCalled()
     expect(mocks.issueAiCodingHandoff).not.toHaveBeenCalled()
 
@@ -216,6 +304,38 @@ describe('useSdkAccessWizardData', () => {
     expect(data.detectedSdkLanguage.value).toBe('python')
     expect(data.selfCheckSource.value).toBe('TASK')
     expect(data.instances.value[0]?.status).toBe('ONLINE')
+    expect(data.businessConnectionState.value).toBe('unknown')
+  })
+
+  it('uses live project instances for the cable even when the AI task connection has the opposite status', async () => {
+    const activeTask = {
+      taskId: 'live-task', executionStatus: 'RUNNING', executorProvider: 'CODEX',
+      connection: { status: 'ACTIVE' },
+    }
+    mocks.listAiCodingTasks.mockResolvedValueOnce({ data: [activeTask] })
+    mocks.getAiCodingTask.mockResolvedValueOnce({ data: {
+      task: activeTask, readiness: [], events: [], questions: [], artifacts: [],
+    } })
+    mocks.listRegistryProjectInstances.mockResolvedValueOnce({ data: [{ status: 'STALE' }, { status: 'OFFLINE' }] })
+    const data = createData()
+
+    expect(data.businessConnectionState.value).toBe('unknown')
+    await data.loadAll()
+    expect(data.onboardingTask.value?.connection.status).toBe('ACTIVE')
+    expect(data.businessConnectionState.value).toBe('disconnected')
+
+    const interruptedTask = { ...activeTask, connection: { status: 'TIMED_OUT' } }
+    mocks.listAiCodingTasks.mockResolvedValueOnce({ data: [interruptedTask] })
+    mocks.getAiCodingTask.mockResolvedValueOnce({ data: {
+      task: interruptedTask, readiness: [], events: [], questions: [], artifacts: [],
+    } })
+    mocks.listRegistryProjectInstances.mockResolvedValueOnce({ data: [{ status: 'STALE' }, { status: 'ONLINE' }] })
+    await data.refreshOnboardingTaskInBackground(() => true)
+    expect(data.onboardingTask.value?.connection.status).toBe('TIMED_OUT')
+    expect(data.businessConnectionState.value).toBe('connected')
+
+    await data.refreshOnboardingTaskInBackground(() => true)
+    expect(data.businessConnectionState.value).toBe('disconnected')
   })
 
   it('keeps manual access available and retries when task state is unknown', async () => {
@@ -255,6 +375,10 @@ describe('useSdkAccessWizardData', () => {
   })
 
   it('runs the SDK self-check without sending ignored browser or API invocation fields', async () => {
+    const data = createData()
+    await data.loadAll()
+    expect(mocks.runSdkAccessCheck).toHaveBeenCalledWith(27)
+
     mocks.runSdkAccessCheck.mockResolvedValueOnce({
       data: {
         projectId: 27,
@@ -269,12 +393,9 @@ describe('useSdkAccessWizardData', () => {
         checks: [],
       },
     })
-    const data = createData()
-    await data.loadAll()
-
     await data.runCheck()
 
-    expect(mocks.runSdkAccessCheck).toHaveBeenCalledWith(27)
+    expect(mocks.runSdkAccessCheck).toHaveBeenLastCalledWith(27)
     expect(data.checkResult.value?.readiness[0]?.key).toBe('SDK_CALLBACK_READY')
   })
 
@@ -439,18 +560,23 @@ describe('useSdkAccessWizardData', () => {
     mocks.listRegistryProjectInstances.mockResolvedValueOnce({ data: [] })
     await expect(data.refreshOnboardingTaskInBackground(() => true)).rejects.toThrow('task offline')
     expect(data.taskLastUpdatedAt.value).toBe(lastTaskTime)
-    expect(data.taskRefreshError.value).toContain('任务状态刷新失败')
+    expect(data.taskRefreshFailed.value).toBe(true)
+    expect(data.instanceRefreshFailed.value).toBe(false)
+    const lastHeartbeatReadAt = data.instancesObservedAt.value
     mocks.listAiCodingTasks.mockResolvedValueOnce({ data: [] })
     mocks.listRegistryProjectInstances.mockRejectedValueOnce(new Error('instances offline'))
     await data.refreshOnboardingTaskInBackground(() => true)
-    expect(data.taskRefreshError.value).toContain('实例状态刷新失败')
+    expect(data.taskRefreshFailed.value).toBe(false)
+    expect(data.instanceRefreshFailed.value).toBe(true)
+    expect(data.instancesObservedAt.value).toBe(lastHeartbeatReadAt)
     mocks.listAiCodingTasks.mockResolvedValueOnce({ data: [] })
     await data.retryOnboardingTaskLoad()
-    expect(data.taskRefreshError.value).toContain('实例状态刷新失败')
+    expect(data.instanceRefreshFailed.value).toBe(true)
     mocks.listAiCodingTasks.mockResolvedValueOnce({ data: [] })
     mocks.listRegistryProjectInstances.mockResolvedValueOnce({ data: [] })
-    await data.retryTaskRefresh()
-    expect(data.taskRefreshError.value).toBe('')
+    await data.runCheck()
+    expect(data.taskRefreshFailed.value).toBe(false)
+    expect(data.instanceRefreshFailed.value).toBe(false)
   })
 
   it('discards old project background responses after the project changes', async () => {
@@ -475,7 +601,8 @@ describe('useSdkAccessWizardData', () => {
     expect(data.project.value?.projectCode).toBe('other-project')
     expect(data.instances.value[0]?.instanceId).toBe('new-instance')
     expect(data.taskLastUpdatedAt.value).toBe(newTaskTime)
-    expect(data.taskRefreshError.value).toBe('')
+    expect(data.taskRefreshFailed.value).toBe(false)
+    expect(data.instanceRefreshFailed.value).toBe(false)
   })
 
   it('discards a slower background failure after a newer refresh succeeds', async () => {
@@ -487,15 +614,20 @@ describe('useSdkAccessWizardData', () => {
     const oldRefresh = data.refreshOnboardingTaskInBackground(() => true)
     mocks.listAiCodingTasks.mockResolvedValueOnce({ data: [] })
     mocks.listRegistryProjectInstances.mockResolvedValueOnce({ data: [] })
-    await data.retryTaskRefresh()
+    await data.refreshOnboardingTaskInBackground(() => true)
     const newTaskTime = data.taskLastUpdatedAt.value
     rejectOldTasks(new Error('outdated failure'))
     await oldRefresh
     expect(data.taskLastUpdatedAt.value).toBe(newTaskTime)
-    expect(data.taskRefreshError.value).toBe('')
+    expect(data.taskRefreshFailed.value).toBe(false)
+    expect(data.instanceRefreshFailed.value).toBe(false)
   })
 
   it('does not publish a self-check result after the workbench changed projects', async () => {
+    const projectCode = ref('demo-project')
+    const data = createData(projectCode)
+    await data.loadAll()
+
     let resolvePending:
       | ((value: {
           data: {
@@ -510,10 +642,6 @@ describe('useSdkAccessWizardData', () => {
     mocks.runSdkAccessCheck.mockImplementationOnce(() => new Promise((resolve) => {
       resolvePending = resolve
     }))
-    const projectCode = ref('demo-project')
-    const data = createData(projectCode)
-    await data.loadAll()
-
     const pendingCheck = data.runCheck()
     projectCode.value = 'missing-project'
     await data.loadAll()

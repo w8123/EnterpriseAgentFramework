@@ -11,6 +11,7 @@
 // 地址和账号默认是一键体验的演示值，可用环境变量覆盖：
 //   REACHAI_URL=http://localhost:18080 YUDAO_URL=http://localhost:48080
 //   REACHAI_ADMIN=admin/admin123 YUDAO_ADMIN=admin/admin123
+// 可用 REACHAI_SCREENSHOT_BROWSER=msedge 选择已安装的 Chromium 系浏览器。
 //
 // 带 fresh 标记的截图拍的是「刚装好、什么都没配」的平台，要在 reachai-init 运行前拍；
 // 其余截图需要一键体验初始化完成（芋道已接入、ERP 助手已发布）。
@@ -58,12 +59,12 @@ function toWebp(pngFile, name) {
     'if image.width > 1800: image = image.resize((1800, round(image.height * 1800 / image.width)), Image.Resampling.LANCZOS)',
     'image.save(sys.argv[2], format="WEBP", quality=82, method=6)',
   ].join('\n')
-  const result = spawnSync('python3', ['-c', script, pngFile, target], { stdio: 'inherit' })
+  const result = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', script, pngFile, target], { stdio: 'inherit' })
   if (result.status !== 0) throw new Error(`转换 WebP 失败：${name}`)
   return target
 }
 
-const browser = await chromium.launch()
+const browser = await chromium.launch({ channel: process.env.REACHAI_SCREENSHOT_BROWSER || undefined })
 const failed = []
 try {
   for (const shot of selected) {

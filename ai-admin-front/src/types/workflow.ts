@@ -90,10 +90,6 @@ export interface WorkflowWorkingCopyInput
   graphSpecJson?: string | null
 }
 
-export interface WorkflowWorkingCopyUpdateInput extends WorkflowWorkingCopyInput {
-  baseRevision: string
-}
-
 export interface WorkflowWorkingCopyState {
   workflowId: string
   id?: string

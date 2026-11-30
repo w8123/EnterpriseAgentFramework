@@ -1,5 +1,19 @@
 export type ProjectVisibility = 'PRIVATE' | 'PROJECT' | 'SHARED' | 'PUBLIC'
-export type ProjectKind = 'SCAN' | 'REGISTERED' | 'HYBRID'
+export type RegistrySdkLanguage = 'java' | 'csharp' | 'python' | 'node' | 'go' | 'php'
+export type SdkRegistrationStatus = 'PENDING' | 'REGISTERED'
+
+export interface RegistryEnrollmentRequest {
+  projectCode: string
+  projectId?: number
+  createOnly?: boolean
+  name?: string
+  environment?: string
+  owner?: string
+  visibility?: ProjectVisibility
+  baseUrl?: string
+  contextPath?: string
+  sdkLanguage?: RegistrySdkLanguage
+}
 
 export interface RegistryProjectRegisterRequest {
   projectCode: string
@@ -47,22 +61,6 @@ export interface RegistryEnrollmentToken {
 
 export interface InstanceHeartbeatResponse {
   instance: ProjectInstance
-}
-
-export interface CapabilitySnapshot {
-  id: number
-  projectId: number
-  projectCode: string
-  syncId: string
-  source: string
-  status: 'PENDING' | 'APPLIED' | 'PARTIAL' | 'IGNORED'
-  received: number
-  added: number
-  changed: number
-  unchanged: number
-  deleted: number
-  createdAt?: string
-  updatedAt?: string
 }
 
 export interface CapabilityDiffReviewItem {

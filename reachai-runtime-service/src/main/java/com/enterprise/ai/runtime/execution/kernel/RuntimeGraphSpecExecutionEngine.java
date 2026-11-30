@@ -1415,12 +1415,6 @@ public final class RuntimeGraphSpecExecutionEngine {
         return RuntimeNodeObservability.isBusinessTerminalResult(result);
     }
 
-    private void putIfPresent(Map<String, Object> metadata, String key, Object value) {
-        if (value != null) {
-            metadata.put(key, value);
-        }
-    }
-
     @SuppressWarnings("unchecked")
     private Map<String, Object> mapValue(Object value) {
         return value instanceof Map<?, ?> map ? (Map<String, Object>) map : null;

@@ -1,7 +1,6 @@
 import type { DocumentImportJob, DocumentImportJobStatus } from '@/types/import'
 
 export const MAX_DOCUMENT_FILE_BYTES = 50 * 1024 * 1024
-export const DOCUMENT_JOB_STORAGE_KEY = 'reachai:knowledge:document-import-job'
 
 export interface DocumentSourceLocator {
   pageStart?: number | null

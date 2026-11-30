@@ -368,10 +368,6 @@ function annotationText(lines, index) {
   return text
 }
 
-function firstStringArgument(text) {
-  return pathArguments(text)[0] ?? ''
-}
-
 function stringArguments(text) {
   return [...text.matchAll(/"([^"]*)"/g)].map((match) => match[1])
 }

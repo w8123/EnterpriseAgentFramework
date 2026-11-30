@@ -171,19 +171,6 @@ export interface ModelTemplate {
   updatedAt?: string
 }
 
-export interface ModelInstanceCreateRequest {
-  name: string
-  provider: string
-  modelType: ModelType
-  modelName: string
-  protocol?: ModelProtocol
-  connection: ModelConnectionConfig
-  defaultOptions?: Record<string, unknown>
-  paramsSchema?: unknown
-  status?: 'ACTIVE' | 'DISABLED'
-  remark?: string | null
-}
-
 export interface ModelInstanceFromTemplateRequest {
   name: string
   modelName?: string

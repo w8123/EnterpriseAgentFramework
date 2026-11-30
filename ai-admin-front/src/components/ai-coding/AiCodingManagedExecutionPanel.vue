@@ -19,6 +19,7 @@ import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 
 const props = defineProps<{
   task: AiCodingTask
+  readOnly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -84,7 +85,7 @@ async function load(
     if (expectedGeneration !== generation) return
     detail.value = response.data
     loadError.value = ''
-    emit('refreshTask', props.task.taskId)
+    if (!props.readOnly) emit('refreshTask', props.task.taskId)
     if (manageTransport) {
       if (active.value) startStream(expectedGeneration)
       else stopStream()
@@ -163,13 +164,14 @@ function stopStream() {
 }
 
 async function start() {
+  if (props.readOnly) return
   actionBusy.value = true
   try {
     const response = await startManagedAiCodingExecution(props.task.taskId)
     detail.value = response.data
     loadError.value = ''
     ElMessage.success('隔离执行已启动')
-    emit('refreshTask', props.task.taskId)
+    if (!props.readOnly) emit('refreshTask', props.task.taskId)
     startStream(generation)
   } catch (error) {
     ElMessage.error((error as Error).message || '启动隔离执行失败')
@@ -179,7 +181,7 @@ async function start() {
 }
 
 async function decide(decision: 'APPROVE' | 'REJECT') {
-  if (!approval.value) return
+  if (props.readOnly || !approval.value) return
   const approving = decision === 'APPROVE'
   await ElMessageBox.confirm(
     approving
@@ -192,6 +194,7 @@ async function decide(decision: 'APPROVE' | 'REJECT') {
       type: approving ? 'warning' : 'info',
     },
   )
+  if (props.readOnly || !approval.value) return
   actionBusy.value = true
   try {
     const response = await resolveManagedAiCodingApproval(
@@ -204,7 +207,7 @@ async function decide(decision: 'APPROVE' | 'REJECT') {
     )
     detail.value = response.data
     ElMessage.success(approving ? '已批准一次' : '已拒绝该操作')
-    emit('refreshTask', props.task.taskId)
+    if (!props.readOnly) emit('refreshTask', props.task.taskId)
     startStream(generation)
   } catch (error) {
     ElMessage.error((error as Error).message || '写入审批结果失败')
@@ -340,7 +343,7 @@ function formatRetention(value: string) {
           {{ statusLabel(execution?.status) }}
         </el-tag>
         <el-button
-          v-if="task.managedExecutionId"
+          v-if="task.managedExecutionId && !readOnly"
           :icon="Refresh"
           circle
           :loading="loading"
@@ -363,7 +366,7 @@ function formatRetention(value: string) {
         <strong>任务尚未启动</strong>
         <small>Runtime 会创建一次性工作区；默认关闭网络且不挂载宿主机目录。</small>
       </span>
-      <el-button type="primary" :loading="actionBusy" @click="start">
+      <el-button v-if="!readOnly" type="primary" :loading="actionBusy" @click="start">
         启动隔离执行
       </el-button>
     </div>
@@ -400,7 +403,7 @@ function formatRetention(value: string) {
         </header>
         <p>{{ approval.uiRequest.message || approval.uiRequest.reason || 'Codex 请求执行当前任务范围内的一次操作。' }}</p>
         <pre v-if="approval.uiRequest.command?.length">{{ approval.uiRequest.command.join(' ') }}</pre>
-        <footer>
+        <footer v-if="!readOnly">
           <el-button :disabled="actionBusy" @click="decide('REJECT')">
             拒绝
           </el-button>

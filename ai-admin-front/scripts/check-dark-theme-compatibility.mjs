@@ -9,6 +9,7 @@ const read = (path) => readFileSync(resolve(root, path), 'utf8')
 
 const themeSource = read('src/composables/useTheme.ts')
 const elementPlusSource = read('src/styles/_element-plus.scss')
+const sdkBaseSource = read('src/views/registry/styles/SdkAccessWizard.scss')
 const sdkSource = read('src/views/registry/styles/SdkAccessWizard.ai-coding.figma.scss')
 const projectListSource = read('src/views/registry/RegistryProjectList.vue')
 const liquidTableSource = read('src/components/common/LiquidGlassTable.vue')
@@ -500,7 +501,23 @@ function proveCompiledSdkContract(source) {
     return
   }
 
+  const sdkRootSelector = '.sdk-access-page, .sdk-access-page.sdk-access-page, .sdk-access-page.is-dark-skin'
+  const sdkRootBackgroundRules = rules.filter(({ selector, body }) =>
+    normalizeSelector(selector) === normalizeSelector(sdkRootSelector)
+    && /(?:^|;)\s*background:/.test(body),
+  )
+  expectCompiledDeclarations(
+    sdkRootBackgroundRules,
+    sdkRootSelector,
+    [['background', 'transparent !important']],
+    'shared SDK page background',
+    { last: true },
+  )
   for (const [selector, declarations] of [
+    [
+      '.ai-task-overview',
+      [['background', 'var(--surface-glass-selected)']],
+    ],
     [
       '.sdk-access-page .step-progress.access-progress--refined .access-progress span',
       [['color', 'var(--sdk-muted) !important']],
@@ -580,7 +597,7 @@ function proveCompiledProjectListContract(source) {
 
 proveThemeRuntimeBehavior(themeSource)
 proveCompiledElementPlusDarkContract(elementPlusSource)
-proveCompiledSdkContract(sdkSource)
+proveCompiledSdkContract(`${sdkBaseSource}\n${sdkSource}`)
 proveCompiledProjectListContract(projectListSource)
 
 if (/\.registry-project-page\.is-dark\b/.test(projectListSource)) {
@@ -589,7 +606,7 @@ if (/\.registry-project-page\.is-dark\b/.test(projectListSource)) {
 
 const refinedMarker = '/* Shared refined access progress:'
 const refinedStart = sdkSource.indexOf(refinedMarker)
-const refinedEnd = sdkSource.indexOf('/* Keep both AI Coding panels aligned with the bottom of the workbench', refinedStart)
+const refinedEnd = sdkSource.indexOf('.ai-task-drawer-header {', refinedStart)
 if (refinedStart === -1 || refinedEnd === -1) {
   failures.push('SDK refined progress contract boundaries are missing')
 } else {

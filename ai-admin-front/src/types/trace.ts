@@ -23,15 +23,3 @@ export interface TraceDetailResponse {
   traceId: string
   nodes: TraceNode[]
 }
-
-export interface TraceSummary {
-  traceId: string
-  sessionId?: string
-  userId?: string
-  agentName?: string
-  intentType?: string
-  callCount: number
-  successCount: number
-  startedAt?: string
-  endedAt?: string
-}

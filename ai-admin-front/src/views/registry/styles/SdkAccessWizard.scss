@@ -2384,146 +2384,6 @@
   display: none !important;
 }
 
-.ai-coding-access-pane {
-  display: grid;
-  grid-template-columns: minmax(300px, 315px) minmax(0, 1fr);
-  gap: 12px;
-  align-items: stretch;
-}
-
-.ai-coding-access-pane[style*='display: none'] {
-  display: none !important;
-}
-
-.ai-coding-side,
-.ai-coding-main,
-.ai-coding-card {
-  border: 1px solid rgb(var(--brand-selected-rgb) / 0.62);
-  border-radius: 8px;
-  background: linear-gradient(145deg, var(--surface-glass-control), rgb(var(--brand-selected-rgb) / 0.32));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.78),
-    0 18px 40px rgb(var(--brand-primary-rgb) / 0.12);
-  backdrop-filter: blur(18px);
-}
-
-.ai-coding-side {
-  min-height: 520px;
-  padding: 18px 10px 18px;
-
-  :deep(.el-empty) {
-    --el-empty-padding: 28px 0;
-  }
-}
-
-.ai-coding-side .ai-session-card {
-  margin-top: 14px;
-}
-
-.ai-coding-main {
-  min-width: 0;
-  min-height: 520px;
-  padding: 24px;
-}
-
-.ai-coding-main .panel-head {
-  margin-bottom: 16px;
-}
-
-.ai-coding-main .panel-head h2 {
-  font-size: 28px;
-}
-
-.ai-coding-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.16fr) minmax(330px, 0.84fr);
-  gap: 14px;
-}
-
-.ai-coding-card {
-  min-width: 0;
-  padding: 16px;
-}
-
-.ai-coding-card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
-  margin-bottom: 12px;
-
-  h3 {
-    margin: 0;
-    color: var(--text-primary);
-    font-size: 16px;
-    line-height: 1.35;
-  }
-
-  p {
-    margin: 5px 0 0;
-    color: var(--text-muted);
-    font-size: 12px;
-    line-height: 1.55;
-  }
-}
-
-.ai-readiness-list {
-  grid-template-columns: 1fr;
-  margin-bottom: 12px;
-}
-
-.ai-result-list {
-  max-height: 265px;
-  overflow: auto;
-}
-
-.ai-check-placeholder {
-  display: grid;
-  gap: 8px;
-  min-height: 132px;
-  align-content: center;
-  padding: 16px;
-  border: 1px dashed rgb(var(--brand-hover-rgb) / 0.34);
-  border-radius: 8px;
-  background: var(--surface-glass-control);
-
-  strong {
-    color: var(--text-primary);
-    font-size: 15px;
-  }
-
-  span {
-    color: var(--text-muted);
-    font-size: 13px;
-    line-height: 1.6;
-  }
-}
-
-@media (max-width: 1280px) {
-  .access-mode-header,
-  .ai-coding-card-head {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .access-mode-switch {
-    width: 100%;
-  }
-
-  .access-mode-switch button {
-    flex: 1;
-  }
-
-  .ai-coding-access-pane,
-  .ai-coding-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .ai-coding-side {
-    min-height: auto;
-  }
-}
-
 .sdk-access-page,
 .sdk-access-page.sdk-access-page,
 .sdk-access-page.is-dark-skin {
@@ -2554,11 +2414,6 @@
 }
 
 .manual-access-pane {
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-.ai-coding-access-pane {
   flex: 1 1 auto;
   min-height: 0;
 }
@@ -2715,10 +2570,7 @@
 }
 
 .step-progress,
-.stage-shell,
-.ai-coding-side,
-.ai-coding-main,
-.ai-coding-card {
+.stage-shell {
   min-height: 0;
 }
 

@@ -77,40 +77,6 @@ function assertNoFilesUnder(rel, suffix) {
   }
 }
 
-function assertNoPackageDeclarationUnder(rel, packageName) {
-  const base = path.join(root, rel)
-  if (!fs.existsSync(base)) {
-    return
-  }
-  const needle = `package ${packageName};`
-  const matches = []
-  const stack = [base]
-  while (stack.length > 0) {
-    const current = stack.pop()
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      const target = path.join(current, entry.name)
-      if (entry.isDirectory()) {
-        stack.push(target)
-        continue
-      }
-      if (!entry.name.endsWith('.java')) {
-        continue
-      }
-      const text = fs.readFileSync(target, 'utf8')
-      if (text.includes(needle)) {
-        matches.push(path.relative(root, target).replace(/\\/g, '/'))
-      }
-    }
-  }
-  if (matches.length > 0) {
-    console.error(`[stale package] ${packageName}`)
-    for (const match of matches) {
-      console.error(`  ${match}`)
-    }
-    failures += matches.length
-  }
-}
-
 function assertPackagePrefixUnder(rel, packagePrefix) {
   const base = path.join(root, rel)
   if (!fs.existsSync(base)) {

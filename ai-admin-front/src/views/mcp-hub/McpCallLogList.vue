@@ -262,29 +262,46 @@ const detailLoading = ref(false)
 const detailEntry = ref<McpCallLogEntry | null>(null)
 const detailError = ref('')
 const payloadDenied = ref(false)
+let detailLoadVersion = 0
 
-async function openDetail(row: McpCallLogEntry) {
-  if (row.id == null) return
+async function openDetail(id: number) {
+  const loadVersion = ++detailLoadVersion
   detailOpen.value = true
   detailLoading.value = true
   detailError.value = ''
   payloadDenied.value = false
   detailEntry.value = null
   try {
-    const { data } = await getMcpCallLog(row.id)
-    detailEntry.value = data
+    const { data } = await getMcpCallLog(id)
+    if (loadVersion === detailLoadVersion) detailEntry.value = data
   } catch (error) {
+    if (loadVersion !== detailLoadVersion) return
     const status = (error as { response?: { status?: number } })?.response?.status
     const message = (error as { response?: { data?: { message?: string } }; message?: string })?.response?.data?.message
       ?? (error instanceof Error ? error.message : '请求失败')
-    detailError.value = message
-    if (status === 403) {
-      payloadDenied.value = true
-    }
+    detailError.value = status === 404 ? '调用记录不存在' : message
+    payloadDenied.value = status === 403
   } finally {
-    detailLoading.value = false
+    if (loadVersion === detailLoadVersion) detailLoading.value = false
   }
 }
+
+const routeLogId = computed(() => {
+  const value = route?.query?.id
+  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return null
+  const id = Number(value)
+  return Number.isSafeInteger(id) ? id : null
+})
+
+watch(routeLogId, (id, previousId) => {
+  if (id != null) {
+    void openDetail(id)
+  } else if (previousId != null) {
+    detailLoadVersion += 1
+    detailOpen.value = false
+    detailLoading.value = false
+  }
+}, { immediate: true })
 
 onMounted(() => {
   void loadPublications()
@@ -430,7 +447,7 @@ onMounted(() => {
           </el-table-column>
           <el-table-column label="操作" width="68" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" :disabled="row.id == null" @click="openDetail(row)">详情</el-button>
+              <el-button link type="primary" :disabled="row.id == null" @click="row.id != null && openDetail(row.id)">详情</el-button>
             </template>
           </el-table-column>
 
@@ -507,14 +524,22 @@ onMounted(() => {
             source="backdrop"
           />
 
-          <div class="payload-block">
-            <h4>请求正文</h4>
-            <pre class="payload-json">{{ formatJson(detailEntry.requestBody) }}</pre>
-          </div>
-          <div class="payload-block">
-            <h4>响应正文</h4>
-            <pre class="payload-json">{{ formatJson(detailEntry.responseBody) }}</pre>
-          </div>
+          <LiquidGlassNotice
+            v-if="detailEntry.requestBody == null && detailEntry.responseBody == null"
+            type="info"
+            title="请求和响应正文未记录或已清理"
+            source="backdrop"
+          />
+          <template v-else>
+            <div class="payload-block">
+              <h4>请求正文</h4>
+              <pre class="payload-json">{{ formatJson(detailEntry.requestBody) }}</pre>
+            </div>
+            <div class="payload-block">
+              <h4>响应正文</h4>
+              <pre class="payload-json">{{ formatJson(detailEntry.responseBody) }}</pre>
+            </div>
+          </template>
         </template>
       </div>
     </AppDialog>

@@ -35,10 +35,6 @@ export const SIDE_EFFECT_LABELS: Record<ManualSideEffect, string> = {
   READ_ONLY: '只读查询', IDEMPOTENT_WRITE: '写入（可重复）', WRITE: '写入', IRREVERSIBLE: '不可撤销',
 }
 
-export const AUTH_LABELS: Record<string, string> = {
-  UNKNOWN: '不确定', NONE: '不需要', BEARER: 'Bearer 令牌', API_KEY_HEADER: '请求头 API Key',
-}
-
 export function originOf(format: HttpApiImportPreview['format']): 'openapi' | 'postman' | 'har' | 'dify' | 'n8n' {
   if (format === 'DIFY') return 'dify'
   if (format === 'N8N') return 'n8n'

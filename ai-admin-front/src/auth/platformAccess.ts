@@ -19,8 +19,6 @@ export const PLATFORM_PERMISSION_MCP_CREDENTIAL_MANAGE = 'mcp-hub:credential:man
 export const PLATFORM_PERMISSION_MCP_EMPLOYEE_CONNECTION_MANAGE = 'mcp-hub:employee-connection:manage'
 export const PLATFORM_PERMISSION_MCP_WRITE_APPROVAL_MANAGE = 'mcp-hub:write-approval:manage'
 export const PLATFORM_PERMISSION_SKILL_IMPORT = 'skill:import'
-export const PLATFORM_PERMISSION_SKILL_REVIEW = 'skill:review'
-export const PLATFORM_PERMISSION_SKILL_PUBLISH = 'skill:publish'
 export const PLATFORM_PERMISSION_A2A_HUB_READ = 'a2a-hub:read'
 export const PLATFORM_PERMISSION_BUSINESS_USER_READ = 'identity:business-user:read'
 export const PLATFORM_PERMISSION_BUSINESS_USER_MANAGE = 'identity:business-user:manage'
@@ -43,8 +41,6 @@ export const PLATFORM_PERMISSION_RUNOPS_READ = 'runops:read'
 export const PLATFORM_PERMISSION_RUNOPS_OPERATE = 'runops:operate'
 /** Console-only permission; server still verifies project scope and Tool ACL. */
 export const PLATFORM_PERMISSION_CAPABILITY_INVOKE = 'capability:invoke'
-
-export type PlatformWorkspace = 'BUILD' | 'OPERATE'
 
 export function normalizeRequiredPermissions(value: unknown): string[] {
   if (!Array.isArray(value)) return []

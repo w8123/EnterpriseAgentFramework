@@ -1,6 +1,7 @@
 package com.enterprise.ai.control.compat;
 
 import com.enterprise.ai.control.client.capability.CapabilityProxyClient;
+import feign.FeignException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,8 +29,13 @@ public class RegistryCompatibilityController {
             @RequestHeader(value = "X-ReachAI-Timestamp", required = false) String timestamp,
             @RequestHeader(value = "X-ReachAI-Nonce", required = false) String nonce,
             @RequestHeader(value = "X-ReachAI-Signature", required = false) String signature) {
-        return capabilityProxyClient.registerProject(
-                body, enrollmentToken, appKey, timestamp, nonce, signature);
+        try {
+            return capabilityProxyClient.registerProject(
+                    body, enrollmentToken, appKey, timestamp, nonce, signature);
+        } catch (FeignException.BadRequest rejected) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "message", "SDK registration rejected. Check the project configuration and registration credentials."));
+        }
     }
 
     @GetMapping("/{projectCode}/instances")

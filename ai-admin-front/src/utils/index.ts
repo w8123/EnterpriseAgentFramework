@@ -27,10 +27,3 @@ export function formatFileSize(bytes: number): string {
   const i = Math.floor(Math.log(bytes) / Math.log(1024))
   return (bytes / Math.pow(1024, i)).toFixed(1) + ' ' + units[i]
 }
-
-/** 切分策略中文映射 */
-export const CHUNK_STRATEGY_OPTIONS = [
-  { label: '固定长度', value: 'fixed_length', description: '按固定字符数滑动窗口切分' },
-  { label: '段落切分', value: 'paragraph', description: '按自然段落分割' },
-  { label: '语义切分', value: 'semantic', description: '基于语义相似度的智能切分' },
-] as const

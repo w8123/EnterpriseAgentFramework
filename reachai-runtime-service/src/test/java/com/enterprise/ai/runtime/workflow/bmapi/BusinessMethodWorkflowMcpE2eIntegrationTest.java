@@ -3971,10 +3971,6 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             assertEquals(3, automatic, "complete READ_ONLY declarations use the current automatic acceptance policy");
         }
 
-        private void acceptAllPendingSourceChanges() {
-            acceptLatestPendingSourceChanges();
-        }
-
         private void acceptLatestPendingSourceChanges() {
             List<com.enterprise.ai.agent.registry.RegistryContracts.CapabilitySnapshotDTO> snapshots =
                     registry.listSnapshots(PROJECT_CODE);

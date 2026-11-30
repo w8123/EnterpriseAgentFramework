@@ -2,10 +2,11 @@ import { flushPromises, shallowMount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import RegistryProjectList from './RegistryProjectList.vue'
 import type { ScanProject } from '@/types/scanProject'
-import type { RegistryEnrollmentToken, RegistryProjectRegisterRequest } from '@/types/registry'
+import type { RegistryEnrollmentToken, RegistryProjectRegisterRequest, RegistrySdkLanguage } from '@/types/registry'
 
 const mocks = vi.hoisted(() => ({
   getScanProjects: vi.fn(),
+  getScanProjectDetail: vi.fn(),
   createScanProject: vi.fn(),
   getSdkArtifactManifest: vi.fn(),
   issueRegistryEnrollment: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock('vue-router', () => ({
 
 vi.mock('@/api/scanProject', () => ({
   getScanProjects: mocks.getScanProjects,
+  getScanProjectDetail: mocks.getScanProjectDetail,
   createScanProject: mocks.createScanProject,
   getSdkArtifactManifest: mocks.getSdkArtifactManifest,
 }))
@@ -43,6 +45,8 @@ vi.mock('@/store/project', () => ({
 vi.mock('@/composables/useTheme', () => ({
   useTheme: () => ({ theme: 'light' }),
 }))
+
+vi.mock('@/auth/usePlatformCan', () => ({ usePlatformCan: () => ({ can: () => true }) }))
 
 vi.mock('@/composables/useCollapsiblePageHeader', () => ({
   useCollapsiblePageHeader: () => ({
@@ -125,7 +129,7 @@ describe('RegistryProjectList project catalog boundary', () => {
     }).loadProjects
     await loadProjects({ keyword: 'project-a' })
 
-    expect(mocks.getScanProjects).toHaveBeenLastCalledWith({ keyword: 'project-a' })
+    expect(mocks.getScanProjects).toHaveBeenLastCalledWith({ keyword: 'project-a' }, { errorFeedback: 'local' })
     expect(mocks.projectStore.projects).toHaveLength(2)
     expect(mocks.projectStore.projects.map((project: ScanProject) => project.projectCode)).toEqual([
       'project-a',
@@ -170,18 +174,27 @@ describe('RegistryProjectList project catalog boundary', () => {
 })
 
 interface EnrollmentState {
-  sdkForm: RegistryProjectRegisterRequest
+  sdkForm: RegistryProjectRegisterRequest & { sdkLanguage: RegistrySdkLanguage }
+  projects: ScanProject[]
   saving: boolean
   accessDialogVisible: boolean
   enrollmentDialogVisible: boolean
+  enrollmentRegistered: boolean
   issuedEnrollment: RegistryEnrollmentToken | null
-  issuedProject: RegistryProjectRegisterRequest | null
+  enrollmentProject: RegistryProjectRegisterRequest | null
+  enrollmentLanguage: RegistrySdkLanguage
   enrollmentTokenVisible: boolean
   enrollmentSnippet: string
   enrollmentError: string
+  retryEnrollmentError: string
   saveSdkProject: () => Promise<void>
+  goDetail: (project: ScanProject) => void
+  regenerateEnrollment: () => Promise<void>
   copyEnrollmentSnippet: () => Promise<void>
   copyEnrollmentToken: () => Promise<void>
+  copyEnrollmentAiInstructions: () => Promise<void>
+  statusLabel: (project: ScanProject) => string
+  loadProjects: (query: { sdkRegistrationStatus: 'PENDING' }) => Promise<boolean>
 }
 
 describe('RegistryProjectList SDK enrollment handoff', () => {
@@ -190,6 +203,15 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
     projectCode: 'bzjs21',
     expiresAt: '2026-10-12T08:00:00Z',
     ttlHours: 72,
+  }
+  const pendingProject: ScanProject = {
+    ...createProject(21, enrollment.projectCode),
+    name: '班组建设21',
+    projectKind: 'REGISTERED',
+    sdkRegistrationStatus: 'PENDING',
+    sdkLanguage: 'java',
+    baseUrl: 'http://127.0.0.1:8080',
+    contextPath: '/teams',
   }
 
   beforeEach(() => {
@@ -222,12 +244,25 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
     return { wrapper, state }
   }
 
-  it('hands every project field to the Starter without creating a project before registration', async () => {
+  it('submits project metadata with issuance and loads the pending project before registration', async () => {
     const { wrapper, state } = prepareForm()
+    mocks.getScanProjects.mockResolvedValue({ data: [pendingProject] })
     await state.saveSdkProject()
 
-    expect(mocks.issueRegistryEnrollment).toHaveBeenCalledWith('bzjs21')
+    expect(mocks.issueRegistryEnrollment).toHaveBeenCalledWith({
+      projectCode: 'bzjs21',
+      name: '班组建设21',
+      environment: 'test',
+      owner: '项目负责人',
+      visibility: 'PROJECT',
+      baseUrl: 'http://127.0.0.1:8080',
+      contextPath: '/teams',
+      sdkLanguage: 'java',
+      createOnly: true,
+    })
     expect(mocks.createScanProject).not.toHaveBeenCalled()
+    expect(state.projects).toEqual([pendingProject])
+    expect(state.statusLabel(state.projects[0])).toBe('待接入')
     expect(state.enrollmentSnippet).toContain(`url: \${REACHAI_REGISTRY_URL:${window.location.origin}}`)
     for (const line of [
       'code: "bzjs21"',
@@ -286,17 +321,82 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
     wrapper.unmount()
   })
 
-  it('clears the token and submitted identity as soon as its dialog closes', async () => {
+  it('clears the token as soon as the dialog closes and keeps the pending project in the list', async () => {
     const { wrapper, state } = prepareForm()
+    mocks.getScanProjects.mockResolvedValue({ data: [pendingProject] })
     await state.saveSdkProject()
     state.enrollmentTokenVisible = true
     wrapper.findAllComponents({ name: 'AppDialog' })[1].vm.$emit('close')
 
     expect(state.issuedEnrollment).toBeNull()
-    expect(state.issuedProject).toBeNull()
+    expect(state.enrollmentProject).toBeNull()
     expect(state.enrollmentSnippet).toBe('')
     expect(state.enrollmentTokenVisible).toBe(false)
+    expect(state.projects).toEqual([pendingProject])
+    expect(mocks.issueRegistryEnrollment).toHaveBeenCalledTimes(1)
     wrapper.unmount()
+  })
+
+  it('resumes with the saved technical stack and issues a new token only on explicit request', async () => {
+    const wrapper = mountProjectList()
+    const state = wrapper.vm as unknown as EnrollmentState
+    state.goDetail({ ...pendingProject, sdkLanguage: 'php' })
+
+    expect(state.enrollmentDialogVisible).toBe(true)
+    expect(state.enrollmentLanguage).toBe('php')
+    expect(state.enrollmentProject?.baseUrl).toBe(pendingProject.baseUrl)
+    expect(state.issuedEnrollment).toBeNull()
+    expect(mocks.issueRegistryEnrollment).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
+
+    await state.regenerateEnrollment()
+    expect(mocks.issueRegistryEnrollment).toHaveBeenCalledWith({ projectCode: pendingProject.projectCode, projectId: pendingProject.id })
+    expect(state.issuedEnrollment).toEqual(enrollment)
+    expect(state.enrollmentTokenVisible).toBe(false)
+    await state.copyEnrollmentAiInstructions()
+    expect(mocks.copy).toHaveBeenCalledWith(expect.stringContaining('projectCode="bzjs21"'))
+    expect(mocks.copy.mock.calls[0][0]).not.toContain(enrollment.enrollmentToken)
+    wrapper.unmount()
+  })
+
+  it('refreshes pending status when the page becomes visible and opens the registered project detail', async () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    mocks.getScanProjects.mockResolvedValue({ data: [pendingProject] })
+    const wrapper = mountProjectList()
+    const state = wrapper.vm as unknown as EnrollmentState
+    await flushPromises()
+    const registered = { ...pendingProject, sdkRegistrationStatus: 'REGISTERED' } satisfies ScanProject
+    mocks.getScanProjects.mockResolvedValue({ data: [registered] })
+
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+
+    expect(state.statusLabel(state.projects[0])).toBe('已注册')
+    state.goDetail(state.projects[0])
+    expect(mocks.push).toHaveBeenCalledWith('/registry/projects/bzjs21')
+    expect(state.enrollmentDialogVisible).toBe(false)
+    wrapper.unmount()
+    hidden.mockRestore()
+  })
+
+  it('confirms registration in an open dialog when its project leaves the pending-only list', async () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    mocks.getScanProjects.mockResolvedValue({ data: [pendingProject] })
+    const wrapper = mountProjectList()
+    const state = wrapper.vm as unknown as EnrollmentState
+    await state.loadProjects({ sdkRegistrationStatus: 'PENDING' })
+    state.goDetail(pendingProject)
+    mocks.getScanProjects.mockResolvedValue({ data: [] })
+    mocks.getScanProjectDetail.mockResolvedValue({ data: { ...pendingProject, sdkRegistrationStatus: 'REGISTERED' } })
+
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+
+    expect(state.enrollmentRegistered).toBe(true)
+    expect(mocks.getScanProjectDetail).toHaveBeenCalledWith(pendingProject.id, { errorFeedback: 'local' })
+    expect(state.projects).toEqual([])
+    wrapper.unmount()
+    hidden.mockRestore()
   })
 
   it('blocks duplicate issuance while pending and preserves the form for a failed request', async () => {
@@ -323,7 +423,7 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
     const wrapper = mountProjectList()
     const state = wrapper.vm as unknown as EnrollmentState
     state.accessDialogVisible = true
-    state.enrollmentDialogVisible = true
+    state.goDetail(pendingProject)
     await flushPromises()
 
     const accessDialog = wrapper.findAllComponents({ name: 'AppDialog' })[0]
@@ -333,7 +433,7 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
 
     const enrollmentDialog = wrapper.findAllComponents({ name: 'AppDialog' })[1]
     const enrollmentButtons = enrollmentDialog.findAllComponents({ name: 'LiquidGlassButton' })
-    expect(enrollmentButtons.length).toBe(4)
+    expect(enrollmentButtons.length).toBe(3)
     wrapper.unmount()
   })
 })

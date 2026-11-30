@@ -35,48 +35,48 @@
           </el-tooltip>
           <AiHandoffButton v-if="project?.projectCode" scenario="doctor-project" label="让 AI 体检接入" :context="{ projectCode: project.projectCode }" />
           <div class="project-header-actions__tools">
-        <el-tooltip v-if="canWriteProject" content="AI Coding 接入" placement="top">
-          <LiquidGlassButton
-            source="wallpaper"
-            circle
-            :icon="Key"
-            :disabled="!project?.id"
-            aria-label="AI Coding 接入"
-            @click="openAiCodingDialog"
-          />
-        </el-tooltip>
-        <el-tooltip content="刷新" placement="top">
-          <LiquidGlassButton
-            source="wallpaper"
-            circle
-            :icon="Refresh"
-            :loading="loading"
-            aria-label="刷新"
-            @click="refresh"
-          />
-        </el-tooltip>
-        <el-tooltip v-if="canWriteProject" content="编辑项目" placement="top">
-          <LiquidGlassButton
-            source="wallpaper"
-            circle
-            :icon="EditPen"
-            :disabled="!project?.id"
-            aria-label="编辑项目"
-            @click="openEditDialog"
-          />
-        </el-tooltip>
-        <el-tooltip v-if="canWriteProject" content="删除项目" placement="top">
-          <LiquidGlassButton
-            source="wallpaper"
-            circle
-            type="danger"
-            :icon="Delete"
-            :disabled="!project?.id"
-            :loading="deleteLoading"
-            aria-label="删除项目"
-            @click="handleDeleteProject"
-          />
-        </el-tooltip>
+            <el-tooltip v-if="canWriteProject" content="AI Coding 接入" placement="top">
+              <LiquidGlassButton
+                source="wallpaper"
+                circle
+                :icon="Key"
+                :disabled="!project?.id"
+                aria-label="AI Coding 接入"
+                @click="openAiCodingDialog"
+              />
+            </el-tooltip>
+            <el-tooltip content="刷新" placement="top">
+              <LiquidGlassButton
+                source="wallpaper"
+                circle
+                :icon="Refresh"
+                :loading="loading"
+                aria-label="刷新"
+                @click="refresh"
+              />
+            </el-tooltip>
+            <el-tooltip v-if="canWriteProject" content="编辑项目" placement="top">
+              <LiquidGlassButton
+                source="wallpaper"
+                circle
+                :icon="EditPen"
+                :disabled="!project?.id"
+                aria-label="编辑项目"
+                @click="openEditDialog"
+              />
+            </el-tooltip>
+            <el-tooltip v-if="canWriteProject" content="删除项目" placement="top">
+              <LiquidGlassButton
+                source="wallpaper"
+                circle
+                type="danger"
+                :icon="Delete"
+                :disabled="!project?.id"
+                :loading="deleteLoading"
+                aria-label="删除项目"
+                @click="handleDeleteProject"
+              />
+            </el-tooltip>
           </div>
         </div>
       </template>
@@ -950,27 +950,6 @@ onMounted(refresh)
 
 .openapi-document-input {
   display: none;
-}
-
-.project-header-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 10px;
-}
-.project-header-actions__tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.business-system-entry-wrap { display: inline-flex; }
-.business-system-entry.el-button {
-  min-width: 190px;
-  min-height: 46px;
-  padding-inline: 22px;
-  border-radius: var(--radius-md);
-  font-size: 15px;
-  font-weight: 700;
-}
-@media (max-width: 900px) {
-  .project-header-actions { align-items: flex-start; }
-  .project-header-actions__tools { justify-content: flex-start; }
 }
 
 .address-help {

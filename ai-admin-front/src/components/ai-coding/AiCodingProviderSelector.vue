@@ -1,10 +1,7 @@
 <script setup lang="ts">
-import claudeCodeIcon from '@/assets/ai-coding-providers/claude-code.svg'
-import codexIcon from '@/assets/ai-coding-providers/codex.svg'
-import cursorIcon from '@/assets/ai-coding-providers/cursor.svg'
-import traeIcon from '@/assets/ai-coding-providers/trae.svg'
 import type { AiCodingExecutorProvider } from '@/types/aiCodingTask'
 import { AI_CODING_EXECUTOR_OPTIONS } from '@/utils/aiCodingPresentation'
+import { aiCodingProviderIcons } from './aiCodingProviderIcons'
 
 withDefaults(
   defineProps<{
@@ -21,13 +18,6 @@ withDefaults(
 const emit = defineEmits<{
   'update:modelValue': [value: AiCodingExecutorProvider]
 }>()
-
-const providerIcons: Readonly<Record<Exclude<AiCodingExecutorProvider, 'OTHER'>, string>> = {
-  CODEX: codexIcon,
-  CURSOR: cursorIcon,
-  TRAE: traeIcon,
-  CLAUDE_CODE: claudeCodeIcon,
-}
 
 function providerClass(provider: AiCodingExecutorProvider) {
   return `is-${provider.toLowerCase().replace(/_/g, '-')}`
@@ -61,7 +51,7 @@ function providerClass(provider: AiCodingExecutorProvider) {
         @click="emit('update:modelValue', option.value)"
       >
         <img
-          :src="providerIcons[option.value]"
+          :src="aiCodingProviderIcons[option.value]"
           alt=""
           aria-hidden="true"
         />

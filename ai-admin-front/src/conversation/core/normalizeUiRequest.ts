@@ -208,6 +208,4 @@ export function isBlockingUiRequest(raw: unknown): boolean {
   return !isReadonlyUiComponent(request.component)
 }
 
-export const WORKFLOW_INITIAL_INPUT_INTERACTION_ID = 'local:workflow-initial-input'
-
 export { COMPONENT_ALIASES, READONLY_COMPONENTS }

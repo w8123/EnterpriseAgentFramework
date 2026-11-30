@@ -23,7 +23,8 @@ import java.util.Map;
 final class CapabilityMcpPlatformProjectCatalogAdapter implements McpPlatformProjectCatalogPort {
     private static final String PROJECT_LIST = "/api/scan-projects";
     private static final List<String> FIELDS = List.of(
-            "id", "name", "projectCode", "projectKind", "environment", "status", "description");
+            "id", "name", "projectCode", "projectKind", "environment", "status", "description",
+            "sdkRegistrationStatus", "sdkLanguage");
     private final CapabilityCompatibilityProxyController projects;
     private final ObjectMapper objectMapper;
 

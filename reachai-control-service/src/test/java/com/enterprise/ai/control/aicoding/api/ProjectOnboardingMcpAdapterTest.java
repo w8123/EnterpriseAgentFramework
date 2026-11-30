@@ -79,6 +79,15 @@ class ProjectOnboardingMcpAdapterTest {
     }
 
     @Test
+    void pendingProjectMustRegisterBeforeCreatingAnOnboardingTask() {
+        when(projects.getProjectByCode("erp")).thenReturn(Map.of("id", 12L, "sdkRegistrationStatus", "PENDING"));
+
+        assertEquals(409, assertThrows(ResponseStatusException.class,
+                () -> adapter.start(actor, "erp", "java", "CODEX")).getStatusCode().value());
+        verifyNoInteractions(console, claims, projectAgent);
+    }
+
+    @Test
     void createsWithLanguageAndClaimsForCurrentConnection() {
         when(console.list(eq(12L), eq("erp"), eq("PROJECT_ONBOARDING"), isNull(), eq(200), isNull()))
                 .thenReturn(ResponseEntity.ok(List.of()));

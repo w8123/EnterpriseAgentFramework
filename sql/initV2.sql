@@ -3074,6 +3074,8 @@ CREATE TABLE IF NOT EXISTS `runtime_guard_decision_log` (
 
 CALL add_col_if_absent('capability_scan_project', 'project_code', 'VARCHAR(96) DEFAULT NULL COMMENT ''稳定项目编码'' AFTER `name`');
 CALL add_col_if_absent('capability_scan_project', 'project_kind', 'VARCHAR(24) NOT NULL DEFAULT ''SCAN'' COMMENT ''SCAN / REGISTERED / HYBRID'' AFTER `project_code`');
+CALL add_col_if_absent('capability_scan_project', 'sdk_registration_status', 'VARCHAR(16) DEFAULT NULL COMMENT ''PENDING / REGISTERED，非 SDK 或未确认的历史项目为空'' AFTER `project_kind`');
+CALL add_col_if_absent('capability_scan_project', 'sdk_language', 'VARCHAR(16) DEFAULT NULL COMMENT ''待接入时选择的 SDK 技术栈'' AFTER `sdk_registration_status`');
 CALL add_col_if_absent('capability_scan_project', 'environment', 'VARCHAR(32) NOT NULL DEFAULT ''default'' COMMENT ''项目环境'' AFTER `project_kind`');
 CALL add_col_if_absent('capability_scan_project', 'owner', 'VARCHAR(128) DEFAULT NULL COMMENT ''负责人或团队'' AFTER `environment`');
 CALL add_col_if_absent('capability_scan_project', 'visibility', 'VARCHAR(24) NOT NULL DEFAULT ''PRIVATE'' COMMENT ''PRIVATE / PROJECT / SHARED / PUBLIC'' AFTER `owner`');
@@ -3419,16 +3421,26 @@ CREATE TABLE IF NOT EXISTS `capability_registry_project_credential` (
 
 CREATE TABLE IF NOT EXISTS `capability_registry_enrollment_token` (
     `id`                 BIGINT       NOT NULL AUTO_INCREMENT,
+    `project_id`         BIGINT       DEFAULT NULL COMMENT '绑定的待接入项目 ID，历史令牌为空',
     `project_code`       VARCHAR(96)  NOT NULL,
     `token_digest`       CHAR(64)     NOT NULL COMMENT 'SHA-256 digest only; raw token is returned once',
     `created_by_user_id` BIGINT       DEFAULT NULL,
     `expires_at`         DATETIME     NOT NULL,
     `consumed_at`        DATETIME     DEFAULT NULL,
+    `revoked_at`         DATETIME     DEFAULT NULL,
     `created_at`         DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_capability_registry_enrollment_digest` (`token_digest`),
     KEY `idx_capability_registry_enrollment_project` (`project_code`, `expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='一次性 SDK 注册 enrollment token，仅保存摘要';
+
+CALL add_col_if_absent('capability_registry_enrollment_token', 'project_id', 'BIGINT DEFAULT NULL COMMENT ''绑定的待接入项目 ID，历史令牌为空'' AFTER `id`');
+CALL add_col_if_absent('capability_registry_enrollment_token', 'revoked_at', 'DATETIME DEFAULT NULL AFTER `consumed_at`');
+UPDATE `capability_scan_project` project
+SET project.`sdk_registration_status` = 'REGISTERED'
+WHERE project.`sdk_registration_status` IS NULL
+  AND project.`project_kind` IN ('REGISTERED', 'HYBRID')
+  AND EXISTS (SELECT 1 FROM `capability_registry_project_credential` credential WHERE credential.`project_id` = project.`id`);
 
 CREATE TABLE IF NOT EXISTS `capability_internal_auth_nonce` (
     `nonce`       VARCHAR(128) NOT NULL,

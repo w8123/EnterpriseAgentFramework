@@ -75,6 +75,7 @@ FROM mysql:8.0 AS mysql
 COPY --from=source /yudao/sql/mysql/ruoyi-vue-pro.sql /docker-entrypoint-initdb.d/yudao/01-ruoyi-vue-pro.sql
 COPY deploy/quickstart/yudao/02-erp-schema.sql /docker-entrypoint-initdb.d/yudao/02-erp-schema.sql
 COPY deploy/quickstart/yudao/03-erp-demo-data.sql /docker-entrypoint-initdb.d/yudao/03-erp-demo-data.sql
+COPY deploy/quickstart/yudao/04-launch-acceptance-accounts.sql /docker-entrypoint-initdb.d/yudao/04-launch-acceptance-accounts.sql
 COPY sql/initV2.sql /docker-entrypoint-initdb.d/reachai/initV2.sql
 # 不能有执行权限：入口脚本只 source 不可执行的 .sh，这样才能用 docker_process_sql
 COPY --chmod=0644 deploy/quickstart/mysql/00-init.sh /docker-entrypoint-initdb.d/00-init.sh

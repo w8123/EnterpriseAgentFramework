@@ -1,4 +1,5 @@
 import type { ToolInfo } from '@/types/tool'
+import type { RegistrySdkLanguage, SdkRegistrationStatus } from '@/types/registry'
 
 export type ScanStatus = 'created' | 'scanning' | 'scanned' | 'failed'
 
@@ -60,6 +61,8 @@ export interface ScanProject {
   name: string
   projectCode?: string | null
   projectKind?: 'SCAN' | 'REGISTERED' | 'HYBRID'
+  sdkRegistrationStatus?: SdkRegistrationStatus | null
+  sdkLanguage?: RegistrySdkLanguage | null
   environment?: string
   owner?: string | null
   visibility?: 'PRIVATE' | 'PROJECT' | 'SHARED' | 'PUBLIC'

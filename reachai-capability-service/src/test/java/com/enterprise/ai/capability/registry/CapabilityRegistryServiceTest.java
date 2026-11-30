@@ -207,7 +207,7 @@ class CapabilityRegistryServiceTest {
         assertEquals(true, project.getAiCodingAccessEnabled());
         assertNotNull(project.getAiCodingAccessKey());
         assertTrue(project.getAiCodingAccessKey().matches("aic_[0-9a-f]{48}"));
-        verify(registryEnrollmentService).consume("ren_once", "orders-api");
+        verify(registryEnrollmentService).consume("ren_once", "orders-api", 42L);
         verify(registrySecurityService).savePrimaryCredential(42L, "orders-api", "rak_generated", "ras_generated");
         verify(registrySecurityService).updateEmbedPolicy(
                 "orders-api",
@@ -226,6 +226,7 @@ class CapabilityRegistryServiceTest {
         project.setName("Orders");
         project.setProjectCode("orders-api");
         project.setProjectKind("REGISTERED");
+        project.setSdkRegistrationStatus("REGISTERED");
         project.setEnvironment("dev");
         project.setOwner("platform");
         project.setVisibility("SHARED");

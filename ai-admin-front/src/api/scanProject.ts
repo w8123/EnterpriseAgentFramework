@@ -25,6 +25,7 @@ export interface ScanProjectListQuery {
   keyword?: string
   projectKind?: ScanProject['projectKind'] | ''
   status?: ScanProject['status'] | ''
+  sdkRegistrationStatus?: NonNullable<ScanProject['sdkRegistrationStatus']> | ''
 }
 
 export function getScanProjects(query: ScanProjectListQuery = {}, config?: AxiosRequestConfig) {
@@ -35,12 +36,13 @@ export function getScanProjects(query: ScanProjectListQuery = {}, config?: Axios
       keyword: keyword || undefined,
       projectKind: query.projectKind || undefined,
       status: query.status || undefined,
+      sdkRegistrationStatus: query.sdkRegistrationStatus || undefined,
     },
   })
 }
 
-export function getScanProjectDetail(id: number) {
-  return controlRequest.get<ScanProject>(`/api/scan-projects/${id}`)
+export function getScanProjectDetail(id: number, config?: AxiosRequestConfig) {
+  return controlRequest.get<ScanProject>(`/api/scan-projects/${id}`, config)
 }
 
 /** 删除核对源资产和引用；重扫仅核对受保护的引用。 */
@@ -61,7 +63,7 @@ export function updateScanProjectRegistryCredential(id: number, data: ScanProjec
 }
 
 export function runSdkAccessCheck(id: number) {
-  return controlRequest.post<SdkAccessCheckResponse>(`/api/scan-projects/${id}/sdk-access-check`, {})
+  return controlRequest.post<SdkAccessCheckResponse>(`/api/scan-projects/${id}/sdk-access-check`, {}, { errorFeedback: 'local' })
 }
 
 export function getAiOnboardingManifest(id: number, language?: 'csharp' | 'python' | 'node' | 'go' | 'php') {

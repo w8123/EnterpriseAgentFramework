@@ -4,17 +4,14 @@ import { CircleClose, CopyDocument, Refresh } from '@element-plus/icons-vue'
 import { ElMessageBox } from 'element-plus'
 import AiCodingArtifactEvidence from '@/components/ai-coding/AiCodingArtifactEvidence.vue'
 import AiCodingManagedExecutionPanel from '@/components/ai-coding/AiCodingManagedExecutionPanel.vue'
-import type {
-  AiCodingTask,
-  AiCodingTaskDetail,
-} from '@/types/aiCodingTask'
+import AiCodingTaskMetadata from '@/components/ai-coding/AiCodingTaskMetadata.vue'
+import AiCodingTaskTimeline from '@/components/ai-coding/AiCodingTaskTimeline.vue'
+import type { AiCodingTaskDetail } from '@/types/aiCodingTask'
 import {
-  aiCodingConnectionStatusDescription,
   aiCodingExecutionAcceptsClientAccess,
   aiCodingExecutionIsTerminal,
   aiCodingExecutionStatusTagType,
   aiCodingExecutionStatusLabel,
-  aiCodingProviderLabel,
 } from '@/utils/aiCodingPresentation'
 
 const props = withDefaults(defineProps<{
@@ -23,6 +20,7 @@ const props = withDefaults(defineProps<{
   busy?: boolean
   variant?: 'drawer' | 'inline'
   handoffEnabled?: boolean
+  readOnly?: boolean
 }>(), {
   variant: 'drawer',
   handoffEnabled: true,
@@ -53,10 +51,6 @@ watch(
 
 const task = computed(() => props.detail?.task || null)
 const readiness = computed(() => props.detail?.readiness || [])
-const connectionDescription = computed(() => {
-  const description = aiCodingConnectionStatusDescription(task.value?.connection)
-  return props.handoffEnabled ? description : description.replace('交接码已过期', '连接已过期')
-})
 const acceptanceActionsAvailable = computed(() =>
   Boolean(
     task.value?.executionStatus === 'ACCEPTANCE_READY'
@@ -103,7 +97,7 @@ const canCancelDrawer = computed(() =>
   ),
 )
 const showFooter = computed(() =>
-  Boolean(
+  !props.readOnly && Boolean(
     needsAcceptanceVerification.value
       || acceptanceActionsAvailable.value
       || canCancelDrawer.value
@@ -112,12 +106,12 @@ const showFooter = computed(() =>
 )
 function submitAnswer(questionId: string) {
   const value = answers[questionId]?.trim()
-  if (!value || !task.value) return
+  if (props.readOnly || !value || !task.value) return
   emit('answer', task.value.taskId, questionId, value)
 }
 
 async function requestAcceptance(passed: boolean) {
-  if (!task.value) return
+  if (props.readOnly || !task.value) return
   const action = passed ? '通过' : '不通过'
   await ElMessageBox.confirm(
     `确认将当前任务验收为“${action}”？`,
@@ -128,6 +122,7 @@ async function requestAcceptance(passed: boolean) {
       type: passed ? 'success' : 'warning',
     },
   )
+  if (props.readOnly) return
   emit(
     'acceptance',
     task.value.taskId,
@@ -137,7 +132,7 @@ async function requestAcceptance(passed: boolean) {
 }
 
 async function requestCancel() {
-  if (!task.value) return
+  if (props.readOnly || !task.value) return
   await ElMessageBox.confirm(
     task.value.executionMode === 'MANAGED_SANDBOX'
       ? '取消后 Runtime 会终止 Worker 并清理一次性沙箱；已校验的证据仍会保留。'
@@ -149,11 +144,12 @@ async function requestCancel() {
       type: 'warning',
     },
   )
+  if (props.readOnly) return
   emit('cancel', task.value.taskId)
 }
 
 async function requestReissue() {
-  if (!task.value) return
+  if (props.readOnly || !task.value) return
   if (['ACTIVE', 'TIMED_OUT'].includes(task.value.connection.status)) {
     await ElMessageBox.confirm(
       '重新生成会立即撤销当前连接的任务权限。请确认需要换连接或重新领取。',
@@ -165,43 +161,8 @@ async function requestReissue() {
       },
     )
   }
+  if (props.readOnly) return
   emit('reissue', task.value.taskId)
-}
-
-function primaryTarget(current: AiCodingTask) {
-  return current.targets.find((target) => target.targetRole === 'PRIMARY')
-}
-
-function eventLabel(type: string) {
-  return {
-    CREATED: '任务已创建',
-    HANDOFF_ISSUED: '任务领取码已生成',
-    CONNECTION_ACTIVATED: '客户端已对接',
-    STARTED: '开始执行',
-    PROGRESS: '执行进度',
-    QUESTION: 'AI 编程工具提问',
-    QUESTION_ANSWERED: '用户已回答',
-    RESUMED: '继续执行',
-    RESULT_SUBMITTED: 'AI 编程工具已提交',
-    ARTIFACT_REJECTED: '结果校验未通过',
-    RESULT_APPLIED: '结果已应用',
-    ACCEPTANCE_BLOCKED: '平台验证未通过',
-    ACCEPTANCE_READY: '平台验证通过，待人工验收',
-    ACCEPTANCE_PASSED: '验收通过',
-    ACCEPTANCE_FAILED: '验收未通过',
-    COMPLETED: '任务完成',
-    FAILED: '任务失败',
-    CANCELLED: '任务已取消',
-    MANAGED_EXECUTION_STARTED: '隔离执行已启动',
-    MANAGED_EXECUTION_SNAPSHOT: '隔离执行状态已同步',
-    MANAGED_EXECUTION_STATUS_CHANGED: '隔离执行状态已变更',
-    MANAGED_EXECUTION_APPROVAL_REQUESTED: '隔离执行请求审批',
-    MANAGED_EXECUTION_APPROVAL_DECIDED: '审批决定已写入',
-    MANAGED_EXECUTION_APPROVAL_RESOLVED: 'Worker 已执行审批决定',
-    MANAGED_EXECUTION_SUCCEEDED: '隔离执行与证据校验成功',
-    MANAGED_EXECUTION_FAILED: '隔离执行失败',
-    MANAGED_EXECUTION_TIMED_OUT: '隔离执行超时',
-  }[type] || type
 }
 
 function readinessTagType(status: string) {
@@ -232,20 +193,6 @@ function artifactTagType(status: string) {
   if (status === 'REJECTED') return 'danger'
   if (status === 'APPLIED') return 'success'
   return 'primary'
-}
-
-function formatDateTime(value?: string) {
-  if (!value) return '—'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  }).format(date)
 }
 
 </script>
@@ -291,6 +238,7 @@ function formatDateTime(value?: string) {
             {{ aiCodingExecutionStatusLabel(task.executionStatus) }}
           </el-tag>
           <nav
+            v-if="!readOnly"
             class="ai-task-inline-actions"
             aria-label="AI 实施任务操作"
           >
@@ -313,35 +261,13 @@ function formatDateTime(value?: string) {
             />
           </nav>
         </header>
-        <dl class="ai-task-summary">
-          <div>
-            <dt>工具</dt>
-            <dd>{{ aiCodingProviderLabel(task.executorProvider) }}</dd>
-          </div>
-          <div>
-            <dt>访问范围</dt>
-            <dd>{{ task.accessMode === 'READ_ONLY' ? '只读' : '可写' }}</dd>
-          </div>
-          <div>
-            <dt>目标</dt>
-            <dd>
-              {{ primaryTarget(task)?.targetKey || task.projectCode }}
-            </dd>
-          </div>
-          <div>
-            <dt>{{ task.executionMode === 'MANAGED_SANDBOX' ? '执行方式' : '连接状态' }}</dt>
-            <dd>
-              {{ task.executionMode === 'MANAGED_SANDBOX'
-                ? 'ReachAI 隔离执行'
-                : connectionDescription }}
-            </dd>
-          </div>
-        </dl>
+        <AiCodingTaskMetadata :task="task" :handoff-enabled="handoffEnabled" />
       </section>
 
       <AiCodingManagedExecutionPanel
         v-if="task.executionMode === 'MANAGED_SANDBOX'"
         :task="task"
+        :read-only="readOnly"
         @refresh-task="emit('refresh', $event)"
       />
 
@@ -390,17 +316,22 @@ function formatDateTime(value?: string) {
           <strong>{{ question.title }}</strong>
           <p>{{ question.body }}</p>
           <div v-if="question.options?.length" class="ai-question-options">
-            <button
-              v-for="option in question.options"
-              :key="option"
-              type="button"
-              :disabled="busy"
-              @click="answers[question.questionId] = option"
-            >
-              {{ option }}
-            </button>
+            <template v-if="readOnly">
+              <span v-for="option in question.options" :key="option">{{ option }}</span>
+            </template>
+            <template v-else>
+              <button
+                v-for="option in question.options"
+                :key="option"
+                type="button"
+                :disabled="busy"
+                @click="answers[question.questionId] = option"
+              >
+                {{ option }}
+              </button>
+            </template>
           </div>
-          <template v-if="question.status === 'OPEN'">
+          <template v-if="question.status === 'OPEN' && !readOnly">
             <el-input
               v-model="answers[question.questionId]"
               type="textarea"
@@ -418,35 +349,13 @@ function formatDateTime(value?: string) {
             </el-button>
           </template>
           <p v-else class="ai-question-answer">
-            <strong>回答：</strong>{{ question.answer || '—' }}
+            <strong>回答：</strong>{{ question.answer || (question.status === 'OPEN' ? '尚未回答' : '—') }}
           </p>
         </article>
       </section>
 
       <div class="ai-task-split">
-        <section class="ai-task-panel ai-task-events">
-          <header class="ai-task-panel__heading">
-            <h3>任务动态</h3>
-            <small v-if="detail.events.length">{{ detail.events.length }} 条</small>
-          </header>
-          <el-timeline v-if="detail.events.length">
-            <el-timeline-item
-              v-for="event in detail.events"
-              :key="event.id"
-              :timestamp="formatDateTime(event.createdAt)"
-              placement="top"
-            >
-              <strong>{{ eventLabel(event.eventType) }}</strong>
-              <p>
-                {{
-                  (handoffEnabled || event.eventType !== 'HANDOFF_ISSUED' ? event.message : '任务连接已准备')
-                    || aiCodingExecutionStatusLabel(event.executionStatusAfter)
-                }}
-              </p>
-            </el-timeline-item>
-          </el-timeline>
-          <p v-else class="ai-task-empty">还没有任务动态</p>
-        </section>
+        <AiCodingTaskTimeline class="ai-task-panel" :events="detail.events" :handoff-enabled="handoffEnabled" />
 
         <section class="ai-task-panel ai-task-results">
           <header class="ai-task-panel__heading">
@@ -551,7 +460,7 @@ function formatDateTime(value?: string) {
 }
 
 /* Inline content sits on the workbench's existing glass surface. */
-.ai-task-detail-panel.is-inline .ai-task-summary > div,
+.ai-task-detail-panel.is-inline :deep(.ai-task-summary:not(.is-compact) > div),
 .ai-task-detail-panel.is-inline .ai-task-artifacts > article,
 .ai-task-detail-panel.is-inline .ai-readiness-grid > article,
 .ai-task-detail-panel.is-inline .ai-task-questions > article,
@@ -560,7 +469,8 @@ function formatDateTime(value?: string) {
 }
 
 .ai-task-detail-panel.is-inline .ai-task-panel,
-.ai-task-detail-panel.is-inline .ai-task-empty {
+.ai-task-detail-panel.is-inline .ai-task-empty,
+.ai-task-detail-panel.is-inline .ai-task-events :deep(.ai-task-empty) {
   background: transparent;
 }
 
@@ -604,7 +514,10 @@ function formatDateTime(value?: string) {
 .ai-task-hero__copy p,
 .ai-task-panel h3,
 .ai-task-panel p,
-.ai-task-panel__heading small {
+.ai-task-panel__heading small,
+.ai-task-events :deep(h3),
+.ai-task-events :deep(p),
+.ai-task-events :deep(.ai-task-panel__heading small) {
   display: block;
   min-width: 0;
   margin: 0;
@@ -664,57 +577,6 @@ function formatDateTime(value?: string) {
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
-}
-
-.ai-task-summary {
-  display: grid;
-  margin: 0;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.ai-task-summary > div {
-  position: relative;
-  min-width: 0;
-  padding: 14px 14px 13px;
-  overflow: hidden;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--brand-primary) 5%, var(--surface-solid-panel)),
-      var(--surface-solid-panel)
-    );
-  box-shadow: 0 8px 18px rgb(var(--brand-primary-rgb) / 0.03);
-}
-
-.ai-task-summary > div::before {
-  position: absolute;
-  top: 0;
-  right: 14px;
-  left: 14px;
-  height: 2px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--brand-primary), var(--brand-hover));
-  content: "";
-  opacity: 0.7;
-}
-
-.ai-task-summary dt {
-  color: var(--text-muted);
-  font-size: 0.66rem;
-  font-weight: 700;
-}
-
-.ai-task-summary dd {
-  margin: 7px 0 0;
-  overflow: hidden;
-  color: var(--text-primary);
-  font-size: 0.84rem;
-  font-weight: 760;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .ai-task-recovery {
@@ -789,19 +651,22 @@ function formatDateTime(value?: string) {
 
 .ai-task-detail-panel.is-inline .ai-task-events :deep(.el-timeline),
 .ai-task-detail-panel.is-inline .ai-task-artifacts,
-.ai-task-detail-panel.is-inline .ai-task-empty {
+.ai-task-detail-panel.is-inline .ai-task-empty,
+.ai-task-detail-panel.is-inline .ai-task-events :deep(.ai-task-empty) {
   min-height: 0;
   flex: 1;
   overflow-y: auto;
 }
 
-.ai-task-detail-panel.is-inline .ai-task-empty {
+.ai-task-detail-panel.is-inline .ai-task-empty,
+.ai-task-detail-panel.is-inline .ai-task-events :deep(.ai-task-empty) {
   display: grid;
   place-items: center;
   margin: 0;
 }
 
-.ai-task-panel__heading {
+.ai-task-panel__heading,
+.ai-task-events :deep(.ai-task-panel__heading) {
   display: flex;
   min-width: 0;
   align-items: center;
@@ -809,7 +674,8 @@ function formatDateTime(value?: string) {
   gap: 10px;
 }
 
-.ai-task-panel__heading small {
+.ai-task-panel__heading small,
+.ai-task-events :deep(.ai-task-panel__heading small) {
   display: inline-flex;
   min-height: 22px;
   align-items: center;
@@ -825,12 +691,14 @@ function formatDateTime(value?: string) {
   font-weight: 740;
 }
 
-.ai-task-panel h3 {
+.ai-task-panel h3,
+.ai-task-events :deep(h3) {
   color: var(--text-primary);
   font-size: 0.88rem;
 }
 
-.ai-task-panel p {
+.ai-task-panel p,
+.ai-task-events :deep(p) {
   color: var(--text-muted);
   font-size: 0.78rem;
   line-height: 1.6;
@@ -918,12 +786,16 @@ function formatDateTime(value?: string) {
   gap: 7px;
 }
 
-.ai-question-options button {
+.ai-question-options button,
+.ai-question-options span {
   padding: 5px 9px;
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
   color: var(--text-secondary);
   background: var(--surface-solid-panel);
+}
+
+.ai-question-options button {
   cursor: pointer;
 }
 
@@ -974,7 +846,8 @@ function formatDateTime(value?: string) {
   line-height: 1.5;
 }
 
-.ai-task-empty {
+.ai-task-empty,
+.ai-task-events :deep(.ai-task-empty) {
   margin: 0;
   padding: 28px 14px;
   border: 1px dashed var(--border-subtle);
@@ -987,24 +860,6 @@ function formatDateTime(value?: string) {
   color: var(--text-muted);
   font-size: 0.76rem;
   text-align: center;
-}
-
-.ai-task-events :deep(.el-timeline) {
-  padding-left: 2px;
-}
-
-.ai-task-events :deep(.el-timeline-item__timestamp) {
-  color: var(--text-muted);
-  font-size: 0.68rem;
-}
-
-.ai-task-events :deep(.el-timeline-item__content) strong {
-  color: var(--text-primary);
-  font-size: 0.8rem;
-}
-
-.ai-task-events :deep(.el-timeline-item__node) {
-  background: var(--brand-primary);
 }
 
 .ai-task-detail > footer {
@@ -1025,10 +880,6 @@ function formatDateTime(value?: string) {
 }
 
 @media (max-width: 720px) {
-  .ai-task-summary {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .ai-task-hero__title {
     align-items: flex-start;
     flex-direction: column;

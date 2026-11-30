@@ -23,6 +23,11 @@ public class ScanProjectEntity {
     /** 项目形态：SCAN / REGISTERED / HYBRID。 */
     private String projectKind;
 
+    /** SDK 首次注册状态，历史或非 SDK 项目可以为空。 */
+    private String sdkRegistrationStatus;
+
+    private String sdkLanguage;
+
     /** 环境：dev / test / prod / default。 */
     private String environment;
 

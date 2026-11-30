@@ -13,6 +13,7 @@ Model 服务除健康探针外均验证服务间 HMAC，管理入口仅接受 Co
 | 业务入口 | 公共路径 | Owner | 凭证 |
 | --- | --- | --- | --- |
 | 平台登录与账号 | `/api/platform/**` | Control | 平台会话 / 管理权限 |
+| SDK 接入令牌 | `POST /api/platform/registry-enrollments` | Control，委托 Capability | 平台会话与项目写权限。签发和首次注册见 [SDK 接入协议](sdk-protocol.md#生命周期和来源) |
 | 项目、SDK 与来源 | `/api/registry/**`、`/api/scan-projects/**`、`/api/capability-review/**` | Capability，Control 编排 | 项目签名或平台会话，按精确路由区分 |
 | 业务方法与 API | `/api/business-methods/**`、`/api/apis/**`、`/api/business-capabilities/**` | Capability / Runtime | 平台权限、项目范围与调用 ACL |
 | Agent 配置 | `/api/agents/**` | Runtime | 平台会话 / 项目授权 |

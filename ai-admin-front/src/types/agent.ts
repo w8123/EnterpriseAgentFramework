@@ -165,7 +165,6 @@ export interface CapabilityReference {
 export type AgentRuntimeType = 'AGENTSCOPE' | 'LANGGRAPH4J' | 'OPENAI_AGENTS' | 'CURSOR_CODE_AGENT'
 export type AgentRuntimePlacement = 'CENTRAL' | 'EMBEDDED' | 'HYBRID' | 'CAPABILITY_HOST'
 export type AgentMode = 'AUTONOMOUS' | 'WORKFLOW' | 'CODE' | 'EXTERNAL'
-export type AgentConfigurationSurface = 'FORM' | 'STUDIO' | 'CODE_WORKSPACE' | 'EXTERNAL_CONSOLE' | string
 
 /** Workflow 运行语义（GraphSpec）；画布布局见 canvasJson */
 export interface WorkflowGraphSpec {
@@ -428,45 +427,6 @@ export interface AgentForm {
   allowIrreversible?: boolean
 }
 
-export interface AgentRuntimeCapability {
-  runtimeType: AgentRuntimeType
-  displayName: string
-  description?: string
-  agentMode?: AgentMode
-  configurationSurface?: AgentConfigurationSurface
-  primaryAction?: string
-  resourcePolicy?: string
-  available: boolean
-  unavailableReason?: string
-  supportedModelTypes?: string[]
-  supportsStreaming: boolean
-  supportsTools: boolean
-  supportsHandoff: boolean
-  supportsGraph: boolean
-  supportsHumanInterrupt: boolean
-  supportsArtifacts: boolean
-  supportsCodeWorkspace: boolean
-  supportsCloudExecution: boolean
-  securityLevel?: string
-}
-
-export interface AgentRuntimeValidationResult {
-  valid: boolean
-  runtimeType?: string
-  modelInstanceId?: string
-  modelType?: string
-  provider?: string
-  message?: string
-  errorCode?: string
-}
-
-export interface AgentNodeDebugRequest {
-  agentDefinition: Partial<AgentForm>
-  nodeId: string
-  message?: string
-  state?: Record<string, unknown>
-}
-
 export interface AgentNodeDebugResult {
   nodeId: string
   nodeType?: string
@@ -479,13 +439,6 @@ export interface AgentNodeDebugResult {
   errorCode?: string
   errorMessage?: string
   traceId?: string
-}
-
-export interface AgentWorkflowDebugRunRequest {
-  agentDefinition: Partial<AgentForm>
-  message?: string
-  inputParams?: Record<string, unknown>
-  debugOptions?: Record<string, unknown>
 }
 
 export interface AgentWorkflowDebugStepResult {
@@ -537,29 +490,6 @@ export interface ExecutableDebugMessage {
   traceId?: string
   uiRequest?: UiRequestPayload
   createdAt?: string
-}
-
-export interface ExecutableDebugSessionCreateRequest {
-  targetType: 'AGENT_WORKING_COPY' | 'COMPOSITION_WORKING_COPY' | 'EXECUTABLE_WORKING_COPY' | string
-  workingCopyDefinition: Record<string, unknown>
-  message?: string
-  inputParams?: Record<string, unknown>
-  debugOptions?: Record<string, unknown>
-}
-
-export interface ExecutableDebugSessionSubmitRequest {
-  action?: string
-  values?: Record<string, unknown>
-  message?: string
-}
-
-export interface ExecutableDebugSessionView extends AgentWorkflowDebugRunResult {
-  sessionId: string
-  targetType: string
-  messages: ExecutableDebugMessage[]
-  createdAt?: string
-  updatedAt?: string
-  expiresAt?: string
 }
 
 import type { UiRequestPayload } from './interaction'

@@ -47,6 +47,8 @@
               <el-option label="混合接入" value="HYBRID" />
             </LiquidGlassSelect>
             <LiquidGlassSelect v-model="statusFilter" dropdown-title="项目状态" clearable placeholder="项目状态" aria-label="项目状态">
+              <el-option label="待接入" value="PENDING" />
+              <el-option label="已注册" value="REGISTERED" />
               <el-option label="已创建" value="created" />
               <el-option label="扫描中" value="scanning" />
               <el-option label="已接入" value="scanned" />
@@ -79,6 +81,7 @@
                   <div>
                     <strong>{{ row.name }}</strong>
                     <span>{{ row.projectCode || `ID ${row.id}` }}</span>
+                    <small v-if="row.sdkRegistrationStatus === 'PENDING'" class="project-continue-label">继续接入</small>
                   </div>
                 </button>
               </template>
@@ -97,7 +100,7 @@
             </el-table-column>
             <el-table-column label="状态" width="96">
               <template #default="{ row }">
-                <span class="status-pill" :class="`status-${row.status || 'created'}`">
+                <span class="status-pill" :class="`status-${row.sdkRegistrationStatus?.toLowerCase() || row.status || 'created'}`">
                   <i />
                   {{ statusLabel(row) }}
                 </span>
@@ -182,11 +185,16 @@
                 <el-input v-model="sdkForm.baseUrl" placeholder="http://localhost:8080" />
                 <small>填写 ReachAI 服务端可以访问的业务系统后端地址。</small>
               </el-form-item>
+              <el-form-item label="业务技术栈">
+                <LiquidGlassSelect v-model="sdkForm.sdkLanguage" aria-label="业务技术栈" dropdown-title="业务技术栈">
+                  <el-option v-for="option in sdkAccessLanguageOptions" :key="option.value" v-bind="option" />
+                </LiquidGlassSelect>
+              </el-form-item>
             </div>
             <LiquidGlassNotice
-              title="生成配置，启动后自动注册"
-              type="success"
-              description="接入令牌仅限当前项目，72 小时内可成功使用一次。生成后按步骤安装 SDK、配置令牌并启动业务服务，首次注册成功后即可打开项目接入工作台。"
+              title="创建后可在列表中继续接入"
+              type="info"
+              description="项目创建后显示为「待接入」。接入令牌在 72 小时内可成功使用一次，业务服务首次注册成功后，项目会变为「已注册」。"
               source="backdrop"
             />
             <LiquidGlassNotice
@@ -254,7 +262,7 @@
           :loading="saving"
           @click="saveSdkProject"
         >
-          生成 72 小时接入令牌
+          创建项目并生成接入令牌
         </LiquidGlassButton>
         <LiquidGlassButton
           v-else
@@ -269,13 +277,24 @@
 
     <AppDialog
       v-model="enrollmentDialogVisible"
-      title="一次性 SDK 接入令牌"
-      description="安装业务 SDK 并完成首次注册后，项目才会出现在列表中。请通过受控密钥渠道交付接入令牌。"
+      :title="enrollmentProject ? `SDK 接入 · ${enrollmentProject.name}` : 'SDK 接入'"
+      :description="enrollmentRegistered ? '业务服务已完成首次注册。' : '项目已保存在项目管理，当前待接入。业务服务首次注册成功后，状态会自动更新为「已注册」。'"
       width="720px"
       destroy-on-close
+      :close-on-click-modal="!regenerating"
+      :close-on-press-escape="!regenerating"
+      :show-close="!regenerating"
       @close="clearEnrollment"
     >
       <el-form label-width="120px" novalidate class="enrollment-dialog-form">
+        <LiquidGlassNotice v-if="retryEnrollmentError" :title="retryEnrollmentError" type="error" source="backdrop" />
+        <p v-if="!issuedEnrollment && !enrollmentRegistered">
+          已保存且仍有效的令牌可以继续使用。{{ canCreateProject ? '重新生成会使此前尚未使用的令牌失效。' : '需要新令牌时，请联系有项目写权限的管理员。' }}
+        </p>
+        <p v-if="!enrollmentRegistered">
+          可按下方步骤手动接入，也可在业务代码仓库中把接入说明交给已连接 ReachAI 的 AI 工具。
+          <LiquidGlassButton link type="primary" @click="copyEnrollmentAiInstructions">复制 AI 接入说明</LiquidGlassButton>
+        </p>
         <h3>1. 安装业务 SDK</h3>
         <el-form-item label="业务技术栈">
           <LiquidGlassSelect v-model="enrollmentLanguage" aria-label="业务技术栈" dropdown-title="业务技术栈">
@@ -290,15 +309,17 @@
           :artifacts="sdkArtifactManifest.sdkArtifacts" :package-url="sdkArtifactManifest.skillPackageUrl" />
         <h3>2. 配置并启动</h3>
         <el-form-item label="项目编码">
-          <el-input :model-value="issuedEnrollment?.projectCode" readonly />
+          <el-input :model-value="enrollmentProject?.projectCode" readonly />
         </el-form-item>
-        <el-form-item label="失效时间">
-          <el-input :model-value="issuedEnrollment?.expiresAt" readonly />
-        </el-form-item>
-        <el-form-item label="接入令牌">
-          <el-input :model-value="issuedEnrollment?.enrollmentToken"
-            :type="enrollmentTokenVisible ? 'text' : 'password'" readonly />
-        </el-form-item>
+        <template v-if="issuedEnrollment && !enrollmentRegistered">
+          <el-form-item label="失效时间">
+            <el-input :model-value="formatDate(issuedEnrollment.expiresAt)" readonly />
+          </el-form-item>
+          <el-form-item label="接入令牌">
+            <el-input :model-value="issuedEnrollment.enrollmentToken"
+              :type="enrollmentTokenVisible ? 'text' : 'password'" readonly />
+          </el-form-item>
+        </template>
         <p>将接入令牌通过环境变量 <code>{{ enrollmentTokenEnv }}</code> 提供给业务服务。一次性注册时使用应用包外的受保护凭据存储，以便服务重启后沿用注册凭据。</p>
         <el-form-item v-if="enrollmentLanguage === 'java'" label="Starter 配置">
           <el-input
@@ -310,20 +331,24 @@
             class="enrollment-config-textarea"
           />
         </el-form-item>
-        <template v-else-if="issuedProject">
-          <p>将项目编码、平台地址 <code>{{ registryPublicUrl() }}</code> 和业务后端地址 <code>{{ issuedProject.baseUrl }}</code> 填入所选 SDK 的项目配置。</p>
+        <template v-else-if="enrollmentProject">
+          <p>将项目编码、平台地址 <code>{{ registryPublicUrl() }}</code> 和业务后端地址填入所选 SDK 的项目配置。</p>
+          <p v-if="enrollmentProject.baseUrl">业务后端地址 <code>{{ enrollmentProject.baseUrl }}</code></p>
         </template>
         <p><el-link :href="sdkGuideUrls[enrollmentLanguage]" type="primary" target="_blank" rel="noopener noreferrer">查看当前技术栈的配置与启动指南</el-link></p>
         <h3>3. 回到项目管理</h3>
-        <p>启动成功后刷新项目列表，进入「项目详情 → 项目接入工作台 → 手动接入」，继续声明业务方法、配置身份与网关、同步能力并验收。</p>
+        <p>显示「已注册」后，进入「项目详情 → 项目接入工作台」，继续声明业务方法、配置身份与网关、同步能力并验收。</p>
       </el-form>
       <template #footer>
-        <LiquidGlassButton @click="enrollmentTokenVisible = !enrollmentTokenVisible">
-          {{ enrollmentTokenVisible ? '隐藏接入令牌' : '显示接入令牌' }}
-        </LiquidGlassButton>
-        <LiquidGlassButton @click="copyEnrollmentToken">复制接入令牌</LiquidGlassButton>
-        <LiquidGlassButton v-if="enrollmentLanguage === 'java'" type="primary" @click="copyEnrollmentSnippet">复制 Starter 配置</LiquidGlassButton>
-        <LiquidGlassButton @click="enrollmentDialogVisible = false">关闭</LiquidGlassButton>
+        <template v-if="issuedEnrollment && !enrollmentRegistered">
+          <LiquidGlassButton @click="enrollmentTokenVisible = !enrollmentTokenVisible">
+            {{ enrollmentTokenVisible ? '隐藏接入令牌' : '显示接入令牌' }}
+          </LiquidGlassButton>
+          <LiquidGlassButton @click="copyEnrollmentToken">复制接入令牌</LiquidGlassButton>
+        </template>
+        <LiquidGlassButton v-if="enrollmentLanguage === 'java'" :type="issuedEnrollment && !enrollmentRegistered ? 'primary' : undefined" @click="copyEnrollmentSnippet">复制 Starter 配置</LiquidGlassButton>
+        <LiquidGlassButton v-if="!issuedEnrollment && !enrollmentRegistered && canCreateProject" type="primary" :loading="regenerating" @click="regenerateEnrollment">重新生成接入令牌</LiquidGlassButton>
+        <LiquidGlassButton :disabled="regenerating" @click="enrollmentDialogVisible = false">关闭</LiquidGlassButton>
       </template>
     </AppDialog>
   </div>
@@ -333,6 +358,7 @@
 import AppDialog from '@/components/common/AppDialog.vue'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { isAxiosError } from 'axios'
 import { ElMessage } from 'element-plus'
 import {
   Plus,
@@ -344,6 +370,7 @@ import MetricStrip from '@/components/common/MetricStrip.vue'
 import type { MetricStripItem } from '@/components/common/glassWorkbench'
 import { LiquidGlassButton, LiquidGlassInput, LiquidGlassSelect, LiquidGlassTable, LiquidGlassNotice, LiquidGlassTabs } from '@/components/common/liquid-glass'
 import PageHeader from '@/components/common/PageHeader.vue'
+import { findAiPromptScenario, renderAiPrompt } from '@/components/ai-access/aiPromptScenarios'
 import { projectCapabilityWorkspaceLocation } from '@/views/capability/businessCapabilityRoutes'
 import SdkArtifactInstall from '@/views/registry/components/SdkArtifactInstall.vue'
 import { sdkGuideUrls } from '@/views/registry/sdkAccessWizardViewModel'
@@ -352,6 +379,7 @@ import { useSdkAccessWizardActions } from '@/views/registry/composables/useSdkAc
 import { useCollapsiblePageHeader } from '@/composables/useCollapsiblePageHeader'
 import {
   createScanProject,
+  getScanProjectDetail,
   getScanProjects,
   getSdkArtifactManifest,
   type ScanProjectListQuery,
@@ -378,21 +406,32 @@ const saving = ref(false)
 const projects = ref<ScanProject[]>([])
 const keyword = ref('')
 const kindFilter = ref<ScanProjectListQuery['projectKind']>('')
-const statusFilter = ref<ScanProjectListQuery['status']>('')
+const statusFilter = ref<ScanProjectListQuery['status'] | ScanProjectListQuery['sdkRegistrationStatus']>('')
 const currentPage = ref(1)
 const pageSize = ref(10)
 const accessDialogVisible = ref(false)
 const accessDialogTab = ref<'sdk' | 'scan'>('sdk')
 const enrollmentDialogVisible = ref(false)
 const issuedEnrollment = ref<RegistryEnrollmentToken | null>(null)
-const issuedProject = ref<RegistryProjectRegisterRequest | null>(null)
+const enrollmentProject = ref<(RegistryProjectRegisterRequest & { projectId?: number }) | null>(null)
 const enrollmentTokenVisible = ref(false)
 const enrollmentError = ref('')
+const retryEnrollmentError = ref('')
+const regenerating = ref(false)
+const enrollmentRegistrationConfirmed = ref(false)
 const enrollmentLanguage = ref<SdkAccessLanguage>('java')
 const sdkArtifactManifest = ref<Awaited<ReturnType<typeof getSdkArtifactManifest>>['data'] | null>(null)
 const loadingSdkArtifacts = ref(false)
 const sdkArtifactError = ref('')
 const { copyText } = useSdkAccessWizardActions()
+
+const enrollmentRegistered = computed(() => {
+  const activeProject = enrollmentProject.value
+  return !!activeProject && (enrollmentRegistrationConfirmed.value || projects.value.some(project =>
+    project.sdkRegistrationStatus === 'REGISTERED'
+    && (activeProject.projectId ? project.id === activeProject.projectId : project.projectCode === activeProject.projectCode),
+  ))
+})
 
 const enrollmentTokenEnv = computed(() => {
   if (enrollmentLanguage.value === 'java') return 'REACHAI_REGISTRY_ENROLLMENT_TOKEN'
@@ -463,7 +502,7 @@ function updateProjectTableMaxHeight() {
   projectTableMaxHeight.value = Math.max(260, Math.floor(h))
 }
 
-const sdkForm = reactive<RegistryProjectRegisterRequest>({
+const sdkForm = reactive<RegistryProjectRegisterRequest & { sdkLanguage: SdkAccessLanguage }>({
   projectCode: '',
   name: '',
   environment: 'dev',
@@ -471,6 +510,7 @@ const sdkForm = reactive<RegistryProjectRegisterRequest>({
   visibility: 'PRIVATE',
   baseUrl: '',
   contextPath: '',
+  sdkLanguage: 'java',
 })
 
 const scanForm = reactive<ScanProjectUpsertRequest>(createEmptyScanForm())
@@ -479,8 +519,8 @@ const filteredProjects = computed(() => projects.value)
 const hasActiveFilters = computed(() => Boolean(keyword.value.trim() || kindFilter.value || statusFilter.value))
 
 const enrollmentSnippet = computed(() => {
-  if (!issuedEnrollment.value || !issuedProject.value) return ''
-  const project = issuedProject.value
+  const project = enrollmentProject.value
+  if (!project) return ''
   return [
     'reachai:',
     '  registry:',
@@ -489,7 +529,7 @@ const enrollmentSnippet = computed(() => {
     '    enrollment-token: ${REACHAI_REGISTRY_ENROLLMENT_TOKEN}',
     '    credential-store-path: ${REACHAI_REGISTRY_CREDENTIAL_STORE_PATH:}',
     '  project:',
-    `    code: ${JSON.stringify(issuedEnrollment.value.projectCode)}`,
+    `    code: ${JSON.stringify(project.projectCode)}`,
     `    name: ${JSON.stringify(project.name)}`,
     `    environment: ${JSON.stringify(project.environment)}`,
     `    owner: ${JSON.stringify(project.owner)}`,
@@ -512,8 +552,10 @@ function registryPublicUrl() {
 
 function clearEnrollment() {
   issuedEnrollment.value = null
-  issuedProject.value = null
+  enrollmentProject.value = null
   enrollmentTokenVisible.value = false
+  retryEnrollmentError.value = ''
+  enrollmentRegistrationConfirmed.value = false
 }
 
 async function copyEnrollmentToken() {
@@ -522,12 +564,13 @@ async function copyEnrollmentToken() {
 
 async function copyEnrollmentSnippet() {
   if (!enrollmentSnippet.value) return
-  try {
-    await navigator.clipboard.writeText(enrollmentSnippet.value)
-    ElMessage.success('完整 Starter 配置已复制，请通过受控渠道传递')
-  } catch {
-    ElMessage.warning('复制失败，请显示接入令牌后手动复制配置')
-  }
+  await copyText(enrollmentSnippet.value)
+}
+
+async function copyEnrollmentAiInstructions() {
+  const scenario = findAiPromptScenario('project-workbench-onboarding')
+  if (!scenario || !enrollmentProject.value) return
+  await copyText(renderAiPrompt(scenario, { projectCode: enrollmentProject.value.projectCode }))
 }
 
 const pagedProjects = computed(() => {
@@ -542,7 +585,7 @@ const metrics = computed<MetricStripItem[]>(() => {
   const failedCount = projects.value.filter((project) => project.status === 'failed').length
   const scannedCount = projects.value.filter((project) => project.lastScannedAt).length
   return [
-    { key: 'registered', label: '注册项目', value: total, iconKey: 'project', tone: 'brand' },
+    { key: 'registered', label: '项目总数', value: total, iconKey: 'project', tone: 'brand' },
     { key: 'api', label: '已接入 API', value: apiCount, iconKey: 'api', tone: 'brand' },
     { key: 'sdk', label: 'SDK 接入项目', value: sdkCount, iconKey: 'sdk', tone: 'brand' },
     {
@@ -556,6 +599,33 @@ const metrics = computed<MetricStripItem[]>(() => {
   ]
 })
 
+let refreshPendingTimer: number | undefined
+let refreshingPending = false
+let listRequestId = 0
+let loadedQuery: ScanProjectListQuery = {}
+
+async function refreshPendingProjects() {
+  if (document.hidden || loading.value || saving.value || regenerating.value || refreshingPending) return
+  const activeProject = enrollmentProject.value
+  const activeProjectId = enrollmentDialogVisible.value && !enrollmentRegistered.value ? activeProject?.projectId : undefined
+  if (!activeProjectId && !projects.value.some(project => project.sdkRegistrationStatus === 'PENDING')) return
+  refreshingPending = true
+  try {
+    const refreshed = await loadProjects(loadedQuery, true)
+    if (refreshed && activeProjectId && !projects.value.some(project => project.id === activeProjectId)) {
+      // A registered project can disappear from a pending-only list before the dialog is closed.
+      const { data } = await getScanProjectDetail(activeProjectId, { errorFeedback: 'local' })
+      if (enrollmentDialogVisible.value && enrollmentProject.value === activeProject) {
+        enrollmentRegistrationConfirmed.value = data.sdkRegistrationStatus === 'REGISTERED'
+      }
+    }
+  } catch {
+    // A background check must not interrupt the visible enrollment instructions.
+  } finally {
+    refreshingPending = false
+  }
+}
+
 onMounted(() => {
   loadProjects().finally(() => {
     nextTick(() => {
@@ -568,10 +638,15 @@ onMounted(() => {
     scheduleUpdateProjectTableMaxHeight()
   })
   window.addEventListener('resize', scheduleUpdateProjectTableMaxHeight)
+  document.addEventListener('visibilitychange', refreshPendingProjects)
+  refreshPendingTimer = window.setInterval(refreshPendingProjects, 15000)
 })
 
 onUnmounted(() => {
+  listRequestId++
   window.removeEventListener('resize', scheduleUpdateProjectTableMaxHeight)
+  document.removeEventListener('visibilitychange', refreshPendingProjects)
+  window.clearInterval(refreshPendingTimer)
   if (tableHeightRaf) {
     cancelAnimationFrame(tableHeightRaf)
     tableHeightRaf = 0
@@ -609,6 +684,7 @@ function resetSdkForm() {
   sdkForm.visibility = 'PRIVATE'
   sdkForm.baseUrl = ''
   sdkForm.contextPath = ''
+  sdkForm.sdkLanguage = 'java'
 }
 
 function applyScanForm(project: ScanProjectUpsertRequest) {
@@ -626,24 +702,34 @@ function applyScanForm(project: ScanProjectUpsertRequest) {
 
 function buildProjectListQuery(): ScanProjectListQuery {
   const keywordText = keyword.value.trim()
+  const status = statusFilter.value
+  const sdkStatus = status === 'PENDING' || status === 'REGISTERED'
   return {
     keyword: keywordText || undefined,
     projectKind: kindFilter.value || undefined,
-    status: statusFilter.value || undefined,
+    status: sdkStatus ? undefined : status || undefined,
+    sdkRegistrationStatus: sdkStatus ? status : undefined,
   }
 }
 
-async function loadProjects(query: ScanProjectListQuery = buildProjectListQuery()) {
-  loading.value = true
+async function loadProjects(query: ScanProjectListQuery = buildProjectListQuery(), background = false) {
+  const requestId = ++listRequestId
+  if (!background) loading.value = true
   try {
-    const { data } = await getScanProjects(query)
+    const { data } = await getScanProjects(query, { errorFeedback: 'local' })
+    if (requestId !== listRequestId) return false
     projects.value = Array.isArray(data) ? data : []
+    loadedQuery = query
+    currentPage.value = Math.min(currentPage.value, Math.max(1, Math.ceil(projects.value.length / pageSize.value)))
+    return true
   } catch {
-    projects.value = []
-    ElMessage.error('加载项目失败')
+    if (requestId === listRequestId && !background) ElMessage.error('加载项目失败')
+    return false
   } finally {
-    loading.value = false
-    nextTick(scheduleUpdateProjectTableMaxHeight)
+    if (requestId === listRequestId) {
+      loading.value = false
+      nextTick(scheduleUpdateProjectTableMaxHeight)
+    }
   }
 }
 
@@ -666,7 +752,7 @@ async function saveSdkProject() {
     ElMessage.warning('请填写项目名称、项目编码和业务系统后端地址')
     return
   }
-  const project: RegistryProjectRegisterRequest = {
+  const project = {
     projectCode: sdkForm.projectCode.trim(),
     name: sdkForm.name.trim(),
     environment: sdkForm.environment?.trim() || 'dev',
@@ -674,21 +760,84 @@ async function saveSdkProject() {
     visibility: sdkForm.visibility || 'PRIVATE',
     baseUrl: sdkForm.baseUrl.trim(),
     contextPath: sdkForm.contextPath?.trim() || '',
+    sdkLanguage: sdkForm.sdkLanguage,
   }
   enrollmentError.value = ''
   saving.value = true
   try {
-    const { data } = await issueRegistryEnrollment(project.projectCode)
-    issuedProject.value = project
+    const { data } = await issueRegistryEnrollment({ ...project, createOnly: true })
+    enrollmentProject.value = { ...project, projectCode: data.projectCode }
+    enrollmentLanguage.value = project.sdkLanguage
     issuedEnrollment.value = data
     enrollmentTokenVisible.value = false
-    ElMessage.success('已生成 72 小时一次性接入令牌')
+    ElMessage.success('已保存为待接入项目，接入令牌已生成')
     accessDialogVisible.value = false
     enrollmentDialogVisible.value = true
-  } catch {
-    enrollmentError.value = '接入令牌生成失败，填写的信息已保留，请重试。'
+    await showCreatedProject(data.projectCode)
+  } catch (error) {
+    enrollmentError.value = enrollmentFailure(error, '项目创建失败，填写的信息已保留，请重试。')
   } finally {
     saving.value = false
+  }
+}
+
+async function showCreatedProject(projectCode: string) {
+  if (!await loadProjects()) return
+  let index = projects.value.findIndex(project => project.projectCode === projectCode)
+  if (index < 0 && hasActiveFilters.value) {
+    clearFilters()
+    if (!await loadProjects()) return
+    index = projects.value.findIndex(project => project.projectCode === projectCode)
+  }
+  if (index < 0) return
+  currentPage.value = Math.floor(index / pageSize.value) + 1
+  if (enrollmentProject.value?.projectCode === projectCode) enrollmentProject.value.projectId = projects.value[index].id
+}
+
+function continueEnrollment(project: ScanProject) {
+  if (!project.projectCode) return
+  clearEnrollment()
+  enrollmentProject.value = {
+    projectId: project.id,
+    projectCode: project.projectCode,
+    name: project.name,
+    environment: project.environment || 'dev',
+    owner: project.owner || '',
+    visibility: project.visibility || 'PRIVATE',
+    baseUrl: project.baseUrl || '',
+    contextPath: project.contextPath || '',
+  }
+  enrollmentLanguage.value = project.sdkLanguage || 'java'
+  enrollmentDialogVisible.value = true
+}
+
+async function regenerateEnrollment() {
+  const project = enrollmentProject.value
+  if (regenerating.value || !project?.projectId || !canCreateProject.value || enrollmentRegistered.value) return
+  retryEnrollmentError.value = ''
+  regenerating.value = true
+  try {
+    const { data } = await issueRegistryEnrollment({ projectCode: project.projectCode, projectId: project.projectId })
+    if (!enrollmentDialogVisible.value || enrollmentProject.value !== project) return
+    issuedEnrollment.value = data
+    enrollmentTokenVisible.value = false
+    ElMessage.success('已重新生成接入令牌')
+  } catch (error) {
+    if (enrollmentDialogVisible.value && enrollmentProject.value === project) {
+      retryEnrollmentError.value = enrollmentFailure(error, '接入令牌生成失败，请重试。')
+    }
+  } finally {
+    regenerating.value = false
+  }
+}
+
+function enrollmentFailure(error: unknown, fallback: string) {
+  if (!isAxiosError(error)) return fallback
+  switch (error.response?.status) {
+    case 400: return '请核对项目编码、地址和技术栈后重试。'
+    case 403: return '当前账号没有签发接入令牌的权限。'
+    case 409: return '项目名称或编码已使用，或项目状态已变化。请刷新项目列表，待接入项目可从列表继续接入。'
+    default: return fallback
   }
 }
 
@@ -732,11 +881,15 @@ async function saveScanProject() {
   }
 }
 
-function resetFilters() {
+function clearFilters() {
   keyword.value = ''
   kindFilter.value = ''
   statusFilter.value = ''
   currentPage.value = 1
+}
+
+function resetFilters() {
+  clearFilters()
   loadProjects()
 }
 
@@ -766,6 +919,8 @@ function formatProjectStatusLabel(status?: string | null) {
 }
 
 function statusLabel(project: ScanProject) {
+  if (project.sdkRegistrationStatus === 'PENDING') return '待接入'
+  if (project.sdkRegistrationStatus === 'REGISTERED') return '已注册'
   if (project.registryStatusSummary) return formatProjectStatusLabel(project.registryStatusSummary)
   return formatProjectStatusLabel(project.status)
 }
@@ -791,6 +946,7 @@ function projectDescription(project: ScanProject) {
 }
 
 function sdkVersionLabel(project: ScanProject) {
+  if (project.sdkRegistrationStatus === 'PENDING') return '-'
   return project.sdkVersion || (['REGISTERED', 'HYBRID'].includes(project.projectKind || '') ? 'Starter' : '-')
 }
 
@@ -808,6 +964,10 @@ function formatDate(value?: string | null) {
 }
 
 function goDetail(project: ScanProject) {
+  if (project.sdkRegistrationStatus === 'PENDING') {
+    continueEnrollment(project)
+    return
+  }
   if (project.projectCode) {
     router.push(`/registry/projects/${encodeURIComponent(project.projectCode)}`)
     return
@@ -904,6 +1064,13 @@ function goDetail(project: ScanProject) {
   display: block;
 }
 
+.project-continue-label {
+  display: block;
+  color: var(--brand-on-surface);
+  font-size: 12px;
+  line-height: 18px;
+}
+
 .project-name-cell strong {
   color: var(--text-primary);
   font-size: 14px;
@@ -977,12 +1144,17 @@ function goDetail(project: ScanProject) {
 }
 
 .status-scanned,
+.status-registered,
 .status-created {
   color: var(--status-success);
 }
 
 .status-scanning {
   color: var(--brand-on-surface);
+}
+
+.status-pending {
+  color: var(--status-warning);
 }
 
 .status-failed {

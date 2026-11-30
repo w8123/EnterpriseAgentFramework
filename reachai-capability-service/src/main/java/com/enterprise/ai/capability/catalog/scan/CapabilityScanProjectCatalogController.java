@@ -6,6 +6,7 @@ import com.enterprise.ai.agent.capability.catalog.scan.ScanSettings;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanSettingsJson;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolEntity;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionParameter;
+import com.enterprise.ai.agent.registry.RegistryEnrollmentService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.HttpStatus;
@@ -69,8 +70,9 @@ public class CapabilityScanProjectCatalogController {
     @GetMapping
     public ResponseEntity<List<ScanProjectDTO>> list(@RequestParam(required = false) String keyword,
                                                      @RequestParam(required = false) String projectKind,
-                                                     @RequestParam(required = false) String status) {
-        return ResponseEntity.ok(scanProjectCatalogService.list(keyword, projectKind, status).stream()
+                                                     @RequestParam(required = false) String status,
+                                                     @RequestParam(required = false) String sdkRegistrationStatus) {
+        return ResponseEntity.ok(scanProjectCatalogService.list(keyword, projectKind, status, sdkRegistrationStatus).stream()
                 .map(this::toListDto)
                 .toList());
     }
@@ -144,6 +146,8 @@ public class CapabilityScanProjectCatalogController {
         try {
             return ResponseEntity.ok(ScanResultDTO.from(scanProjectCatalogService.rescan(id)));
         } catch (CapabilityScanProjectCatalogService.ScanResultStaleException ex) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(new ApiErrorResponse(ex.getMessage()));
+        } catch (CapabilityScanProjectCatalogService.SdkRegistrationPendingException ex) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(new ApiErrorResponse(ex.getMessage()));
         } catch (CapabilityScanProjectCatalogService.ScanExecutionFailedException ex) {
             return ResponseEntity.badRequest().body(new ApiErrorResponse(ex.getMessage()));
@@ -266,7 +270,8 @@ public class CapabilityScanProjectCatalogController {
             var result = scanProjectCatalogService.rescanSingleTool(projectId, scanToolId);
             return ResponseEntity.ok(new SingleSourceRefreshDTO(toToolDto(result.sourceObservation(), "full"),
                     result.httpApiRefresh()));
-        } catch (CapabilityScanProjectCatalogService.ScanResultStaleException ex) {
+        } catch (CapabilityScanProjectCatalogService.ScanResultStaleException
+                 | CapabilityScanProjectCatalogService.SdkRegistrationPendingException ex) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(new ApiErrorResponse(ex.getMessage()));
         } catch (IllegalArgumentException ex) {
             if (isMissing(ex)) {
@@ -322,6 +327,8 @@ public class CapabilityScanProjectCatalogController {
                 entity.getName(),
                 entity.getProjectCode(),
                 entity.getProjectKind(),
+                entity.getSdkRegistrationStatus(),
+                entity.getSdkLanguage(),
                 entity.getEnvironment(),
                 entity.getOwner(),
                 entity.getVisibility(),
@@ -357,6 +364,9 @@ public class CapabilityScanProjectCatalogController {
     }
 
     private String resolveRegistryStatusSummary(ScanProjectEntity entity) {
+        if (RegistryEnrollmentService.isPending(entity)) {
+            return RegistryEnrollmentService.PENDING;
+        }
         if (entity.getProjectKind() == null || "SCAN".equalsIgnoreCase(entity.getProjectKind())) {
             return null;
         }
@@ -542,6 +552,8 @@ public class CapabilityScanProjectCatalogController {
             String name,
             String projectCode,
             String projectKind,
+            String sdkRegistrationStatus,
+            String sdkLanguage,
             String environment,
             String owner,
             String visibility,

@@ -59,7 +59,8 @@ public class CapabilityCompatibilityProxyController {
     private static final Pattern PROJECT_RESOURCE_PATH = Pattern.compile("/api/scan-projects/(\\d+)(?:/.*)?");
     private static final Pattern PROJECT_WRITE_PATH = Pattern.compile("/api/scan-projects(/\\d+(/scan-settings|/registry-credential)?)?");
     private static final List<String> PROJECT_SUMMARY_FIELDS = List.of(
-            "id", "name", "projectCode", "projectKind", "environment", "status", "description");
+            "id", "name", "projectCode", "projectKind", "environment", "status", "description",
+            "sdkRegistrationStatus", "sdkLanguage");
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final RestTemplate restTemplate;

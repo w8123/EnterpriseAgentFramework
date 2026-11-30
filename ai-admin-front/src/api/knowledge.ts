@@ -86,10 +86,6 @@ export function getKnowledgeOpsDashboard(kbCode: string) {
   return request.get<ApiResult<KnowledgeOpsDashboard>>(`/knowledge/kb/${kbCode}/ops-dashboard`)
 }
 
-export function getKbChunks(kbCode: string, params?: { keyword?: string; enabled?: number; limit?: number }) {
-  return request.get<ApiResult<ChunkDetail[]>>(`/knowledge/kb/${kbCode}/chunks`, { params })
-}
-
 export function getKnowledgeHitLogs(kbCode: string, params?: { limit?: number; lowConfidenceOnly?: boolean; source?: 'RUNTIME' | 'CONSOLE' }) {
   return request.get<ApiResult<KnowledgeHitLog[]>>(`/knowledge/kb/${kbCode}/hit-logs`, { params })
 }

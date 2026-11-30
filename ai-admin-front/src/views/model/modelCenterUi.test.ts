@@ -3,7 +3,6 @@ import type { ModelInstance, ModelTemplate } from '@/types/model'
 import {
   MODEL_TYPES,
   applyTemplateToDraft,
-  buildCreateRequest,
   buildDraftTestRequest,
   buildProviderGroups,
   draftFromTemplate,
@@ -211,11 +210,6 @@ describe('modelCenterUi V2 contract helpers', () => {
     )
     expect(fp1).toBe(fp2)
     expect(fp1).not.toBe(fp3)
-
-    // create request itself does not re-test
-    const request = buildCreateRequest(draft, 'sk-1')
-    expect(request.connection.apiKey).toBe('sk-1')
-    expect(request.protocol).toBe('OPENAI_COMPATIBLE')
   })
 
   it('marks config changes as requiring validation before create', () => {

@@ -110,12 +110,6 @@ export interface ApiMarketPage {
   pages: number
 }
 
-export interface ApiMarketCategory {
-  code: string
-  name: string
-  count: number
-}
-
 export interface ApiMarketStats {
   publishedApis: number
   verifiedApis: number

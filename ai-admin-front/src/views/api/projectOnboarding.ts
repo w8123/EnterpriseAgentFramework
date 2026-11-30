@@ -1,7 +1,4 @@
-/**
- * 接入进度：从「加了接口」到「员工和助手能用、每天自动评测」要走的几步。
- * 这里只根据平台里已有的事实判断每一步做没做，不保存任何状态，所以对任何接入的系统都一样。
- */
+/** 基于平台已有事实展示 HTTP API 接入进度，无需单独保存状态。 */
 export type OnboardingStepKey = 'apis' | 'auth' | 'publish' | 'login' | 'eval'
 export type OnboardingStepState = 'done' | 'todo' | 'blocked' | 'optional' | 'unknown'
 export type OnboardingAction = 'add' | 'accept' | 'auth' | 'publish' | 'login' | 'eval-account' | 'eval-open'

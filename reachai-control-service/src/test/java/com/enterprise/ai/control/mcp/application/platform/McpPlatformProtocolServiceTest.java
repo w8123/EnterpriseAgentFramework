@@ -85,13 +85,15 @@ class McpPlatformProtocolServiceTest {
         assertTrue(fixture.service.capabilities(actor.session()).stream()
                 .anyMatch(item -> "reachai_onboarding_enrollment_execute".equals(item.name()) && item.approvalRequired()));
         String invocation = "00000000-0000-0000-0000-000000000011";
-        doReturn(ResponseEntity.ok(Map.of("status", "PENDING"))).when(enrollment).request(actor, "orders", invocation);
+        doReturn(ResponseEntity.ok(Map.of("status", "PENDING"))).when(enrollment).request(
+                actor, "orders", "订单系统", "https://orders.example.com", "java", invocation);
         doReturn(ResponseEntity.ok(Map.of("taskId", "task"))).when(onboarding).start(actor, "orders", "java", "CODEX");
         assertTrue(fixture.service.callTool(actor, "reachai_onboarding_enrollment_request",
-                Map.of("projectCode", "orders", "invocationId", invocation)).success());
+                Map.of("projectCode", "orders", "name", "订单系统", "baseUrl", "https://orders.example.com",
+                        "sdkLanguage", "java", "invocationId", invocation)).success());
         assertTrue(fixture.service.callTool(actor, "reachai_project_onboarding_start",
                 Map.of("projectCode", "orders", "sdkLanguage", "java", "executorProvider", "CODEX")).success());
-        verify(enrollment).request(actor, "orders", invocation);
+        verify(enrollment).request(actor, "orders", "订单系统", "https://orders.example.com", "java", invocation);
         verify(onboarding).start(actor, "orders", "java", "CODEX");
     }
 

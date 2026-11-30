@@ -726,9 +726,13 @@ public class McpPlatformProtocolService {
                     PlatformPermissions.PLATFORM_ADMIN, Map.of(), List.of()),
             new Tool("reachai_onboarding_resources", "读取首次注册前所需的 SDK 制品下载地址、摘要和接入工具包。按技术栈选择并校验制品后安装。",
                     PlatformPermissions.PLATFORM_READ, Map.of(), List.of()),
-            new Tool("reachai_onboarding_enrollment_request", "为新的业务系统申请一次首次 SDK 注册授权。请先确认项目编码，再让本人在 ReachAI 审核；批准后由当前连接调用 reachai_onboarding_enrollment_execute。",
-                    PlatformPermissions.PLATFORM_WRITE, Map.of("projectCode", text("用户确认的项目编码"), "invocationId", text("本次申请的小写 UUID")), List.of("projectCode", "invocationId"), false),
-            new Tool("reachai_onboarding_enrollment_execute", "由原连接执行本人批准的首次注册授权，返回一次性 SDK 接入令牌。只放入业务服务的受保护环境，勿写入代码、日志或报告；结果未知时先检查项目注册状态。",
+            new Tool("reachai_onboarding_enrollment_request", "申请为新项目或待接入项目签发一次性 SDK 接入令牌。请先确认项目编码，再让本人在 ReachAI 审核。待接入项目重新签发后，原令牌失效。批准后由当前连接调用 reachai_onboarding_enrollment_execute。",
+                    PlatformPermissions.PLATFORM_WRITE, Map.of("projectCode", text("用户确认的项目编码"),
+                            "name", text("用户确认的项目名称，可选"), "baseUrl", text("用户确认的业务后端地址，可选，请使用不含凭据的地址"),
+                            "sdkLanguage", Map.of("type", "string", "enum", List.of("java", "csharp", "python", "node", "go", "php"),
+                                    "description", "业务后端 SDK 技术栈，可选"),
+                            "invocationId", text("本次申请的小写 UUID")), List.of("projectCode", "invocationId"), false),
+            new Tool("reachai_onboarding_enrollment_execute", "由原连接执行本人批准的首次注册授权，保存待接入项目并返回一次性 SDK 接入令牌。只放入业务服务的受保护环境，勿写入代码、日志或报告。结果未知时先检查原审批和项目列表。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("approvalId", text("本人批准的授权编号")), List.of("approvalId"), false),
             new Tool("reachai_ai_coding_tasks", "列出 AI 编码控制台的任务（只含你有权限的项目），可按项目、类型、执行状态筛选。",
                     PlatformPermissions.PLATFORM_READ, Map.of("projectId", integer("项目编号"), "projectCode", text("项目编码"), "taskKind", text("任务类型"),
@@ -784,7 +788,7 @@ public class McpPlatformProtocolService {
                     "projectCode", text("项目编码，可选")), List.of()),
             new Tool("reachai_doctor", "一键体检一个业务系统的 ReachAI 接入：项目权限、SDK 实例是否在线、业务页面、嵌入接入策略、可用模型、MCP 发布和各服务状态；每项给出结果和修法，并附上需要在业务仓库本地检查的清单（localChecks）。只读。",
                     PlatformPermissions.PLATFORM_READ, Map.of("projectCode", text("项目编码")), List.of("projectCode")),
-            new Tool("reachai_project_onboarding_start", "接入当前业务仓库：先识别技术栈，用 reachai_projects_list 确认目标项目，然后为已有项目创建或续接项目接入任务并绑定当前连接。全新项目先读取 reachai_integration_guide 和 reachai_onboarding_resources，通过 reachai_onboarding_enrollment_request 申请本人审核，批准后用 reachai_onboarding_enrollment_execute 获取一次性令牌，完成 SDK 首次注册后再启动任务。新建任务时返回 projectAgentProvisioning；状态不是 READY 时告知用户，UNKNOWN 时先核查页面助手，不自动重试。返回任务后读取任务上下文并回报进度。结果未知时先查询任务。",
+            new Tool("reachai_project_onboarding_start", "接入当前业务仓库：先识别技术栈，用 reachai_projects_list 确认目标项目，为已有项目创建或续接项目接入任务并绑定当前连接。新项目或 sdkRegistrationStatus 为 PENDING 的项目先读取 reachai_integration_guide 和 reachai_onboarding_resources，取得有效令牌并完成 SDK 首次注册后再启动任务。需要签发令牌时，通过 reachai_onboarding_enrollment_request 申请本人审核，批准后调用 reachai_onboarding_enrollment_execute。新建任务时返回 projectAgentProvisioning；状态不是 READY 时告知用户，UNKNOWN 时先核查页面助手，不自动重试。返回任务后读取任务上下文并回报进度。结果未知时先查询任务。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("projectCode", text("已有项目编码"),
                             "sdkLanguage", Map.of("type", "string", "enum", List.of("java", "csharp", "python", "node", "go", "php"), "description", "业务后端 SDK 技术栈"),
                             "executorProvider", Map.of("type", "string", "enum", List.of("CODEX", "CLAUDE_CODE", "CURSOR", "TRAE", "OTHER"), "description", "当前 AI 编程工具，其他 MCP 编程工具用 OTHER")),
@@ -835,7 +839,7 @@ public class McpPlatformProtocolService {
                     PlatformPermissions.RUNOPS_READ, Map.of("traceId", text("运行追踪标识")), List.of("traceId")),
             new Tool("reachai_run_workflow_candidate_create", "为符合条件的运行创建（或复用已有的）Workflow 候选编码任务，产出只是草稿 Workflow，不会发布或挂到 Agent。需要运行所属项目的平台或 Workflow 写权限，创建人记为当前账号。结果未知时先列出 AI 编码任务。",
                     PlatformPermissions.RUNOPS_READ, Map.of("traceId", text("运行追踪标识"), "executorProvider", text("执行方，默认 CODEX")), List.of("traceId"), false),
-            new Tool("reachai_projects_list", "分页查询当前账号有权访问的项目，供选择后续操作目标。",
+            new Tool("reachai_projects_list", "分页查询当前账号有权访问的项目，供选择后续操作目标。sdkRegistrationStatus 为 PENDING 表示待接入，REGISTERED 表示已注册。",
                     null, Map.of("offset", integer("从 0 开始的偏移量"), "limit", integer("每页数量，1–100")), List.of()),
             new Tool("reachai_business_methods_list", "按项目分页查询已接入的业务方法及其状态。",
                     PlatformPermissions.PLATFORM_READ, Map.of("projectId", integer("项目编号"),
@@ -1686,7 +1690,8 @@ public class McpPlatformProtocolService {
                 case "reachai_platform_auth_providers" -> systemStatus.read(identity, McpPlatformSystemStatusPort.Read.AUTH_PROVIDERS);
                 case "reachai_onboarding_resources" -> requireOnboardingEnrollment().resources();
                 case "reachai_onboarding_enrollment_request" -> requireOnboardingEnrollment().request(identity,
-                        requiredText(arguments, "projectCode"), invocationId(arguments));
+                        requiredText(arguments, "projectCode"), optionalText(arguments, "name"), optionalText(arguments, "baseUrl"),
+                        optionalText(arguments, "sdkLanguage"), invocationId(arguments));
                 case "reachai_onboarding_enrollment_execute" -> requireOnboardingEnrollment().execute(identity, requiredText(arguments, "approvalId"));
                 case "reachai_ai_coding_tasks" -> aiCoding.list(identity, optionalLong(arguments, "projectId"), optionalText(arguments, "projectCode"),
                         optionalText(arguments, "taskKind"), optionalText(arguments, "executionStatus"), boundedInt(arguments, "limit", 100, 200));

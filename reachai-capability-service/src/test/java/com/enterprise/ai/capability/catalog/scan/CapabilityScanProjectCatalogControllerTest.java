@@ -48,7 +48,7 @@ class CapabilityScanProjectCatalogControllerTest {
         Method create = CapabilityScanProjectCatalogController.class.getDeclaredMethod(
                 "create", CapabilityScanProjectCatalogController.ScanProjectUpsertRequest.class);
         Method list = CapabilityScanProjectCatalogController.class.getDeclaredMethod(
-                "list", String.class, String.class, String.class);
+                "list", String.class, String.class, String.class, String.class);
         Method get = CapabilityScanProjectCatalogController.class.getDeclaredMethod("get", Long.class);
         Method update = CapabilityScanProjectCatalogController.class.getDeclaredMethod(
                 "update", Long.class, CapabilityScanProjectCatalogController.ScanProjectUpsertRequest.class);
@@ -130,10 +130,10 @@ class CapabilityScanProjectCatalogControllerTest {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
         CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
         ScanProjectEntity project = project();
-        when(service.list(null, null, null)).thenReturn(List.of(project));
+        when(service.list(null, null, null, null)).thenReturn(List.of(project));
 
         ResponseEntity<List<CapabilityScanProjectCatalogController.ScanProjectDTO>> response =
-                controller.list(null, null, null);
+                controller.list(null, null, null, null);
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
         CapabilityScanProjectCatalogController.ScanProjectDTO dto = response.getBody().get(0);
@@ -152,14 +152,18 @@ class CapabilityScanProjectCatalogControllerTest {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
         CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
         ScanProjectEntity project = project();
-        when(service.list("班组", "REGISTERED", "scanned")).thenReturn(List.of(project));
+        project.setSdkRegistrationStatus("PENDING");
+        project.setSdkLanguage("php");
+        when(service.list("班组", "REGISTERED", "scanned", "PENDING")).thenReturn(List.of(project));
 
         ResponseEntity<List<CapabilityScanProjectCatalogController.ScanProjectDTO>> response =
-                controller.list("班组", "REGISTERED", "scanned");
+                controller.list("班组", "REGISTERED", "scanned", "PENDING");
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals(1, response.getBody().size());
-        verify(service).list("班组", "REGISTERED", "scanned");
+        assertEquals("PENDING", response.getBody().get(0).sdkRegistrationStatus());
+        assertEquals("php", response.getBody().get(0).sdkLanguage());
+        verify(service).list("班组", "REGISTERED", "scanned", "PENDING");
     }
 
     @Test

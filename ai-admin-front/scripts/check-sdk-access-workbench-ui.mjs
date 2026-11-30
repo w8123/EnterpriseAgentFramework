@@ -7,6 +7,7 @@ const enrollmentSource = readFileSync(join(process.cwd(), 'src/views/registry/Re
 const installSource = readFileSync(join(process.cwd(), 'src/views/registry/components/SdkArtifactInstall.vue'), 'utf8')
 const wizardStyle = readFileSync(join(process.cwd(), 'src/views/registry/styles/SdkAccessWizard.scss'), 'utf8')
 const aiCodingFigmaStyle = readFileSync(join(process.cwd(), 'src/views/registry/styles/SdkAccessWizard.ai-coding.figma.scss'), 'utf8')
+const connectionIllustration = readFileSync(join(process.cwd(), 'src/views/registry/components/SdkBusinessConnectionIllustration.vue'), 'utf8')
 const mainLayoutSource = readFileSync(join(process.cwd(), 'src/views/layout/MainLayout.vue'), 'utf8')
 const progressSource = readFileSync(join(process.cwd(), 'src/views/registry/composables/useSdkAccessWizardProgress.ts'), 'utf8')
 const snippetSource = readFileSync(join(process.cwd(), 'src/views/registry/composables/useSdkAccessWizardSnippets.ts'), 'utf8')
@@ -14,6 +15,7 @@ const dataSource = readFileSync(join(process.cwd(), 'src/views/registry/composab
 const uiStateSource = readFileSync(join(process.cwd(), 'src/views/registry/composables/useSdkAccessWizardUiState.ts'), 'utf8')
 const codeSnippetBlockSource = readFileSync(join(process.cwd(), 'src/components/common/CodeSnippetBlock.vue'), 'utf8')
 const providerSelectorSource = readFileSync(join(process.cwd(), 'src/components/ai-coding/AiCodingProviderSelector.vue'), 'utf8')
+const providerIconsSource = readFileSync(join(process.cwd(), 'src/components/ai-coding/aiCodingProviderIcons.ts'), 'utf8')
 const loadErrorStateSource = readFileSync(
   join(process.cwd(), 'src/views/registry/components/ProjectWorkbenchLoadErrorState.vue'),
   'utf8',
@@ -40,7 +42,7 @@ assert.match(installSource, /javaReady[\s\S]*?integritySha256[\s\S]*?pomIntegrit
 assert.match(installSource, /packageArtifact[\s\S]*?item.downloadUrl[\s\S]*?sha256.test\(item.integritySha256/, 'Other language installers must require a verified platform artifact')
 assert.match(wizardSource, /aria-label="业务系统语言"/, 'The SDK language selector must have an accessible name')
 assert.match(wizardSource, /v-if="accessMode === 'manual'" v-model="sdkLanguage"/, 'Only manual access should show the language selector')
-assert.match(wizardSource, /sdk-detected-language[\s\S]*?等待 AI 识别技术栈/, 'AI access should display its detected language or a pending state')
+assert.match(wizardSource, /v-else-if="detectedSdkLanguageLabel" class="sdk-detected-language"/, 'AI access should display the detected language when available')
 assert.match(snippetSource, /method: 'POST',[\s\S]*?body: JSON.stringify/, 'The browser example must use the SDK Token Broker POST contract')
 assert.match(wizardSource, /AI Coding 接入/, 'AI Coding should be visible as a primary access mode')
 assert.match(wizardSource, /手动接入/, 'Manual access should be visible as a primary access mode')
@@ -58,8 +60,12 @@ assert.doesNotMatch(wizardSource, /class="access-mode-header"/, 'SdkAccessWizard
 const pageHeader = wizardSource.match(/<PageHeader\b[\s\S]*?<\/PageHeader>/)?.[0] || ''
 assert.match(pageHeader, /variant="workbench"/, 'SdkAccessWizard should use the shared Workbench title role')
 assert.match(pageHeader, /domain="project"/, 'SdkAccessWizard should use the project title domain')
+assert.doesNotMatch(pageHeader, /taskGuidance|TIMED_OUT/, 'AI handoff state should stay out of the project header')
 assert.match(pageHeader, /<template #mode>[\s\S]*?<HeaderModeSwitch/, 'Manual and AI Coding modes should live in the shared title action dock')
+assert.match(pageHeader, /<HeaderModeSwitch[\s\S]*?appearance="filled"/, 'Both access mode buttons should have a visible background')
 assert.doesNotMatch(pageHeader, /返回项目详情/, 'SdkAccessWizard title card should not duplicate the global breadcrumb back action')
+assert.match(wizardSource, /<span class="page-ambient-center" aria-hidden="true"\s*\/>/, 'Both access modes should share the ambient layer')
+assert.doesNotMatch(aiCodingFigmaStyle, /\.sdk-access-page--ai\s*\{[^}]*\bbackground\s*:/, 'AI Coding should inherit the same page background as manual access')
 
 const manualPane = wizardSource.match(/<section v-show="accessMode === 'manual'" class="manual-access-pane wizard-shell">([\s\S]*?)<section v-show="accessMode === 'ai-coding'" class="ai-coding-access-pane">/)?.[1] || ''
 assert.ok(manualPane, 'Manual access pane should be present')
@@ -73,11 +79,12 @@ assert.doesNotMatch(manualPane, /<h2>项目识别<\/h2>/, 'Manual access pane sh
 assert.doesNotMatch(progressSource, /key:\s*'overview'/, 'Manual step model should not include the project identification step')
 assert.doesNotMatch(progressSource, /title:\s*'项目识别'/, 'Manual step model should not include project identification as a step title')
 assert.match(progressSource, /key:\s*'starter'[\s\S]*?title:\s*'后端 SDK'/, 'Manual steps should start with backend SDK')
-assert.match(progressSource, /key:\s*'capabilities'[\s\S]*?key:\s*'identity'[\s\S]*?key:\s*'gateway'[\s\S]*?key:\s*'backend-check'[\s\S]*?key:\s*'frontend'[\s\S]*?key:\s*'acceptance'/,
-  'The workbench must guide capability declaration, identity, routing, sync, embedding and real acceptance in order')
+assert.match(progressSource, /key:\s*'capabilities'[\s\S]*?key:\s*'identity'[\s\S]*?key:\s*'gateway'[\s\S]*?key:\s*'backend-check'[\s\S]*?key:\s*'frontend'/,
+  'The workbench must guide capability declaration, identity, routing, sync and embedding in order')
+assert.doesNotMatch(progressSource, /key:\s*'acceptance'/, 'Launch acceptance should not count toward manual access progress')
 assert.match(manualPane, /注册凭据、心跳与签名回调证据/, 'Manual self-check scope should stay within platform-observed SDK facts')
 assert.doesNotMatch(progressSource, /确认实例与旧接口资产/, 'SDK onboarding should not require legacy interface assets to complete backend service validation')
-assert.match(progressSource, /done: canConfirmSync.value && checks.sync/, 'A heartbeat alone must not complete capability sync')
+assert.match(progressSource, /done: starterRegistered && syncEvidencePassed\.value && checks\.sync/, 'Capability sync progress should depend on verified sync evidence and an explicit review')
 assert.match(manualPane, /同步与发现 → 扫描并同步接口/, 'Manual access should name the actual SDK sync action')
 assert.match(uiStateSource, /activeStep\s*=\s*ref<SdkAccessWizardStepKey>\('starter'\)/, 'Manual wizard should default to the first actionable step')
 
@@ -86,15 +93,42 @@ assert.ok(aiCodingPane, 'AI Coding access pane should be present')
 assert.doesNotMatch(aiCodingPane, /<span class="step-kicker">AI Coding 接入<\/span>/, 'AI Coding pane should not repeat the mode name above the main heading')
 assert.doesNotMatch(aiCodingPane, /ai-coding-key-panel/, 'AI Coding pane should not render the access key card inline')
 assert.doesNotMatch(aiCodingPane, /AI Coding 接入秘钥/, 'AI Coding pane should not render the access key card title inline')
-assert.match(aiCodingPane, /当前接入状态[\s\S]*?taskGuidance\.title[\s\S]*?taskGuidance\.description/, 'AI Coding pane should explain the current task state and next action')
+assert.match(aiCodingPane, /<h2>{{ overview\.title }}<\/h2>[\s\S]*?overview\.description/, 'The project overview should show the resolved SDK and business service state')
+assert.doesNotMatch(aiCodingPane, /taskGuidance\.title|taskGuidance\.description/, 'The connection overview should not substitute an AI task state for project status')
+assert.match(aiCodingPane, /v-if="overview\.action === 'check'"[\s\S]*?type="primary"[\s\S]*?@click="runCheck"\s*>重新检查/, 'Recheck should be the primary action when the project state calls for it')
+assert.match(aiCodingPane, /<\/section>\s*<LiquidGlassCard v-if="showConnectionSteps" class="ai-connection-steps-panel"[\s\S]*?复制任务说明[\s\S]*?发回原对话[\s\S]*?回来检查/, 'The ordered connection guide should have its own panel outside the overview')
 assert.match(aiCodingPane, /scenario="project-workbench-onboarding"[\s\S]*?:context="\{ projectCode:/, 'Project onboarding should use the current project and the MCP scenario')
+assert.match(aiCodingPane, /overview\.action === 'resume'\s*\?\s*'继续接入'\s*:\s*'开始接入'/, 'Handoff instructions should follow the resolved project action')
+assert.match(aiCodingPane, /<SdkBusinessConnectionIllustration[\s\S]*?:state="businessConnectionState"/, 'The cable should follow the business system connection state')
+assert.match(connectionIllustration, /<figcaption[^>]*>[\s\S]*?业务系统[\s\S]*?ReachAI/, 'The cable must identify both of its endpoints')
+assert.match(connectionIllustration, /<svg\s+v-if="state === 'connected'"/, 'The cable should only show a signal while connected')
+assert.match(connectionIllustration, /animation:\s*sdk-cable-flow\b[^;]*\binfinite;/, 'The cable signal should continue flowing while the business service is online')
+assert.match(connectionIllustration, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.sdk-business-connection__pulse,\s*\.sdk-business-connection__socket\s*\{[^}]*animation:\s*none;/, 'The cable should preserve a static connection when reduced motion is requested')
+for (const imageName of ['sdk-access-system-to-reachai.webp', 'sdk-access-system-to-reachai-connected.webp']) {
+  const image = readFileSync(join(process.cwd(), 'public', imageName))
+  assert.ok(connectionIllustration.includes(`src="/${imageName}"`), `The cable illustration should use ${imageName}`)
+  assert.equal(image.toString('ascii', 8, 12), 'WEBP', `${imageName} must be available as WebP`)
+}
 assert.doesNotMatch(wizardSource, /sdk-windows-handoff|Windows 备用接入|ai-onboarding-dialog/, 'Project onboarding should not expose the legacy Windows handoff')
 assert.doesNotMatch(dataSource, /prepareAiOnboardingTask|reissueOnboardingHandoff|backupSdkLanguage/, 'Project onboarding should not generate or reissue handoffs')
-assert.match(aiCodingPane, /class="ai-progress-steps" role="list"/, 'AI Coding progress should be a status list')
-assert.match(aiCodingPane, /class="progress-step ai-progress-step"[\s\S]*?role="listitem"/, 'AI Coding progress rows should not masquerade as buttons')
-assert.match(manualPane, /activeStep === 'acceptance'[\s\S]*?在真实业务系统中验证/, 'Manual access must separate browser and business acceptance from platform self-check')
-assert.match(aiCodingPane, /接入报告[\s\S]*?aiReportAvailable[\s\S]*?平台接入检查/, 'AI reports and platform observations should be presented separately')
-assert.match(aiCodingPane, /readinessSource\(item\)/, 'Platform observations should expose their evidence scope and available time')
+assert.match(aiCodingPane, /class="ai-workbench-panel ai-task-summary-panel"[\s\S]*?<AiCodingTaskMetadata\b[\s\S]*?<ul v-if="aiReportAvailable" class="ai-progress-steps" role="list"[\s\S]*?<li\s+v-for="item in aiDisplaySteps"[\s\S]*?taskResultText/, 'The task summary should reuse task metadata and display actual report rows when available')
+assert.match(manualPane, /activeStep === 'frontend'[\s\S]*?登录后测试收发消息/, 'Embedding instructions should retain the technical browser check')
+assert.match(aiCodingPane, /平台接入检查[\s\S]*?重新检查[\s\S]*?<ul class="ai-check-list"[\s\S]*?statusLabel\(item\.status\)[\s\S]*?排查详情/, 'Platform checks should show concise status rows alongside the refresh and troubleshooting actions')
+assert.match(aiCodingPane, /class="ai-diagnostic-panels"[\s\S]*?class="ai-workbench-panel ai-platform-checks"[\s\S]*?class="ai-workbench-panel ai-task-summary-panel"[\s\S]*?class="ai-workbench-panel ai-task-activity-panel"[\s\S]*?class="ai-workbench-panel ai-heartbeat-panel"/, 'Diagnostic reading order should be checks, task summary, recent activity and business heartbeat')
+assert.match(aiCodingPane, /v-if="panels\.task === 'expanded' && onboardingTask" class="ai-workbench-panel ai-task-summary-panel"[\s\S]*?v-if="panels\.task === 'expanded'" class="ai-workbench-panel ai-task-activity-panel"/, 'The task and activity cards should both depend on actionable work')
+assert.match(aiCodingPane, /v-if="panels\.task === 'record'"[^>]*@click="openTaskRecords"\s*>任务记录/, 'Historical AI work should be accessible via the task record entry')
+assert.match(aiCodingPane, /v-if="showOfflineHistory && latestInstanceRecord"[\s\S]*?aria-label="接入信息"[\s\S]*?latestInstanceRecord\.instanceId[\s\S]*?aria-label="最近动态"[\s\S]*?<AiCodingTaskTimeline[^>]*:events="offlineActivity"/, 'The offline history should show the recorded instance and recent evidence')
+assert.match(wizardSource, /const showOfflineHistory = computed\(\(\) => !loading\.value && panels\.value\.heartbeat === 'offline'\s*&& panels\.value\.task !== 'expanded' && Boolean\(latestInstanceRecord\.value\)\)/, 'Offline history should use a confirmed offline observation and avoid duplicating an active task')
+assert.match(aiCodingPane, /v-if="hiddenTaskEventCount"[^>]*@click="openTaskEvents"[\s\S]*?查看全部[\s\S]*?<AiCodingTaskTimeline\b[^>]*:events="recentTaskEvents"/, 'Recent task activity should reuse the timeline and link to additional events in the drawer')
+assert.match(aiCodingPane, /<template v-if="hiddenTaskEventCount" #continuation>[\s\S]*?@click="openTaskEvents"[\s\S]*?<MoreFilled\s*\/>[\s\S]*?\{\{ hiddenTaskEventCount \}\}/, 'The continuation should open the full timeline only when additional events exist')
+assert.doesNotMatch(aiCodingPane, /<details\b|<summary\b|查看全部检查/, 'The workbench should display report and check rows without disclosure controls')
+assert.match(aiCodingPane, /业务服务心跳[\s\S]*?businessHeartbeatLabel[\s\S]*?projectOnlineInstanceCount[\s\S]*?latestHeartbeatRecord/, 'The heartbeat panel should report current project instance facts')
+assert.match(aiCodingPane, /<SdkBusinessHeartbeatSignal[\s\S]*?:key="projectCode"[\s\S]*?:state="businessConnectionState"[\s\S]*?:recorded-at="latestHeartbeatRecord"[\s\S]*?:observed-at="loading \? null : instancesObservedAt"/, 'The timeline should follow current project instance observations')
+assert.match(aiCodingPane, /v-if="panels\.heartbeat !== 'hidden'" class="ai-workbench-panel ai-heartbeat-panel"[\s\S]*?v-if="panels\.heartbeat === 'unavailable'"[\s\S]*?<SdkBusinessHeartbeatSignal\s+v-else\b[\s\S]*?panels\.heartbeat === 'unavailable' \? '—' : projectOnlineInstanceCount/, 'The heartbeat graph and current count should be withheld if online state could not be read')
+assert.doesNotMatch(aiCodingPane, /ai-platform-checks__attention/, 'The page should omit the separate full-width heartbeat warning')
+assert.doesNotMatch(aiCodingPane, /readinessSource\(item\)|checkResult\.checks|ai-report-panel/, 'The main AI Coding view should keep raw evidence in the drawer and the report in the task summary')
+const checkDetails = wizardSource.match(/<AppDrawer v-model="checkDetailsVisible"[\s\S]*?<\/AppDrawer>/)?.[0] || ''
+assert.match(checkDetails, /readinessSource\(item\)[\s\S]*?checkResult\.checks[\s\S]*?item\.evidence/, 'The troubleshooting drawer should preserve readiness evidence and manual check details')
 assert.doesNotMatch(wizardSource, /可选 API 调用|参数 JSON/, 'SDK self-check must not render request fields ignored by the backend')
 assert.doesNotMatch(aiCodingPane, /把 SDK 接入任务交给外部 AI 编程工具/, 'AI Coding pane should not use the old verbose heading')
 assert.doesNotMatch(aiCodingPane, /切换工具后复制同一套接入任务，AI 会按步骤向平台回传进度。/, 'AI Coding prompt card should not render the explanatory sentence')
@@ -104,11 +138,14 @@ assert.doesNotMatch(aiCodingPane, /\{\{\s*option\.label\s*\}\}/, 'AI Coding prov
 assert.doesNotMatch(wizardSource, /ai-tool-tabs-track/, 'SDK access should remove the legacy text-tab underline')
 assert.match(providerSelectorSource, /<el-tooltip[\s\S]*?:content="option\.label"/, 'Each AI Coding provider icon should expose its software name on hover')
 assert.match(providerSelectorSource, /role="tab"[\s\S]*?:aria-label="option\.label"[\s\S]*?:aria-selected=/, 'Provider icon buttons should preserve accessible labels and selection state')
+assert.match(providerSelectorSource, /aiCodingProviderIcons\[option\.value\]/, 'The provider selector should use the shared icons')
+assert.match(aiCodingPane, /taskProviderIcon[\s\S]*?aiCodingProviderLabel\(onboardingTask\.executorProvider\)/, 'The task summary should pair its provider icon with the provider name')
+assert.match(wizardSource, /aiCodingProviderIcons\[onboardingTask\.value\.executorProvider\]/, 'The task summary should use the shared provider icons')
 for (const iconName of ['codex', 'cursor', 'trae', 'claude-code']) {
   assert.match(
-    providerSelectorSource,
+    providerIconsSource,
     new RegExp(`@/assets/ai-coding-providers/${iconName}\\.svg`),
-    `AI Coding provider selector should use the local ${iconName} icon`,
+    `AI Coding provider icons should use the local ${iconName} asset`,
   )
 }
 assert.match(
@@ -117,6 +154,7 @@ assert.match(
   'AI Coding task-state failure must not make the manual SDK workbench unavailable',
 )
 assert.match(wizardSource, /AiCodingTaskDetailPanel/, 'SdkAccessWizard should reuse the common task detail panel')
+assert.match(wizardSource, /<AiCodingTaskDetailPanel\b[^>]*:read-only="taskRecordMode"/, 'Historical tasks should reuse the read-only detail view')
 assert.match(wizardSource, /<AiCodingTaskDetailPanel[\s\S]*?@reissue="handleOnboardingTaskReissue"/, 'Project task details should allow a person to reissue an MCP claim code')
 assert.match(wizardSource, /<AiHandoffDialog[\s\S]*?scenario="ai-coding-task"/, 'Project task recovery should use the shared MCP dialog')
 assert.match(wizardSource, /issueAiCodingHandoff\(taskId\)/, 'Recovery must request the one-time MCP claim code')
@@ -159,38 +197,33 @@ assert.match(
 )
 assert.match(
   wizardStyle,
-  /\.manual-access-pane\s*\{[\s\S]*?flex:\s*1 1 auto[\s\S]*?\.ai-coding-access-pane\s*\{[\s\S]*?flex:\s*1 1 auto/,
-  'AI Coding pane should grow with the workbench so the progress card can reach the sidebar bottom',
+  /\.manual-access-pane\s*\{[\s\S]*?flex:\s*1 1 auto/,
+  'The manual pane should still grow with the workbench',
 )
 assert.match(
   aiCodingFigmaStyle,
-  /\.sdk-access-page \.ai-coding-main\s*\{\s*align-self:\s*stretch/,
-  'AI Coding main panel should align with the bottom of the progress card',
+  /\.ai-coding-access-pane\s*\{[^}]*flex:\s*1 0 auto;[^}]*flex-direction:\s*column;[^}]*container:\s*sdk-access\s*\/\s*inline-size/,
+  'The AI pane should fill available height and use its own width for responsive layout',
+)
+assert.match(
+  aiCodingFigmaStyle,
+  /\.ai-diagnostic-panels\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+  'The diagnostic panels should stack in narrow workspaces',
+)
+assert.match(
+  aiCodingFigmaStyle,
+  /@container sdk-access[^{}]*\{\s*\.ai-diagnostic-panels\s*\{[^}]*flex:\s*1 0 auto;[^}]*grid-template-areas:\s*"checks heartbeat";[^}]*\}\s*\.ai-diagnostic-panels--with-task\s*\{[^}]*grid-template-rows:\s*minmax\(max-content, 1fr\) max-content;[^}]*grid-template-areas:\s*"checks task"\s*"events heartbeat"/,
+  'The wide diagnostic grid should stretch its first row to fill the available space and fit the content in the second row',
 )
 assert.doesNotMatch(
   aiCodingFigmaStyle,
-  /\.sdk-access-page \.ai-coding-main\s*\{\s*min-height:\s*786px/,
-  'AI Coding main panel should not keep the old fixed 786px min-height',
-)
-assert.match(
-  aiCodingFigmaStyle,
-  /\.sdk-access-page \.ai-coding-side\.access-progress--refined\s*\{[\s\S]*?position:\s*relative\s*!important[\s\S]*?top:\s*0\s*!important[\s\S]*?min-height:\s*100%\s*!important/,
-  'AI Coding progress card should stretch to the workbench bottom instead of using a fixed height',
+  /\.ai-coding-(?:side|main)\b/,
+  'The AI workbench should not retain the old split-pane height and scrolling rules',
 )
 assert.match(
   wizardSource,
   /workbench-page--list/,
-  'SdkAccessWizard should use the list-fill bottom inset so the progress card aligns with the sidebar',
-)
-assert.match(
-  aiCodingFigmaStyle,
-  /\.sdk-access-page \.ai-coding-side\.access-progress--refined \.progress-step\s*\{[\s\S]*?min-height:\s*64px\s*!important[\s\S]*?padding-top:\s*9px\s*!important[\s\S]*?padding-bottom:\s*9px\s*!important/,
-  'AI Coding progress node cards should stay tall enough to read comfortably',
-)
-assert.match(
-  aiCodingFigmaStyle,
-  /\.sdk-access-page \.ai-progress-meta\s*\{[\s\S]*?display:\s*grid[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\)\s*auto[\s\S]*?:deep\(\.el-tag\)\s*\{[\s\S]*?grid-column:\s*1\s*\/\s*-1[\s\S]*?max-width:\s*100%[\s\S]*?white-space:\s*normal/,
-  'AI Coding session status should use its own full-width row and remain readable without clipping',
+  'SdkAccessWizard should retain the shared bottom inset',
 )
 assert.doesNotMatch(
   aiCodingFigmaStyle,

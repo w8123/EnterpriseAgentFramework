@@ -68,7 +68,7 @@
       <p v-if="reviewError" class="error-message" role="alert">{{ reviewError }}</p>
       <template v-if="reviewed && reviewed.arguments">
         <p class="review-note">请核对以下内容。输入可能包含敏感信息，批准后 AI 可按此内容执行一次。
-          {{ isRegistryEnrollment ? '批准后，当前 AI 连接可以签发并接收一次性 SDK 接入令牌，用于此项目的业务服务首次注册。令牌有效 72 小时，仅可成功使用一次。'
+          {{ isRegistryEnrollment ? '批准后，当前 AI 连接可为新项目创建待接入记录并签发令牌，也可为已有待接入项目重新签发。重新签发会使原令牌失效。新令牌在 72 小时内可成功使用一次。'
             : isKnowledgeSettings ? '保存使用你的平台权限，会影响之后的检索。当前设置或资源归属变化后须重新申请；保存不会自动重新解析文件。'
             : isWorkflowPublication ? '发布使用你的平台权限，会替换 Workflow 的线上版本。完整定义、固定后的业务契约或当前线上版本变化后，须重新申请审核。'
             : isAgentPublication ? '发布使用你的平台权限，会替换 Agent 的线上配置，并固定下方列出的 Workflow 版本；配置或版本变化后须重新申请审核。'
@@ -873,7 +873,8 @@ const reviewInput = computed(() => {
   const args = approval?.arguments
   if (!approval || !args) return null
   return approval.action === 'REGISTRY_ENROLLMENT'
-    ? { projectCode: args.projectCode, ttlHours: args.ttlHours, invocationId: args.invocationId }
+    ? { projectCode: args.projectCode, name: args.name, baseUrl: args.baseUrl, sdkLanguage: args.sdkLanguage,
+        ttlHours: args.ttlHours, invocationId: args.invocationId }
     : approval.action === 'KNOWLEDGE_SETTINGS_WRITE'
     ? { resource: args.resource, before: args.before, after: args.after, changes: args.changes }
     : approval.action === 'WORKFLOW_PUBLISH'

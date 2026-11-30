@@ -60,11 +60,6 @@ function relPath(abs) {
   return path.relative(root, abs).replace(/\\/g, '/')
 }
 
-function serviceNameForFile(rel) {
-  const match = rel.match(/^(reachai-[^/]+-service)\//)
-  return match ? match[1] : 'unknown-service'
-}
-
 function ownerForInternalPath(internalPath) {
   if (internalPath.startsWith('/internal/runtime/')) {
     return 'reachai-runtime-service'

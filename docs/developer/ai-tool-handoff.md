@@ -28,7 +28,7 @@
 
 ## 第 2 步：在功能页点「交给我的 AI」
 
-项目接入工作台、业务页面工作台、用 AI 改造业务能力、Workflow、MCP 开放、知识库等页面右上角都有 **交给我的 AI**。例如在 Workflow 列表点它：
+业务页面工作台、用 AI 改造业务能力、Workflow、MCP 开放、知识库等页面都提供 **交给我的 AI**。例如在 Workflow 列表点它：
 
 ![交给我的 AI](../images/manual/dev-handoff.webp)
 
@@ -41,11 +41,13 @@
 
 ## 接入任务怎么交接
 
-连接完成后，也可以在业务系统代码仓库里对 AI 说「帮我接入 ReachAI」。AI 检查仓库并确认项目与技术栈，已有项目通过 `reachai_project_onboarding_start` 创建或续接任务。Codex、Cursor、Trae、Claude Code 对应的 `executorProvider` 分别是 `CODEX`、`CURSOR`、`TRAE`、`CLAUDE_CODE`，其他支持 MCP 的编码工具填 `OTHER`。已领取的任务可以继续，同一账号创建且未被占用的任务可以绑定当前连接；任务由其他连接持有时按返回提示处理。
+连接完成后，也可以在业务系统代码仓库里对 AI 说「帮我接入 ReachAI」。AI 检查仓库并确认项目与技术栈，已注册项目通过 `reachai_project_onboarding_start` 创建或续接任务。Codex、Cursor、Trae、Claude Code 对应的 `executorProvider` 分别是 `CODEX`、`CURSOR`、`TRAE`、`CLAUDE_CODE`，其他支持 MCP 的编码工具填 `OTHER`。已领取的任务可以继续，同一账号创建且未被占用的任务可以绑定当前连接；任务由其他连接持有时按返回提示处理。
 
-首次接入的新项目先确认项目编码。AI 用 `reachai_onboarding_resources` 获取资源，用 `reachai_onboarding_enrollment_request` 申请首次注册授权。本人在「待办与审核」核对并批准后，AI 再用 `reachai_onboarding_enrollment_execute` 签发一次性 SDK 接入令牌。令牌用于业务服务的受保护环境配置；首次注册成功后，再启动接入任务。
+首次接入时，告诉 AI 项目编码、名称、后端地址和技术栈。AI 用 `reachai_onboarding_resources` 获取资源，用 `reachai_onboarding_enrollment_request` 申请签发令牌。你在「待办与审核」核对并批准后，AI 用 `reachai_onboarding_enrollment_execute` 签发令牌。签发后，可以在「项目管理」看到 **待接入** 项目。已有待接入项目需要补发令牌时，继续用原来的项目编码申请。
 
-在项目接入工作台点「交给我的 AI」，可复制带项目编码的提示词，让 AI 发起或续接任务。进度、问题、平台校验和验收在工作台查看。
+让 AI 按对应技术栈协助安装 SDK 和配置业务服务。用受保护的环境配置向业务后端提供令牌，再启动服务。SDK 首次注册成功后，同一个项目会显示 **已注册**，此时让 AI 发起项目接入任务。
+
+按 [连接业务系统的步骤](connect-project.md#第-4-步在项目接入工作台里核对) 获取带项目编码的任务说明，在业务代码仓库中的 AI 对话里发起或续接任务。
 
 业务页面工作台的「交给我的 AI」仍由页面签发**一次性领取码**。AI 用 `reachai_ai_coding_task_claim` 领取任务后：
 

@@ -85,11 +85,6 @@ export class JsonRpcConnection {
     this.write({ id, result });
   }
 
-  respondError(id: JsonRpcId, code: number, message: string): void {
-    this.requireOpen();
-    this.write({ id, error: { code, message } });
-  }
-
   onNotification(listener: (notification: JsonRpcNotification) => void): () => void {
     this.events.on('notification', listener);
     return () => this.events.off('notification', listener);

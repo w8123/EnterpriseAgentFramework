@@ -172,7 +172,6 @@ function reciprocalPair(first, second) {
 
 function validateService(service) {
   const serviceName = service.name || '(unnamed)'
-  const packagePrefix = service.packagePrefix || ''
   const declaredModules = new Set(service.modules || [])
   const allowedPairs = new Set(service.allowedReciprocalPairs || [])
   const forbiddenEdges = new Set(service.forbiddenEdges || [])

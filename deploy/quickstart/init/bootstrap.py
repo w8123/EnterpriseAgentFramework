@@ -28,6 +28,7 @@ TOKEN_FILE = os.environ.get("ENROLLMENT_TOKEN_FILE", "/shared/yudao-enrollment-t
 PROJECT_CODE = "yudao-erp"
 AGENT_SLUG = "erp-assistant"
 YUDAO_ADMIN_ROLE = "super_admin"
+YUDAO_ACCEPTANCE_ROLE = "reachai_demo_writer"
 
 LLM_PROVIDER = (os.environ.get("LLM_PROVIDER") or "deepseek").strip().lower()
 LLM_BASE_URL = (os.environ.get("LLM_BASE_URL") or "").strip()
@@ -205,14 +206,20 @@ def sync_business_methods():
 
 
 def ensure_tool_acl(project):
-    """芋道超级管理员（admin 账号）可以用芋道的全部工具。员工能用什么仍按这里的规则控制。"""
-    for rule in items_of(call("GET", "/api/tool-acl", params={"roleCode": YUDAO_ADMIN_ROLE, "size": 100})):
-        if rule.get("projectCode") == PROJECT_CODE and rule.get("targetName") == "*":
-            return
-    call("POST", "/api/tool-acl", {"roleCode": YUDAO_ADMIN_ROLE, "projectId": project["id"], "projectCode": PROJECT_CODE,
-                                   "targetKind": "TOOL", "targetName": "*", "permission": "ALLOW",
-                                   "note": "一键体验：芋道超级管理员可用芋道全部工具", "enabled": True})
-    log(f"调用权限：芋道角色 {YUDAO_ADMIN_ROLE} 可用 {PROJECT_CODE} 全部工具")
+    """演示管理员可用全部能力，验收员工只可查库存与提请新建客户。"""
+    grants = {
+        YUDAO_ADMIN_ROLE: ("*",),
+        YUDAO_ACCEPTANCE_ROLE: (f"{PROJECT_CODE}:erpStockPage", f"{PROJECT_CODE}:erpCustomerCreate"),
+    }
+    for role, targets in grants.items():
+        rules = items_of(call("GET", "/api/tool-acl", params={"roleCode": role, "size": 100}))
+        existing = {rule.get("targetName") for rule in rules if rule.get("projectCode") == PROJECT_CODE}
+        for target in targets:
+            if target in existing:
+                continue
+            call("POST", "/api/tool-acl", {"roleCode": role, "projectId": project["id"], "projectCode": PROJECT_CODE,
+                                           "targetKind": "TOOL", "targetName": target, "permission": "ALLOW",
+                                           "note": "一键体验：芋道演示权限", "enabled": True})
 
 
 def ensure_embed_policy(agent_ids):
@@ -250,7 +257,8 @@ def ensure_mcp_publication(project, methods):
             raise SystemExit(f"[reachai-init] MCP 发布预检没通过：{json.dumps(report, ensure_ascii=False)[:500]}")
         call("POST", f"/api/mcp/publications/{pub['id']}/publish", {"irreversibleAcknowledged": False})
     call("PUT", f"/api/mcp/publications/{pub['id']}/employee-access",
-         {"projectId": project["id"], "projectCode": PROJECT_CODE, "displayName": "芋道 ERP", "enabled": True})
+         {"projectId": project["id"], "projectCode": PROJECT_CODE, "displayName": "芋道 ERP", "enabled": True,
+          "writeApprovalRequired": True})
     log(f"MCP 发布 {name} 已发布，员工可在芋道对话面板里生成 AI 工具连接")
 
 

@@ -6,11 +6,10 @@
         <h2 id="onboarding-title">接入进度</h2>
         <span class="onboarding__count">{{ progress.complete ? '已完成' : `${progress.done} / ${progress.total}` }}</span>
       </button>
-      <p v-if="!open && next" class="onboarding__next">
+      <p v-if="!open && !progress.complete && next" class="onboarding__next">
         下一步：{{ next.title }}
-        <el-button v-if="next.action" link type="primary" :loading="busy === next.key" @click="act(next)">{{ next.action.label }}</el-button>
+        <el-button v-if="next.action && canWrite" link type="primary" :loading="busy === next.key" @click="act(next)">{{ next.action.label }}</el-button>
       </p>
-      <p v-else-if="!open && progress.complete" class="onboarding__next">员工和助手已经可以使用这个系统。</p>
       <el-button v-if="open" link :loading="loading" @click="load">刷新</el-button>
     </header>
     <ol v-if="open" class="onboarding__steps">
@@ -70,12 +69,13 @@ function toggle() {
   open.value = !open.value
 }
 
-/** 每一项各读各的：读不到的当作还没做（登录入口读不到当作看不到），不让一处失败挡住整条进度。 */
+/** 单项读取失败时仍展示其他步骤。 */
 async function load() {
   const mine = ++sequence
   loading.value = true
   // 自己数全项目的接口，不受页面上筛选条件的影响；鉴权配置按已接纳的任一接口定位。
   const [all, accepted] = await Promise.all([apiPage(), apiPage('ACCEPTED')])
+  if (mine !== sequence) return
   const [auth, tools, login, evaluation] = await Promise.all([
     authStatus(accepted.firstId), employeeToolCount(), loginEntry(), evalState(),
   ])
@@ -159,8 +159,14 @@ async function act(step: OnboardingStep) {
   }
 }
 
-watch(() => [props.projectId, props.projectCode, props.refreshKey], () => { void load() }, { immediate: true })
-watch(() => props.projectId, () => { userToggled = false })
+watch([() => props.projectId, () => props.projectCode, () => props.refreshKey], ([id, code], previous) => {
+  if (id !== previous?.[0] || code !== previous?.[1]) {
+    facts.value = null
+    userToggled = false
+    open.value = true
+  }
+  void load()
+}, { immediate: true })
 </script>
 
 <style scoped>

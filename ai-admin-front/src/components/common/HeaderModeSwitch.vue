@@ -12,9 +12,11 @@ const props = withDefaults(
     modelValue: string
     options: HeaderModeOption[]
     ariaLabel?: string
+    appearance?: 'default' | 'filled'
   }>(),
   {
     ariaLabel: '页面模式',
+    appearance: 'default',
   },
 )
 
@@ -24,7 +26,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div class="header-mode-switch" role="tablist" :aria-label="props.ariaLabel">
+  <div class="header-mode-switch" :class="{ 'is-filled': props.appearance === 'filled' }" role="tablist" :aria-label="props.ariaLabel">
     <button
       v-for="option in props.options"
       :key="option.value"
@@ -85,6 +87,18 @@ const emit = defineEmits<{
 .header-mode-switch__item:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
+}
+
+.header-mode-switch.is-filled {
+  .header-mode-switch__item {
+    min-height: 36px;
+    border-radius: var(--radius-md);
+  }
+
+  .header-mode-switch__item:not(.is-active) {
+    border-color: var(--border-subtle);
+    background: var(--surface-glass-control);
+  }
 }
 
 @media (max-width: 760px) {
