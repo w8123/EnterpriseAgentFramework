@@ -1387,6 +1387,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     session.getMapper(ScanModuleMapper.class),
                     session.getMapper(SemanticDocMapper.class),
                     session.getMapper(RegistryCredentialMapper.class),
+                    enrollment,
                     registrySecurity,
                     org.mockito.Mockito.mock(CapabilityScanProjectBlockerService.class),
                     session.getMapper(ToolDefinitionMapper.class),
@@ -1506,7 +1507,10 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             Files.deleteIfExists(credentialFile);
             sdkProperties.getRegistry().setCredentialStorePath(credentialFile.toString());
             closers.add(() -> Files.deleteIfExists(credentialFile));
-            RegistryEnrollmentService.IssuedEnrollment issued = tx.execute(status -> enrollment.create(PROJECT_CODE, 1L));
+            RegistryEnrollmentService.IssuedEnrollment issued = tx.execute(status -> enrollment.create(
+                    new RegistryEnrollmentService.EnrollmentProject(PROJECT_CODE,
+                            sdkProperties.getProject().getName(), "test", null, "PRIVATE",
+                            sdkBridge.baseUrl(), "", "java", true, null), 1L));
             assertNotNull(issued);
             sdkProperties.getRegistry().setEnrollmentToken(issued.enrollmentToken());
             starter = new ReachAiRegistryClient(sdkProperties,
