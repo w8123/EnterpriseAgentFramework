@@ -86,7 +86,14 @@ const loadErrorState = read(
 )
 const api = read('src/api/pageWorkbench.ts')
 const mcpPagePrompt = read('src/components/ai-access/prompts/page-workbench.ts')
-const mcpTaskRules = read('src/components/ai-access/promptHelpers.ts')
+const mcpPageGuide = read(
+  'reachai-control-service/src/main/resources/ai-assist/guides/page-workbench.md',
+  repositoryRoot,
+)
+const mcpTaskGuide = read(
+  'reachai-control-service/src/main/resources/ai-assist/guides/ai-coding-task.md',
+  repositoryRoot,
+)
 const taskApi = read('src/api/aiCodingTasks.ts')
 const pageMapProvider = read(
   'reachai-control-service/src/main/java/com/enterprise/ai/control/pageworkbench/application/PageMapScanTaskProvider.java',
@@ -773,11 +780,14 @@ for (const forbidden of ['setInterval(', 'setTimeout(', 'mock', '模拟数据'])
   expectExcludes(composable, forbidden, 'useBusinessPageWorkbench')
 }
 
-for (const required of ['reachai_ai_coding_task_claim', 'reachai_ai_coding_task_context', 'AI_CODING_TASK_RULES']) {
+for (const required of ['reachai_integration_guide', 'topic="page-workbench"', 'taskId', 'claimCode']) {
   expectIncludes(mcpPagePrompt, required, 'MCP page task prompt')
 }
+for (const required of ['reachai_ai_coding_task_claim', 'reachai_ai_coding_task_context', 'topic="ai-coding-task"']) {
+  expectIncludes(mcpPageGuide, required, 'MCP page task guide')
+}
 for (const required of ['requiredBeforeEditing=true', 'WAITING_USER', 'RESULT_APPLIED', 'artifactKey', '每两分钟', '不安装常驻程序']) {
-  expectIncludes(mcpTaskRules, required, 'MCP task recovery and evidence rules')
+  expectIncludes(mcpTaskGuide, required, 'MCP task recovery and evidence rules')
 }
 expectIncludes(
   pageMapProvider,
