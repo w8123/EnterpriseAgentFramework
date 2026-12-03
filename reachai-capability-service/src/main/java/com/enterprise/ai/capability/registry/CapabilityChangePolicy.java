@@ -68,6 +68,14 @@ public class CapabilityChangePolicy {
                 }
             }
             Map<String, Object> metadata = new LinkedHashMap<>(item.metadata() == null ? Map.of() : item.metadata());
+            if (metadata.containsKey("implementationRevision")) {
+                Object revision = metadata.get("implementationRevision");
+                if (!(revision instanceof String value) || value.isEmpty()
+                        || !com.enterprise.ai.reach.sdk.capability.ReachCapabilityRevision.endpoint(name, value).equals(item.endpointPath())
+                        || !"POST".equalsIgnoreCase(first(item.httpMethod(), "POST"))) {
+                    throw new IllegalArgumentException("Versioned business method requires its matching POST callback route");
+                }
+            }
             metadata.remove("sideEffect"); // Dedicated declaration is the single owner of this value.
             metadata.put("assetType", CapabilityAssetType.fromMetadata(metadata).name());
             result.add(new CapabilityRegistration(name, first(item.title(), name),

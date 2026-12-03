@@ -215,7 +215,7 @@ public class ControlProjectAgentProvisioningService {
                 + " 助手";
     }
 
-    String resolveSupervisorModelInstanceId(
+    public String resolveSupervisorModelInstanceId(
             String requestedModelInstanceId) {
         List<Map<String, Object>> activeModels =
                 modelDataList(modelCatalogClient.list(null, "LLM", null))

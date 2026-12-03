@@ -1,0 +1,23 @@
+name: 需求或接入建议（Feature Request）
+description: 提出新功能、业务系统接入适配或文档改进建议
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 业务场景与痛点
+      description: 请描述你想在什么业务系统或使用角色下解决什么问题。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+      description: 你希望 ReachAI 提供怎样的交互、接口、SDK 或治理能力？
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 备选方案或补充信息
+      description: 现有技术栈（如 Java/Python/PHP/Go/C#）、约束条件或参考案例。

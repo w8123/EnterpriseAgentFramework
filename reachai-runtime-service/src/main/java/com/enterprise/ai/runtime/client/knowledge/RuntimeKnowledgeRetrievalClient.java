@@ -33,6 +33,7 @@ public interface RuntimeKnowledgeRetrievalClient {
     class KnowledgeRetrievalRequest {
         private String query;
         private List<String> knowledgeBaseCodes;
+        private List<com.enterprise.ai.common.knowledge.ProjectKnowledgeBinding> sdkKnowledgeBindings;
         private String userId;
         private Integer topK;
         private Float similarityThreshold;

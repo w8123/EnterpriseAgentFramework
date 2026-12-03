@@ -33,7 +33,9 @@ class ControlAiAssistArtifactControllerTest {
                 .andExpect(jsonPath("$.sdkArtifacts.length()").value(8))
                 .andExpect(jsonPath("$.sdkArtifacts[0].artifactId").value("reachai-capability-sdk"))
                 .andExpect(jsonPath("$.sdkArtifacts[0].pomIntegritySha256").isNotEmpty())
-                .andExpect(jsonPath("$.sdkArtifacts[1].artifactId").value("reachai-spring-boot2-starter"));
+                .andExpect(jsonPath("$.sdkArtifacts[1].artifactId").value("reachai-spring-boot2-starter"))
+                .andExpect(jsonPath("$.optionalArtifacts[0].artifactId").value("reachai-workflow-jvm"))
+                .andExpect(jsonPath("$.optionalArtifacts[0].pomIntegritySha256").isNotEmpty());
     }
 
     @Test
@@ -176,6 +178,7 @@ class ControlAiAssistArtifactControllerTest {
     void servesJavaSdkJarPomAndMatchingHashes() throws Exception {
         for (String artifactId : java.util.List.of(
                 ControlJavaSdkArtifactSupport.CAPABILITY_SDK,
+                ControlJavaSdkArtifactSupport.WORKFLOW_JVM,
                 ControlJavaSdkArtifactSupport.SPRING_BOOT2_STARTER)) {
             String version = ControlJavaSdkArtifactSupport.VERSION;
 

@@ -266,6 +266,7 @@ public class RuntimeWorkflowReadOnlyTrialService {
                         command.graphSha256())) {
             throw conflict("WORKFLOW_TRIAL_DRAFT_STALE");
         }
+        RuntimePublishedWorkflowSnapshot.requireSdkResourceBindings(saved, saved.getGraphSpecJson());
         return saved;
     }
 

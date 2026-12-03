@@ -36,6 +36,24 @@ import static org.mockito.Mockito.when;
 class RuntimeGraphSpecExecutorTest {
 
     @Test
+    void sdkModelChecksCurrentGrantOnEveryRunBeforeTheModelReceivesAnyRequest() {
+        var guard = mock(com.enterprise.ai.runtime.client.control.RuntimeSdkResourceGuard.class);
+        var executor = new RuntimeGraphSpecExecutor(new ObjectMapper(), modelClient, capabilityClient, mock(RuntimeControlCatalogClient.class));
+        executor.setSdkResourceGuard(guard);
+        var binding = com.enterprise.ai.common.resources.SdkResourceBinding.model("chat", "model-a");
+        String graph = """
+                {"entryNodeId":"ask","exitNodeIds":["ask"],"nodes":[{"id":"ask","type":"LLM","config":{
+                 "modelInstanceId":"model-a","userPrompt":"Hello","sdkResourceAccess":{"projectId":7,"projectCode":"orders",
+                 "bindings":[{"kind":"MODEL","alias":"chat","target":"model-a"}]}}}],"edges":[]}
+                """;
+        assertTrue(executor.execute(graph, Map.of("message", "hello")).success());
+        assertEquals(1, modelClient.requests.size());
+        org.mockito.Mockito.doThrow(new IllegalStateException("grant withdrawn")).when(guard).require(7L, "orders", List.of(binding));
+        assertEquals("SDK_PROJECT_RESOURCE_ACCESS_DENIED", executor.execute(graph, Map.of("modelInstanceId", "other")).code());
+        assertEquals(1, modelClient.requests.size());
+    }
+
+    @Test
     void trustedDraftSendsOnlyConfirmedOptionalValuesAndIgnoresFlattenedSpoof() throws Exception {
         var control = mock(RuntimeControlCatalogClient.class);
         when(control.executePageBridge(any())).thenReturn(new RuntimeControlCatalogClient.PageBridgeExecutionResponse(

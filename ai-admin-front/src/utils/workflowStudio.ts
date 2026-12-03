@@ -13,6 +13,7 @@ import type {
   SaveWorkflowWorkingCopyRequest,
   WorkflowWorkingCopyState,
 } from '@/types/workflow'
+import { isSdkDefinition } from '@/utils/studio/values'
 import {
   canvasToDefinition,
   createDefaultNodeData,
@@ -149,12 +150,24 @@ function workflowStudioToCanvasSource(studio: WorkflowWorkingCopyState): Workflo
   const form = workflowStudioToCanvasForm(studio)
   return {
     ...form,
+    definitionAuthority: workflowDefinitionAuthority(studio),
     id: studio.workflowId,
     keySlug: form.keySlug || studio.workflowId || 'workflow',
     canvasJson: studio.canvasJson || undefined,
     createdAt: '',
     updatedAt: '',
   }
+}
+
+/** Older SDK working copies identified their source in extraJson before definitionAuthority was recorded. */
+export function workflowDefinitionAuthority(studio: Pick<WorkflowWorkingCopyState, 'definitionAuthority' | 'extraJson'>) {
+  if (studio.definitionAuthority) return studio.definitionAuthority
+  try {
+    if (studio.extraJson && isSdkDefinition({ extra: JSON.parse(studio.extraJson) })) return 'SDK'
+  } catch {
+    // A damaged optional metadata field must not prevent the graph from opening.
+  }
+  return 'USER'
 }
 
 function workflowStudioToCanvasForm(studio: WorkflowWorkingCopyState): AgentForm {

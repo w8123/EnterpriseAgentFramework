@@ -8,12 +8,18 @@ import java.util.Map;
 public class ReachAiInvocationContext {
 
     private final ReachAiInvocationClaims claims;
+    private final String capabilityName;
 
     public ReachAiInvocationContext(ReachAiInvocationClaims claims) {
+        this(claims, claims == null ? null : claims.getCapabilityName());
+    }
+
+    ReachAiInvocationContext(ReachAiInvocationClaims claims, String capabilityName) {
         if (claims == null) {
             throw new IllegalArgumentException("claims is required");
         }
         this.claims = claims;
+        this.capabilityName = capabilityName;
     }
 
     public ReachAiInvocationClaims getClaims() {
@@ -29,7 +35,7 @@ public class ReachAiInvocationContext {
     }
 
     public String getCapabilityName() {
-        return claims.getCapabilityName();
+        return capabilityName;
     }
 
     public String getTenantId() {

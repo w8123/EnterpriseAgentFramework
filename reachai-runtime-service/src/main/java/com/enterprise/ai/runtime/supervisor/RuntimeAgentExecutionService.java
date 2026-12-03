@@ -12,6 +12,7 @@ import com.enterprise.ai.runtime.execution.RuntimeWorkflowApprovalService;
 import com.enterprise.ai.runtime.execution.RuntimeAgentRunLifecyclePort;
 import com.enterprise.ai.runtime.execution.RuntimeAgentExecutionCancellation;
 import com.enterprise.ai.runtime.agent.RuntimeAgentConfigSnapshot;
+import com.enterprise.ai.runtime.agent.RuntimeSdkAgentResourceAccess;
 import com.enterprise.ai.runtime.agent.RuntimeAgentMemoryPolicy;
 import com.enterprise.ai.runtime.agent.RuntimeAgentExecutionContext;
 import com.enterprise.ai.runtime.agent.RuntimeAgentExecutionContextResolver;
@@ -41,6 +42,13 @@ public class RuntimeAgentExecutionService implements RuntimePublishedAgentExecut
     private final RuntimeInteractionResumeService interactionResumeService;
     private final RuntimeSessionClearPort sessionClearPort;
     private final RuntimeAgentRunLifecyclePort runLifecyclePort;
+
+    private RuntimeSdkAgentResourceAccess sdkResources;
+
+    @Autowired
+    public void setSdkResources(RuntimeSdkAgentResourceAccess sdkResources) {
+        this.sdkResources = sdkResources;
+    }
 
     /** Control-attested debug target key; read only by the internal controller after HMAC verification. */
     public static final String DEBUG_CONFIG_VERSION_KEY = "__debugConfigVersionId";
@@ -256,6 +264,17 @@ public class RuntimeAgentExecutionService implements RuntimePublishedAgentExecut
                 TrustedPersonalMemoryContext.empty());
     }
 
+    private boolean sdkResourcesGranted(RuntimeAgentView agent, RuntimeAgentConfigSnapshot version) {
+        if (!"SDK".equals(agent.definitionAuthority())) return true;
+        if (sdkResources == null) return false;
+        try {
+            sdkResources.require(agent, version);
+            return true;
+        } catch (RuntimeException denied) {
+            return false;
+        }
+    }
+
     public void clearSession(String sessionId) {
         clearSession(sessionId, null);
     }
@@ -431,6 +450,8 @@ public class RuntimeAgentExecutionService implements RuntimePublishedAgentExecut
         RuntimeAgentExecutionContext resolved = context.get();
         RuntimeAgentView agent = resolved.agentView();
         RuntimeAgentConfigSnapshot config = resolved.config();
+        if (!sdkResourcesGranted(agent, config)) return error("SDK_RESOURCE_ACCESS_DENIED",
+                "Project access to this Agent's pinned resources could not be verified", agent, body, detailed, List.of(), trustedIdentity);
         Map<String, Object> supervisorInput = new LinkedHashMap<>();
         Object original = continuation.get("originalInput");
         if (original instanceof Map<?, ?> rawOriginal) {
@@ -638,6 +659,8 @@ public class RuntimeAgentExecutionService implements RuntimePublishedAgentExecut
                     "Published Agent runtimeType must be AGENTSCOPE", agentView, body, detailed, bootstrap, trustedIdentity);
         }
 
+        if (!sdkResourcesGranted(agentView, config)) return error("SDK_RESOURCE_ACCESS_DENIED",
+                "Project access to this Agent's pinned resources could not be verified", agentView, body, detailed, bootstrap, trustedIdentity);
         List<RuntimeAgentWorkflowToolSnapshot> tools = context.tools() == null ? List.of() : context.tools();
         bootstrap.add(step("resolve-workflow-tools", String.valueOf(tools.size())));
         bootstrap.add(step("resolve-agent-skills", String.valueOf(

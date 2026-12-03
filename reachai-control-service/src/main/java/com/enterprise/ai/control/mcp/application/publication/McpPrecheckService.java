@@ -70,6 +70,6 @@ public class McpPrecheckService {
                 riskLevel,
                 source.capabilityContractHash(),
                 source.minimumRiskLevel(),
-                source.riskContractVersion());
+                source.riskContractVersion(), source.sdkWorkflow());
     }
 }

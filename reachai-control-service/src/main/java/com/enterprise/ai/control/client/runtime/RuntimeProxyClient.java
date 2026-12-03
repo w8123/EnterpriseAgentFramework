@@ -1,5 +1,7 @@
 package com.enterprise.ai.control.client.runtime;
 
+import com.enterprise.ai.common.resources.SdkAgentDependencies;
+
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -426,6 +428,9 @@ public interface RuntimeProxyClient {
     @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/agent-config-drafts/context", consumes = "application/json")
     ResponseEntity<Object> readAgentDraftContext(@RequestHeader Map<String, String> headers, @RequestBody byte[] exactBody);
 
+    @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/agent-config-drafts/sdk-dependencies", consumes = "application/json")
+    SdkAgentDependencies sdkDependencies(@RequestHeader Map<String, String> headers, @RequestBody byte[] exactBody);
+
     @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/agent-config-drafts/versions", consumes = "application/json")
     ResponseEntity<Object> readAgentConfigVersionsForProject(@RequestHeader Map<String, String> headers, @RequestBody byte[] exactBody);
 
@@ -563,4 +568,14 @@ public interface RuntimeProxyClient {
     ResponseEntity<Object> syncAgentGraphs(@PathVariable("projectCode") String projectCode,
                                            @org.springframework.web.bind.annotation.RequestHeader Map<String, String> headers,
                                            @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.POST, path = "/api/registry/projects/{projectCode}/agents/sync",
+            consumes = "application/json")
+    ResponseEntity<Object> syncAgentDefinitions(@PathVariable("projectCode") String projectCode,
+            @org.springframework.web.bind.annotation.RequestHeader Map<String, String> headers, @RequestBody byte[] body);
+
+    @RequestMapping(method = RequestMethod.POST, path = "/api/registry/projects/{projectCode}/workflow-run-events",
+            consumes = "application/json")
+    ResponseEntity<Object> recordSdkWorkflowEvent(@PathVariable("projectCode") String projectCode,
+            @org.springframework.web.bind.annotation.RequestHeader Map<String, String> headers, @RequestBody byte[] body);
 }

@@ -2,6 +2,7 @@ package com.enterprise.ai.retrieval;
 
 import com.enterprise.ai.domain.dto.RetrievalTestRequest;
 import com.enterprise.ai.domain.dto.RetrievalTestResponse;
+import com.enterprise.ai.security.FileAccessSnapshot;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -9,6 +10,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * User-authorized Knowledge retrieval entry for Runtime, RAG and duplicate search.
@@ -27,6 +29,21 @@ public class KnowledgeRetrievalCore {
         // Without an end-user identity (evaluation, Studio trial runs) only ALL_CALLERS bases are readable.
         var snapshot = request.getUserId() == null || request.getUserId().isBlank()
                 ? authorization.captureOpenOnly() : authorization.capture(request.getUserId());
+        return retrieve(request, snapshot);
+    }
+
+    /** Project grants name an immutable base row. Reusing its business code must never transfer access. */
+    public KnowledgeRetrievalCoreResponse retrieveOpenBase(KnowledgeRetrievalCoreRequest request, long baseId) {
+        return retrieveOpenBases(request, Set.of(baseId));
+    }
+
+    public KnowledgeRetrievalCoreResponse retrieveOpenBases(KnowledgeRetrievalCoreRequest request, Set<Long> baseIds) {
+        var open = authorization.captureOpenOnly();
+        var scoped = new FileAccessSnapshot(null, Map.of(), baseIds.stream().filter(open::isOpen).collect(java.util.stream.Collectors.toSet()));
+        return retrieve(request, scoped);
+    }
+
+    private KnowledgeRetrievalCoreResponse retrieve(KnowledgeRetrievalCoreRequest request, FileAccessSnapshot snapshot) {
         if (!snapshot.hasAccess()) {
             return KnowledgeRetrievalCoreResponse.builder().query(request.getQuery()).searchMode(request.getSearchMode())
                     .totalResults(0).costMs(0L).items(List.of()).diagnostics(Map.of())

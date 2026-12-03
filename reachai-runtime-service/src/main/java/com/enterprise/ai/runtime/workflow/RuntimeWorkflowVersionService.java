@@ -32,7 +32,18 @@ public class RuntimeWorkflowVersionService {
     public RuntimeWorkflowReleaseValidationResult validateRelease(String workflowId) {
         RuntimeWorkflowDefinitionEntity workflow = workflowService.findById(workflowId)
                 .orElseThrow(() -> new IllegalArgumentException("workflow not found: " + workflowId));
-        return validationService.validate(workflow);
+        RuntimeWorkflowReleaseValidationResult validation = validationService.validate(workflow);
+        if (!validation.valid() || !isSdkWorkflow(workflow)) return validation;
+        try {
+            requireSdkReleaseContracts(workflow);
+            capabilityContractPins.validateBusinessMethodReferences(workflow);
+            return validation;
+        } catch (IllegalArgumentException invalid) {
+            return new RuntimeWorkflowReleaseValidationResult(false, List.of(
+                    new RuntimeWorkflowReleaseValidationResult.Item(
+                            "SDK_WORKFLOW_RELEASE_CONTRACT_INVALID", "ERROR", null, invalid.getMessage())),
+                    validation.warnings());
+        }
     }
 
     @Transactional
@@ -120,10 +131,22 @@ public class RuntimeWorkflowVersionService {
     }
 
     private void requireValidRelease(RuntimeWorkflowDefinitionEntity workflow) {
+        requireSdkReleaseContracts(workflow);
         var validation = validationService.validate(workflow);
         if (!validation.valid()) {
             String code = validation.errors().isEmpty() ? "UNKNOWN" : validation.errors().get(0).code();
             throw new IllegalArgumentException("workflow release validation failed: " + code);
+        }
+    }
+
+    private boolean isSdkWorkflow(RuntimeWorkflowDefinitionEntity workflow) {
+        return WorkflowSemanticValues.AUTHORITY_SDK.equals(workflow.getDefinitionAuthority());
+    }
+
+    private void requireSdkReleaseContracts(RuntimeWorkflowDefinitionEntity workflow) {
+        if (isSdkWorkflow(workflow) && WorkflowSemanticValues.CHANNEL_SDK_SYNC.equals(workflow.getCreationChannel())) {
+            RuntimePublishedWorkflowSnapshot.requireSdkOutputSchema(workflow.getOutputSchemaJson());
+            RuntimePublishedWorkflowSnapshot.requireSdkResourceBindings(workflow, workflow.getGraphSpecJson());
         }
     }
 

@@ -126,6 +126,32 @@ class McpWriteApprovalServiceTest {
     }
 
     @Test
+    void typedWriteChecksThePinnedContractBeforeApprovalAndRechecksTheVersionAtExecution() {
+        var contract = new McpToolProjection.SdkWorkflowContract(1L, "yudao-erp", "create", "in", "out");
+        var binding = new com.enterprise.ai.control.mcp.application.protocol.McpWorkflowBinding(
+                "yudao-erp", "create", "in", "out", null);
+        var mismatched = new com.enterprise.ai.control.mcp.application.protocol.McpWorkflowBinding(
+                "yudao-erp", "create", "in", "different", "createAlias");
+        for (long version : List.of(21L, 22L)) {
+            var tool = new McpToolProjection("createAlias", "write", "{}", McpPublicationItemKind.WORKFLOW,
+                    "wf-created", version, "WRITE", null, "WRITE", 1, contract);
+            when(publications.findRevision(11L, 1100L)).thenReturn(Optional.of(new McpPublicationRevision(
+                    1100L, 11L, (int) version, List.of(tool), null, LocalDateTime.now())));
+            var session = protocol.authenticate(KEY);
+            assertEquals("MCP_WORKFLOW_BINDING_NOT_FOUND", assertThrows(McpDomainException.class,
+                    () -> protocol.callWorkflow(session, mismatched, Map.of())).code());
+            assertEquals((int) version - 21, approvals.rows.size());
+            var pending = protocol.callWorkflow(session, binding, Map.of());
+            assertEquals("PENDING", pending.result().output().get("approvalStatus"));
+        }
+        assertEquals(2, approvals.rows.size());
+        assertEquals("MCP_APPROVAL_TOOL_CHANGED", service.approve(approvals.rows.get(0).id(), "manager", null).errorCode());
+        verify(gateway, never()).executeAsEmployee(any());
+        when(gateway.executeAsEmployee(any())).thenReturn(ok());
+        assertEquals("SUCCEEDED", service.approve(approvals.rows.get(1).id(), "manager", null).state());
+    }
+
+    @Test
     void readCallsAndSystemsWithoutApprovalRunDirectly() {
         when(gateway.executeAsEmployee(any())).thenReturn(ok());
         var session = protocol.authenticate(KEY);

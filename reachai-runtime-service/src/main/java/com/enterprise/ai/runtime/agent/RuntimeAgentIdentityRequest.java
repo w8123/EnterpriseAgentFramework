@@ -15,4 +15,8 @@ public record RuntimeAgentIdentityRequest(
         String visibility,
         String allowedRolesJson,
         Boolean enabled) {
+    boolean changesOnlyEnabled() {
+        return enabled != null && id == null && projectId == null && projectCode == null && keySlug == null
+                && name == null && description == null && visibility == null && allowedRolesJson == null;
+    }
 }

@@ -29,7 +29,7 @@ class CapabilityRegistryCompatibilityControllerTest {
                 .getDeclaredMethod("registerProject", ProjectRegisterRequest.class, String.class, String.class,
                         String.class, String.class, String.class);
         Method listInstances = CapabilityRegistryCompatibilityController.class
-                .getDeclaredMethod("listInstances", String.class);
+                .getDeclaredMethod("listInstances", String.class, boolean.class);
 
         assertArrayEquals(new String[] {"/api/registry/projects"}, controllerMapping.value());
         assertArrayEquals(new String[] {"/register"}, registerProject.getAnnotation(PostMapping.class).value());
@@ -73,12 +73,12 @@ class CapabilityRegistryCompatibilityControllerTest {
         CapabilityRegistryService registryService = mock(CapabilityRegistryService.class);
         CapabilityRegistryCompatibilityController controller =
                 new CapabilityRegistryCompatibilityController(registryService);
-        when(registryService.listInstances("demo")).thenReturn(List.of());
+        when(registryService.listInstances("demo", false)).thenReturn(List.of());
 
-        ResponseEntity<?> response = controller.listInstances("demo");
+        ResponseEntity<?> response = controller.listInstances("demo", false);
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals(List.of(), response.getBody());
-        verify(registryService).listInstances("demo");
+        verify(registryService).listInstances("demo", false);
     }
 }

@@ -156,6 +156,16 @@
 
         <LiquidGlassTabs :model-value="tab" source="backdrop" class="node-property-tabs" @update:model-value="(value: string | number) => emit('update:tab', value as StudioPropertyTab)">
           <el-tab-pane label="配置" name="config">
+            <details v-if="node.data.source === 'SDK' && (node.data.inputSchema || node.data.outputSchema)"
+              :key="`contract-${node.id}`" class="node-trace-block">
+              <summary>Java 节点入出参</summary>
+              <template v-if="node.data.inputSchema">
+                <strong>输入</strong><pre>{{ formatJson(node.data.inputSchema) }}</pre>
+              </template>
+              <template v-if="node.data.outputSchema">
+                <strong>输出</strong><pre>{{ formatJson(node.data.outputSchema) }}</pre>
+              </template>
+            </details>
             <details :key="node.id" class="node-description">
               <summary><span>节点说明</span><span>{{ node.data.description || '添加说明' }}</span><el-icon><ArrowRight /></el-icon></summary>
               <el-input

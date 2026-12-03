@@ -49,11 +49,14 @@ public class RegistryInstanceLifecycleService {
         return new InstanceHeartbeatResponse(getInstance(project, request.instanceId()));
     }
 
-    public List<ProjectInstanceEntity> listInstances(ScanProjectEntity project) {
-        List<ProjectInstanceEntity> instances = instanceMapper.selectList(Wrappers.<ProjectInstanceEntity>lambdaQuery()
-                .eq(ProjectInstanceEntity::getProjectId, project.getId())
-                .orderByDesc(ProjectInstanceEntity::getLastHeartbeatAt));
+    public List<ProjectInstanceEntity> listInstances(ScanProjectEntity project, boolean onlineOnly) {
         LocalDateTime now = LocalDateTime.now();
+        var query = Wrappers.<ProjectInstanceEntity>lambdaQuery().eq(ProjectInstanceEntity::getProjectId, project.getId());
+        if (onlineOnly) {
+            query.eq(ProjectInstanceEntity::getStatus, "ONLINE").gt(ProjectInstanceEntity::getLastHeartbeatAt,
+                    now.minusMinutes(CapabilityProjectInstanceOnlineSupport.HEARTBEAT_ONLINE_MINUTES));
+        }
+        List<ProjectInstanceEntity> instances = instanceMapper.selectList(query.orderByDesc(ProjectInstanceEntity::getLastHeartbeatAt));
         // Derive liveness on read; never overwrite a concurrent heartbeat or administrative state.
         instances.forEach(instance -> instance.setStatus(
                 CapabilityProjectInstanceOnlineSupport.statusOrNull(instance, now)));

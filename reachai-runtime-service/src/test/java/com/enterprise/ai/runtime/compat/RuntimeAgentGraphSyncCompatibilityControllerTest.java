@@ -3,6 +3,7 @@ package com.enterprise.ai.runtime.compat;
 import com.enterprise.ai.runtime.registry.RuntimeAgentGraphSyncContracts.AgentGraphSyncRequest;
 import com.enterprise.ai.runtime.registry.RuntimeAgentGraphSyncContracts.AgentGraphSyncResponse;
 import com.enterprise.ai.runtime.registry.RuntimeAgentGraphSyncService;
+import com.enterprise.ai.runtime.workflow.RuntimeWorkflowRevisionConflictException;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -54,6 +55,16 @@ class RuntimeAgentGraphSyncCompatibilityControllerTest {
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals(delegated, response.getBody());
         verify(syncService).sync("orders", request);
+    }
+
+    @Test
+    void revisionConflictReturnsConflictStatusForTheStarter() {
+        RuntimeAgentGraphSyncService service = mock(RuntimeAgentGraphSyncService.class);
+        var request = new AgentGraphSyncRequest("sync-2", "SDK", true, List.of());
+        when(service.sync("orders", request)).thenThrow(new RuntimeWorkflowRevisionConflictException("refund", "1", "2"));
+
+        assertEquals(HttpStatus.CONFLICT, new RuntimeAgentGraphSyncCompatibilityController(service)
+                .syncAgentGraphs("orders", request).getStatusCode());
     }
 
     @Test

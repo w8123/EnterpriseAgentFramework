@@ -1,6 +1,9 @@
 package com.enterprise.ai.reach.spring;
 
 import com.enterprise.ai.reach.sdk.graph.ReachAgentGraph;
+import com.enterprise.ai.reach.sdk.agent.ReachAgent;
+import com.enterprise.ai.reach.sdk.client.ReachAiClientConfig;
+import com.enterprise.ai.reach.sdk.client.ReachAiResources;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -47,8 +50,9 @@ public class ReachAiRegistryAutoConfiguration {
     @ConditionalOnMissingBean
     public ReachAiRegistryClient reachAiRegistryClient(ReachAiRegistryProperties properties,
                                                        ReachCapabilityBeanScanner capabilityBeanScanner,
-                                                       ReachAiRegistryTransport transport) {
-        return new ReachAiRegistryClient(properties, capabilityBeanScanner, transport);
+                                                       ReachAiRegistryTransport transport,
+                                                       ReachCapabilityInvoker invoker) {
+        return new ReachAiRegistryClient(properties, capabilityBeanScanner, transport, invoker);
     }
 
     @Bean
@@ -78,6 +82,15 @@ public class ReachAiRegistryAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
+    public ReachAiResources reachAiResources(ReachAiRegistryProperties properties, ReachAiRegistryTransport transport) {
+        return new ReachAiResources(() -> ReachAiClientConfig.builder()
+                .endpoint(properties.getRegistry().getUrl()).projectCode(properties.getProject().getCode())
+                .appKey(properties.getRegistry().getAppKey()).appSecret(properties.getRegistry().getAppSecret()).build(),
+                (url, headers, bytes) -> transport.exchange("POST", url, headers, bytes));
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
     public ReachAiBusinessIndexClient reachAiBusinessIndexClient(
             ReachAiRegistryProperties properties,
             ReachAiRegistryTransport transport) {
@@ -98,8 +111,9 @@ public class ReachAiRegistryAutoConfiguration {
     @ConditionalOnMissingBean
     public ReachAiRegistryHeartbeatScheduler reachAiRegistryHeartbeatScheduler(ReachAiRegistryProperties properties,
                                                                               ReachAiRegistryClient registryClient,
-                                                                              @Qualifier("reachAiRegistryTaskScheduler") TaskScheduler taskScheduler) {
-        return new ReachAiRegistryHeartbeatScheduler(properties, registryClient, taskScheduler);
+                                                                              @Qualifier("reachAiRegistryTaskScheduler") TaskScheduler taskScheduler,
+                                                                              ReachAiDefinitionRegistration definitions) {
+        return new ReachAiRegistryHeartbeatScheduler(properties, registryClient, taskScheduler, definitions);
     }
 
     @Bean
@@ -145,27 +159,25 @@ public class ReachAiRegistryAutoConfiguration {
     }
 
     @Bean
+    ReachAiDefinitionRegistration reachAiDefinitionRegistration(ReachAiRegistryProperties properties, ReachAiAgentGraphClient client) {
+        return new ReachAiDefinitionRegistration(properties, client);
+    }
+
+    @Bean
     @ConditionalOnMissingBean(name = "reachAiRegistryStartupRunner")
     public ApplicationRunner reachAiRegistryStartupRunner(ReachAiRegistryProperties properties,
                                                           ReachAiRegistryClient registryClient,
-                                                          ReachAiAgentGraphClient agentGraphClient,
-                                                          ObjectProvider<ReachAgentGraph> agentGraphs) {
+                                                          ReachAiDefinitionRegistration definitions,
+                                                          @Qualifier("reachAiRegistryTaskScheduler") TaskScheduler scheduler,
+                                                          ObjectProvider<ReachAgentGraph> agentGraphs,
+                                                          ObjectProvider<ReachAgent> agentDefinitions) {
         return args -> {
-            if (!properties.getRegistry().isEnabled()) {
-                return;
-            }
+            if (!properties.getRegistry().isEnabled()) return;
             registryClient.registerAndSync();
             List<ReachAgentGraph> graphs = agentGraphs.orderedStream().collect(Collectors.toList());
-            if (properties.getAgentGraph().isSyncOnStartup() && !graphs.isEmpty()) {
-                try {
-                    agentGraphClient.sync(graphs);
-                    log.info("[ReachAI Registry] synced {} agent graph(s) project={}",
-                            graphs.size(), properties.getProject().getCode());
-                } catch (Exception e) {
-                    log.warn("[ReachAI Registry] agent graph sync failed project={} error={}",
-                            properties.getProject().getCode(), e.toString());
-                }
-            }
+            List<ReachAgent> agents = agentDefinitions.orderedStream().collect(Collectors.toList());
+            // Inventory collection and remote admission can outlast the application's startup budget.
+            scheduler.schedule(() -> definitions.start(graphs, agents, registryClient), java.time.Instant.now());
         };
     }
 

@@ -56,16 +56,22 @@ class PlatformEmbedRevocationIntegrationTest {
                  bridge_actions_json CLOB, status VARCHAR(24), expires_at TIMESTAMP, created_at TIMESTAMP, updated_at TIMESTAMP)
                 """);
         var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
+        jdbc.execute("CREATE TABLE control_embed_chat_event (id BIGINT AUTO_INCREMENT PRIMARY KEY, session_id VARCHAR(96), event_type VARCHAR(64), role VARCHAR(32), content CLOB, payload_json CLOB, trace_id VARCHAR(128), created_at TIMESTAMP)");
         config.addMapper(PlatformEmbedSessionMapper.class);
+        config.addMapper(PlatformEmbedChatEventMapper.class);
         var factory = new MybatisSqlSessionFactoryBean(); factory.setDataSource(ds); factory.setConfiguration(config);
-        var mapper = new SqlSessionTemplate(factory.getObject()).getMapper(PlatformEmbedSessionMapper.class);
+        var sql = new SqlSessionTemplate(factory.getObject());
+        var mapper = sql.getMapper(PlatformEmbedSessionMapper.class);
+        var events = sql.getMapper(PlatformEmbedChatEventMapper.class);
         var revocations = new PlatformEmbedBusinessSessionRevocation(jdbc);
         var props = new PlatformEmbedTokenProperties(); props.setSecret("login-isolation-test-secret");
         var tokens = new PlatformEmbedTokenService(new ObjectMapper(), props, revocations);
         var sessions = new PlatformEmbedSessionService(mapper, new ObjectMapper());
-        var controller = new PlatformEmbedPublicController(tokens, sessions, mock(PlatformEmbedChatEventService.class),
+        var history = new PlatformEmbedChatEventService(events, new ObjectMapper());
+        var controller = new PlatformEmbedPublicController(tokens, sessions, history,
                 mock(CapabilityProxyClient.class), mock(RuntimeProxyClient.class), mock(RuntimeTrustedAgentExecutionGateway.class),
                 mock(PlatformEmbedStreamRelay.class), mock(PlatformPageActionEventMapper.class));
+        controller.setTurnLeaseService(new PlatformEmbedTurnLeaseService(mapper, events, history, new ObjectMapper()));
         var mvc = MockMvcBuilders.standaloneSetup(controller).addFilters(new PlatformEmbedTokenOriginFilter(tokens)).build();
         String loginA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         String loginB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -169,6 +175,7 @@ class PlatformEmbedRevocationIntegrationTest {
                 mock(PlatformEmbedStreamRelay.class), mock(PlatformPageActionEventMapper.class));
         controller.setProjectRequestVerifier(verifier);
         controller.setBusinessSessionRevocation(revocation);
+        controller.setTurnLeaseService(mock(PlatformEmbedTurnLeaseService.class));
         return MockMvcBuilders.standaloneSetup(controller).build();
     }
 

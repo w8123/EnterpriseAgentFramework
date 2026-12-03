@@ -22,11 +22,13 @@ public class ControlAiAssistArtifactController {
     public SdkArtifactManifest manifestForBaseUrl(String baseUrl) {
         return new SdkArtifactManifest(
                 ControlAiAssistProjectController.sdkArtifacts(baseUrl),
+                List.of(ControlJavaSdkArtifactSupport.mavenArtifact(ControlJavaSdkArtifactSupport.WORKFLOW_JVM, baseUrl)),
                 baseUrl + "/api/ai-assist/skills/reachai-onboarding/latest.zip");
     }
 
     public record SdkArtifactManifest(
             List<ControlAiAssistProjectController.SdkArtifact> sdkArtifacts,
+            List<ControlAiAssistProjectController.SdkArtifact> optionalArtifacts,
             String skillPackageUrl) {
     }
 

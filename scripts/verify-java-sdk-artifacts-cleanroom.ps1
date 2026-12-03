@@ -109,6 +109,8 @@ package probe;
 
 import com.enterprise.ai.reach.sdk.annotation.ReachCapability;
 import com.enterprise.ai.reach.sdk.annotation.ReachParam;
+import com.enterprise.ai.reach.sdk.agent.ReachAgent;
+import com.enterprise.ai.reach.sdk.workflow.ReachWorkflow;
 import com.enterprise.ai.reach.spring.ReachAiRegistryProperties;
 
 public class ExternalBusinessSystemProbe {
@@ -119,6 +121,13 @@ public class ExternalBusinessSystemProbe {
     @ReachCapability(name = "probe.query", title = "Clean-room query")
     public String query(@ReachParam(name = "id", required = true) String id) {
         return properties == null ? scanMode.name() + id : properties.getProject().getCode() + id;
+    }
+
+    public ReachAgent agent() {
+        ReachWorkflow<String, String> workflow = ReachWorkflow.define("probe-query", String.class, String.class)
+                .name("Query").description("Read a record").inputName("id").step("lookup", this::query).build();
+        return ReachAgent.define("probe-assistant").name("Assistant").description("Look up records")
+                .instructions("Look up the requested record").model("probe-model").workflow(workflow).build();
     }
 }
 '@

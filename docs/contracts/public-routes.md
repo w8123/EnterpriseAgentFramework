@@ -15,13 +15,19 @@ Model 服务除健康探针外均验证服务间 HMAC，管理入口仅接受 Co
 | 平台登录与账号 | `/api/platform/**` | Control | 平台会话 / 管理权限 |
 | SDK 接入令牌 | `POST /api/platform/registry-enrollments` | Control，委托 Capability | 平台会话与项目写权限。签发和首次注册见 [SDK 接入协议](sdk-protocol.md#生命周期和来源) |
 | 项目、SDK 与来源 | `/api/registry/**`、`/api/scan-projects/**`、`/api/capability-review/**` | Capability，Control 编排 | 项目签名或平台会话，按精确路由区分 |
+| 代码 Agent 草稿登记 | `POST /api/registry/projects/{projectCode}/agents/sync` | Control 验证项目与资源，Runtime 登记 | 项目精确正文签名 |
+| 代码 Agent 待完成登记 | `GET /api/agents/sdk-registration-attempts?projectId=…&projectCode=…` | Control 返回待完成或失败的修订，并核对模型当前授权 | 平台会话须具备所属项目的 `agent:read` 和 `platform:read` |
+| Java Workflow 草稿登记 | `POST /api/registry/projects/{projectCode}/agent-graphs/sync` | Runtime 校验代码来源与修订 | 项目精确正文签名 |
+| JVM Workflow 运行记录 | `POST /api/registry/projects/{projectCode}/workflow-run-events` | Runtime 保存宿主上报的运行与节点状态 | 项目精确正文签名 |
 | 业务方法与 API | `/api/business-methods/**`、`/api/apis/**`、`/api/business-capabilities/**` | Capability / Runtime | 平台权限、项目范围与调用 ACL |
 | Agent 配置 | `/api/agents/**` | Runtime | 平台会话 / 项目授权 |
+| 代码 Agent 接入状态 | `GET /api/agents/{agentId}/sdk-readiness` | Control 聚合 Runtime 的代码依赖、Capability 的接纳进度和项目模型授权 | 平台会话须同时具备所属项目的 `agent:read`、`workflow:read`、`platform:read` |
 | Agent 执行 | `/api/runtime/agents/execute/**` | Runtime | 当前入口的可信执行身份 |
 | Workflow 与 Studio | `/api/workflows/**` | Runtime | 平台会话；AI Coding 子资源使用项目 Key |
 | 运行与交互 | `/api/runops/**`、`/api/traces/**`、`/api/runtime/interactions/**` | Runtime；对话由 Control 聚合 | 平台会话与资源授权 |
 | 评测与自动化 | `/api/runtime/evals/**`、`/api/automations/**` | Runtime | 目标版本、平台权限与项目范围 |
 | 知识与模型 | 受保护 `/ai/**`、`/model/**`，`/api/knowledge/**` | Knowledge / Model | Control 平台会话或受签名内部调用 |
+| Java 项目资源调用 | `POST /api/project-resources/{projectCode}/model/generate`、`POST /api/project-resources/{projectCode}/knowledge/search` | Control → Model / Knowledge | 项目精确正文签名、项目 ID 与资源别名授权；所有者复核资源归属。[Java 用法](../developer/java-resources.md) |
 | 业务索引写入 | `/api/knowledge-ingress/**` | Knowledge | 项目精确 body 签名 |
 | 主动感知上报 | `/api/activity-ingress/**` | Control | 项目精确 body 签名 |
 | 嵌入对话与页面 | `/api/embed/**`、`/embed/**` | Control，执行经 Runtime | 项目换令牌；业务接口使用 Embed 身份 |

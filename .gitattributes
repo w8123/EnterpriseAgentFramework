@@ -4,6 +4,7 @@ deploy/quickstart/**/*.sh text eol=lf
 deploy/docker/start-service.sh text eol=lf
 deploy/docker/40-publish-embed-versions.sh text eol=lf
 .githooks/* text eol=lf
+reachai-control-service/src/main/resources/ai-assist/artifacts/java-sdk/*.pom text eol=lf
 reachai-dotnet/**/*.cs text eol=lf
 reachai-dotnet/**/*.csproj text eol=lf
 reachai-dotnet/**/*.props text eol=lf

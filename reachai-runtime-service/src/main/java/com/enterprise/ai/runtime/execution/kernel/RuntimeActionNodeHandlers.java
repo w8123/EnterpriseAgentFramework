@@ -254,6 +254,13 @@ final class RuntimeActionNodeHandlers {
             Object output = firstPresent(businessOutput, result == null ? null : result.toLegacyMap());
             Map<String, Object> metadata = nodeMetadata(node, nodeType);
             metadata.put("qualifiedName", qualifiedName);
+            if (result != null && result.publicReadRefusal() != null) {
+                metadata.put("retryableFailure", false);
+                metadata.put("failureCategory", result.failureCategory().name());
+                metadata.put("publicReadRefusal", result.publicReadRefusal());
+                return new RuntimeGraphSpecExecutionResult(false, result.code(), result.message(),
+                        node.getId(), nodeType, List.of(step("execute-node", node.getId())), metadata);
+            }
             if (output != null) {
                 metadata.put("structuredOutput", output);
             }
@@ -282,6 +289,9 @@ final class RuntimeActionNodeHandlers {
                         firstText(result.code(), "RUNTIME_GRAPH_TOOL_FAILED"),
                         firstText(result.message(), nodeType + " node execution failed"),
                         node.getId(), nodeType, List.of(step("execute-node", node.getId())), metadata);
+            }
+            if (result != null && result.status() == CapabilityInvocationStatus.SUCCEEDED) {
+                metadata.put("confirmedBusinessData", businessOutput != null);
             }
             String answer = output == null ? "" : String.valueOf(output);
             return success(node, nodeType, answer, metadata, "execute-node");
@@ -323,7 +333,8 @@ final class RuntimeActionNodeHandlers {
                                 && invocation.output() instanceof String loginFailure
                                 ? loginFailure + "。请管理员在「接口鉴权」里核对登录凭据" : invocation.code(),
                 node.getId(), "TOOL", List.of(step("execute-node", node.getId())), metadata);
-        metadata.put("structuredOutput", invocation.output());
+        metadata.put("confirmedBusinessData", invocation.output() != null);
+        if (invocation.output() != null) metadata.put("structuredOutput", invocation.output());
         return success(node, "TOOL", String.valueOf(invocation.output()), metadata, "execute-node");
     }
 
@@ -614,23 +625,13 @@ final class RuntimeActionNodeHandlers {
         executionContext.put("nodeId", node.getId());
         executionContext.put("nodeType", nodeType);
         Map<String, Object> metadata = mapValue(context.get("metadata"));
-        copyContextValue(executionContext, "tenantId", context, metadata);
-        copyContextValue(executionContext, "externalUserId", context, metadata);
-        copyContextValue(executionContext, "globalUserId", context, metadata);
-        copyContextValue(executionContext, "userName", context, metadata);
-        copyContextValue(executionContext, "deptId", context, metadata);
-        copyContextValue(executionContext, "deptName", context, metadata);
-        copyContextValue(executionContext, "roles", context, metadata);
-        copyContextValue(executionContext, "attributes", context, metadata);
+        // The Capability gateway constructs the employee principal from the separate verified identity.
         copyContextValue(executionContext, "agentId", context, metadata);
         copyContextValue(executionContext, "sessionId", context, metadata);
         copyContextValue(executionContext, "supervisorTraceId", context, metadata);
         copyContextValue(executionContext, "pageInstanceId", context, metadata);
         copyContextValue(executionContext, "origin", context, metadata);
         copyContextValue(executionContext, "route", context, metadata);
-        if (!executionContext.containsKey("externalUserId") && context.get("userId") != null) {
-            executionContext.put("externalUserId", context.get("userId"));
-        }
         return executionContext;
     }
 

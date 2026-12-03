@@ -13,6 +13,10 @@ MCP 开放将已接纳的业务方法与已发布 Workflow 组成平台提供的
 
 公共协议采用 JSON-RPC 与 Streamable HTTP，实际版本协商、路径和开启状态以 [MCP 实现](../reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/)及[公共路由](contracts/public-routes.md)为准。业务方法从 owner 派生协议定义；API 通过固定 API owner 的已发布 Workflow 暴露，不复制为通用 Tool 资产。
 
+Java SDK 的类型化 Workflow 调用使用 ReachAI 扩展方法 `reachai/workflows/call`。应用和员工入口在同一次请求内，按当前授权和固定发布快照核验 `workflowCode`、`inputContract`、`outputContract`，再执行或提交审批。两个指纹分别对输入和输出 JSON Schema 递归按对象键排序，取 UTF-8 JSON 的 SHA-256，再作无填充 Base64URL 编码。请求可用 `projectCode` 与工具名 `name` 缩小范围，`arguments` 只包含业务参数。多系统员工连接必须指定项目。具体调用和错误码见 [Java 定义与调用](developer/java-definitions.md)。
+
+启用类型化调用前，先升级 Control，再重新发布既有 MCP 服务以冻结来源标识和契约。SDK 调用旧服务时会收到协议错误，普通 MCP 客户端继续使用 `tools/list` 和 `tools/call`。
+
 ## 员工身份和写审批
 
 员工连接绑定平台业务用户和允许系统；调用时重新确认用户状态、外部身份、业务角色与服务范围。管理员不能用配置中的显示名称替代身份，个人连接不开放不可逆能力。

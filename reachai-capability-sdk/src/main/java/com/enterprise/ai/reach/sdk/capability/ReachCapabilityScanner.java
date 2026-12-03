@@ -49,6 +49,7 @@ public final class ReachCapabilityScanner {
         ReachCapabilityDescriptor descriptor = new ReachCapabilityDescriptor();
         descriptor.setAssetType(ReachCapabilityAssetType.BUSINESS_METHOD);
         descriptor.setName(textOr(capability.name(), method.getName()));
+        descriptor.setImplementationRevision(capability.implementationRevision());
         descriptor.setTitle(trimToNull(capability.title()));
         descriptor.setDescription(trimToNull(capability.description()));
         descriptor.setDomain(trimToNull(capability.domain()));

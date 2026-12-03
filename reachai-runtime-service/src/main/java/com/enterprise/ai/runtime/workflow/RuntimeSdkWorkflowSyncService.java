@@ -1,14 +1,18 @@
 package com.enterprise.ai.runtime.workflow;
 
 import com.enterprise.ai.agent.graph.GraphSpec;
+import com.enterprise.ai.runtime.runops.RuntimeHostWorkflowSourcePort;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -19,7 +23,7 @@ import java.util.Objects;
 /** Workflow owns SDK source identity, draft replacement and its transactional reference index. */
 @Service
 @RequiredArgsConstructor
-public class RuntimeSdkWorkflowSyncService {
+public class RuntimeSdkWorkflowSyncService implements RuntimeHostWorkflowSourcePort {
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() { };
     private final RuntimeWorkflowDefinitionService workflows;
     private final RuntimeWorkflowDocumentCanonicalizer documents;
@@ -27,10 +31,51 @@ public class RuntimeSdkWorkflowSyncService {
 
     /** Serialized documents keep mutable protocol GraphSpec and metadata objects outside this boundary. */
     public record SyncGraph(String code, String name, String description, String executionEngine,
-                            String modelInstanceId, String graphSpecJson, String metadataJson) { }
+                            String modelInstanceId, String graphSpecJson, String metadataJson, String outputSchemaJson,
+                            Long sourceRevision) { }
 
     /** In preview mode newWorkflow describes the proposed creation, with no persisted ID. */
-    public record GraphReceipt(String graphCode, String workflowId, String keySlug, boolean newWorkflow) { }
+    public record GraphReceipt(String graphCode, String workflowId, String keySlug, boolean newWorkflow, boolean changed) {
+        public GraphReceipt(String graphCode, String workflowId, String keySlug, boolean newWorkflow) {
+            this(graphCode, workflowId, keySlug, newWorkflow, true);
+        }
+    }
+
+    public static String keySlug(String projectCode, String graphCode) {
+        return (projectCode + "_" + graphCode).replaceAll("[^A-Za-z0-9_-]", "_").replaceAll("_+", "_");
+    }
+
+    @Override
+    public String workflowKeySlug(String projectCode, String code) {
+        return keySlug(projectCode, code);
+    }
+
+    /** Serialize initial host observations against registration and resolve the authoritative SDK source. */
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public HostSource lockHostSource(String projectCode, String code) {
+        String slug = keySlug(projectCode, code);
+        var found = workflows.findByKeySlug(slug).orElseThrow(() -> new IllegalArgumentException("Unknown SDK Workflow"));
+        var workflow = workflows.lockForWrite(found.getId());
+        var extra = readMap(workflow.getExtraJson(), "Workflow source");
+        if (!slug.equals(workflow.getKeySlug()) || !projectCode.equals(workflow.getProjectCode())
+                || !WorkflowSemanticValues.AUTHORITY_SDK.equals(workflow.getDefinitionAuthority())
+                || !WorkflowSemanticValues.CHANNEL_SDK_SYNC.equals(workflow.getCreationChannel())
+                || !(extra.get("sdkGraph") instanceof Map<?, ?> source) || !"SDK".equals(source.get("source"))
+                || !projectCode.equals(source.get("projectCode")) || !code.equals(source.get("graphCode"))) {
+            throw new IllegalArgumentException("Unknown SDK Workflow source");
+        }
+        try {
+            GraphSpec spec = json.readValue(workflow.getGraphSpecJson(), GraphSpec.class);
+            List<String> methods = spec.getNodes().stream().filter(node -> "TOOL".equals(node.getType())
+                    && node.getRef() != null && StringUtils.hasText(node.getRef().getQualifiedName())
+                    && node.getRef().getQualifiedName().startsWith(projectCode + ":")).map(GraphSpec.Node::getId).toList();
+            return new HostSource(workflow.getProjectId(), workflow.getId(), slug, workflow.getName(),
+                    revision(source.get("sourceRevision")), methods.size() == spec.getNodes().size() ? methods : List.of());
+        } catch (java.io.IOException invalid) {
+            throw new IllegalArgumentException("Invalid registered Workflow graph", invalid);
+        }
+    }
 
     @Transactional
     public List<GraphReceipt> sync(Long projectId, String projectCode, String syncId,
@@ -51,10 +96,10 @@ public class RuntimeSdkWorkflowSyncService {
         for (Prepared item : prepared.values().stream().sorted(Comparator.comparing(Prepared::keySlug)).toList()) {
             var existing = workflows.findByKeySlug(item.keySlug()).orElse(null);
             if (existing != null && apply) existing = workflows.lockForWrite(existing.getId());
-            if (existing != null) requireSource(existing, projectId, code, item);
-            if (!apply) {
+            boolean changed = existing == null || requireSourceAndCompare(existing, projectId, code, item);
+            if (!apply || !changed) {
                 results.put(item.keySlug(), new GraphReceipt(item.graphCode(),
-                        existing == null ? null : existing.getId(), item.keySlug(), existing == null));
+                        existing == null ? null : existing.getId(), item.keySlug(), existing == null, changed));
                 continue;
             }
             var draft = draft(projectId, code, syncId.trim(), item, existing);
@@ -77,15 +122,14 @@ public class RuntimeSdkWorkflowSyncService {
         }
         String graphCode = text(registration.code());
         if (graphCode == null) throw new IllegalArgumentException("SDK Agent Graph 缺少 code");
-        String keySlug = (projectCode + "_" + graphCode).replaceAll("[^A-Za-z0-9_-]", "_").replaceAll("_+", "_");
+        String keySlug = keySlug(projectCode, graphCode);
         workflows.requireValidKeySlug(keySlug);
         String canonical = documents.canonicalizeGraphSpecJson(registration.graphSpecJson());
         GraphSpec spec;
         try { spec = json.readValue(canonical, GraphSpec.class); }
         catch (Exception invalid) { throw new IllegalArgumentException("SDK Agent Graph 文档无效: " + graphCode, invalid); }
-        if (spec.getNodes() == null || spec.getNodes().isEmpty()
-                || spec.getNodes().stream().noneMatch(node -> "LLM".equals(node.getType()))) {
-            throw new IllegalArgumentException("SDK Agent Graph 必须包含 LLM 节点");
+        if (spec.getNodes() == null || spec.getNodes().isEmpty()) {
+            throw new IllegalArgumentException("SDK Workflow 至少需要一个节点");
         }
         if (spec.getNodes().stream().anyMatch(node -> !StringUtils.hasText(node.getId()))) {
             throw new IllegalArgumentException("SDK Agent Graph 节点缺少 id");
@@ -94,13 +138,28 @@ public class RuntimeSdkWorkflowSyncService {
             throw new IllegalArgumentException("SDK Agent Graph 缺少 entryNodeId 或 exitNodeIds");
         }
         String model = firstText(registration.modelInstanceId(), modelInstanceId(spec));
-        if (model == null) throw new IllegalArgumentException("SDK Agent Graph 缺少 modelInstanceId: " + graphCode);
-        return new Prepared(graphCode, keySlug, firstText(registration.name(), graphCode), registration.description(),
-                WorkflowSemanticValues.normalizeExecutionEngine(firstText(registration.executionEngine(), WorkflowSemanticValues.ENGINE_GRAPH_SPEC)),
-                model, canonical, layout(spec), write(spec.getInputSchema()), readMap(registration.metadataJson(), "SDK metadata"));
+        if (model == null && spec.getNodes().stream().anyMatch(node -> "LLM".equals(node.getType()))) {
+            throw new IllegalArgumentException("SDK Workflow 的 LLM 节点缺少 modelInstanceId: " + graphCode);
+        }
+        // Method references only carry the annotated method code. Resolve them using the verified project.
+        for (GraphSpec.Node node : spec.getNodes()) {
+            var ref = node.getRef();
+            if ("TOOL".equals(node.getType()) && ref != null && !StringUtils.hasText(ref.getQualifiedName())
+                    && StringUtils.hasText(ref.getName())) {
+                ref.setQualifiedName(projectCode + ":" + ref.getName().trim());
+            }
+        }
+        String name = firstText(registration.name(), graphCode);
+        String engine = WorkflowSemanticValues.normalizeExecutionEngine(firstText(registration.executionEngine(), WorkflowSemanticValues.ENGINE_GRAPH_SPEC));
+        var metadata = readMap(registration.metadataJson(), "SDK metadata");
+        var output = registration.outputSchemaJson() == null ? null : readMap(registration.outputSchemaJson(), "output schema");
+        String digest = digest(java.util.Arrays.asList(name, registration.description(), engine, model,
+                json.convertValue(spec, MAP), output, metadata, registration.sourceRevision()));
+        return new Prepared(graphCode, keySlug, name, registration.description(), engine, model, write(spec), layout(spec),
+                write(spec.getInputSchema()), write(output), metadata, revision(registration.sourceRevision()), digest);
     }
 
-    private void requireSource(RuntimeWorkflowDefinitionEntity current, Long projectId, String projectCode, Prepared item) {
+    private boolean requireSourceAndCompare(RuntimeWorkflowDefinitionEntity current, Long projectId, String projectCode, Prepared item) {
         Map<String, Object> extra = readMap(current.getExtraJson(), "Workflow 来源元数据");
         Map<?, ?> source = extra.get("sdkGraph") instanceof Map<?, ?> value ? value : Map.of();
         if (!Objects.equals(current.getProjectId(), projectId) || !Objects.equals(current.getProjectCode(), projectCode)
@@ -111,6 +170,31 @@ public class RuntimeSdkWorkflowSyncService {
                 || !item.graphCode().equals(source.get("graphCode"))) {
             throw new IllegalArgumentException("SDK Workflow 来源与现有定义不一致: " + item.keySlug());
         }
+        boolean changed = !item.digest().equals(source.get("sourceHash"));
+        Long previous = revision(source.get("sourceRevision"));
+        if (previous != null && (item.revision() == null || item.revision() < previous
+                || changed && item.revision().equals(previous))) {
+            throw new RuntimeWorkflowRevisionConflictException(current.getId(), Objects.toString(item.revision(), null), previous.toString());
+        }
+        return changed;
+    }
+
+    private Long revision(Object value) {
+        if (value == null) return null;
+        if (value instanceof Integer || value instanceof Long) {
+            long revision = ((Number) value).longValue();
+            if (revision > 0) return revision;
+        }
+        throw new IllegalArgumentException("SDK Workflow sourceRevision 必须是正整数");
+    }
+
+    private String digest(Object definition) {
+        try {
+            byte[] bytes = json.writer().with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writeValueAsBytes(definition);
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (Exception failure) {
+            throw new IllegalArgumentException("SDK Workflow 无法计算定义摘要", failure);
+        }
     }
 
     private RuntimeWorkflowDefinitionEntity draft(Long projectId, String projectCode, String syncId,
@@ -119,7 +203,8 @@ public class RuntimeSdkWorkflowSyncService {
         sdk.put("source", "SDK"); sdk.put("projectCode", projectCode); sdk.put("graphCode", item.graphCode());
         sdk.put("syncId", syncId); sdk.put("lastSyncedAt", LocalDateTime.now().toString());
         sdk.put("overwriteMode", "DRAFT_ONLY");
-        sdk.put("sourceHash", Integer.toHexString(Objects.hash(item.graphSpecJson())));
+        sdk.put("sourceHash", item.digest());
+        if (item.revision() != null) sdk.put("sourceRevision", item.revision());
         if (!item.metadata().isEmpty()) sdk.put("metadata", item.metadata());
         Map<String, Object> extra = existing == null ? new LinkedHashMap<>() : readMap(existing.getExtraJson(), "Workflow 元数据");
         // This former recursive copy is not release history; published snapshots remain in the version table.
@@ -131,6 +216,7 @@ public class RuntimeSdkWorkflowSyncService {
         draft.setWorkflowKind(WorkflowSemanticValues.KIND_GENERAL); draft.setExecutionEngine(item.executionEngine());
         draft.setGraphSpecJson(item.graphSpecJson()); draft.setCanvasJson(item.canvasJson());
         draft.setInputSchemaJson(item.inputSchemaJson()); draft.setDefaultModelInstanceId(item.modelInstanceId());
+        draft.setOutputSchemaJson(item.outputSchemaJson());
         if (existing == null) draft.setStatus("DRAFT");
         draft.setDefinitionAuthority(WorkflowSemanticValues.AUTHORITY_SDK);
         draft.setCreationChannel(WorkflowSemanticValues.CHANNEL_SDK_SYNC); draft.setExtraJson(write(extra));
@@ -186,5 +272,5 @@ public class RuntimeSdkWorkflowSyncService {
 
     private record Prepared(String graphCode, String keySlug, String name, String description, String executionEngine,
                             String modelInstanceId, String graphSpecJson, String canvasJson, String inputSchemaJson,
-                            Map<String, Object> metadata) { }
+                            String outputSchemaJson, Map<String, Object> metadata, Long revision, String digest) { }
 }

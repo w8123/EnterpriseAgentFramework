@@ -32,6 +32,7 @@
         "model",
         "pageworkbench",
         "platform",
+        "resources",
         "runops",
         "runtime",
         "skillmarket"
@@ -52,6 +53,7 @@
         "pageworkbench->client",
         "pageworkbench->config",
         "pageworkbench->platform",
+        "resources->aiassist",
         "runtime->aiassist"
       ],
       "allowedCrossModulePersistenceImports": [],

@@ -12,10 +12,13 @@ import com.enterprise.ai.common.response.BusinessResponseEnvelope;
 import com.enterprise.ai.common.capability.WorkflowReadOnlyTrialPolicy;
 import com.enterprise.ai.reach.sdk.auth.ReachAiInvocationClaims;
 import com.enterprise.ai.reach.sdk.auth.ReachAiInvocationToken;
+import com.enterprise.ai.reach.sdk.capability.ReachCapabilityRevision;
+import com.enterprise.ai.reach.sdk.capability.ReachBusinessRefusal;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+import org.springframework.web.client.HttpClientErrorException;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -88,13 +91,21 @@ public class CapabilityToolExecutionService {
                 url,
                 "GET".equals(method) ? Map.of() : input,
                 invocationMetadata);
-        Map<String, Object> invoked = invoker.invoke(invocation);
-
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("qualifiedName", tool.getQualifiedName());
         response.put("toolName", tool.getName());
         response.put("toolTitle", titleOrName(tool.getTitle(), tool.getName()));
-        applyInvocationResult(response, invoked);
+        try {
+            applyInvocationResult(response, invoker.invoke(invocation));
+        } catch (HttpClientErrorException failure) {
+            String message = publicReadRefusal(failure, definition, tool, invocationMetadata);
+            if (message == null) throw failure;
+            response.put("status", "BUSINESS_FAILED");
+            response.put("success", false);
+            response.put("code", ReachBusinessRefusal.CODE);
+            response.put("message", message);
+            response.put("metadata", Map.of("statusCode", 422));
+        }
         if (!inputValidation.safeMetadata().isEmpty()) {
             Map<String, Object> currentMetadata = mapValue(response.get("metadata"));
             Map<String, Object> metadata = new LinkedHashMap<>(currentMetadata == null ? Map.of() : currentMetadata);
@@ -116,6 +127,28 @@ public class CapabilityToolExecutionService {
             throw new CapabilityInvocationPolicyException("CAPABILITY_BUSINESS_IDENTITY_REQUIRED",
                     com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory.IDENTITY_REQUIRED,
                     "该业务方法要求经过验证的业务用户身份和签名调用");
+        }
+    }
+
+    private String publicReadRefusal(HttpClientErrorException failure, BusinessMethodDefinition definition,
+                                     ToolDefinitionEntity tool, Map<String, Object> invocationMetadata) {
+        if (failure.getStatusCode().value() != 422 || !"READ_ONLY".equals(tool.getSideEffect())
+                || !(invocationMetadata.get("headers") instanceof Map<?, ?> headers)
+                || !headers.containsKey(ReachAiInvocationToken.HEADER_NAME)) return null;
+        String name = invocationCapabilityName(tool);
+        String revision = (String) definition.declaration().metadata().get("implementationRevision");
+        if (!("sdk:" + tool.getProjectCode() + ":" + name).equals(tool.getSourceLocation())
+                || !ReachCapabilityRevision.endpoint(name, revision).equals(tool.getEndpointPath())) return null;
+        byte[] payload = failure.getResponseBodyAsByteArray();
+        if (payload.length == 0 || payload.length > 4096) return null;
+        try {
+            var body = METADATA_MAPPER.readTree(payload);
+            if (body == null || !body.isObject() || body.size() != 3 || !body.path("success").isBoolean()
+                    || body.path("success").booleanValue() || !ReachBusinessRefusal.CODE.equals(body.path("code").textValue())) return null;
+            String message = body.path("publicMessage").textValue();
+            return ReachBusinessRefusal.isPublicMessage(message) ? message.trim() : null;
+        } catch (java.io.IOException invalid) {
+            return null;
         }
     }
 
@@ -341,13 +374,20 @@ public class CapabilityToolExecutionService {
         if (traceContext != null && !traceContext.isEmpty()) {
             metadata.put("traceContext", new LinkedHashMap<>(traceContext));
         }
+        String revision = (String) definition.declaration().metadata().get("implementationRevision");
+        String name = invocationCapabilityName(tool);
+        if (revision != null && !ReachCapabilityRevision.endpoint(name, revision).equals(tool.getEndpointPath())) {
+            throw bindingChanged();
+        }
         if (registrySecurityService == null || !StringUtils.hasText(tool.getProjectCode())) {
+            if (revision != null) throw bindingChanged();
             return metadata;
         }
         RegistryCredentialEntity credential = registrySecurityService
                 .findPrimaryActiveCredential(tool.getProjectCode())
                 .orElse(null);
         if (credential == null || !StringUtils.hasText(credential.getAppSecret())) {
+            if (revision != null) throw bindingChanged();
             return metadata;
         }
         Map<String, Object> constraints = mapValue(request == null ? null : request.get("constraints"));
@@ -362,7 +402,7 @@ public class CapabilityToolExecutionService {
         ReachAiInvocationClaims claims = ReachAiInvocationClaims.builder()
                 .projectCode(tool.getProjectCode())
                 .appKey(credential.getAppKey())
-                .capabilityName(invocationCapabilityName(tool))
+                .capabilityName(ReachCapabilityRevision.subject(name, revision))
                 .tenantId(text(context.get("tenantId")))
                 .externalUserId(text(context.get("externalUserId")))
                 .globalUserId(text(context.get("globalUserId")))

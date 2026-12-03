@@ -26,7 +26,7 @@ public interface CapabilityProxyClient {
     @RequestMapping(method = RequestMethod.GET, path = "/api/registry/projects/{projectCode}/instances")
     // The capability public route may retain its ApiResult envelope, so Control must not
     // force Feign to decode it as a bare list before forwarding it to the frontend.
-    ResponseEntity<Object> listInstances(@PathVariable("projectCode") String projectCode);
+    ResponseEntity<Object> listInstances(@PathVariable("projectCode") String projectCode, @RequestParam("onlineOnly") boolean onlineOnly);
 
     @RequestMapping(method = RequestMethod.POST, path = "/api/registry/projects/{projectCode}/instances/heartbeat")
     ResponseEntity<Object> heartbeat(@PathVariable("projectCode") String projectCode,

@@ -10,6 +10,8 @@
       :save-state-class="saveStateClass"
       :save-badge-text="saveBadgeText"
       :read-only="studioReadOnly"
+      :can-publish="canPublishWorkflow"
+      :code-defined="codeDefined"
       :view-only="!canWriteWorkflow"
       :trusted-page-draft="trustedPageDraftActive"
       :hide-run="!canDebugWorkflow"
@@ -102,7 +104,7 @@
         />
 
         <StudioAiEditBar
-          v-if="canWriteWorkflow && !aiEditMinimized"
+          v-if="!studioReadOnly && !aiEditMinimized"
           v-model:instruction="aiEditInstruction"
           v-model:model-instance-id="aiModelInstanceId"
           :read-only="canvasReadOnly"
@@ -163,8 +165,8 @@
           :validation-label="studioValidationLabel"
           :validation-tag-type="studioValidationTagType"
           :variable-count="graphVariables.length"
-          :ai-open="canWriteWorkflow && !aiEditMinimized"
-          :hide-ai="!canWriteWorkflow"
+          :ai-open="!studioReadOnly && !aiEditMinimized"
+          :hide-ai="studioReadOnly"
           @toggle-tools="toggleCanvasOperator"
           @toggle-inspector="toggleInspectorPanel"
           @toggle-ai="toggleAiEditBar"
@@ -436,6 +438,9 @@
 
     <WorkflowStudioPublishDialog
       v-model:open="publishDialogOpen"
+      :project-id="studio?.projectId"
+      :project-code="studio?.projectCode"
+      :method-graph="codeDefined ? studio?.graphSpecJson : undefined"
       :publishing="publishing"
       :release-checking="releaseChecking"
       :release-validation-ready="releaseValidationReady"
@@ -464,7 +469,7 @@
     <WorkflowStudioEnvDialog
       v-model="envDialogOpen"
       :env="workflowEnv"
-      :read-only="!canWriteWorkflow"
+      :read-only="studioReadOnly"
       @apply="applyWorkflowEnv"
     />
     <WorkflowStudioShortcutsDialog v-model="shortcutsDialogOpen" />
@@ -556,7 +561,7 @@ import WorkflowStudioDebugDrawer from '@/views/workflow/studio-overlays/Workflow
 import WorkflowStudioReadOnlyTrialDrawer from '@/views/workflow/studio-overlays/WorkflowStudioReadOnlyTrialDrawer.vue'
 import { hasReadOnlyTrialTarget as graphHasReadOnlyTrialTarget } from '@/views/workflow/composables/useWorkflowStudioReadOnlyTrial'
 import { hasPlatformResourcePermission, PLATFORM_PERMISSION_WORKFLOW_DEBUG, PLATFORM_PERMISSION_RUNOPS_READ,
-  PLATFORM_PERMISSION_CAPABILITY_INVOKE, PLATFORM_PERMISSION_WORKFLOW_WRITE } from '@/auth/platformAccess'
+  PLATFORM_PERMISSION_CAPABILITY_INVOKE, PLATFORM_PERMISSION_WORKFLOW_WRITE, PLATFORM_PERMISSION_WORKFLOW_PUBLISH } from '@/auth/platformAccess'
 import WorkflowStudioEvalTargetDialog from '@/views/workflow/studio-overlays/WorkflowStudioEvalTargetDialog.vue'
 import WorkflowStudioPublishDialog from '@/views/workflow/studio-overlays/WorkflowStudioPublishDialog.vue'
 import WorkflowStudioSourceDrawer from '@/views/workflow/studio-overlays/WorkflowStudioSourceDrawer.vue'
@@ -779,6 +784,10 @@ const trustedPageDraftActive = computed(() => {
   catch { return false }
 })
 const canvasReadOnly = computed(() => studioReadOnly.value || trustedPageDraftActive.value)
+const codeDefined = computed(() => studio.value?.definitionAuthority === 'SDK')
+const canPublishWorkflow = computed(() => !!studio.value && (!studioReadOnly.value || codeDefined.value)
+  && hasPlatformResourcePermission(platformSessionUser.value?.permissionGrants,
+    PLATFORM_PERMISSION_WORKFLOW_PUBLISH, 'PROJECT', null, studio.value.projectCode))
 
 const selectedAiEditModelLabel = computed(() =>
   selectedAiEditModel.value ? modelOptionLabel(selectedAiEditModel.value) : '',
@@ -1589,6 +1598,7 @@ const {
 } = useWorkflowStudioRelease({
   workflowId,
   studioReadOnly,
+  canPublish: canPublishWorkflow,
   studio,
   nodes,
   graphLintErrors,
@@ -1601,7 +1611,7 @@ const {
   releaseErrors,
   releaseWarnings,
   publishForm,
-  validateWorkingCopy: () => validateRuntime({ silent: true }),
+  validateWorkingCopy: () => validateRuntime({ silent: true, syncCanvas: !codeDefined.value }),
   saveStudio,
   loadStudio,
   ensurePanelValidationClear,

@@ -1,6 +1,6 @@
 ﻿# ReachAI 一条命令安装（Windows，基于 Docker Desktop）。
 #
-#   irm https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework-dev/dev/deploy/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy/install.ps1 | iex
 #
 # 用 irm | iex 运行时不能带参数，可以先设环境变量再运行，例如：
 #   $env:REACHAI_MODE = 'server'; $env:REACHAI_PORT = '8080'; irm .../install.ps1 | iex
@@ -30,7 +30,7 @@ param(
     [switch]$Yes
 )
 $ErrorActionPreference = 'Stop'
-$SourceUrl = if ($env:REACHAI_SOURCE_URL) { $env:REACHAI_SOURCE_URL } else { 'https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework-dev/dev/deploy' }
+$SourceUrl = if ($env:REACHAI_SOURCE_URL) { $env:REACHAI_SOURCE_URL } else { 'https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy' }
 $Utf8 = New-Object System.Text.UTF8Encoding($false)
 
 function Say([string]$Text) { Write-Host $Text }

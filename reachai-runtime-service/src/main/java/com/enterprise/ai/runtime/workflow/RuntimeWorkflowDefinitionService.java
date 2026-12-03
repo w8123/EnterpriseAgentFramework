@@ -57,7 +57,7 @@ public class RuntimeWorkflowDefinitionService {
         var referenced = workflowUsage.referencedWorkflowIds(items.stream()
                 .filter(item -> "DRAFT".equalsIgnoreCase(item.getStatus())).map(RuntimeWorkflowDefinitionEntity::getId).toList());
         for (RuntimeWorkflowDefinitionEntity item : items) item.setDeletable(
-                "DRAFT".equalsIgnoreCase(item.getStatus()) && !referenced.contains(item.getId()));
+                deletableDraft(item) && !referenced.contains(item.getId()));
         return items;
     }
 
@@ -200,15 +200,29 @@ public class RuntimeWorkflowDefinitionService {
         LocalDateTime expectedRevision = parseBaseRevision(baseRevision);
         assertRevision(current, baseRevision, expectedRevision);
         merge(current, update);
+        // SDK sync replaces its declaration. Missing optional values clear the prior release's draft fields.
+        boolean sdkReplacement = WorkflowSemanticValues.AUTHORITY_SDK.equals(update.getDefinitionAuthority())
+                && WorkflowSemanticValues.CHANNEL_SDK_SYNC.equals(update.getCreationChannel()) && update.getGraphSpecJson() != null;
+        if (sdkReplacement) {
+            current.setDescription(update.getDescription());
+            current.setInputSchemaJson(update.getInputSchemaJson());
+            current.setDefaultModelInstanceId(update.getDefaultModelInstanceId());
+        }
         assertKeySlugAvailable(current.getKeySlug(), current.getId());
         current.setUpdatedAt(nextRevision(persistedRevision));
         int updated;
         try {
-            updated = expectedRevision == null
-                    ? mapper.updateById(current)
-                    : mapper.update(current, Wrappers.<RuntimeWorkflowDefinitionEntity>lambdaUpdate()
-                            .eq(RuntimeWorkflowDefinitionEntity::getId, current.getId())
-                            .eq(RuntimeWorkflowDefinitionEntity::getUpdatedAt, expectedRevision));
+            if (expectedRevision == null && !sdkReplacement) {
+                updated = mapper.updateById(current);
+            } else {
+                var target = Wrappers.<RuntimeWorkflowDefinitionEntity>lambdaUpdate()
+                        .eq(RuntimeWorkflowDefinitionEntity::getId, current.getId())
+                        .eq(expectedRevision != null, RuntimeWorkflowDefinitionEntity::getUpdatedAt, expectedRevision)
+                        .set(sdkReplacement && current.getDescription() == null, RuntimeWorkflowDefinitionEntity::getDescription, null)
+                        .set(sdkReplacement && current.getInputSchemaJson() == null, RuntimeWorkflowDefinitionEntity::getInputSchemaJson, null)
+                        .set(sdkReplacement && current.getDefaultModelInstanceId() == null, RuntimeWorkflowDefinitionEntity::getDefaultModelInstanceId, null);
+                updated = mapper.update(current, target);
+            }
         } catch (DuplicateKeyException ex) {
             throw new RuntimeWorkflowKeySlugConflictException(current.getKeySlug());
         }
@@ -248,6 +262,9 @@ public class RuntimeWorkflowDefinitionService {
         }
         String workflowId = id.trim();
         RuntimeWorkflowDefinitionEntity workflow = lockForWrite(workflowId);
+        if (WorkflowSemanticValues.AUTHORITY_SDK.equals(workflow.getDefinitionAuthority())) {
+            throw new RuntimeWorkflowEditingException("WORKFLOW_DEFINITION_READ_ONLY", "代码维护的 Workflow 不能在平台删除");
+        }
         if (!"DRAFT".equalsIgnoreCase(workflow.getStatus())) {
             throw new IllegalArgumentException("仅草稿状态的 Workflow 可删除");
         }
@@ -274,10 +291,12 @@ public class RuntimeWorkflowDefinitionService {
         if (workflow == null || !StringUtils.hasText(workflow.getId())) {
             return false;
         }
-        if (!"DRAFT".equalsIgnoreCase(workflow.getStatus())) {
-            return false;
-        }
-        return workflowUsage.referencedWorkflowIds(List.of(workflow.getId())).isEmpty();
+        return deletableDraft(workflow) && workflowUsage.referencedWorkflowIds(List.of(workflow.getId())).isEmpty();
+    }
+
+    private boolean deletableDraft(RuntimeWorkflowDefinitionEntity workflow) {
+        return "DRAFT".equalsIgnoreCase(workflow.getStatus())
+                && !WorkflowSemanticValues.AUTHORITY_SDK.equals(workflow.getDefinitionAuthority());
     }
 
     private void normalizeForCreate(RuntimeWorkflowDefinitionEntity entity) {

@@ -45,6 +45,32 @@ class WorkflowItemContractResolverTest {
     }
 
     @Test
+    void typedProjectionsUseOnlyMatchingSdkOwnerAndSchemasFromThePinnedVersion() throws Exception {
+        var json = new ObjectMapper();
+        Map<String, Object> source = Map.of("sdkGraph", Map.of("source", "SDK", "graphCode", "quote", "projectCode", "orders"));
+        Map<String, Object> input = Map.of("type", "object", "properties", Map.of("x", Map.of("type", "integer")));
+        var snapshot = new LinkedHashMap<String, Object>(Map.of("definitionAuthority", "SDK", "creationChannel", "SDK_SYNC",
+                "id", WORKFLOW_ID, "projectCode", "orders", "projectId", 3L, "extraJson", json.writeValueAsString(source),
+                "inputSchemaJson", json.writeValueAsString(input), "outputSchemaJson", json.writeValueAsString(Map.of("type", "string", "nullable", true))));
+        var version = version("ACTIVE", json.writeValueAsString(snapshot));
+        version.put("graphSpecSnapshotJson", json.writeValueAsString(Map.of("nodes", List.of(), "inputSchema", input)));
+        stubWorkflowLookup();
+        stubVersions(version);
+        var projected = resolver.resolve(WORKFLOW_ID);
+        assertEquals("quote", projected.sdkWorkflow().workflowCode());
+        assertEquals("orders", projected.sdkWorkflow().projectCode());
+        assertEquals("4WsMDQzc5qSJrRrFu7dTTrPMpns60jgYpkDivOOXoUI", projected.sdkWorkflow().outputContract());
+        assertEquals(projected, json.readValue(json.writeValueAsString(projected), McpToolProjection.class));
+        snapshot.put("projectCode", "other");
+        version.put("snapshotJson", json.writeValueAsString(snapshot));
+        org.junit.jupiter.api.Assertions.assertNull(resolver.resolve(WORKFLOW_ID).sdkWorkflow());
+        snapshot.put("projectCode", "orders");
+        snapshot.remove("inputSchemaJson");
+        version.put("snapshotJson", json.writeValueAsString(snapshot));
+        org.junit.jupiter.api.Assertions.assertNull(resolver.resolve(WORKFLOW_ID).sdkWorkflow());
+    }
+
+    @Test
     void irreversibleFloorAndUnclassifiedSideEffectNodesFailClosed() {
         stubWorkflowLookup();
         Map<String, Object> version = version("ACTIVE", "{\"inputSchemaJson\":\"{}\",\"businessMethodRiskFloor\":\"IRREVERSIBLE\"}");

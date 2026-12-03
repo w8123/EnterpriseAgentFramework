@@ -358,6 +358,36 @@ class RuntimeCapabilityCatalogGatewayTest {
 
     @Test
     @SuppressWarnings({"rawtypes", "unchecked"})
+    void graphToolSignsTheVerifiedEmployeeAndRolesWhenBusinessInputContainsIdentityLikeFields() throws Exception {
+        var transport = mock(RuntimeCapabilityCatalogFeignClient.class);
+        when(transport.invokeCapability(anyMap(), any(byte[].class))).thenAnswer(call -> successResponse(call.getArgument(1)));
+        var gateway = new RuntimeCapabilityCatalogGateway(transport, new RuntimeCapabilityInternalAuthSigner(SECRET), objectMapper);
+        var executor = new com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutor(objectMapper,
+                mock(com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.class), gateway,
+                mock(com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.class));
+        String graph = """
+                {"entryNodeId":"quote","exitNodeIds":["quote"],"nodes":[{"id":"quote","type":"TOOL",
+                "ref":{"kind":"TOOL","qualifiedName":"orders:quote"}}],"edges":[]}
+                """;
+        var employee = WorkflowExecutionIdentity.fromEmbedSession("tenant-1", 7L, "orders", "verified", java.util.List.of("employee"));
+        var input = Map.<String,Object>of("userId", "untrusted", "externalUserId", "untrusted", "sessionId", "session-1",
+                "metadata", Map.of("roles", java.util.List.of("admin"), "tenantId", "other", "attributes", Map.of("admin", true)));
+        assertTrue(executor.execute(graph, input, employee).success());
+        ArgumentCaptor<Map<String, String>> headers = ArgumentCaptor.forClass(Map.class);
+        var body = ArgumentCaptor.forClass(byte[].class);
+        verify(transport).invokeCapability(headers.capture(), body.capture());
+        var context = objectMapper.readTree(body.getValue()).path("context");
+        assertEquals("verified", context.path("externalUserId").asText());
+        assertEquals("tenant-1", context.path("tenantId").asText());
+        assertEquals("employee", context.at("/roles/0").asText());
+        assertEquals(1, context.path("roles").size());
+        assertFalse(context.has("attributes"));
+        assertEquals("session-1", context.path("sessionId").asText());
+        assertTrue(signatureValid(headers.getValue(), body.getValue(), "orders:quote"));
+    }
+
+    @Test
+    @SuppressWarnings({"rawtypes", "unchecked"})
     void employeeRolesComeFromTrustedIdentityNotTheToolContext() throws Exception {
         var transport = mock(RuntimeCapabilityCatalogFeignClient.class);
         when(transport.invokeCapability(anyMap(), any(byte[].class)))

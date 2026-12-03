@@ -10,6 +10,7 @@ import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolSer
 import com.enterprise.ai.control.identity.PlatformAiConnectionService.ConnectionIdentity;
 import com.enterprise.ai.control.mcp.application.platform.McpPlatformProtocolService;
 import com.enterprise.ai.control.mcp.application.protocol.McpProtocolApplicationService;
+import com.enterprise.ai.control.mcp.application.protocol.McpWorkflowBinding;
 import com.enterprise.ai.control.mcp.application.protocol.McpProtocolApplicationService.McpAuthenticatedSession;
 import com.enterprise.ai.control.mcp.application.protocol.McpProtocolApplicationService.McpToolCallResult;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
@@ -117,6 +118,11 @@ public class McpEndpointController {
             method = request.method();
             toolName = text(request.params().get("name"));
             DispatchResult dispatched = dispatch(caller, request);
+            if (dispatched.publishedName() != null) {
+                // Preserve the tools/call audit event consumed by usage reports, employee history and Skill capture.
+                method = "tools/call";
+                toolName = dispatched.publishedName();
+            }
             caller.audit(method, toolName, body, dispatched.response(),
                     dispatched.executionSuccess(), dispatched.errorCategory(), dispatched.errorCode(),
                     dispatched.traceId(), dispatched.runId(), startedAt, remoteIp);
@@ -159,15 +165,25 @@ public class McpEndpointController {
                 addModernMeta(result, request.mode());
                 yield ok(success(request.id(), result), request);
             }
-            case "tools/call" -> toolsCall(caller, request);
+            case "tools/call", McpWorkflowBinding.METHOD -> toolsCall(caller, request);
             default -> throw new McpDomainException("MCP_METHOD_NOT_FOUND", "method not found");
         };
     }
 
     private DispatchResult toolsCall(Caller caller,
                                      McpProtocolRequestGuard.ValidatedRequest request) {
-        McpToolCallResult result = caller.callTool(
-                text(request.params().get("name")), arguments(request.params().get("arguments")));
+        Map<String, Object> input = arguments(request.params().get("arguments"));
+        McpToolCallResult result;
+        if (McpWorkflowBinding.METHOD.equals(request.method())) {
+            try {
+                result = caller.callWorkflow(McpWorkflowBinding.from(request.params()), input);
+            } catch (McpDomainException denied) {
+                if (!denied.code().startsWith("MCP_WORKFLOW_BINDING_")) throw denied;
+                result = new McpToolCallResult(false, Map.of(), null, null, denied.code());
+            }
+        } else {
+            result = caller.callTool(text(request.params().get("name")), input);
+        }
         Map<String, Object> payload = new LinkedHashMap<>();
         if (result.success()) {
             payload.put("content", List.of(Map.of("type", "text", "text", toJson(result.output()))));
@@ -181,6 +197,13 @@ public class McpEndpointController {
             Map<String, Object> structured = new LinkedHashMap<>();
             structured.put("errorCode", code);
             if (message != null) structured.put("message", message);
+            if (!(caller instanceof PlatformCaller)
+                    && com.enterprise.ai.common.capability.CapabilityInvocationResponse.BUSINESS_REFUSED.equals(code)
+                    && result.output() != null && result.output().size() == 1
+                    && result.output().get("publicMessage") instanceof String refusal && !refusal.isBlank() && refusal.length() <= 240) {
+                structured.put("publicMessage", refusal);
+                message = refusal;
+            }
             if (caller instanceof PlatformCaller && "reachai_workflow_trial_read_only".equals(text(request.params().get("name")))
                     && McpPlatformProtocolService.isSafeWorkflowTrialError(code)
                     && result.output() != null && !result.output().isEmpty()) {
@@ -197,8 +220,9 @@ public class McpEndpointController {
         if (request.mode() == ProtocolMode.MODERN) meta.put(SERVER_INFO_META, serverInfo());
         if (!meta.isEmpty()) payload.put("_meta", meta);
         return new DispatchResult(success(request.id(), payload), false, result.success(),
-                result.success() ? null : McpProtocolError.RUNTIME.name(), result.errorCode(),
-                result.traceId(), result.runId());
+                result.success() ? null : (result.errorCode() != null && result.errorCode().startsWith("MCP_WORKFLOW_BINDING_")
+                        ? McpProtocolError.POLICY.name() : McpProtocolError.RUNTIME.name()), result.errorCode(),
+                result.traceId(), result.runId(), result.publishedName());
     }
 
     private Map<String, Object> initializeResult(String instructions) {
@@ -235,7 +259,7 @@ public class McpEndpointController {
 
     private DispatchResult ok(Map<String, Object> response,
                               McpProtocolRequestGuard.ValidatedRequest request) {
-        return new DispatchResult(response, request.notification(), true, null, null, null, null);
+        return new DispatchResult(response, request.notification(), true, null, null, null, null, null);
     }
 
     /** The authenticated party behind one JSON-RPC exchange: an API-key client or an employee. */
@@ -248,6 +272,10 @@ public class McpEndpointController {
         }
 
         McpToolCallResult callTool(String toolName, Map<String, Object> arguments);
+
+        default McpToolCallResult callWorkflow(McpWorkflowBinding binding, Map<String, Object> arguments) {
+            throw new McpDomainException("MCP_METHOD_NOT_FOUND", "method not found");
+        }
 
         void audit(String method, String toolName, Object requestBody, Object responseBody,
                    boolean success, String errorCategory, String errorCode, String traceId,
@@ -274,6 +302,11 @@ public class McpEndpointController {
         @Override
         public McpToolCallResult callTool(String toolName, Map<String, Object> arguments) {
             return service.callTool(session, toolName, arguments);
+        }
+
+        @Override
+        public McpToolCallResult callWorkflow(McpWorkflowBinding binding, Map<String, Object> arguments) {
+            return service.callWorkflow(session, binding, arguments);
         }
 
         @Override
@@ -315,7 +348,15 @@ public class McpEndpointController {
 
         @Override
         public McpToolCallResult callTool(String toolName, Map<String, Object> arguments) {
-            EmployeeCallResult called = employeeService.callTool(session, toolName, arguments);
+            return employeeResult(employeeService.callTool(session, toolName, arguments));
+        }
+
+        @Override
+        public McpToolCallResult callWorkflow(McpWorkflowBinding binding, Map<String, Object> arguments) {
+            return employeeResult(employeeService.callWorkflow(session, binding, arguments));
+        }
+
+        private McpToolCallResult employeeResult(EmployeeCallResult called) {
             lastSystem = called.system();
             return called.result();
         }
@@ -430,9 +471,9 @@ public class McpEndpointController {
 
     private record DispatchResult(Map<String, Object> response, boolean notification,
                                   boolean executionSuccess, String errorCategory, String errorCode,
-                                  String traceId, String runId) {
+                                  String traceId, String runId, String publishedName) {
         private static DispatchResult notificationResult() {
-            return new DispatchResult(null, true, true, null, null, null, null);
+            return new DispatchResult(null, true, true, null, null, null, null, null);
         }
     }
 }

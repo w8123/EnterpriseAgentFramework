@@ -14,6 +14,7 @@ import java.util.List;
 public class ReachCapabilityDescriptor {
 
     private String name;
+    private String implementationRevision;
     private String title;
     private String description;
     private String domain;
@@ -36,6 +37,10 @@ public class ReachCapabilityDescriptor {
     public String getName() {
         return name;
     }
+
+    public String getImplementationRevision() { return implementationRevision; }
+
+    public void setImplementationRevision(String revision) { this.implementationRevision = ReachCapabilityRevision.optional(revision); }
 
     public void setName(String name) {
         this.name = name;

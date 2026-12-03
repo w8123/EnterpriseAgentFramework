@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Function;
 
 @Component
@@ -21,6 +22,33 @@ public class RuntimeWorkflowToolCatalogReader implements RuntimeWorkflowToolCata
     private final RuntimeWorkflowDefinitionMapper workflows;
     private final RuntimeWorkflowVersionMapper versions;
     private final ObjectMapper json;
+
+    @Override
+    public String resolveSdkWorkflow(Long projectId, String projectCode, String code) {
+        return findSdkWorkflow(projectId, projectCode, code).map(RuntimeWorkflowDefinitionEntity::getId)
+                .orElseThrow(() -> new IllegalArgumentException("No SDK Workflow " + code + " registered in project " + projectCode));
+    }
+
+    public Optional<RuntimeWorkflowDefinitionEntity> findSdkWorkflow(Long projectId, String projectCode, String code) {
+        String slug = RuntimeSdkWorkflowSyncService.keySlug(projectCode, code);
+        var workflow = workflows.selectOne(com.baomidou.mybatisplus.core.toolkit.Wrappers
+                .<RuntimeWorkflowDefinitionEntity>lambdaQuery()
+                .eq(RuntimeWorkflowDefinitionEntity::getKeySlug, slug)
+                .eq(RuntimeWorkflowDefinitionEntity::getProjectId, projectId)
+                .eq(RuntimeWorkflowDefinitionEntity::getProjectCode, projectCode)
+                .eq(RuntimeWorkflowDefinitionEntity::getDefinitionAuthority, WorkflowSemanticValues.AUTHORITY_SDK)
+                .eq(RuntimeWorkflowDefinitionEntity::getCreationChannel, WorkflowSemanticValues.CHANNEL_SDK_SYNC));
+        if (workflow != null && StringUtils.hasText(workflow.getExtraJson())) {
+            try {
+                var source = json.readTree(workflow.getExtraJson()).path("sdkGraph");
+                if ("SDK".equals(source.path("source").asText()) && code.equals(source.path("graphCode").asText())
+                        && projectCode.equals(source.path("projectCode").asText())) {
+                    return Optional.of(workflow);
+                }
+            } catch (java.io.IOException invalid) { throw new IllegalArgumentException("Invalid Workflow source metadata", invalid); }
+        }
+        return Optional.empty();
+    }
 
     @Override
     @Transactional(readOnly = true)

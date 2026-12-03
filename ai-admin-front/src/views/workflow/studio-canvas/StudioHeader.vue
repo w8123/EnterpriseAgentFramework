@@ -32,6 +32,7 @@
             <el-tag size="small" type="info" class="studio-slug-tag">{{ keySlug }}</el-tag>
           </el-tooltip>
           <el-tag size="small" type="success">{{ projectCode || '全局' }}</el-tag>
+          <el-tag v-if="codeDefined" size="small" effect="plain">代码定义 · 只读</el-tag>
           <el-tag v-if="viewOnly" size="small" type="warning" effect="plain" class="studio-view-only-tag">只读查看</el-tag>
           <span v-if="saveBadgeText !== visibilityLabel" class="save-state" :class="saveStateClass" role="status">
             <i aria-hidden="true"></i>
@@ -57,9 +58,9 @@
         </el-button>
         <el-button class="studio-validate-button" :icon="CircleCheck" :loading="validating" @click="emit('validate')">校验</el-button>
       </div>
-      <span v-if="!viewOnly" class="header-action-divider" aria-hidden="true"></span>
-      <div v-if="!viewOnly" class="header-action-group" role="group" aria-label="保存与发布">
-        <el-button class="studio-save-button" :icon="DocumentChecked" :loading="saving" :disabled="readOnly" @click="emit('save')">保存</el-button>
+      <span v-if="!viewOnly || canPublish" class="header-action-divider" aria-hidden="true"></span>
+      <div v-if="!viewOnly || canPublish" class="header-action-group" role="group" aria-label="保存与发布">
+        <el-button v-if="!viewOnly && !codeDefined" class="studio-save-button" :icon="DocumentChecked" :loading="saving" :disabled="readOnly" @click="emit('save')">保存</el-button>
         <el-button
           v-if="showPageAssistantSync"
           :loading="pageAssistantSyncing"
@@ -68,7 +69,7 @@
         >
           同步页面副驾驶
         </el-button>
-        <el-button class="studio-publish-button" type="primary" :icon="Promotion" :loading="releaseChecking" :disabled="readOnly" @click="emit('publish')">发布</el-button>
+        <el-button v-if="canPublish" class="studio-publish-button" type="primary" :icon="Promotion" :loading="releaseChecking" @click="emit('publish')">发布</el-button>
       </div>
       <el-dropdown trigger="click" popper-class="studio-actions-menu" @command="(command: string | number | object) => emit('command', command)">
         <el-button class="studio-more-button" :icon="MoreFilled" aria-label="更多操作" title="更多操作" />
@@ -80,7 +81,7 @@
             <el-dropdown-item command="layout" :icon="Rank">自动整理</el-dropdown-item>
             <el-dropdown-item command="versions" :icon="Tickets">版本记录</el-dropdown-item>
             <el-dropdown-item command="export" :icon="Download">导出工作流文件</el-dropdown-item>
-            <el-dropdown-item v-if="!viewOnly" command="reviewed-page-draft" :icon="CircleCheck">从已审核页面动作构建草稿</el-dropdown-item>
+            <el-dropdown-item v-if="!readOnly" command="reviewed-page-draft" :icon="CircleCheck">从已审核页面动作构建草稿</el-dropdown-item>
             <el-dropdown-item v-if="!viewOnly && trustedPageDraft" command="exit-reviewed-page-draft">退出受限页面草稿</el-dropdown-item>
             <el-dropdown-item command="env" :icon="Setting" divided>环境变量</el-dropdown-item>
             <el-dropdown-item command="shortcuts" :icon="Help">快捷键</el-dropdown-item>
@@ -118,6 +119,8 @@ defineProps<{
   saveStateClass: Record<string, boolean>
   saveBadgeText: string
   readOnly: boolean
+  canPublish: boolean
+  codeDefined?: boolean
   /** The caller's role may only look at this Workflow: save, publish and AI edit are hidden, not disabled. */
   viewOnly?: boolean
   trustedPageDraft?: boolean

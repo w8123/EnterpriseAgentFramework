@@ -31,8 +31,8 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
             "/internal/runtime/agents/execute",
             "/internal/runtime/agents/execute/stream");
 
-    private static final java.util.regex.Pattern AGENT_GRAPH_SYNC_PATH =
-            java.util.regex.Pattern.compile("^/api/registry/projects/([^/]+)/agent-graphs/sync$");
+    private static final java.util.regex.Pattern SDK_DEFINITION_SYNC_PATH =
+            java.util.regex.Pattern.compile("^/api/registry/projects/([^/]+)/(?:agent-graphs/sync|agents/sync|workflow-run-events)$");
 
     private final InternalServiceAuthVerifier verifier;
     private final InternalServiceAuthProperties properties;
@@ -65,7 +65,7 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
                 && !isRunOpsReplayPath(path)
                 && !isWorkflowApprovalPath(path)
                 && !isPageAssistantAttachmentPath(path)
-                && agentGraphSyncProjectCode(path) == null
+                && sdkDefinitionSyncProjectCode(path) == null
                 && !("DELETE".equalsIgnoreCase(request.getMethod())
                 && path.startsWith("/internal/runtime/agents/sessions/"));
     }
@@ -106,14 +106,14 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
             writeUnauthorized(response);
             return;
         }
-        String graphSyncProject = agentGraphSyncProjectCode(path);
+        String definitionSyncProject = sdkDefinitionSyncProjectCode(path);
         boolean projectCredential =
                 InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL.equals(verified.get().identitySource());
         boolean projectDraftPath = isProjectAgentDraftPath(path) || isProjectAttachmentPath(path);
         // Project draft commands bind the signed tenant to the body in their controller; all other project identities stay rejected.
-        if ((graphSyncProject != null || projectDraftPath || projectCredential)
-                && (!projectCredential || !projectDraftPath && graphSyncProject == null
-                || graphSyncProject != null && !graphSyncProject.equals(verified.get().identityTenantId()))) {
+        if ((definitionSyncProject != null || projectDraftPath || projectCredential)
+                && (!projectCredential || !projectDraftPath && definitionSyncProject == null
+                || definitionSyncProject != null && !definitionSyncProject.equals(verified.get().identityTenantId()))) {
             writeUnauthorized(response);
             return;
         }
@@ -139,12 +139,12 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
         return path.startsWith("/internal/runtime/runops/traces/") && path.endsWith("/replay");
     }
 
-    /** SDK Agent Graph sync writes Workflows; Control forwards it only after verifying the project signature. */
-    private static String agentGraphSyncProjectCode(String path) {
+    /** SDK definition sync writes Agent or Workflow drafts; Control forwards it only after verifying the project signature. */
+    private static String sdkDefinitionSyncProjectCode(String path) {
         if (path == null) {
             return null;
         }
-        java.util.regex.Matcher matcher = AGENT_GRAPH_SYNC_PATH.matcher(path);
+        java.util.regex.Matcher matcher = SDK_DEFINITION_SYNC_PATH.matcher(path);
         return matcher.matches() ? matcher.group(1) : null;
     }
 
@@ -172,6 +172,7 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
 
     private static boolean isAgentConfigDraftPath(String path) {
         return "/internal/runtime/agent-config-drafts/context".equals(path)
+                || "/internal/runtime/agent-config-drafts/sdk-dependencies".equals(path)
                 || "/internal/runtime/agent-config-drafts/versions".equals(path)
                 || "/internal/runtime/agent-config-drafts/save".equals(path)
                 || "/internal/runtime/agent-config-drafts/copy".equals(path)

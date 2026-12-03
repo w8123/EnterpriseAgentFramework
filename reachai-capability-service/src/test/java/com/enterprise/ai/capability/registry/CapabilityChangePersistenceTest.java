@@ -575,9 +575,9 @@ class CapabilityChangePersistenceTest {
                 other.getId(), "other", "OFFLINE", "OFFLINE", old);
         Integer removed = tx.execute(status -> registry.purgeOfflineInstances("orders", 30));
         assertEquals(3, removed);
-        assertEquals(java.util.Set.of("DISABLED", "fresh-online", "recent"), registry.listInstances("orders").stream()
+        assertEquals(java.util.Set.of("DISABLED", "fresh-online", "recent"), registry.listInstances("orders", false).stream()
                 .map(ProjectInstanceEntity::getInstanceId).collect(java.util.stream.Collectors.toSet()));
-        assertEquals(1, registry.listInstances("other").size());
+        assertEquals(1, registry.listInstances("other", false).size());
     }
 
     @Test void sdkShutdownAndRestartCannotReenableAnAdministrativelyDisabledInstance() {
@@ -586,7 +586,7 @@ class CapabilityChangePersistenceTest {
         tx.executeWithoutResult(status -> registry.heartbeat("orders", heartbeat, SIGNED));
         tx.executeWithoutResult(status -> registry.updateInstanceStatus("orders", "worker-1", "DISABLED"));
         tx.executeWithoutResult(status -> registry.offline("orders", "worker-1", SIGNED));
-        assertEquals("DISABLED", registry.listInstances("orders").get(0).getStatus());
+        assertEquals("DISABLED", registry.listInstances("orders", false).get(0).getStatus());
         var observed = tx.execute(status -> registry.heartbeat("orders", heartbeat, SIGNED));
         assertEquals("DISABLED", observed.instance().getStatus());
         assertTrue(observed.instance().getMetadataJson().contains("测试"));

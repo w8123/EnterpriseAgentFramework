@@ -82,6 +82,35 @@ class McpProtocolApplicationServiceTest {
         verify(executionGateway, org.mockito.Mockito.never()).execute(any());
     }
 
+    @Test
+    void typedCallResolvesGrantedAliasFromTheSameRevisionBeforeDispatch() {
+        var contract = new McpToolProjection.SdkWorkflowContract(8L, "orders", "quote", "input", "output");
+        var first = new McpToolProjection("aliasA", "first", "{}", McpPublicationItemKind.WORKFLOW,
+                "wf-12", 14L, "READ", null, "READ", 1, contract);
+        var other = new McpToolProjection("aliasB", "second", "{}", McpPublicationItemKind.WORKFLOW,
+                "wf-12", 15L, "READ", null, "READ", 1, contract);
+        var session = session(client(McpClientStatus.ACTIVE, List.of()), revision(List.of(first, other, tool("proxy", "READ"))));
+        when(aclDecisionService.decide(List.of("ops"), 8L, "orders", "TOOL", "wf-12")).thenReturn("ALLOW");
+        var expected = new McpWorkflowBinding(null, "quote", "input", "output", null);
+        assertEquals("MCP_WORKFLOW_BINDING_AMBIGUOUS", assertThrows(McpDomainException.class,
+                () -> service.callWorkflow(session, expected, Map.of())).code());
+        for (var invalid : List.of(new McpWorkflowBinding(null, "wrong", "input", "output", "aliasA"),
+                new McpWorkflowBinding("other", "quote", "input", "output", "aliasA"),
+                new McpWorkflowBinding(null, "quote", "changed", "output", "aliasA"),
+                new McpWorkflowBinding(null, "quote", "input", "changed", "aliasA"),
+                new McpWorkflowBinding(null, "quote", "input", "output", "proxy"))) {
+            assertEquals("MCP_WORKFLOW_BINDING_NOT_FOUND", assertThrows(McpDomainException.class,
+                    () -> service.callWorkflow(session, invalid, Map.of())).code());
+        }
+        verify(executionGateway, org.mockito.Mockito.never()).execute(any());
+        var scoped = session(client(McpClientStatus.ACTIVE, List.of("aliasB")), session.revision());
+        when(executionGateway.execute(any())).thenReturn(new McpRuntimeExecutionGateway.ExecutionOutcome(
+                true, null, Map.of(), "run", "trace", null));
+        assertTrue(service.callWorkflow(scoped, expected, Map.of()).success());
+        verify(executionGateway).execute(org.mockito.ArgumentMatchers.argThat(command ->
+                command.workflowVersionId() == 15L && "aliasB".equals(command.toolName())));
+    }
+
     private McpPublicationRevision revision(List<McpToolProjection> tools) {
         return new McpPublicationRevision(
                 REVISION_ID, PUBLICATION_ID, 3, tools, null, LocalDateTime.now());

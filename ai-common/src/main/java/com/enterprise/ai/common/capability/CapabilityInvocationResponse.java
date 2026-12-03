@@ -22,6 +22,7 @@ public record CapabilityInvocationResponse(
         String businessCode,
         Map<String, Object> safeMetadata
 ) {
+    public static final String BUSINESS_REFUSED = "CAPABILITY_BUSINESS_REFUSED";
 
     private static final java.util.Set<String> SAFE_METADATA_KEYS = java.util.Set.of(
             "statusCode", "transport", "provider", "elapsedMs");
@@ -61,6 +62,15 @@ public record CapabilityInvocationResponse(
         if (businessCode != null) result.put("businessCode", businessCode);
         result.put("metadata", safeMetadata);
         return result;
+    }
+
+    /** Only the accepted signed SDK read-refusal envelope qualifies as public business text. */
+    public String publicReadRefusal() {
+        return !success && !retryable && data == null && BUSINESS_REFUSED.equals(code)
+                && status == CapabilityInvocationStatus.BUSINESS_FAILED
+                && failureCategory == CapabilityInvocationFailureCategory.BUSINESS_RESPONSE
+                && safeMetadata.get("statusCode") instanceof Number statusCode && statusCode.intValue() == 422
+                && message != null && !message.isBlank() && message.length() <= 240 ? message : null;
     }
 
     /**

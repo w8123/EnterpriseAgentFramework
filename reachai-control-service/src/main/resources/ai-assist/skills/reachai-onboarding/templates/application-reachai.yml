@@ -17,9 +17,8 @@ reachai:
     # Register only methods explicitly marked with @ReachCapability.
     # Use ALL_CONTROLLERS only when broad Spring MVC endpoint discovery is intended.
     scan-mode: ANNOTATED_ONLY
-    # SDK onboarding only registers the project and SDK instance.
-    # SDK interface scan/sync is manually triggered later from ReachAI API Management.
-    # Replace these examples only when preparing that manual SDK sync boundary.
+    # After registration, ANNOTATED_ONLY reports the contracts in these business packages.
+    # Set sync-on-startup: false for manual discovery. ALL_CONTROLLERS defaults to manual discovery.
     scan-packages:
       - com.example.business
     # Exclude framework, platform, third-party, starter, and shared infrastructure packages.

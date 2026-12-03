@@ -11,6 +11,7 @@ public interface RuntimeAgentMapper extends BaseMapper<RuntimeAgentEntity> {
     /** One bounded lookup; an alias belonging to another row must never shadow a stable Agent ID. */
     @Select("""
             SELECT id, project_id, project_code, key_slug, name, description, visibility,
+                   definition_authority, source_code, source_revision, source_digest,
                    allowed_roles_json, enabled, active_config_version_id, created_at, updated_at
             FROM runtime_agent
             WHERE id = #{lookup} OR key_slug = #{lookup}
@@ -18,6 +19,20 @@ public interface RuntimeAgentMapper extends BaseMapper<RuntimeAgentEntity> {
             LIMIT 1
             """)
     RuntimeAgentEntity selectByIdOrKeySlug(@Param("lookup") String lookup);
+
+    /** A concurrent first registration locks the winning identity; a colliding Studio identity stays untouched. */
+    @org.apache.ibatis.annotations.Insert("""
+            INSERT INTO runtime_agent(id, project_id, project_code, key_slug, name, visibility, enabled,
+                                      definition_authority, source_code, created_at, updated_at)
+            VALUES(#{id}, #{projectId}, #{projectCode}, #{keySlug}, #{name}, 'PROJECT', 1,
+                   'SDK', #{sourceCode}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            ON DUPLICATE KEY UPDATE id = runtime_agent.id
+            """)
+    void reserveSdkIdentity(RuntimeAgentEntity agent);
+
+    @Select("SELECT * FROM runtime_agent WHERE key_slug = #{slug} FOR UPDATE")
+    @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
+    RuntimeAgentEntity lockByKeySlug(@Param("slug") String slug);
 
     /** Serialize draft creation and publication on the owning Agent, before reading its configs. */
     @Select("SELECT id FROM runtime_agent WHERE id = #{agentId} FOR UPDATE")

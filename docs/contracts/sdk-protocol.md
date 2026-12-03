@@ -15,6 +15,7 @@
 | 宿主 → ReachAI | `POST /api/registry/projects/{projectCode}/capabilities/sync` | `syncId`、`source`、`apply`、完整 `capabilities` 清单，可选 `httpApis` |
 | ReachAI → 宿主 | `POST /reachai/registry/capabilities/sync` | 验证项目签名后扫描并同步；响应提供 `instanceId`、`capabilityCount`、`httpApiCount`、`registryResponse` |
 | ReachAI → 宿主 | `POST /reachai/capabilities/{capabilityName}/invoke` | `X-ReachAI-Invocation-Token`，请求体为业务参数对象，成功响应是业务方法实际返回值 |
+| ReachAI → 宿主 | `POST /reachai/capabilities/{capabilityName}/revisions/{implementationRevision}/invoke` | 业务规则修订绑定到调用令牌，宿主在执行前核对本地方法的修订 |
 | 宿主浏览器 → 宿主 | `POST /reachai/embed/token` | 业务登录态解析与短期令牌 broker，浏览器只提交页面上下文 |
 | 宿主 → ReachAI | `POST /api/embed/token/exchange`、`POST /api/embed/token/business-session/revoke` | 项目签名及正文签名；业务身份、会话绑定和退出撤销 |
 
@@ -29,6 +30,8 @@
 当前 Capability 服务对同一项目、来源和内容的重复同步会复用已有快照；响应中的 `syncId` 可能是该快照的原始标识，而不是本次请求的标识。客户端须核验响应的项目、有效快照标识和接收数量，不能把两个标识相等当作成功的必要条件，也不能把旧快照标识当作本次请求的独立回执。
 
 `httpApis` 省略表示本次同步不提供 HTTP API 清单；空数组表示已支持该来源且完整清单为空。当前该字段的来源实现为 Spring MVC，其他框架使用 OpenAPI 导入，不能直接伪报为 Spring 来源。业务方法和 HTTP API 是独立资产。
+
+实例心跳可在 `metadata.methodRevisions` 提供完整的可执行版本路由，格式为方法编码到 `implementationRevision` 的 JSON 对象。例如 `{"order.quote":"policy-v2"}`。完整清单中缺失某个方法表示该宿主未提供它的版本路由，空对象表示没有版本路由。旧 SDK 或无法读取本地路由表的宿主省略该字段。控制台可按项目读取 `GET /api/registry/projects/{projectCode}/instances?onlineOnly=true`，由 Capability 以服务端心跳时间和管理状态过滤；项目编码、实例标识共同确定一条当前观测。
 
 旧业务方法的完整注册对象和 metadata 参与指纹计算。兼容现有 Java 时不得统一重写旧声明、类型名或 metadata；新增运行时信息可随心跳放入实例 metadata。声明变化仍按来源变化、接纳和固定版本规则处理。
 
@@ -65,6 +68,8 @@ bodySha256
 
 平台将业务参数作为 JSON 对象发送到已接纳的能力调用地址，并携带 `X-ReachAI-Invocation-Token`。当前令牌为 HS256 JWT；claims 包含 `projectCode`、`appKey`、`capabilityName`、业务租户和员工身份、角色、Agent / session / trace 等；`iat`、`exp` 为 Unix 秒。接入端校验签名、有效期、项目、能力与项目凭据标识，再在请求作用域还原业务身份并执行宿主授权。当前 token 未绑定参数正文，`jti` 未用于单次执行保证；超时不应自动重发非幂等操作。
 
+已签名的 SDK 只读业务方法可用 HTTP 422 返回 `{"success":false,"code":"CAPABILITY_BUSINESS_REFUSED","publicMessage":"无法查询这笔订单，请核对订单号。"}`。响应包含这三个字段，公开提示使用最多 240 个 UTF-16 代码单元的单行纯文本。Capability 按已接纳的来源、只读声明与 SDK 回调地址识别该响应，记录不可重试的业务拒绝。缺少业务身份、普通异常和网络故障沿用各自的错误分类。单一查询的助手可把公开提示作为最终回复，节点记录保留业务拒绝和追踪号。
+
 成功响应保留业务方法实际返回值及其原有包装，不能固定增加另一层 `data`。宿主应保证 SDK 调用失败返回非 2xx；Java 实现将执行异常返回 `CAPABILITY_EXECUTION_FAILED`，防止宿主全局异常处理器将失败包装成 HTTP 200。未通过调用身份校验不得进入业务方法。
 
 Embed broker 的业务用户必须来自宿主已验证登录态；`principal.attributes.tenantId` 由宿主提供，页面上下文不能替代可信身份。交换请求字段为 `projectCode`、`agentId`、`pageKey`、`pageInstanceId`、`route`、`origin`、`principal`、`businessSessionId` 和 `businessSessionExpiresAt`。业务会话 ID 应是不复用的高熵不透明值，到期时间为 Unix 秒；当请求提供会话绑定或到期时间时，应分别核对响应的 `businessSessionBound`、`businessSessionExpiryApplied`。业务退出后以项目身份调用撤销接口；失败应按业务策略重试直到收到确认。
@@ -74,3 +79,32 @@ Embed broker 的业务用户必须来自宿主已验证登录态；`principal.at
 [共享测试向量](../../ai-runtime-contract/src/main/resources/contracts/reachai-sdk-protocol-v1.vectors.json)只包含公开的测试密钥，覆盖 Registry 签名、含中文和空正文的项目请求签名、业务调用 JWT。`body` 字段经 UTF-8 编码后的原始字节是计算依据；`signature`、`bodySha256` 和 `token` 是期望结果。
 
 SDK 应读取同一文件验证这些向量，并测试正文变更、错误项目或能力、过期令牌，以及应用密钥不匹配。Java 侧测试为 [ReachAiSharedProtocolVectorsTest](../../reachai-capability-sdk/src/test/java/com/enterprise/ai/reach/sdk/auth/ReachAiSharedProtocolVectorsTest.java)。这些向量验证协议计算，不代替实际服务、业务权限和端到端验收。
+
+
+## Java 声明的 Workflow
+
+Workflow 的启动登记沿用 `POST /api/registry/projects/{projectCode}/agent-graphs/sync`。每个定义携带稳定 `code`、名称、描述和 GraphSpec，可提交 `outputSchema` 和正整数 `sourceRevision`。项目认证后，将业务方法引用的本地名称解析为 `项目编码:方法编码`。应用相同声明返回 `UNCHANGED`，保留现有草稿修订。有来源修订的草稿只接受同修订相同内容或更高修订。旧 SDK 的无修订声明可继续更新尚未设置来源修订的草稿。启动登记只写草稿，发布照常校验依赖并固定契约。
+
+Java 显式定义 `ReachWorkflow.define(...)` 的来源修订默认为 `1`。修改节点、名称、输入输出契约或资源绑定时，应同时提高 `.revision(...)`。已使用来源修订的 Workflow 遇到较小修订、缺失修订或同一修订不同内容会返回 HTTP 409。
+
+在 `.model(...)` 和 `.retrieve(...)` 中填写项目已获授权的模型或知识库别名。Control 在验证项目签名后解析引用。旧 SDK 和原生 GraphSpec 可以继续传模型实例 ID 或知识库编码，项目必须持有该目标的授权。知识检索固定知识库 ID，Knowledge 在执行时复核知识库编码、项目、工作区、可读策略和状态。删除后使用相同编码重建知识库，需要重新授权并提高修订登记。SDK 项目的知识授权只支持检索，含 `KNOWLEDGE_WRITE` 节点的启动登记会返回 HTTP 403。纯业务方法 Workflow 可以省略模型。
+
+资源节点执行前，Runtime 使用登记时的项目、别名和固定目标重新检查当前授权。撤销或改绑别名后，旧发布和审批恢复在目标节点停止。LLM 分类、混合分类和模型提参同样固定模型。历史 SDK 流程如果缺少可复核的资源绑定，需要重新登记并发布，挂起的旧快照按原绑定检查。Studio 调试代码来源 Workflow 使用登记的图和默认模型。
+
+宿主可选用 `POST /api/registry/projects/{projectCode}/workflow-run-events` 上报 JVM 运行。请求使用项目精确正文签名，字段为 `runId`（宿主生成的 UUID）、`workflowCode`、`sourceRevision`、`stepId`（运行根事件为空）、`state`（`STARTED`、`COMPLETED`、`FAILED`）和 `timestampMs`。开始事件要求当前项目中已登记相同正整数修订的业务方法链。后续事件使用本次开始时保存的节点清单，重复事件保持已有状态。平台返回按项目和定义隔离的 `traceId`，运行记录以 `JVM_HOST` 标明宿主来源。该入口只接收运行元数据，员工身份、请求参数和返回值由业务系统管理。
+
+平台执行记录的 `workflowVersionId` 对应发布时固定的 GraphSpec 和业务调用契约。`sourceRevision` 对应项目登记的 Java 定义，声明摘要覆盖图、名称、输入输出与绑定。只改 Java 方法内部实现、保留相同声明时，摘要可能保持原值。JVM 宿主上报的修订与登记值核对，运行记录保留项目声明的修订，平台发布版本 ID 留空。需要追溯实际 JAR 的业务应在宿主部署日志中将运行 UUID 与构建编号关联。
+
+在金额或资格规则方法上声明 `@ReachCapability(name = "refund.quote", implementationRevision = "policy-v2")` 可以固定业务规则。Java 方法引用自动记录该修订，平台发布时核对已接纳的方法修订。宿主在版本回调 URL 和签名令牌中核对方法与修订，再与本地注解比较。修订不符返回 HTTP 409；旧版 Starter 缺少版本路由时请求失败。普通方法可省略该属性，沿用原回调 URL。规则变化需要开发者更新实现修订并提高 Workflow 来源修订。业务部署决定哪些修订能实际接收请求，平台不会自动把流量转发给另一个实例。若两个部署在同一个修订名下放入不同实现，平台只能核对它们共同声明的修订。
+
+同一业务方法编码当前只接纳一个有效契约。把 `refund.quote` 从 v1 接纳为 v2 后，固定旧契约的运行会在平台检查时停止，即使业务网关还能访问 v1。若需要两代规则在审批期间并存，可保留原方法与路由，再以新编码 `refund.quote-v2` 登记新实现，让新版 Workflow 引用它。旧运行办结后，再下线旧方法。
+
+## Java 声明的 Agent
+
+启用 Registry 后，Spring Starter 默认收集 `ReachAgent` Bean（`reachai.agent.sync-on-startup` 可关闭），在项目注册后向 `POST /api/registry/projects/{projectCode}/agents/sync` 发送 `agents` 数组。签名绑定 HTTP 方法、项目、路径和精确正文摘要。每个声明含 `code`、正整数 `revision`、`name`、`description`、`instructions`、模型别名 `model`、同项目 SDK Workflow 的 `workflows` 编码数组和 `skills` 映射（键为 `publisher/name`，值为精确版本）。
+
+Control 从项目模型授权中解析别名并检查有效 LLM。Skill 优先解析本项目包，再查共享或公开包，重名歧义会拒绝登记。绑定须通过原有 Skill 发布、作用域和摘要校验。Runtime 按项目与稳定编码复用 Agent，较小修订返回 `STALE`，同修订同内容返回 `UNCHANGED`，同修订的不同内容返回 409。新修订写入草稿，列表与详情返回 `definitionAuthority=SDK`、`sourceCode`、`sourceRevision`、`sourceDigest`。图与助手可同时登记；发布助手时，先发布其引用的 Workflow，平台按同项目来源解析并固定实际版本。删除一个 Bean 不删除平台资产。项目离线时暂存待登记定义。Starter 为每个 Agent Bean 分别提交签名请求。传输故障和临时服务错误按 1、2、4、8、16 个成功心跳退避，随后间隔保持 16 个。缺少模型或只读执行器授权、模型实例不可用时，上限缩短为 2 个成功心跳。完成的 Agent 退出队列。修订冲突或无效声明需修改代码后重新部署。Control 按项目与编码保留最近修订的状态，较旧的已验签声明可返回 SUPERSEDED。工作台只读核对模型现状，补授权后的重试仍由业务实例签名提交。
+
+项目验签通过后，Agent 模型问题可通过响应头 `X-ReachAI-Registry-Error` 和 JSON 的 `code` 识别。HTTP 403 的 `SDK_AGENT_MODEL_GRANT_REQUIRED` 表示缺少该项目的模型别名授权。HTTP 409 的 `SDK_AGENT_MODEL_UNAVAILABLE` 表示授权目标不可用，检查它是否为启用的项目内或全局 LLM。HTTP 503 的 `SDK_AGENT_MODEL_CATALOG_UNAVAILABLE` 表示 Control 无法读取模型目录，平台管理员可检查模型服务和服务间鉴权，Starter 会继续退避重试。Starter 只记录固定提示，旧服务没有该响应头时只记录状态码。
+
+可选 `managedExecutor` 填项目执行器别名。管理员在 Control 的 `reachai.project-resources.projects.<项目编码>.executors.<别名>` 授予 `ANALYZE_READONLY`，Runtime 还需启用托管执行并允许该项目和沙箱配置。SDK 只能声明该引用；运行沿用受管 Codex 委派、显式发起、已有审批及租约控制。每次运行最多委派一次，最长 900 秒，审批等待上限 300 秒。

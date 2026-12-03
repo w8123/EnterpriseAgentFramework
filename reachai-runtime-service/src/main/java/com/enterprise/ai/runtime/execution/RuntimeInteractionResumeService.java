@@ -39,6 +39,12 @@ public class RuntimeInteractionResumeService {
     private final RuntimeGraphSpecExecutor graphSpecExecutor;
     private final ObjectMapper objectMapper;
     private final RuntimeInteractionExpiryProcessor expiryProcessor;
+    private RuntimeWorkflowResumeValidationPort workflowResumeValidation;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setWorkflowResumeValidation(RuntimeWorkflowResumeValidationPort workflowResumeValidation) {
+        this.workflowResumeValidation = workflowResumeValidation;
+    }
 
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Map<String, Object> resume(String sessionId, Map<String, Object> request) {
@@ -280,6 +286,9 @@ public class RuntimeInteractionResumeService {
 
     private String resolveGraphSpecJson(RuntimeInteractionSessionEntity session) {
         if (StringUtils.hasText(session.getGraphSpecSnapshotJson())) {
+            if (workflowResumeValidation != null && StringUtils.hasText(session.getWorkflowId())) {
+                workflowResumeValidation.requireSdkResourceBindings(session.getWorkflowId(), session.getGraphSpecSnapshotJson());
+            }
             if (session.getWorkflowVersionId() != null) {
                 return com.enterprise.ai.agent.graph.GraphSpecToolContract.requirePublishedPins(
                         session.getGraphSpecSnapshotJson(), objectMapper);

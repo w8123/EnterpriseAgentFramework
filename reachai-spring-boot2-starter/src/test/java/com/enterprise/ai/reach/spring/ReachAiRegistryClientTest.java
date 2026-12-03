@@ -307,6 +307,32 @@ class ReachAiRegistryClientTest {
         assertEquals("GET", findHttpApi(httpApis, "/users/current").get("httpMethod"));
     }
 
+    @Test
+    void heartbeatReportsOnlyLocallyServedVersionedRoutesAndKeepsReplicasDistinct() {
+        ReachAiRegistryProperties properties = new ReachAiRegistryProperties();
+        ReachCapabilityInvoker invoker = new ReachCapabilityInvoker(new Object[]{new VersionedCapability(), new ContractCapability()});
+        ReachAiRegistryClient first = new ReachAiRegistryClient(properties, null, new RecordingTransport(), invoker);
+        ReachAiRegistryClient second = new ReachAiRegistryClient(properties, null, new RecordingTransport(), null);
+        Map<?, ?> metadata = (Map<?, ?>) first.heartbeatBody().get("metadata");
+        assertEquals(Collections.singletonMap("contract.quote", "policy-v2"), metadata.get("methodRevisions"));
+        assertTrue(invoker.servesRevision("contract.quote", "policy-v2"));
+        assertFalse(invoker.servesRevision("contract.quote", "policy-v1"));
+        assertEquals(first.heartbeatBody().get("instanceId"), first.heartbeatBody().get("instanceId"));
+        assertFalse(first.heartbeatBody().get("instanceId").equals(second.heartbeatBody().get("instanceId")));
+        assertFalse(((Map<?, ?>) second.heartbeatBody().get("metadata")).containsKey("methodRevisions"));
+
+        properties.getProject().setInstanceId("replica-a");
+        ReachCapabilityInvoker invalid = new ReachCapabilityInvoker(new Object[]{new VersionedCapability(), new VersionedCapability()});
+        Map<String, Object> failed = new ReachAiRegistryClient(properties, null, new RecordingTransport(), invalid).heartbeatBody();
+        assertEquals("replica-a", failed.get("instanceId"));
+        assertFalse(((Map<?, ?>) failed.get("metadata")).containsKey("methodRevisions"));
+    }
+
+    static class VersionedCapability {
+        @ReachCapability(name = "contract.quote", title = "Quote", implementationRevision = "policy-v2")
+        public String quote() { return "ok"; }
+    }
+
     static class ContractCapability {
         @ReachCapability(name = "contract.query", title = "Query contract")
         public String query(@ReachParam(description = "Contract number", required = true) String contractNo) {

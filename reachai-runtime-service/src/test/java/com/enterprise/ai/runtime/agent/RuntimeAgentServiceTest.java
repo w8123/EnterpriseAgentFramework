@@ -70,6 +70,22 @@ class RuntimeAgentServiceTest {
     }
 
     @Test
+    void operatorMayDisableCodeDefinedAgentWithoutChangingItsDefinition() {
+        RuntimeAgentMapper mapper = mock(RuntimeAgentMapper.class);
+        RuntimeAgentEntity agent = entity("agent-1");
+        agent.setDefinitionAuthority("SDK");
+        when(mapper.selectById("agent-1")).thenReturn(agent);
+        RuntimeAgentConfigService configs = mock(RuntimeAgentConfigService.class);
+        when(configs.resolveDisplayConfig(any())).thenReturn(Optional.empty());
+        RuntimeAgentService service = new RuntimeAgentService(mapper, configs);
+        service.update("agent-1", new RuntimeAgentIdentityRequest(null, null, null, null, null, null, null, null, false));
+        assertEquals(false, agent.getEnabled());
+        org.junit.jupiter.api.Assertions.assertThrows(RuntimeAgentConfigConflictException.class,
+                () -> service.update("agent-1", new RuntimeAgentIdentityRequest(null, null, null, null, "modified", null, null, null, true)));
+        assertEquals(false, agent.getEnabled());
+    }
+
+    @Test
     void updateMergesAllowedFields() {
         RuntimeAgentMapper mapper = mock(RuntimeAgentMapper.class);
         RuntimeAgentEntity existing = entity("agent-1");

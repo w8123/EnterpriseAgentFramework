@@ -7,7 +7,8 @@ import com.enterprise.ai.retrieval.KnowledgeRetrievalCoreResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
-import lombok.RequiredArgsConstructor;
+import com.enterprise.ai.common.knowledge.ProjectKnowledgeBinding;
+import com.enterprise.ai.repository.KnowledgeBaseRepository;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -27,7 +28,6 @@ import java.util.Set;
  */
 @RestController
 @RequestMapping("/internal/knowledge")
-@RequiredArgsConstructor
 public class KnowledgeRetrievalInternalController {
 
     private static final int MAX_TOP_K = 20;
@@ -52,6 +52,15 @@ public class KnowledgeRetrievalInternalController {
             "totalCostMs");
 
     private final KnowledgeRetrievalCore knowledgeRetrievalCore;
+    private final KnowledgeBaseRepository bases;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public KnowledgeRetrievalInternalController(KnowledgeRetrievalCore core, KnowledgeBaseRepository bases) {
+        this.knowledgeRetrievalCore = core;
+        this.bases = bases;
+    }
+
+    public KnowledgeRetrievalInternalController(KnowledgeRetrievalCore core) { this(core, null); }
 
     @PostMapping("/retrieval/query")
     public ApiResult<RetrievalData> retrieve(@Valid @RequestBody RetrievalRequest request) {
@@ -65,7 +74,7 @@ public class KnowledgeRetrievalInternalController {
         String requestedSearchMode = StringUtils.hasText(request.searchMode()) ? normalizeSearchMode(request.searchMode()) : null;
         Boolean rerankEnabled = request.rerankEnabled();
 
-        KnowledgeRetrievalCoreResponse response = knowledgeRetrievalCore.retrieve(KnowledgeRetrievalCoreRequest.builder()
+        var coreRequest = KnowledgeRetrievalCoreRequest.builder()
                 .query(request.query().trim())
                 .knowledgeBaseCodes(request.knowledgeBaseCodes())
                 // Runtime user IDs do not carry a verified identity domain. Until scoped
@@ -80,7 +89,15 @@ public class KnowledgeRetrievalInternalController {
                 // Identity-less runs (evaluation, Studio trial) are tests, not real conversations.
                 .hitSource(userId == null ? "CONSOLE" : "RUNTIME")
                 .traceId(traceId)
-                .build());
+                .build();
+        KnowledgeRetrievalCoreResponse response;
+        if (request.sdkKnowledgeBindings() == null) {
+            response = knowledgeRetrievalCore.retrieve(coreRequest);
+        } else {
+            Set<Long> allowed = requireBoundBases(request);
+            response = knowledgeRetrievalCore.retrieveOpenBases(coreRequest, allowed);
+            requireBoundBases(request);
+        }
         // A failed base can make an empty or partial result look authoritative. Do not
         // turn an infrastructure failure into NO_EVIDENCE or release partial answers.
         if (response == null || response.getDiagnostics() != null
@@ -189,6 +206,23 @@ public class KnowledgeRetrievalInternalController {
         };
     }
 
+    private Set<Long> requireBoundBases(RetrievalRequest request) {
+        var pins = request.sdkKnowledgeBindings();
+        if (bases == null || pins == null || pins.isEmpty() || pins.size() > 20 || pins.size() != request.knowledgeBaseCodes().size()) {
+            throw new IllegalArgumentException("Invalid SDK knowledge bindings");
+        }
+        var ids = new java.util.HashSet<Long>();
+        for (int i = 0; i < pins.size(); i++) {
+            var pin = pins.get(i);
+            if (pin == null || pin.baseId() <= 0 || !StringUtils.hasText(pin.projectCode())
+                    || !request.knowledgeBaseCodes().get(i).equals(pin.code())) throw new IllegalArgumentException("Invalid SDK knowledge binding");
+            var base = ProjectKnowledgeSearchController.requireReadable(bases.selectById(pin.baseId()), pin.projectCode(), pin.workspaceId());
+            if (!pin.code().equals(base.getCode())) throw new IllegalArgumentException("SDK knowledge binding has changed");
+            ids.add(pin.baseId());
+        }
+        return ids;
+    }
+
     public record RetrievalRequest(
             @NotBlank String query,
             @NotEmpty List<String> knowledgeBaseCodes,
@@ -197,8 +231,13 @@ public class KnowledgeRetrievalInternalController {
             Float similarityThreshold,
             String searchMode,
             Boolean rerankEnabled,
-            String traceId
+            String traceId,
+            List<ProjectKnowledgeBinding> sdkKnowledgeBindings
     ) {
+        public RetrievalRequest(String query, List<String> knowledgeBaseCodes, String userId, Integer topK,
+                                Float similarityThreshold, String searchMode, Boolean rerankEnabled, String traceId) {
+            this(query, knowledgeBaseCodes, userId, topK, similarityThreshold, searchMode, rerankEnabled, traceId, null);
+        }
         public RetrievalRequest(String query, List<String> knowledgeBaseCodes, String userId, Integer topK,
                                 Float similarityThreshold, String searchMode, Boolean rerankEnabled) {
             this(query, knowledgeBaseCodes, userId, topK, similarityThreshold, searchMode, rerankEnabled, null);

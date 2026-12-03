@@ -90,7 +90,7 @@
             <el-switch
               :model-value="agent.enabled !== false"
               size="small"
-              :disabled="!canWriteAgent(agent)"
+              :disabled="!canToggleAgent(agent)"
               @change="(val: boolean) => handleToggle(agent, val)"
               @click.stop
             />
@@ -99,6 +99,7 @@
           <p class="agent-card-description">{{ agent.description || '尚未填写智能体用途说明。' }}</p>
 
           <div class="agent-card-meta">
+            <el-tag v-if="agent.definitionAuthority === 'SDK'" size="small" effect="plain">代码定义</el-tag>
             <el-tag size="small" effect="plain">
               {{ agent.projectCode || projectCodeById(agent.projectId) || '全局' }}
             </el-tag>
@@ -154,7 +155,7 @@
               >
                 <span class="agent-name-avatar">{{ agentInitial(row.name) }}</span>
                 <span class="agent-name-copy">
-                  <strong>{{ row.name }}</strong>
+                  <strong>{{ row.name }} <el-tag v-if="row.definitionAuthority === 'SDK'" size="small" effect="plain">代码定义</el-tag></strong>
                   <small>{{ row.description || row.keySlug }}</small>
                 </span>
               </button>
@@ -192,7 +193,7 @@
               <el-switch
                 :model-value="row.enabled !== false"
                 size="small"
-                :disabled="!canWriteAgent(row)"
+                :disabled="!canToggleAgent(row)"
                 @change="(val: boolean) => handleToggle(row, val)"
               />
             </template>
@@ -362,6 +363,10 @@ function agentProjectCode(agent: Agent) {
 }
 
 function canWriteAgent(agent: Agent) {
+  return agent.definitionAuthority !== 'SDK' && canToggleAgent(agent)
+}
+
+function canToggleAgent(agent: Agent) {
   return canUseAgentPermission(PLATFORM_PERMISSION_AGENT_WRITE, agentProjectCode(agent))
 }
 
@@ -369,7 +374,7 @@ function visibleAgentActions(agent: Agent) {
   const projectCode = agentProjectCode(agent)
   return agentListActions(agent).filter((action) => {
     if (action.id === 'edit' || action.id === 'delete') {
-      return canUseAgentPermission(PLATFORM_PERMISSION_AGENT_WRITE, projectCode)
+      return canWriteAgent(agent)
     }
     if (action.id === 'debug') {
       return canUseAgentPermission(PLATFORM_PERMISSION_AGENT_DEBUG, projectCode)
@@ -740,7 +745,7 @@ function handleAgentAction(agent: Agent, actionId: AgentListActionId) {
 }
 
 async function handleToggle(agent: Agent, enabled: boolean) {
-  if (!pageProjectScope.canLoadData.value || !canWriteAgent(agent)) return
+  if (!pageProjectScope.canLoadData.value || !canToggleAgent(agent)) return
   const requestKey = pageProjectScope.requestKey.value
   try {
     await updateAgent(agent.id, { enabled })

@@ -58,6 +58,8 @@
     >
       <span v-for="item in publishWarnings" :key="item" class="publish-warning-item">{{ item }}</span>
     </LiquidGlassNotice>
+    <MethodRevisionCoverage v-if="open && projectId && projectCode && methodGraph"
+      :project-id="projectId" :project-code="projectCode" :pins="declaredMethodPins(methodGraph)" />
     <el-form :model="form" label-width="120px" :disabled="publishing" novalidate>
       <el-form-item label="版本号" required>
         <el-input v-model="form.version" placeholder="v1.0.0" />
@@ -122,6 +124,8 @@
 
 <script setup lang="ts">
 import AppDialog from '@/components/common/AppDialog.vue'
+import MethodRevisionCoverage from '@/views/registry/components/MethodRevisionCoverage.vue'
+import { declaredMethodPins } from '@/views/registry/methodRevisionCoverage'
 import type {
   WorkflowPublishRequest,
   WorkflowReleaseValidationItem,
@@ -131,6 +135,9 @@ import type { McpPublication } from '@/types/mcp'
 import type { EmployeeAiExposureForm, ExposureRiskLevel } from '@/views/workflow/composables/useWorkflowEmployeeAiExposure'
 
 defineProps<{
+  projectId?: number | null
+  projectCode?: string | null
+  methodGraph?: string | null
   exposure?: EmployeeAiExposureForm
   exposurePublications?: McpPublication[]
   exposureLoading?: boolean

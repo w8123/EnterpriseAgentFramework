@@ -3,6 +3,7 @@ package com.enterprise.ai.capability.catalog.scan;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
 import com.enterprise.ai.agent.registry.ProjectInstanceEntity;
+import com.enterprise.ai.agent.registry.CapabilitySyncLogMapper;
 import com.enterprise.ai.agent.registry.ProjectInstanceMapper;
 import com.enterprise.ai.agent.registry.RegistryCredentialEntity;
 import com.enterprise.ai.agent.registry.RegistrySecurityService;
@@ -36,6 +37,7 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.RETURNS_SELF;
 
 class CapabilitySdkSyncTriggerServiceTest {
+    private final CapabilitySyncLogMapper syncLogMapper = mock(CapabilitySyncLogMapper.class);
 
     @Test
     void triggerScanPostsSignedRequestToLatestOnlineSdkInstance() {
@@ -48,7 +50,7 @@ class CapabilitySdkSyncTriggerServiceTest {
                 scanProjectMapper,
                 instanceMapper,
                 registrySecurityService,
-                restTemplateBuilder);
+                restTemplateBuilder, syncLogMapper);
 
         ScanProjectEntity project = new ScanProjectEntity();
         project.setId(7L);
@@ -80,6 +82,8 @@ class CapabilitySdkSyncTriggerServiceTest {
                 .thenReturn(ResponseEntity.ok(nativeResponse(3, 0)));
 
         CapabilitySdkSyncTriggerService.SdkSyncTriggerResponse response = service.triggerScan(7L);
+        verify(syncLogMapper).recordVerifiedCallback(7L, "orders",
+                "https://orders.example.com/orders-api/reachai/registry/capabilities/sync", "dev-1");
 
         assertEquals(7L, response.projectId());
         assertEquals("orders", response.projectCode());
@@ -244,6 +248,6 @@ class CapabilitySdkSyncTriggerServiceTest {
                 scanProjectMapper,
                 instanceMapper,
                 registrySecurityService,
-                restTemplateBuilder);
+                restTemplateBuilder, syncLogMapper);
     }
 }

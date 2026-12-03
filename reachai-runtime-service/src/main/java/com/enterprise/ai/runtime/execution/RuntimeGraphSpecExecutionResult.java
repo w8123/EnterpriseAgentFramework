@@ -44,6 +44,19 @@ public record RuntimeGraphSpecExecutionResult(boolean success,
         return WorkflowInteractionCodes.WAITING.equals(code);
     }
 
+    /** Public projection of the first business read. No prior operation or nested partial execution may be hidden. */
+    public String singleReadRefusal() {
+        if (success || !"TOOL".equals(nodeType) || uiRequest() != null || nodeId == null
+                || !com.enterprise.ai.common.capability.CapabilityInvocationResponse.BUSINESS_REFUSED.equals(code)
+                || !(metadata.get("publicReadRefusal") instanceof String reason) || !reason.equals(answer)) return null;
+        if (!(metadata.get("workflowNodeTraces") instanceof List<?> nodes) || nodes.isEmpty() || nodes.size() > 2) return null;
+        if (nodes.size() == 2 && (!(nodes.get(0) instanceof Map<?, ?> input)
+                || !"USER_INPUT".equals(input.get("nodeType")) || !"SUCCESS".equals(input.get("status")))) return null;
+        return nodes.get(nodes.size() - 1) instanceof Map<?, ?> refusal && "FAILED".equals(refusal.get("status"))
+                && "TOOL".equals(refusal.get("nodeType")) && code.equals(refusal.get("failureCode"))
+                && nodeId.equals(refusal.get("nodeId")) ? reason : null;
+    }
+
     /** Canonical execution lifecycle status derived from the executor outcome. */
     public WorkflowExecutionStatus executionStatus() {
         return WorkflowExecutionStatus.fromResult(success, code);

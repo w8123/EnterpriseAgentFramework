@@ -16,6 +16,7 @@ import com.enterprise.ai.agent.registry.ProjectInstanceEntity;
 import com.enterprise.ai.agent.registry.ProjectInstanceMapper;
 import com.enterprise.ai.agent.registry.CapabilitySnapshotEntity;
 import com.enterprise.ai.agent.registry.CapabilitySnapshotMapper;
+import com.enterprise.ai.agent.registry.CapabilitySyncLogMapper;
 import com.enterprise.ai.agent.registry.RegistryCredentialEntity;
 import com.enterprise.ai.agent.registry.RegistryCredentialMapper;
 import com.enterprise.ai.agent.registry.RegistrySecurityService;
@@ -57,6 +58,7 @@ class CapabilityScanProjectCatalogServiceTest {
     private final CapabilityScannerClient scannerClient = mock(CapabilityScannerClient.class);
     private final ProjectInstanceMapper projectInstanceMapper = mock(ProjectInstanceMapper.class);
     private final CapabilitySnapshotMapper capabilitySnapshotMapper = mock(CapabilitySnapshotMapper.class);
+    private final CapabilitySyncLogMapper syncLogMapper = mock(CapabilitySyncLogMapper.class);
     private final ScannerHttpApiIntakeService scannerHttpApiIntake = mock(ScannerHttpApiIntakeService.class);
     private final ScannerHttpApiSingleSourceIntakeService singleSourceIntake = mock(ScannerHttpApiSingleSourceIntakeService.class);
     private final CapabilityCatalogGroupingService groupingService = mock(CapabilityCatalogGroupingService.class);
@@ -76,7 +78,7 @@ class CapabilityScanProjectCatalogServiceTest {
                     scannerHttpApiIntake,
                     singleSourceIntake,
                     new CapabilityScanProjectReadinessService(projectInstanceMapper, capabilitySnapshotMapper,
-                            registrySecurityService, new ObjectMapper()),
+                            registrySecurityService, new ObjectMapper(), syncLogMapper),
                     groupingService);
 
     {
@@ -761,6 +763,7 @@ class CapabilityScanProjectCatalogServiceTest {
         callbackSnapshot.setProjectId(7L);
         callbackSnapshot.setSource("SDK_CALLBACK");
         callbackSnapshot.setCreatedAt(LocalDateTime.of(2026, 7, 27, 9, 30));
+        callbackSnapshot.setPayloadJson(callbackPayload(project.getBaseUrl(), project.getContextPath()));
         when(scanProjectMapper.selectById(7L)).thenReturn(project);
         when(registrySecurityService.findPrimaryActiveCredential(any())).thenReturn(java.util.Optional.of(activeCredential()));
         when(projectInstanceMapper.selectOne(any())).thenReturn(instance(
@@ -793,6 +796,38 @@ class CapabilityScanProjectCatalogServiceTest {
         assertTrue(String.valueOf(readinessFacts.get("sdkCallbackMessage"))
                 .contains("2026-07-27T09:30"));
         assertEquals("PASS", response.overallStatus());
+    }
+
+    @Test
+    void sdkCallbackEvidenceFollowsTheSameOnlineInstanceAndTargetAsTheScan() {
+        ScanProjectEntity project = seededProject();
+        ProjectInstanceEntity online = instance("ONLINE", LocalDateTime.now().minusMinutes(1));
+        online.setBaseUrl("https://active.example.com/");
+        String target = "https://active.example.com/orders-api/reachai/registry/capabilities/sync";
+        when(scanProjectMapper.selectById(7L)).thenReturn(project);
+        when(projectInstanceMapper.selectOne(any())).thenReturn(online);
+        when(syncLogMapper.lastVerifiedCallback(7L, target)).thenReturn(LocalDateTime.now());
+        assertEquals("PASS", service.readinessFacts(7L).get("sdkCallbackStatus"));
+        // Projects may rely exclusively on their business instance's callback address.
+        project.setBaseUrl(null);
+        assertEquals(target, service.readinessFacts(7L).get("sdkCallbackEvidence"));
+
+        // An offline heartbeat is newest overall. Scan still targets the other, online replica.
+        ProjectInstanceEntity offline = instance("OFFLINE", LocalDateTime.now());
+        offline.setBaseUrl("https://stopped.example.com");
+        when(projectInstanceMapper.selectOne(any())).thenReturn(offline, online);
+        assertEquals("PASS", service.readinessFacts(7L).get("sdkCallbackStatus"));
+
+        CapabilitySnapshotEntity old = new CapabilitySnapshotEntity();
+        old.setCreatedAt(LocalDateTime.now());
+        old.setPayloadJson(callbackPayload(online.getBaseUrl(), project.getContextPath()));
+        when(capabilitySnapshotMapper.selectOne(any())).thenReturn(old);
+        online.setBaseUrl("https://new-target.example.com");
+        when(projectInstanceMapper.selectOne(any())).thenReturn(online);
+        Map<String, Object> changed = service.readinessFacts(7L);
+        assertEquals("WARN", changed.get("sdkCallbackStatus"));
+        assertEquals("https://new-target.example.com/orders-api/reachai/registry/capabilities/sync",
+                changed.get("sdkCallbackEvidence"));
     }
 
     @Test

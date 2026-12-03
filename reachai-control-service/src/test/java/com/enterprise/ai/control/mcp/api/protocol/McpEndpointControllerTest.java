@@ -140,6 +140,46 @@ class McpEndpointControllerTest {
     }
 
     @Test
+    void typedMethodReturnsSafeBindingFailuresAndRecordsTheResolvedToolInNormalBusinessHistory() {
+        var session = session(McpClientStatus.ACTIVE);
+        when(service.authenticate("secret-key")).thenReturn(session);
+        var body = Map.<String, Object>of("jsonrpc", "2.0", "id", 8, "method", "reachai/workflows/call",
+                "params", Map.of("workflowCode", "lookup", "inputContract", "a".repeat(43),
+                        "outputContract", "b".repeat(43), "arguments", Map.of()));
+        when(service.callWorkflow(eq(session), org.mockito.ArgumentMatchers.any(), anyMap()))
+                .thenThrow(new McpDomainException("MCP_WORKFLOW_BINDING_NOT_FOUND", "private internal detail"))
+                .thenReturn(new McpProtocolApplicationService.McpToolCallResult(true, Map.of(), "run", "trace", null, "actual_alias"));
+        var refused = result(controller.jsonRpc(legacyRequest(true), body));
+        assertEquals(true, refused.get("isError"));
+        assertEquals(Map.of("errorCode", "MCP_WORKFLOW_BINDING_NOT_FOUND"), refused.get("structuredContent"));
+        assertEquals(false, result(controller.jsonRpc(legacyRequest(true), body)).get("isError"));
+        verify(service).audit(org.mockito.ArgumentMatchers.argThat(request ->
+                "actual_alias".equals(request.toolName()) && "tools/call".equals(request.method()) && request.success()));
+        verify(service, never()).callTool(eq(session), org.mockito.ArgumentMatchers.any(), anyMap());
+        var invalid = new java.util.LinkedHashMap<>(body);
+        invalid.put("params", Map.of("name", "lookup"));
+        assertEquals(Map.of("errorCode", "MCP_WORKFLOW_BINDING_INVALID"),
+                result(controller.jsonRpc(legacyRequest(true), invalid)).get("structuredContent"));
+    }
+
+    @Test
+    void onlyExplicitBusinessRefusalsExposeTheirDedicatedPublicMessage() {
+        McpAuthenticatedSession session = session(McpClientStatus.ACTIVE);
+        when(service.authenticate("secret-key")).thenReturn(session);
+        String code = "CAPABILITY_BUSINESS_REFUSED";
+        String reason = "无法查询这笔订单。";
+        when(service.callTool(eq(session), eq("lookup"), anyMap())).thenReturn(
+                new McpProtocolApplicationService.McpToolCallResult(false, Map.of("publicMessage", reason), "7", "trace", code),
+                new McpProtocolApplicationService.McpToolCallResult(false, Map.of("publicMessage", "private"), "7", "trace", "OTHER"),
+                new McpProtocolApplicationService.McpToolCallResult(false, Map.of("message", "private"), "7", "trace", code));
+        Map<String, Object> safe = result(controller.jsonRpc(legacyRequest(true), callBody(11)));
+        assertEquals(true, safe.get("isError"));
+        assertEquals(Map.of("errorCode", code, "publicMessage", reason), safe.get("structuredContent"));
+        assertTrue(safe.get("_meta").toString().contains("trace"));
+        for (int i = 0; i < 2; i++) assertFalse(result(controller.jsonRpc(legacyRequest(true), callBody(12 + i))).toString().contains("private"));
+    }
+
+    @Test
     void toolBusinessFailureIsAnMcpIsErrorResultAndKeepsRunTraceAuditEvidence() {
         McpAuthenticatedSession session = session(McpClientStatus.ACTIVE);
         when(service.authenticate("secret-key")).thenReturn(session);

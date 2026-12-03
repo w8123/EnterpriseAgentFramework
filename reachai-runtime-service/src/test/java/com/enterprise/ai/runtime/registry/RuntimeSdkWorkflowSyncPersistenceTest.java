@@ -1,6 +1,20 @@
 package com.enterprise.ai.runtime.registry;
 
 import com.enterprise.ai.agent.graph.GraphSpec;
+import com.enterprise.ai.common.capability.CapabilityInvocationResponse;
+import com.enterprise.ai.common.capability.CapabilityInvocationStatus;
+import com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory;
+import com.enterprise.ai.reach.sdk.annotation.ReachCapability;
+import com.enterprise.ai.reach.sdk.annotation.ReachParam;
+import com.enterprise.ai.reach.sdk.workflow.ReachWorkflow;
+import com.enterprise.ai.reach.spring.ReachCapabilityInvoker;
+import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
+import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient;
+import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutor;
+import com.enterprise.ai.runtime.runops.RuntimeHostWorkflowEventService;
+import com.enterprise.ai.runtime.runops.RuntimeRunMapper;
+import com.enterprise.ai.runtime.trace.RuntimeTraceSpanMapper;
+import org.springframework.context.ApplicationContext;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowDeletionReferences;
 import com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient;
 import com.enterprise.ai.runtime.registry.RuntimeAgentGraphSyncContracts.AgentGraphRegistration;
@@ -46,11 +60,13 @@ class RuntimeSdkWorkflowSyncPersistenceTest {
     private RuntimeWorkflowDefinitionService workflows;
     private RuntimeCapabilityCatalogClient projects;
     private RuntimeAgentGraphSyncService registry;
+    private RuntimeSdkWorkflowSyncService owner;
 
     @BeforeEach
     void setUp() throws Exception {
-        db = new RuntimeQueryTestDatabase(List.of("runtime_workflow", "runtime_workflow_version"),
-                RuntimeWorkflowDefinitionMapper.class, RuntimeWorkflowVersionMapper.class, RuntimeWorkflowReferenceMapper.class);
+        db = new RuntimeQueryTestDatabase(List.of("runtime_workflow", "runtime_workflow_version", "runtime_run", "runtime_trace_span"),
+                RuntimeWorkflowDefinitionMapper.class, RuntimeWorkflowVersionMapper.class, RuntimeWorkflowReferenceMapper.class,
+                RuntimeRunMapper.class, RuntimeTraceSpanMapper.class);
         var table = Pattern.compile("(?ism)CREATE TABLE IF NOT EXISTS `runtime_workflow_capability_reference`\\s*\\(.*?^\\)\\s*ENGINE=[^\\r\\n]*;")
                 .matcher(Files.readString(Path.of("../sql/initV2.sql")));
         assertTrue(table.find());
@@ -70,7 +86,7 @@ class RuntimeSdkWorkflowSyncPersistenceTest {
             return Map.<String, Object>of("projectId", "orders".equals(projectCode) ? 7L : 8L,
                     "projectCode", projectCode);
         });
-        var owner = transactional(new RuntimeSdkWorkflowSyncService(workflows, new RuntimeWorkflowDocumentCanonicalizer(json), json));
+        owner = transactional(new RuntimeSdkWorkflowSyncService(workflows, new RuntimeWorkflowDocumentCanonicalizer(json), json));
         registry = transactional(new RuntimeAgentGraphSyncService(projects, owner, json));
     }
 
@@ -384,14 +400,43 @@ class RuntimeSdkWorkflowSyncPersistenceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"no_llm", "missing_node_id", "invalid_key"})
+    @ValueSource(strings = {"no_nodes", "missing_node_id", "invalid_key"})
     void invalidGraphInputsCannotPassPreviewOrCreatePartialDefinitions(String invalid) {
         var graph = graph("invalid_key".equals(invalid) ? "x".repeat(140) : "helper");
-        if ("no_llm".equals(invalid)) graph.graphSpec().getNodes().get(0).setType("INTERACTION");
+        if ("no_nodes".equals(invalid)) graph.graphSpec().setNodes(List.of());
         if ("missing_node_id".equals(invalid)) graph.graphSpec().getNodes().get(0).setId(null);
         assertThrows(IllegalArgumentException.class, () -> sync("orders", graph, false));
         assertThrows(IllegalArgumentException.class, () -> sync("orders", graph, true));
         assertEquals(0L, mapper.selectCount(null));
+    }
+
+    @Test
+    void pureBusinessWorkflowNormalizesMethodAndPreservesIdenticalRevisionAcrossRestarts() throws Exception {
+        var output = Map.<String, Object>of("type", "integer");
+        var spec = GraphSpec.builder().node(GraphSpec.Node.builder().id("calculate").type("TOOL")
+                .ref(GraphSpec.CapabilityRef.builder().kind("TOOL").name("refund.quote").build())
+                .config(Map.of("inputMapping", Map.of("request", "params"))).build())
+                .entryNodeId("calculate").exitNodeIds(List.of("calculate")).build();
+        var graph = new AgentGraphRegistration("refund", "Refund", null, null, null, null, null,
+                spec, Map.of(), output, 8L);
+        String id = sync("orders", graph, true);
+        var original = mapper.selectById(id);
+        assertNull(original.getDefaultModelInstanceId());
+        assertEquals("orders:refund.quote", json.readTree(original.getGraphSpecJson()).at("/nodes/0/ref/qualifiedName").asText());
+        assertEquals("integer", json.readTree(original.getOutputSchemaJson()).path("type").asText());
+        var repeat = registry.sync("orders", new AgentGraphSyncRequest("new-pod", "STARTER", true, List.of(graph)));
+        assertEquals(0, repeat.updated());
+        assertEquals("UNCHANGED", repeat.items().get(0).changeType());
+        assertEquals(original, mapper.selectById(id));
+        var stale = new AgentGraphRegistration("refund", "Old name", null, null, null, null, null,
+                spec, Map.of(), output, 7L);
+        assertThrows(RuntimeWorkflowRevisionConflictException.class, () -> sync("orders", stale, true));
+        var conflict = new AgentGraphRegistration("refund", "Changed name", null, null, null, null, null,
+                spec, Map.of(), output, 8L);
+        assertThrows(RuntimeWorkflowRevisionConflictException.class, () -> sync("orders", conflict, true));
+        assertEquals(original, mapper.selectById(id));
+        assertFalse(workflows.isDeletable(id));
+        assertThrows(RuntimeWorkflowEditingException.class, () -> workflows.delete(id));
     }
 
     private String createOrConflict() {
@@ -400,6 +445,92 @@ class RuntimeSdkWorkflowSyncPersistenceTest {
             assertTrue(conflict.getMessage().contains("占用"));
             return "conflict";
         }
+    }
+
+    @Test
+    void hostEventsAreProjectScopedMetadataWithIdempotentTransitionsAndPinnedRevision() throws Exception {
+        var refunds = new RefundMethods();
+        var declaration = ReachWorkflow.define("refund", RefundRequest.class, Map.class)
+                .step("calculate", refunds::quote).revision(2).build();
+        var registered = json.readValue(json.writeValueAsBytes(declaration), AgentGraphRegistration.class);
+        String workflowId = sync("orders", registered, true);
+        var runMapper = db.mapper(RuntimeRunMapper.class);
+        var spans = db.mapper(RuntimeTraceSpanMapper.class);
+        var host = transactional(new RuntimeHostWorkflowEventService(owner, runMapper,
+                new com.enterprise.ai.runtime.trace.RuntimeHostWorkflowSpanService(spans), json));
+        long timestamp = System.currentTimeMillis() - 1000;
+        var event = json.createObjectNode().put("runId", java.util.UUID.randomUUID().toString()).put("workflowCode", "refund")
+                .put("sourceRevision", 2L).put("timestampMs", timestamp).put("state", "STARTED");
+        assertThrows(IllegalArgumentException.class, () -> host.record("foreign", event));
+        assertThrows(IllegalArgumentException.class, () -> host.record("orders", event.deepCopy().put("userId", "owner")));
+        assertThrows(IllegalArgumentException.class, () -> host.record("orders", event.deepCopy().put("sourceRevision", 2.5)));
+        assertThrows(IllegalArgumentException.class, () -> host.record("orders", event.deepCopy().put("state", 0)));
+        assertThrows(IllegalArgumentException.class, () -> host.record("orders", event.deepCopy().put("sourceRevision", 1L)));
+        var receipt = host.record("orders", event);
+        assertEquals(receipt, host.record("orders", event));
+        assertThrows(IllegalArgumentException.class, () -> host.record("orders", event.deepCopy().put("state", "COMPLETED")));
+        assertThrows(IllegalArgumentException.class, () -> host.record("orders", event.deepCopy().put("stepId", "unregistered")));
+        var step = event.deepCopy().put("stepId", "calculate");
+        assertThrows(IllegalArgumentException.class, () -> host.record("orders", step.deepCopy().put("timestampMs", timestamp - 1)));
+        host.record("orders", step);
+        sync("orders", new AgentGraphRegistration(registered.code(), registered.name(), registered.description(), registered.executionEngine(),
+                null, null, null, registered.graphSpec(), registered.metadata(), registered.outputSchema(), 3L), true);
+        host.record("orders", step.put("state", "COMPLETED").put("timestampMs", timestamp + 25));
+        assertThrows(IllegalArgumentException.class, () -> host.record("orders", event.deepCopy().put("state", "COMPLETED").put("timestampMs", timestamp + 24)));
+        host.record("orders", event.put("state", "COMPLETED").put("timestampMs", timestamp + 32));
+        assertEquals(receipt, host.record("orders", event));
+        assertThrows(IllegalArgumentException.class, () -> host.record("orders", event.put("state", "FAILED")));
+        var row = runMapper.selectManagedProjectionForUpdate(receipt.traceId());
+        assertEquals(workflowId, row.getWorkflowId()); assertNull(row.getWorkflowVersionId());
+        assertEquals("JVM_HOST", row.getEntryType()); assertEquals("COMPLETED", row.getStatus()); assertEquals(32, row.getLatencyMs());
+        assertNull(row.getUserId()); assertNull(row.getOutputSummary());
+        assertEquals(2L, spans.selectCount(null));
+    }
+
+    public static class RefundRequest {
+        @ReachParam(name = "orderId") public String orderId;
+    }
+    public static class RefundMethods {
+        @ReachCapability(name = "refund.quote")
+        public Map<String, Object> quote(@ReachParam(name = "request") RefundRequest input) {
+            return Map.of("orderId", input.orderId, "amount", 42);
+        }
+
+        @ReachCapability(name = "refund.amount")
+        public int amount(@ReachParam(name = "quote") Map<String, Object> quote) {
+            return ((Number) quote.get("amount")).intValue();
+        }
+    }
+
+    @Test
+    void javaDefinitionRegistersAndExecutesItsTypedMethodChainAgainstTheStarterInvoker() throws Exception {
+        var refunds = new RefundMethods();
+        var definition = ReachWorkflow.define("refund-amount", RefundRequest.class, Integer.class)
+                .step("calculate", refunds::quote).step("amount", refunds::amount).build();
+        var registration = json.readValue(json.writeValueAsBytes(definition), AgentGraphRegistration.class);
+        String id = sync("orders", registration, true);
+        var context = mock(ApplicationContext.class);
+        when(context.getBeansOfType(Object.class, false, false)).thenReturn(Map.of("refunds", refunds));
+        var invoker = new ReachCapabilityInvoker(context);
+        var invoked = new java.util.ArrayList<String>();
+        when(projects.invokeTool(anyString(), anyMap())).thenAnswer(call -> {
+            String target = call.getArgument(0);
+            assertTrue(target.startsWith("orders:"));
+            invoked.add(target);
+            Map<?, ?> request = call.getArgument(1);
+            String method = target.substring("orders:".length());
+            Object value = invoker.invoke(method, (Map<String, Object>) request.get("input"));
+            return new CapabilityInvocationResponse(1, String.valueOf(request.get("invocationId")), target, method, method,
+                    CapabilityInvocationStatus.SUCCEEDED, true, value, null, null, CapabilityInvocationFailureCategory.NONE,
+                    false, 1L, 1, null, Map.of());
+        });
+        var models = mock(RuntimeModelServiceClient.class);
+        var executor = new RuntimeGraphSpecExecutor(json, models, projects, mock(RuntimeControlCatalogClient.class));
+        var result = executor.execute(mapper.selectById(id).getGraphSpecJson(), Map.of("params", Map.of("orderId", "o-12")));
+        assertTrue(result.success(), result.code() + " / " + result.answer());
+        assertEquals(List.of("orders:refund.quote", "orders:refund.amount"), invoked);
+        assertEquals(42, result.metadata().get("structuredOutput"));
+        verifyNoInteractions(models);
     }
 
     private AgentGraphRegistration graphWithTool(String code, String tool) {

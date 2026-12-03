@@ -18,6 +18,11 @@ public interface ControlModelChatClient {
     @PostMapping("/model/chat")
     ApiResult<ChatResponse> chat(@RequestBody ChatRequest request);
 
+    @PostMapping("/internal/model/project-generation")
+    ApiResult<ChatResponse> generateForProject(@RequestBody ProjectGeneration request);
+
+    record ProjectGeneration(String projectCode, String modelInstanceId, String prompt, String format) { }
+
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record ChatRequest(String modelInstanceId, List<ChatMessage> messages, Map<String, Object> options) {
     }

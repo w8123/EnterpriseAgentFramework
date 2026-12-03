@@ -2,7 +2,9 @@ package com.enterprise.ai.runtime.compat;
 
 import com.enterprise.ai.runtime.registry.RuntimeAgentGraphSyncContracts.AgentGraphSyncRequest;
 import com.enterprise.ai.runtime.registry.RuntimeAgentGraphSyncService;
+import com.enterprise.ai.runtime.workflow.RuntimeWorkflowRevisionConflictException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -22,6 +24,8 @@ public class RuntimeAgentGraphSyncCompatibilityController {
                                              @RequestBody(required = false) AgentGraphSyncRequest request) {
         try {
             return ResponseEntity.ok(syncService.sync(projectCode, request));
+        } catch (RuntimeWorkflowRevisionConflictException ex) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(new ApiErrorResponse(ex.getMessage()));
         } catch (IllegalArgumentException ex) {
             return ResponseEntity.badRequest().body(new ApiErrorResponse(ex.getMessage()));
         }

@@ -187,8 +187,21 @@ export function useAgentEditor() {
   const configVersions = ref<AgentConfigVersion[]>([])
   const currentConfig = ref<AgentConfigVersion | null>(null)
   const draftRevision = ref<string | null>(null)
+  const sourceDefinition = ref<Pick<Agent, 'sourceCode' | 'sourceRevision'> | null>(null)
+  const codeDefined = computed(() => sourceDefinition.value !== null)
   const createdAgentId = ref<string | null>(null)
   const entryConfigText = ref('{}')
+  const sourceDependencies = computed<{ workflows: string[]; executor?: string }>(() => {
+    if (!codeDefined.value) return { workflows: [] }
+    try {
+      const config = JSON.parse(entryConfigText.value)
+      const codes: unknown = config.sdkWorkflowCodes
+      return {
+        workflows: Array.isArray(codes) ? codes.filter((item): item is string => typeof item === 'string') : [],
+        executor: typeof config.sdkExecutorAlias === 'string' ? config.sdkExecutorAlias : undefined,
+      }
+    } catch { return { workflows: [] } }
+  })
   const DEFAULT_TOTAL_TIMEOUT_MS = 300_000
   const DEFAULT_WORKFLOW_TIMEOUT_MS = 180_000
   const DEFAULT_PAGE_BRIDGE_TIMEOUT_MS = 30_000
@@ -247,7 +260,7 @@ export function useAgentEditor() {
       project.projectCode,
     )
   )))
-  const canWriteAgent = computed(() => hasPlatformResourcePermission(
+  const canWriteAgent = computed(() => !codeDefined.value && hasPlatformResourcePermission(
     platformSessionUser.value?.permissionGrants,
     PLATFORM_PERMISSION_AGENT_WRITE,
     'PROJECT',
@@ -352,7 +365,7 @@ export function useAgentEditor() {
 
   async function handlePublishLatestWorkflows() {
     const expected = workflowFreshness.value?.activeConfigVersionId
-    if (!canPublishAgent.value || !expected || publishingLatestWorkflows.value) return
+    if (codeDefined.value || !canPublishAgent.value || !expected || publishingLatestWorkflows.value) return
     try {
       await ElMessageBox.confirm(
         `将基于线上配置 v${workflowFreshness.value?.activeConfigVersionNo ?? '-'} 生成新版本，把 ${staleWorkflowTools.value.length} 个 Workflow 更新到当前发布版本后立即发布。`
@@ -452,6 +465,9 @@ export function useAgentEditor() {
   }
 
   function entryToForm(entry: Agent): void {
+    sourceDefinition.value = entry.definitionAuthority === 'SDK'
+      ? { sourceCode: entry.sourceCode, sourceRevision: entry.sourceRevision }
+      : null
     Object.assign(form, {
       keySlug: entry.keySlug || '',
       name: entry.name || '',
@@ -1115,8 +1131,10 @@ export function useAgentEditor() {
 
   async function handlePublish() {
     if (!canPublishAgent.value) return
-    const valid = await formRef.value?.validate().catch(() => false)
-    if (!valid || isNew) return
+    if (isNew || publishing.value) return
+    if (!codeDefined.value && !await formRef.value?.validate().catch(() => false)) return
+    const reviewedDraft = draftConfig.value
+    let reviewedRevision = draftRevision.value
     publishing.value = true
     try {
       await ElMessageBox.confirm(
@@ -1126,14 +1144,18 @@ export function useAgentEditor() {
         '发布 Agent 配置',
         { type: 'warning', confirmButtonText: '确认发布' },
       )
-      if (!draftRevision.value) throw new Error('尚未读取当前草稿，请重新加载后再发布。')
-      const changes = buildConfigDraft()
-      await updateAgent(agentId, buildPayload())
-      const { data: saved } = await saveAgentDraftIfUnchanged(agentId, draftRevision.value, changes)
-      if (!saved.base) throw new Error('配置保存结果无效，请重新加载后核对。')
-      draftRevision.value = saved.revision
-      const draft = saved.base
-      const { data: published } = await publishAgentConfigIfUnchanged(agentId, draft.id, saved.revision)
+      if (!reviewedRevision) throw new Error('尚未读取当前草稿，请重新加载后再发布。')
+      let draft = reviewedDraft
+      if (!codeDefined.value) {
+        const changes = buildConfigDraft()
+        await updateAgent(agentId, buildPayload())
+        const { data: saved } = await saveAgentDraftIfUnchanged(agentId, reviewedRevision, changes)
+        draft = saved.base
+        draftRevision.value = saved.revision
+        reviewedRevision = saved.revision
+      }
+      if (!draft || !reviewedRevision) throw new Error('未找到待发布草稿，请重新加载后核对。')
+      const { data: published } = await publishAgentConfigIfUnchanged(agentId, draft.id, reviewedRevision)
       if (!published.base || published.base.status !== 'ACTIVE') throw new Error('配置发布结果无效，请重新加载后核对。')
       const active = published.base
       currentConfig.value = active
@@ -1233,6 +1255,7 @@ export function useAgentEditor() {
   }
 
   async function handleCopyVersion(config: AgentConfigVersion) {
+    if (!canWriteAgent.value) return
     try {
       await ElMessageBox.confirm(
         `将 v${config.versionNo} 复制为新的可编辑草稿；现有草稿会被替换。确认继续？`,
@@ -1439,6 +1462,9 @@ export function useAgentEditor() {
     pageBridgeTimeoutSeconds,
     writableScanProjects,
     canWriteAgent,
+    codeDefined,
+    sourceDefinition,
+    sourceDependencies,
     canDebugAgent,
     canPublishAgent,
     canReadEmbed,

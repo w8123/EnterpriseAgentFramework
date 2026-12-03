@@ -15,6 +15,7 @@
     <modules>
         <module>ai-common</module>
         <module>reachai-capability-sdk</module>
+        <module>reachai-workflow-jvm</module>
         <module>reachai-spring-boot2-starter</module>
         <module>ai-runtime-contract</module>
         <module>reachai-model-service</module>

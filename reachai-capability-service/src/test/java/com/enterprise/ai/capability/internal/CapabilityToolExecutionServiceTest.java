@@ -23,6 +23,37 @@ import static org.mockito.Mockito.when;
 class CapabilityToolExecutionServiceTest {
 
     @Test
+    void acceptsPublicRefusalOnlyFromTheSignedReadCallbackWithTheExactEnvelope() {
+        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        RegistrySecurityService security = mock(RegistrySecurityService.class);
+        RegistryCredentialEntity credential = new RegistryCredentialEntity();
+        credential.setAppKey("orders"); credential.setAppSecret("secret");
+        when(security.findPrimaryActiveCredential("orders")).thenReturn(Optional.of(credential));
+        var body = new java.util.concurrent.atomic.AtomicReference<>(
+                "{\"success\":false,\"code\":\"CAPABILITY_BUSINESS_REFUSED\",\"publicMessage\":\"无法查询这笔订单。\"}");
+        CapabilityHttpToolInvoker invoker = invocation -> {
+            throw new org.springframework.web.client.HttpClientErrorException(
+                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY, "Unprocessable", body.get().getBytes(java.nio.charset.StandardCharsets.UTF_8), java.nio.charset.StandardCharsets.UTF_8);
+        };
+        CapabilityToolExecutionService service = new CapabilityToolExecutionService(
+                BusinessMethodExecutionFixtures.catalog(mapper), invoker, security, mock(CapabilitySourceContractGuard.class));
+        ToolDefinitionEntity tool = tool("orders:queryOrder", true);
+        tool.setProjectCode("orders"); tool.setSideEffect("READ_ONLY");
+        tool.setEndpointPath("/reachai/capabilities/queryOrder/invoke");
+        when(mapper.selectOne(any())).thenReturn(tool);
+        var result = service.execute(tool.getQualifiedName(), Map.of());
+        assertEquals("BUSINESS_FAILED", result.get("status"));
+        assertEquals("CAPABILITY_BUSINESS_REFUSED", result.get("code"));
+        assertEquals("无法查询这笔订单。", result.get("message"));
+        assertNull(result.get("data"));
+        tool.setSideEffect("WRITE");
+        assertThrows(org.springframework.web.client.HttpClientErrorException.class, () -> service.execute(tool.getQualifiedName(), Map.of()));
+        tool.setSideEffect("READ_ONLY");
+        body.set("{\"success\":false,\"code\":\"CAPABILITY_BUSINESS_REFUSED\",\"message\":\"private details\"}");
+        assertThrows(org.springframework.web.client.HttpClientErrorException.class, () -> service.execute(tool.getQualifiedName(), Map.of()));
+    }
+
+    @Test
     void executesEnabledHttpToolThroughInvoker() {
         ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
         CapturingInvoker invoker = new CapturingInvoker(Map.of("statusCode", 200, "body", Map.of("orderStatus", "PAID")));
@@ -319,6 +350,15 @@ class CapabilityToolExecutionServiceTest {
         ReachAiInvocationClaims claims = ReachAiInvocationToken.verify(
                 "secret", token, "bzjs10", "qmssmp.team.search", System.currentTimeMillis());
         assertEquals("qmssmp.team.search", claims.getCapabilityName());
+
+        tool.setCapabilityMetadataJson("{\"implementationRevision\":\"policy-v2\"}");
+        tool.setEndpointPath("/reachai/capabilities/qmssmp.team.search/revisions/policy-v2/invoke");
+        service.execute("bzjs10:qmssmp.team.search", Map.of("input", Map.of("managerName", "张三")));
+        String pinnedToken = ((Map<?, ?>) invoker.invocation.metadata().get("headers")).get(ReachAiInvocationToken.HEADER_NAME).toString();
+        assertEquals("qmssmp.team.search/revisions/policy-v2", ReachAiInvocationToken.verify(
+                "secret", pinnedToken, "bzjs10", "qmssmp.team.search/revisions/policy-v2", System.currentTimeMillis()).getCapabilityName());
+        assertThrows(IllegalArgumentException.class, () -> ReachAiInvocationToken.verify(
+                "secret", pinnedToken, "bzjs10", "qmssmp.team.search", System.currentTimeMillis()));
     }
 
     private ToolDefinitionEntity tool(String qualifiedName, boolean enabled) {

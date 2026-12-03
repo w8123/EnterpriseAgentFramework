@@ -21,7 +21,19 @@ public record McpToolProjection(
         String riskLevel,
         String capabilityContractHash,
         String minimumRiskLevel,
-        Integer riskContractVersion) {
+        Integer riskContractVersion,
+        SdkWorkflowContract sdkWorkflow) {
+
+    /** Source identity and schema digests from the same release as workflowVersionId. */
+    public record SdkWorkflowContract(long projectId, String projectCode, String workflowCode,
+                                      String inputContract, String outputContract) { }
+
+    public McpToolProjection(String name, String description, String inputSchemaJson,
+            McpPublicationItemKind sourceKind, String sourceRef, Long workflowVersionId, String riskLevel,
+            String capabilityContractHash, String minimumRiskLevel, Integer riskContractVersion) {
+        this(name, description, inputSchemaJson, sourceKind, sourceRef, workflowVersionId, riskLevel,
+                capabilityContractHash, minimumRiskLevel, riskContractVersion, null);
+    }
 
     public McpToolProjection(String name, String description, String inputSchemaJson,
             McpPublicationItemKind sourceKind, String sourceRef, Long workflowVersionId,

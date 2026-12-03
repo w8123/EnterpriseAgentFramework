@@ -28,7 +28,7 @@
 ### 方式一：Linux 服务器（给团队用）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework-dev/dev/deploy/install.sh | sudo bash -s -- --server
+curl -fsSL https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy/install.sh | sudo bash -s -- --server
 ```
 
 安装过程会问两个问题：访问端口、浏览器访问地址（有域名就填域名）。没有 Docker 时会提示自动安装。最后屏幕上会打印访问地址、管理员账号 `admin` 和随机生成的初始密码。**把初始密码记下来。**
@@ -49,7 +49,7 @@ curl -fsSL https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework-dev/
 ### 方式二：自己电脑试用（Linux / macOS）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework-dev/dev/deploy/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy/install.sh | bash
 ```
 
 本机模式只监听 `127.0.0.1`，打开 http://localhost:8080 。和服务器模式的区别只在默认配置：ReachAI 可以访问本机和内网里的业务系统（业务系统在本机时，在 ReachAI 里填 `http://host.docker.internal:端口`）。
@@ -61,13 +61,13 @@ macOS 需要先装好并打开 [Docker Desktop](https://www.docker.com/products/
 先装好并打开 Docker Desktop（需要 WSL2），然后在 PowerShell 里运行：
 
 ```powershell
-irm https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework-dev/dev/deploy/install.ps1 | iex
+irm https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy/install.ps1 | iex
 ```
 
 装在 `%USERPROFILE%\reachai`。要用服务器模式或带参数，先下载再运行：
 
 ```powershell
-irm https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework-dev/dev/deploy/install.ps1 -OutFile install.ps1
+irm https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy/install.ps1 -OutFile install.ps1
 Set-ExecutionPolicy -Scope Process Bypass
 .\install.ps1 -Mode server -Port 8080 -Url https://reachai.example.com -WithMilvus
 ```
@@ -78,7 +78,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 
 ```bash
 mkdir reachai && cd reachai
-base=https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework-dev/dev/deploy
+base=https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy
 curl -fsSLO $base/docker-compose.yml -fsSLO $base/milvus-embedEtcd.yaml
 curl -fsSL $base/reachai.env.example -o reachai.env
 vi reachai.env          # 填管理员密码和两个数据库密码

@@ -6,7 +6,7 @@ import StudioHeader from './StudioHeader.vue'
 const baseProps = {
   displayName: '产品库存查询', visibilityLabel: '已发布 v1.0.0', validationLabel: '通过',
   validationTagType: 'success' as const, keySlug: 'product-stock-query', projectCode: 'yudao-erp',
-  saveStateClass: {}, saveBadgeText: '已发布 v1.0.0', readOnly: true, debugLoading: false,
+  saveStateClass: {}, saveBadgeText: '已发布 v1.0.0', readOnly: true, canPublish: false, debugLoading: false,
   readOnlyTrial: false, validating: false, saving: false, releaseChecking: false,
   showPageAssistantSync: false, pageAssistantSyncing: false,
 }
@@ -25,9 +25,11 @@ describe('StudioHeader 只读角色', () => {
     expect(wrapper.find('.studio-run-button').exists()).toBe(false)
   })
 
-  it('SDK 定义等只读草稿仍显示禁用的保存与发布', () => {
-    const wrapper = render()
-    expect(wrapper.text()).not.toContain('只读查看')
-    expect(wrapper.find('.studio-save-button').attributes('disabled')).toBeDefined()
+  it('代码定义保持只读，发布角色可以发布已同步的草稿', async () => {
+    const wrapper = render({ codeDefined: true, viewOnly: true, canPublish: true })
+    expect(wrapper.text()).toContain('代码定义')
+    expect(wrapper.find('.studio-save-button').exists()).toBe(false)
+    await wrapper.get('.studio-publish-button').trigger('click')
+    expect(wrapper.emitted('publish')).toHaveLength(1)
   })
 })

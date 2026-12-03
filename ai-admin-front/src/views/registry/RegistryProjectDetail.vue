@@ -114,6 +114,8 @@
         </template>
       </LiquidGlassNotice>
 
+      <SdkAgentReadinessPanel v-if="projectSection === 'overview' && isSdkBackedProject && project && project.projectCode === projectCode && projectCode"
+        :project-id="project.id" :project-code="projectCode" />
       <section v-if="projectSection === 'overview'" class="workbench-grid" aria-label="项目工作入口">
         <LiquidGlassCard
           v-for="group in workbenchGroups"
@@ -721,6 +723,7 @@ import { useRegistryProjectDetailNavigation } from '@/views/registry/composables
 import { useRegistryProjectDetailUiState } from '@/views/registry/composables/useRegistryProjectDetailUiState'
 import { useRegistryProjectWorkbench } from '@/views/registry/composables/useRegistryProjectWorkbench'
 import ProjectRouteMissingState from '@/views/registry/components/ProjectRouteMissingState.vue'
+import SdkAgentReadinessPanel from '@/views/registry/components/SdkAgentReadinessPanel.vue'
 import ProjectWorkbenchLoadErrorState from '@/views/registry/components/ProjectWorkbenchLoadErrorState.vue'
 import ProjectBizIndexCard from '@/views/registry/components/ProjectBizIndexCard.vue'
 import { platformSessionUser } from '@/auth/platformSession'

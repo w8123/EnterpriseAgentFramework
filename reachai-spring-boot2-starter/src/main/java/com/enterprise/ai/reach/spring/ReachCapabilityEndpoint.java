@@ -1,8 +1,10 @@
 package com.enterprise.ai.reach.spring;
 
 import com.enterprise.ai.reach.sdk.auth.ReachAiInvocationToken;
+import com.enterprise.ai.reach.sdk.capability.ReachBusinessRefusal;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -41,7 +43,27 @@ public class ReachCapabilityEndpoint {
     public Object invoke(@PathVariable String capabilityName,
                          @RequestHeader(value = ReachAiInvocationToken.HEADER_NAME, required = false) String invocationToken,
                          @RequestBody(required = false) Map<String, Object> arguments) {
-        ReachAiInvocationContext context = verifyInvocation(capabilityName, invocationToken);
+        return invokeRevision(capabilityName, null, invocationToken, arguments);
+    }
+
+    @PostMapping("/{capabilityName}/revisions/{implementationRevision}/invoke")
+    public Object invokeRevision(@PathVariable String capabilityName, @PathVariable String implementationRevision,
+                                @RequestHeader(value = ReachAiInvocationToken.HEADER_NAME, required = false) String invocationToken,
+                                @RequestBody(required = false) Map<String, Object> arguments) {
+        ReachAiInvocationContext context = verifyInvocation(capabilityName, implementationRevision, invocationToken);
+        if (!invoker.servesRevision(capabilityName, implementationRevision)) {
+            Map<String, Object> error = new LinkedHashMap<String, Object>();
+            error.put("success", false);
+            error.put("code", "BUSINESS_METHOD_IMPLEMENTATION_REVISION_MISMATCH");
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
+        }
+        if (invoker.requiresBusinessIdentity(capabilityName) && (context == null
+                || !(StringUtils.hasText(context.getExternalUserId()) || StringUtils.hasText(context.getGlobalUserId())))) {
+            Map<String, Object> error = new LinkedHashMap<String, Object>();
+            error.put("success", false);
+            error.put("code", "CAPABILITY_BUSINESS_IDENTITY_REQUIRED");
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(error);
+        }
         try {
             return invokeWithContext(context, capabilityName, arguments);
         } catch (BusinessExecutionFailure executionFailure) {
@@ -50,6 +72,12 @@ public class ReachCapabilityEndpoint {
             // exposing exception messages or changing the host application's other routes.
             Map<String, Object> body = new LinkedHashMap<String, Object>();
             body.put("success", false);
+            if (context != null && invoker.isReadOnly(capabilityName)
+                    && executionFailure.getCause() instanceof ReachBusinessRefusal) {
+                body.put("code", ReachBusinessRefusal.CODE);
+                body.put("publicMessage", executionFailure.getCause().getMessage());
+                return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(body);
+            }
             body.put("code", "CAPABILITY_EXECUTION_FAILED");
             body.put("message", "业务方法执行失败");
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
@@ -60,12 +88,14 @@ public class ReachCapabilityEndpoint {
         return invoker.invoke(capabilityName, arguments);
     }
 
-    private ReachAiInvocationContext verifyInvocation(String capabilityName, String invocationToken) {
+    private ReachAiInvocationContext verifyInvocation(String capabilityName, String revision, String invocationToken) {
         if (invocationVerifier == null) {
+            if (revision != null) throw new ReachAiInvocationUnauthorizedException("Versioned invocation requires a project signature", null);
             return null;
         }
         try {
-            return invocationVerifier.verify(capabilityName, invocationToken);
+            return revision == null ? invocationVerifier.verify(capabilityName, invocationToken)
+                    : invocationVerifier.verify(capabilityName, revision, invocationToken);
         } catch (IllegalArgumentException ex) {
             throw new ReachAiInvocationUnauthorizedException(ex.getMessage(), ex);
         }

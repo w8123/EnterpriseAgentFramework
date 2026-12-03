@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ReachAI 一条命令安装（Linux / macOS，基于 Docker）。
 #
-#   curl -fsSL https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework-dev/dev/deploy/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy/install.sh | bash
 #   curl -fsSL .../install.sh | bash -s -- --server --url https://reachai.example.com
 #
 # 两种安装方式，用的是同一批镜像：
@@ -26,7 +26,7 @@
 
 set -euo pipefail
 
-REACHAI_SOURCE_URL="${REACHAI_SOURCE_URL:-https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework-dev/dev/deploy}"
+REACHAI_SOURCE_URL="${REACHAI_SOURCE_URL:-https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy}"
 
 say() { printf '%s\n' "$*"; }
 step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }

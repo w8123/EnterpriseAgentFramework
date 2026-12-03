@@ -62,6 +62,45 @@ class ReachAiHttpRegistryTransportTest {
     }
 
     @Test
+    void readsOnlyKnownRegistryDiagnosticsForTheExpectedStatus() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/diagnostic", exchange -> {
+            String[] fields = exchange.getRequestURI().getQuery().split(",");
+            byte[] body = "private-upstream-response".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("X-ReachAI-Registry-Error", fields[1]);
+            exchange.sendResponseHeaders(Integer.parseInt(fields[0]), body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            ReachAiHttpRegistryTransport transport = new ReachAiHttpRegistryTransport();
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/diagnostic?";
+            ReachAiRegistryHttpException grant = diagnostic(transport, url, 403, "SDK_AGENT_MODEL_GRANT_REQUIRED");
+            assertTrue(grant.getMessage().contains("projects.<project>.models"));
+            ReachAiRegistryHttpException disabled = diagnostic(transport, url, 409, "SDK_AGENT_MODEL_UNAVAILABLE");
+            assertTrue(disabled.getMessage().contains("active LLM"));
+            ReachAiRegistryHttpException catalog = diagnostic(transport, url, 503, "SDK_AGENT_MODEL_CATALOG_UNAVAILABLE");
+            assertTrue(catalog.getMessage().contains("authentication from Control"));
+            ReachAiRegistryHttpException unknown = diagnostic(transport, url, 403, "private-header-value");
+            assertEquals("ReachAI registry request failed: status=403", unknown.getMessage());
+            ReachAiRegistryHttpException wrongStatus = diagnostic(transport, url, 409, "SDK_AGENT_MODEL_GRANT_REQUIRED");
+            assertEquals("ReachAI registry request failed: status=409", wrongStatus.getMessage());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static ReachAiRegistryHttpException diagnostic(ReachAiHttpRegistryTransport transport, String url,
+                                                           int status, String code) {
+        ReachAiRegistryHttpException failure = assertThrows(ReachAiRegistryHttpException.class,
+                () -> transport.exchange("GET", url + status + "," + code, Collections.emptyMap(), null));
+        assertEquals(status, failure.getStatus());
+        assertFalse(failure.getMessage().contains("private-upstream-response"));
+        return failure;
+    }
+
+    @Test
     void limitsSuccessfulResponseSize() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/large", exchange -> {

@@ -188,6 +188,89 @@ class RuntimeMcpToolExecutionServiceTest {
         verify(traceSpanMapper, org.mockito.Mockito.atLeast(2)).insert(any(RuntimeTraceSpanEntity.class));
     }
 
+    @Test void typedPublishedJavaMethodReturnsOnlyTheConfirmedTerminalBusinessValue() throws Exception {
+        useRealWorkflowEngine();
+        var version = publishModelWorkflow("null");
+        var json = new ObjectMapper();
+        var source = Map.of("source", "SDK", "projectCode", "orders", "graphCode", "quote");
+        Map<String, Object> snapshot = new java.util.LinkedHashMap<>();
+        snapshot.put("projectId", 8); snapshot.put("projectCode", "orders"); snapshot.put("defaultModelInstanceId", null);
+        snapshot.put("definitionAuthority", "SDK"); snapshot.put("creationChannel", "SDK_SYNC");
+        snapshot.put("extraJson", json.writeValueAsString(Map.of("sdkGraph", source)));
+        snapshot.put("outputSchemaJson", json.writeValueAsString(Map.of("type", "object", "properties",
+                Map.of("orderId", Map.of("type", "integer")), "required", List.of("orderId"))));
+        version.setSnapshotJson(json.writeValueAsString(snapshot));
+        version.setGraphSpecSnapshotJson("""
+                {"entryNodeId":"privateStep","exitNodeIds":["quote"],
+                 "nodes":[{"id":"privateStep","type":"CODE","config":{"outputs":{"secret":"intermediate-only"}}},
+                    {"id":"quote","type":"TOOL","ref":{"qualifiedName":"orders:quote","assetType":"BUSINESS_METHOD",
+                     "assetId":8,"acceptedRevisionId":3,"projectCode":"orders","contractHash":"HASH","businessContractHash":"HASH",
+                     "bindingHash":"HASH","executionRevision":"HASH"}}],"edges":[{"from":"privateStep","to":"quote"}]}
+                """.replace("HASH", "a".repeat(64)));
+        var good = capabilitySuccess("orders:quote", Map.of("orderId", 42));
+        var extra = capabilitySuccess("orders:quote", Map.of("orderId", 42, "privateNote", "secret"));
+        var nullData = capabilitySuccess("orders:quote", null);
+        var jsonString = capabilitySuccess("orders:quote", json.writeValueAsString(Map.of("orderId", 42)));
+        var privateFailure = new CapabilityInvocationResponse(CapabilityInvocationRequest.CONTRACT_VERSION, "inv",
+                "orders:quote", null, null, CapabilityInvocationStatus.TECHNICAL_FAILED, false,
+                Map.of("credential", "sensitive"), "private-code-from-upstream", "private-message",
+                CapabilityInvocationFailureCategory.NONE, false, 1L, 1, null, Map.of());
+        when(capabilityClient.invokeTool(eq("orders:quote"), anyMap())).thenReturn(good, extra, nullData, jsonString, nullData, privateFailure, nullData);
+        var request = request("WORKFLOW", "wf-orders", 44L);
+        var caller = identity(8L, "orders");
+
+        var outcome = service.execute(request, caller);
+        assertTrue(outcome.success(), outcome.code());
+        assertEquals(Map.of("orderId", 42), outcome.output().get("data"));
+        assertEquals(java.util.Set.of("workflowCode", "outputContract", "data"), outcome.output().keySet());
+        assertEquals("quote", outcome.output().get("workflowCode"));
+        assertEquals("77", outcome.runId());
+        assertNotNull(outcome.traceId());
+
+        for (int i = 0; i < 3; i++) {
+            var mismatch = service.execute(request, caller);
+            assertEquals("MCP_WORKFLOW_OUTPUT_CONTRACT_MISMATCH", mismatch.code());
+            assertTrue(mismatch.output().isEmpty());
+        }
+        snapshot.put("outputSchemaJson", json.writeValueAsString(Map.of("type", "null")));
+        version.setSnapshotJson(json.writeValueAsString(snapshot));
+        var empty = service.execute(request, caller);
+        assertTrue(empty.success(), empty.code());
+        assertTrue(json.valueToTree(empty.output()).path("data").isNull());
+        var failed = service.execute(request, caller);
+        assertEquals("MCP_WORKFLOW_TOOL_FAILED", failed.code());
+        assertTrue(failed.output().isEmpty());
+
+        snapshot.put("outputSchemaJson", json.writeValueAsString(Map.of("type", "string", "nullable", true)));
+        version.setSnapshotJson(json.writeValueAsString(snapshot));
+        var nullable = service.execute(request, caller);
+        assertTrue(nullable.success(), nullable.code());
+        assertTrue(json.valueToTree(nullable.output()).path("data").isNull());
+        assertEquals("4WsMDQzc5qSJrRrFu7dTTrPMpns60jgYpkDivOOXoUI", nullable.output().get("outputContract"));
+
+        String code = CapabilityInvocationResponse.BUSINESS_REFUSED;
+        String message = "无法查询这笔订单。";
+        var refusal = new CapabilityInvocationResponse(CapabilityInvocationRequest.CONTRACT_VERSION, "inv",
+                "orders:quote", null, null, CapabilityInvocationStatus.BUSINESS_FAILED, false, null, code, message,
+                CapabilityInvocationFailureCategory.BUSINESS_RESPONSE, false, 1L, 1, null, Map.of("statusCode", 422));
+        when(capabilityClient.invokeTool(eq("orders:quote"), anyMap())).thenReturn(refusal);
+        // This graph ran another node first. It may not report the last node's message for the whole call.
+        var partial = service.execute(request, caller);
+        assertEquals("MCP_WORKFLOW_TOOL_FAILED", partial.code());
+        assertTrue(partial.output().isEmpty());
+        var graph = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(version.getGraphSpecSnapshotJson());
+        graph.put("entryNodeId", "quote");
+        ((com.fasterxml.jackson.databind.node.ArrayNode) graph.get("nodes")).remove(0);
+        graph.putArray("edges");
+        version.setGraphSpecSnapshotJson(graph.toString());
+        var refused = service.execute(request, caller);
+        assertFalse(refused.success());
+        assertEquals(code, refused.code());
+        assertEquals(Map.of("publicMessage", message), refused.output());
+        assertEquals("77", refused.runId());
+        assertNotNull(refused.traceId());
+    }
+
     @Test void legacyPublicationWithoutCapabilityPinIsBlockedBeforeOutboundCall() {
         var request = new RuntimeMcpToolExecutionService.ExecutionRequest("CAPABILITY", "orders.lookup", null,
                 "lookup", Map.of(), Map.of(), 5_000L);

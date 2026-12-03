@@ -1,6 +1,7 @@
 package com.enterprise.ai.runtime.workflow;
 
 import com.enterprise.ai.agent.graph.GraphSpecToolContract;
+import com.enterprise.ai.common.resources.SdkWorkflowResourceAccess;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -18,7 +19,17 @@ public record RuntimePublishedWorkflowSnapshot(
         Long projectId,
         String projectCode,
         String defaultModelInstanceId,
-        String defaultResourceConfigJson) {
+        String defaultResourceConfigJson,
+        SdkOutput sdkOutput) {
+
+    public RuntimePublishedWorkflowSnapshot(String workflowId, Long versionId, String graphSpecJson,
+            String workflowKind, Long projectId, String projectCode, String defaultModelInstanceId,
+            String defaultResourceConfigJson) {
+        this(workflowId, versionId, graphSpecJson, workflowKind, projectId, projectCode, defaultModelInstanceId,
+                defaultResourceConfigJson, null);
+    }
+
+    public record SdkOutput(String workflowCode, JsonNode schema, String contract, Set<String> exits) { }
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -49,17 +60,81 @@ public record RuntimePublishedWorkflowSnapshot(
                 }
                 projectId = project.longValue();
             }
+            if (WorkflowSemanticValues.AUTHORITY_SDK.equals(optionalText(snapshot, "definitionAuthority"))) {
+                requireSdkResourceBindings(JSON.readTree(version.getGraphSpecSnapshotJson()), projectId, optionalText(snapshot, "projectCode"));
+            }
             return new RuntimePublishedWorkflowSnapshot(
                     version.getWorkflowId(), version.getId(),
                     GraphSpecToolContract.requirePublishedPins(version.getGraphSpecSnapshotJson(), JSON),
                     optionalText(snapshot, "workflowKind"),
                     projectId, optionalText(snapshot, "projectCode"),
-                    optionalText(snapshot, "defaultModelInstanceId"), optionalText(snapshot, "defaultResourceConfigJson"));
+                    optionalText(snapshot, "defaultModelInstanceId"), optionalText(snapshot, "defaultResourceConfigJson"),
+                    sdkOutput(snapshot, version.getGraphSpecSnapshotJson()));
         } catch (IllegalArgumentException invalid) {
             throw invalid;
         } catch (Exception invalid) {
             throw invalid("发布快照无法读取，请重新发布 Workflow");
         }
+    }
+
+    public static void requireSdkResourceBindings(RuntimeWorkflowDefinitionEntity source, String graph) {
+        if (source == null || !WorkflowSemanticValues.AUTHORITY_SDK.equals(source.getDefinitionAuthority())) return;
+        try { requireSdkResourceBindings(JSON.readTree(graph), source.getProjectId(), source.getProjectCode()); }
+        catch (java.io.IOException malformed) { throw invalid("SDK Workflow GraphSpec 无法读取"); }
+    }
+
+    private static void requireSdkResourceBindings(JsonNode graph, Long projectId, String projectCode) {
+        for (JsonNode node : graph.path("nodes")) {
+            String type = node.path("type").asText();
+            JsonNode config = node.path("config");
+            if ("KNOWLEDGE_WRITE".equals(type)) throw invalid("SDK 项目仅获授权检索知识");
+            if (!"KNOWLEDGE_RETRIEVAL".equals(type)
+                    && !SdkWorkflowResourceAccess.requiresModel(type, config)) continue;
+            JsonNode access = config.path(SdkWorkflowResourceAccess.FIELD);
+            if (projectId == null || projectCode == null || access.path("projectId").asLong(-1) != projectId
+                    || !projectCode.equals(access.path("projectCode").asText()) || !access.path("bindings").isArray()
+                    || access.path("bindings").isEmpty()) {
+                throw invalid("SDK Workflow 资源缺少项目授权绑定，请重新登记并发布");
+            }
+        }
+    }
+
+    private static SdkOutput sdkOutput(JsonNode snapshot, String graph) throws Exception {
+        if (!WorkflowSemanticValues.AUTHORITY_SDK.equals(optionalText(snapshot, "definitionAuthority"))
+                || !WorkflowSemanticValues.CHANNEL_SDK_SYNC.equals(optionalText(snapshot, "creationChannel"))) return null;
+        String raw = optionalText(snapshot, "outputSchemaJson");
+        if (raw == null) return null;
+        JsonNode schema = requireSdkOutputSchema(raw);
+        if (schema == null) return null;
+        String extra = optionalText(snapshot, "extraJson");
+        JsonNode source = extra == null ? null : JSON.readTree(extra).path("sdkGraph");
+        if (source == null || !"SDK".equals(source.path("source").asText())
+                || !source.path("projectCode").equals(snapshot.path("projectCode"))) throw invalid("SDK Workflow 来源无效");
+        String code = optionalText(source, "graphCode");
+        if (code == null) throw invalid("SDK Workflow 缺少来源编码");
+        Set<String> exits = new java.util.LinkedHashSet<>();
+        for (JsonNode id : JSON.readTree(graph).path("exitNodeIds")) {
+            if (id.isTextual()) exits.add(id.asText());
+        }
+        byte[] canonical = JSON.writer(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+                .writeValueAsBytes(JSON.convertValue(schema, Map.class));
+        String contract = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                java.security.MessageDigest.getInstance("SHA-256").digest(canonical));
+        return new SdkOutput(code, schema, contract, Set.copyOf(exits));
+    }
+
+    static JsonNode requireSdkOutputSchema(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        JsonNode schema;
+        try { schema = JSON.readTree(raw); }
+        catch (com.fasterxml.jackson.core.JsonProcessingException malformed) { throw invalid("SDK Workflow 输出契约不是 JSON"); }
+        if (schema != null && schema.isObject() && schema.isEmpty()) return null;
+        if (schema == null || !schema.isObject() || !schema.hasNonNull("type"))
+            throw invalid("SDK Workflow 输出契约无效");
+        boolean voidOutput = "null".equals(schema.path("type").asText()) && schema.size() == 1;
+        if (!voidOutput && com.enterprise.ai.common.capability.HttpApiJsonBinding.unsupportedReason(schema) != null)
+            throw invalid("SDK Workflow 输出契约不受支持");
+        return schema;
     }
 
     /** An explicit null default also overrides caller-supplied model routing fields. */

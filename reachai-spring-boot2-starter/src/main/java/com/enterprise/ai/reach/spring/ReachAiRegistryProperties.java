@@ -13,6 +13,9 @@ public class ReachAiRegistryProperties {
     private final Capability capability = new Capability();
     private final Embed embed = new Embed();
     private final AgentGraph agentGraph = new AgentGraph();
+    private final AgentGraph agent = new AgentGraph();
+
+    public AgentGraph getAgent() { return agent; }
     private final Activity activity = new Activity();
 
     public Registry getRegistry() {
@@ -190,6 +193,7 @@ public class ReachAiRegistryProperties {
     public static class Capability {
         private boolean scanBeans = true;
         private ScanMode scanMode = ScanMode.ALL_CONTROLLERS;
+        private Boolean syncOnStartup;
         private boolean requireInvocationToken = true;
         private List<String> scanPackages = new ArrayList<String>();
         private List<String> excludePackages = new ArrayList<String>();
@@ -200,6 +204,15 @@ public class ReachAiRegistryProperties {
 
         public void setScanBeans(boolean scanBeans) {
             this.scanBeans = scanBeans;
+        }
+
+        /** Explicit annotations opt into startup discovery. MVC-wide discovery remains opt-in. */
+        public boolean isSyncOnStartup() {
+            return syncOnStartup == null ? scanMode == ScanMode.ANNOTATED_ONLY : syncOnStartup;
+        }
+
+        public void setSyncOnStartup(boolean syncOnStartup) {
+            this.syncOnStartup = syncOnStartup;
         }
 
         public ScanMode getScanMode() {

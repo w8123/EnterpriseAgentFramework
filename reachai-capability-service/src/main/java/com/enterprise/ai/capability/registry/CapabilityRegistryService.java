@@ -69,8 +69,8 @@ public class CapabilityRegistryService {
         return instanceLifecycle.heartbeat(getProject(projectCode), request);
     }
 
-    public List<ProjectInstanceEntity> listInstances(String projectCode) {
-        return instanceLifecycle.listInstances(getProject(projectCode));
+    public List<ProjectInstanceEntity> listInstances(String projectCode, boolean onlineOnly) {
+        return instanceLifecycle.listInstances(getProject(projectCode), onlineOnly);
     }
 
     public SdkCapabilityDescriptionSettings getSdkCapabilityDescriptionSettings(String projectCode) {

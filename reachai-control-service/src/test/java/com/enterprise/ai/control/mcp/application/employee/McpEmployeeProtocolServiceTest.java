@@ -114,6 +114,19 @@ class McpEmployeeProtocolServiceTest {
     }
 
     @Test
+    void multiSystemTypedCallRequiresProjectEvenWhenOneAccountIsTemporarilyUnavailable() {
+        connect(LocalDateTime.now().plusDays(1), "yudao-erp", "crm");
+        when(sync.activeAccount(any(), anyLong(), eq("crm"))).thenReturn(Optional.empty());
+        var session = service.authenticate(KEY);
+        assertEquals(1, session.systems().size());
+        var binding = new com.enterprise.ai.control.mcp.application.protocol.McpWorkflowBinding(
+                null, "quote", "input", "output", null);
+        assertEquals("MCP_WORKFLOW_BINDING_PROJECT_REQUIRED", assertThrows(McpDomainException.class,
+                () -> service.callWorkflow(session, binding, Map.of())).code());
+        verify(gateway, never()).executeAsEmployee(any());
+    }
+
+    @Test
     void toolsHideIrreversibleAndPrefixOnlyCollidingNames() {
         connect(LocalDateTime.now().plusDays(1), "yudao-erp", "crm");
 

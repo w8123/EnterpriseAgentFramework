@@ -28,6 +28,10 @@ const artifacts = [
     ),
   },
   {
+    artifactId: 'reachai-workflow-jvm',
+    sourceJar: resolve(repositoryRoot, 'reachai-workflow-jvm', 'target', `reachai-workflow-jvm-${version}.jar`),
+  },
+  {
     artifactId: 'reachai-spring-boot2-starter',
     sourceJar: resolve(
       repositoryRoot,

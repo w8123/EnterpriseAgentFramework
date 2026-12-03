@@ -97,6 +97,18 @@ public class KnowledgeBizIndexGateway {
         return send(method, internalPath, signed, publisher, contentType, DEFAULT_TIMEOUT);
     }
 
+    public GatewayResponse searchProjectEvidence(CapabilityProjectRequestVerificationGateway.VerifiedProject identity,
+                                                byte[] query) {
+        String path = PROJECT_INTERNAL_ROOT + "/" + identity.projectCode() + "/knowledge/search";
+        return exchangeProject("POST", path, identity.projectCode(), identity.internalActorId(), query,
+                "application/json");
+    }
+
+    public GatewayResponse resolveProjectKnowledge(CapabilityProjectRequestVerificationGateway.VerifiedProject identity, byte[] body) {
+        return exchangeProject("POST", PROJECT_INTERNAL_ROOT + "/" + identity.projectCode() + "/knowledge/resolve",
+                identity.projectCode(), identity.internalActorId(), body, "application/json");
+    }
+
     GatewayResponse exchangeProject(String method,
                                     String internalPath,
                                     String projectCode,
@@ -350,7 +362,9 @@ public class KnowledgeBizIndexGateway {
         String path = value == null ? "" : value.trim();
         String project = projectCode == null ? "" : projectCode.trim();
         String expectedPrefix = PROJECT_INTERNAL_ROOT + "/" + project + "/biz-index/";
-        if (project.isBlank() || !path.startsWith(expectedPrefix)
+        String searchPath = PROJECT_INTERNAL_ROOT + "/" + project + "/knowledge/search";
+        String resolvePath = PROJECT_INTERNAL_ROOT + "/" + project + "/knowledge/resolve";
+        if (project.isBlank() || !(path.startsWith(expectedPrefix) || searchPath.equals(path) || resolvePath.equals(path))
                 || path.contains("?") || path.contains("#") || path.contains("..")) {
             throw new IllegalArgumentException("invalid Knowledge project-ingress internal path");
         }
@@ -410,7 +424,7 @@ public class KnowledgeBizIndexGateway {
         return new ResponseStatusException(HttpStatus.BAD_GATEWAY, message, cause);
     }
 
-    record GatewayResponse(int status, String contentType, byte[] body) {
+    public record GatewayResponse(int status, String contentType, byte[] body) {
     }
 
     private static final class BoundedOutputStream extends FilterOutputStream {

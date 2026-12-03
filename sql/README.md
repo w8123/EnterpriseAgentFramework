@@ -16,6 +16,8 @@ mysql --default-character-set=utf8mb4 -h localhost -u root -p < sql/initV2.sql
 
 先比较实际 schema、种子与当前基线，再选择适用脚本。不要按文件名批量执行，不在已有库重跑初始化；执行条件、依赖和数据影响以各 SQL 文件头部及实际结构为准。
 
+- [upgrade-20261130-sdk-agent-registration-attempt.sql](upgrade-20261130-sdk-agent-registration-attempt.sql) 为已验签的代码 Agent 声明创建登记状态表，适用于已有库。
+- [upgrade-20261130-runtime-agent-sdk.sql](upgrade-20261130-runtime-agent-sdk.sql) 为已有 Agent 增加代码定义来源与修订号。
 - [upgrade-20261019-consolidated.sql](upgrade-20261019-consolidated.sql)
 - [upgrade-20261019-development-schema-reconcile.sql](upgrade-20261019-development-schema-reconcile.sql)
 - [upgrade-20261023-runtime-run-started-index.sql](upgrade-20261023-runtime-run-started-index.sql)

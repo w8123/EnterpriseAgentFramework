@@ -57,8 +57,25 @@ class KnowledgeProjectIngressAuthFilterTest {
         assertEquals(401, response.getStatus());
     }
 
+    @Test
+    void allowsExactKnowledgeSearchForVerifiedProject() throws Exception {
+        KnowledgeInternalNonceStore nonces = mock(KnowledgeInternalNonceStore.class);
+        when(nonces.tryConsume(any(), any(), any())).thenReturn(true);
+        var filter = new KnowledgeProjectIngressAuthFilter(SECRET, "", 300, 1_048_576, nonces);
+        byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+        var request = signed(body, "orders", "credential:3",
+                "/internal/knowledge/project-ingress/projects/orders/knowledge/search");
+        var chain = new CapturingChain();
+        filter.doFilter(request, new MockHttpServletResponse(), chain);
+        assertEquals("orders", chain.project);
+    }
+
     private static MockHttpServletRequest signed(byte[] body, String project, String actor) {
-        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/ai" + PATH);
+        return signed(body, project, actor, PATH);
+    }
+
+    private static MockHttpServletRequest signed(byte[] body, String project, String actor, String path) {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/ai" + path);
         request.setContextPath("/ai");
         request.setContentType("application/json");
         request.setContent(body);
@@ -66,7 +83,7 @@ class KnowledgeProjectIngressAuthFilterTest {
         String nonce = UUID.randomUUID().toString();
         String digest = InternalServiceHmac.bodySha256Hex(body);
         String canonical = InternalServiceHmac.canonical(
-                "POST", PATH, InternalServiceAuthHeaders.CALLER_CONTROL,
+                "POST", path, InternalServiceAuthHeaders.CALLER_CONTROL,
                 InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL,
                 project, actor, timestamp, nonce, digest);
         request.addHeader(InternalServiceAuthHeaders.CALLER, InternalServiceAuthHeaders.CALLER_CONTROL);

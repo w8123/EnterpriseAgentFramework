@@ -19,6 +19,33 @@ class RuntimeCapabilityContractPinsTest {
              "entryNodeId":"query","exitNodeIds":["query"]}
             """;
 
+    @Test void readinessUsesReleaseContractsAndDoesNotReadAnotherProjectsMethod() {
+        var graph = new RuntimeWorkflowDefinitionEntity();
+        graph.setProjectCode("orders");
+        graph.setProjectId(41L);
+        graph.setGraphSpecJson(GRAPH);
+        assertEquals("NOT_READY", pins.methodReadiness(graph).get(0).status());
+        when(catalog.getToolDefinition("orders:query")).thenReturn(definition("a".repeat(64), "READY"));
+        assertEquals("ACCEPTED", pins.methodReadiness(graph).get(0).status());
+        graph.setGraphSpecJson(GRAPH.replace("orders:query", "private:query"));
+        assertEquals("INVALID_REFERENCE", pins.methodReadiness(graph).get(0).status());
+        verify(catalog, never()).getToolDefinition("private:query");
+    }
+
+    @Test
+    void publishedMethodMustServeTheRuleRevisionRequestedByTheJavaDefinition() throws Exception {
+        var owner = new java.util.LinkedHashMap<>(definition("a".repeat(64), "READY"));
+        when(catalog.getToolDefinition("orders:query")).thenReturn(owner);
+        var graph = mapper.readTree(GRAPH);
+        ((com.fasterxml.jackson.databind.node.ObjectNode) graph.at("/nodes/0")).putObject("config")
+                .put("implementationRevision", "policy-v1");
+        assertThrows(IllegalArgumentException.class, () -> pins.pin(graph.toString()));
+        owner.put("implementationRevision", "policy-v2");
+        assertThrows(IllegalArgumentException.class, () -> pins.pin(graph.toString()));
+        owner.put("implementationRevision", "policy-v1");
+        assertEquals("policy-v1", mapper.readTree(pins.pin(graph.toString())).at("/nodes/0/config/implementationRevision").asText());
+    }
+
     @Test
     void businessMethodFloorComesFromTheSameVerifiedPinnedOwnerContract() {
         var owner = new java.util.LinkedHashMap<>(definition("a".repeat(64), "READY"));
@@ -144,6 +171,9 @@ class RuntimeCapabilityContractPinsTest {
             RuntimeCapabilityContractPins apiPins = new RuntimeCapabilityContractPins(catalog, mapper, httpApis);
             RuntimeWorkflowDefinitionEntity workflow = new RuntimeWorkflowDefinitionEntity();
             workflow.setId("wf-api"); workflow.setProjectId(41L); workflow.setProjectCode("orders");
+            workflow.setGraphSpecJson(browserGraph);
+            apiPins.validateBusinessMethodReferences(workflow);
+            verifyNoInteractions(httpApis, catalog);
             when(httpApis.pin(any(), eq(workflow), eq(reference))).thenReturn(
                     new RuntimeWorkflowHttpApiService.ReleasePin(201L,
                             "24c4c6a8623e7e22cf06bc8cee00d14827a28719008e7f1f29638913365f7ea4"));

@@ -1,0 +1,34 @@
+package com.enterprise.ai.control.compat;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class SdkAgentRegistrationAttemptsTest {
+    @Test void ignoresSupersededAttemptsAndHidesCompletedRows() throws Exception {
+        var db = new JdbcTemplate(new DriverManagerDataSource("jdbc:h2:mem:attempts;MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", ""));
+        db.execute(Files.readString(Path.of("../sql/upgrade-20261130-sdk-agent-registration-attempt.sql")));
+        var ledger = new SdkAgentRegistrationAttempts(db);
+        var first = ledger.begin(7, "mall", "order", 1, "test");
+        var newer = ledger.begin(7, "mall", "order", 2, "looks like a private payload");
+        ledger.finish(7, "order", newer, 2, "SDK_AGENT_MODEL_GRANT_REQUIRED");
+        ledger.finish(7, "order", first, 1, "REGISTERED");
+        var pending = ledger.pending(7, "mall");
+        assertEquals(1, pending.size());
+        assertEquals(2, pending.get(0).revision());
+        assertNull(pending.get(0).modelAlias());
+        assertEquals(newer, ledger.begin(7, "mall", "order", 1, "old"));
+        assertTrue(ledger.pending(6, "mall").isEmpty());
+        assertTrue(ledger.pending(7, "other").isEmpty());
+        var retry = ledger.begin(7, "mall", "order", 2, "test");
+        ledger.finish(7, "order", retry, 3, "REGISTERED");
+        ledger.finish(7, "order", newer, 2, "SDK_AGENT_MODEL_GRANT_REQUIRED");
+        assertTrue(ledger.pending(7, "mall").isEmpty());
+        assertEquals(3, ledger.begin(7, "mall", "order", 2, "test").revision());
+    }
+}

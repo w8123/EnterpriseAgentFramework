@@ -11,6 +11,7 @@ import com.enterprise.ai.control.mcp.application.port.McpRuntimeExecutionGateway
 import com.enterprise.ai.control.mcp.application.port.McpWriteApprovalRepository;
 import com.enterprise.ai.control.mcp.application.protocol.McpProtocolApplicationService.McpToolCallResult;
 import com.enterprise.ai.control.mcp.application.schema.McpDottedArgumentShape;
+import com.enterprise.ai.control.mcp.application.protocol.McpWorkflowBinding;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
 import com.enterprise.ai.control.mcp.domain.employee.AiToolConnection;
 import com.enterprise.ai.control.mcp.domain.employee.AiToolConnection.ConnectedSystem;
@@ -307,18 +308,42 @@ public class McpEmployeeProtocolService {
             throw new McpDomainException("MCP_TOOL_NOT_VISIBLE",
                     "tool is not available through this connection: " + toolName);
         }
+        return callExposed(session, toolName.trim(), target, arguments);
+    }
+
+    public EmployeeCallResult callWorkflow(EmployeeSession session, McpWorkflowBinding binding,
+                                            Map<String, Object> arguments) {
+        if (binding.projectCode() == null && session.connection().systems().size() > 1)
+            throw new McpDomainException("MCP_WORKFLOW_BINDING_PROJECT_REQUIRED",
+                    "Specify the project for a multi-system employee connection");
+        var matches = session.exposed().entrySet().stream().filter(entry -> {
+            var target = entry.getValue();
+            var access = target.system().access();
+            return binding.matches(entry.getKey(), target.tool(), access.projectId(), access.projectCode())
+                    && allowed(target.system(), target.tool());
+        }).limit(2).toList();
+        var match = McpWorkflowBinding.unique(matches);
+        var called = invokeGranted(session, match.getKey(), match.getValue(), arguments);
+        return new EmployeeCallResult(called.result().withPublishedName(match.getKey()), called.system());
+    }
+
+    private EmployeeCallResult callExposed(EmployeeSession session, String name, ExposedTool target,
+                                            Map<String, Object> arguments) {
         if (!target.tool().hasTrustedRiskContract()) {
             throw new McpDomainException("MCP_TOOL_RISK_REPUBLICATION_REQUIRED",
                     "MCP 服务的风险契约需要重新发布后才能调用");
         }
         SystemSession system = target.system();
-        if (platformEvalAccount(system.account()) && !"READ".equals(riskLevel(target.tool()))) {
-            // The platform evaluation account exists only to read; it never writes, with or without approval.
-            throw new McpDomainException("MCP_TOOL_ACL_DENIED", "平台评测账号只能调用只读能力");
-        }
-        requireAllowed(system, target.tool());
+        if (!allowed(system, target.tool())) throw new McpDomainException("MCP_TOOL_ACL_DENIED",
+                "你在" + system.access().label() + "没有使用这个能力的权限");
+        return invokeGranted(session, name, target, arguments);
+    }
+
+    private EmployeeCallResult invokeGranted(EmployeeSession session, String name, ExposedTool target,
+                                              Map<String, Object> arguments) {
+        SystemSession system = target.system();
         if (needsApproval(target)) {
-            return new EmployeeCallResult(submitForApproval(session, toolName.trim(), target, arguments), system);
+            return new EmployeeCallResult(submitForApproval(session, name, target, arguments), system);
         }
         return new EmployeeCallResult(execute(session.connection(), system, target.tool(), arguments), system);
     }
@@ -341,7 +366,8 @@ public class McpEmployeeProtocolService {
         }
         Optional<SystemSession> system = usableSystem(connection.get(),
                 new ConnectedSystem(approval.projectCode(), approval.publicationId()));
-        if (system.isEmpty()) {
+        if (system.isEmpty() || system.get().publication().id() != approval.publicationId()
+                || !Objects.equals(system.get().access().projectId(), approval.projectId())) {
             return ApprovedExecution.refused("MCP_APPROVAL_SYSTEM_UNAVAILABLE",
                     "员工在" + firstText(approval.systemName(), approval.projectCode()) + "已不可用（账号停用或系统已关闭员工使用）");
         }
@@ -405,16 +431,10 @@ public class McpEmployeeProtocolService {
         return PLATFORM_EVAL_USER;
     }
 
-    private void requireAllowed(SystemSession system, McpToolProjection tool) {
-        if (platformEvalAccount(system.account()) && "READ".equals(riskLevel(tool))) {
-            return;
-        }
-        String decision = aclDecisionService.decide(system.account().roles(), system.access().projectId(),
-                system.access().projectCode(), "TOOL", tool.sourceRef());
-        if (!ControlToolAclDecisionService.DECISION_ALLOW.equals(decision)) {
-            throw new McpDomainException("MCP_TOOL_ACL_DENIED",
-                    "你在" + system.access().label() + "没有使用这个能力的权限（调用权限 " + decision + "）");
-        }
+    private boolean allowed(SystemSession system, McpToolProjection tool) {
+        if (platformEvalAccount(system.account())) return "READ".equals(riskLevel(tool));
+        return ControlToolAclDecisionService.DECISION_ALLOW.equals(aclDecisionService.decide(
+                system.account().roles(), system.access().projectId(), system.access().projectCode(), "TOOL", tool.sourceRef()));
     }
 
     private McpToolCallResult submitForApproval(EmployeeSession session, String exposedName, ExposedTool target,
@@ -428,7 +448,12 @@ public class McpEmployeeProtocolService {
         String argumentsHash = AiToolConnectionService.sha256Hex(argumentsJson);
         Optional<McpWriteApproval> duplicate = approvalRepository.findOpenDuplicate(
                 connection.id(), exposedName, argumentsHash, now);
-        if (duplicate.isPresent()) {
+        McpToolProjection tool = target.tool();
+        if (duplicate.filter(row -> row.publicationId() == system.publication().id()
+                && Objects.equals(row.projectId(), system.access().projectId())
+                && row.projectCode().equals(system.access().projectCode()) && row.sourceKind().equals(tool.sourceKind().name())
+                && row.sourceRef().equals(tool.sourceRef()) && Objects.equals(row.workflowVersionId(), tool.workflowVersionId())
+                && Objects.equals(row.capabilityContractHash(), tool.capabilityContractHash())).isPresent()) {
             return pendingResult(duplicate.get(), true);
         }
         if (approvalRepository.countOpenByOwner(connection.tenantId(), connection.businessUserId(), now)
@@ -436,7 +461,6 @@ public class McpEmployeeProtocolService {
             return refusal("MCP_APPROVAL_TOO_MANY_PENDING",
                     "你已有 " + MAX_OPEN_APPROVALS_PER_EMPLOYEE + " 张写操作在等待审批，请等处理后再提交");
         }
-        McpToolProjection tool = target.tool();
         McpWriteApproval created = approvalRepository.create(new McpWriteApproval(null,
                 connection.tenantId(), connection.id(), connection.businessUserId(),
                 system.account().externalUserId(),

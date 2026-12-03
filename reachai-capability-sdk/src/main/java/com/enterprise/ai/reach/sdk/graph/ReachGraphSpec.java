@@ -12,6 +12,7 @@ public class ReachGraphSpec {
     private Integer schemaVersion = Integer.valueOf(2);
     private Map<String, Object> inputSchema;
     private Map<String, Object> stateSchema;
+    private Map<String, Object> env;
     private List<Node> nodes = new ArrayList<Node>();
     private List<Edge> edges = new ArrayList<Edge>();
     private String entryNodeId;
@@ -40,6 +41,10 @@ public class ReachGraphSpec {
     public void setStateSchema(Map<String, Object> stateSchema) {
         this.stateSchema = stateSchema;
     }
+
+    public Map<String, Object> getEnv() { return env; }
+
+    public void setEnv(Map<String, Object> env) { this.env = env; }
 
     public List<Node> getNodes() {
         return nodes;

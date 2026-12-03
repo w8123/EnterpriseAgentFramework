@@ -2,7 +2,7 @@
 ## ReachAI 正式部署（预构建镜像，不用编译源码）
 ##
 ## 推荐用一条命令安装，它会生成配置、按内存设置 JVM、启动并打印登录信息：
-##   curl -fsSL https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework-dev/dev/deploy/install.sh | bash
+##   curl -fsSL https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy/install.sh | bash
 ##
 ## 已经会用 Docker 的人也可以手动：
 ##   cp reachai.env.example reachai.env    # 至少改掉管理员密码和数据库密码

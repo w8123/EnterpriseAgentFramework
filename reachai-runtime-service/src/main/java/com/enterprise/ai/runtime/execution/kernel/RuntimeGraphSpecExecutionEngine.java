@@ -1,5 +1,9 @@
 package com.enterprise.ai.runtime.execution.kernel;
 
+import com.enterprise.ai.common.resources.SdkResourceBinding;
+import com.enterprise.ai.common.resources.SdkWorkflowResourceAccess;
+import com.enterprise.ai.runtime.client.control.RuntimeSdkResourceGuard;
+
 import com.enterprise.ai.agent.graph.AgentGraphNodeType;
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient;
@@ -77,6 +81,7 @@ public final class RuntimeGraphSpecExecutionEngine {
     static final int MAX_SUB_WORKFLOW_DEPTH = RuntimeIntegrationNodeHandlers.MAX_SUB_WORKFLOW_DEPTH;
 
     private final ObjectMapper objectMapper;
+    private RuntimeSdkResourceGuard sdkResourceGuard;
     private final RuntimeBusinessIndexResolutionPort businessIndexResolutionPort;
     private final RuntimeNodeValueResolver nodeValueResolver;
     private final RuntimeDeterministicNodeHandlers deterministicNodeHandlers;
@@ -954,6 +959,15 @@ public final class RuntimeGraphSpecExecutionEngine {
         if (cancel.isCancelled()) {
             return cancelled(node.getId(), nodeType);
         }
+        if (node.getConfig() != null && node.getConfig().containsKey(SdkWorkflowResourceAccess.FIELD)) {
+            try {
+                var check = objectMapper.convertValue(node.getConfig().get(SdkWorkflowResourceAccess.FIELD), SdkResourceBinding.Check.class);
+                if (sdkResourceGuard == null) throw new IllegalStateException("SDK project resource authorization unavailable");
+                sdkResourceGuard.require(check.projectId(), check.projectCode(), check.bindings());
+            } catch (RuntimeException denied) {
+                return failure("SDK_PROJECT_RESOURCE_ACCESS_DENIED", "项目资源授权失效或无法确认", node.getId(), nodeType);
+            }
+        }
         RuntimeNodeExecutionContext execution = new RuntimeNodeExecutionContext(
                 graph, context, eventSink, cancel);
         return nodeHandlerRegistry.find(nodeType)
@@ -1035,6 +1049,10 @@ public final class RuntimeGraphSpecExecutionEngine {
     }
 
     /** Optional: without it SUB_WORKFLOW fails closed. Set once while wiring the executor bean. */
+    public void setSdkResourceGuard(RuntimeSdkResourceGuard guard) {
+        this.sdkResourceGuard = guard;
+    }
+
     public void setSubWorkflowPort(RuntimeSubWorkflowPort subWorkflowPort) {
         integrationNodeHandlers.setSubWorkflowPort(subWorkflowPort);
     }

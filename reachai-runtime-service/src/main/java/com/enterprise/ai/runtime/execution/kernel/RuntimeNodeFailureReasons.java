@@ -22,6 +22,7 @@ public final class RuntimeNodeFailureReasons {
             Map.entry("RUNTIME_GRAPH_LLM_EMPTY", "模型返回了空内容"),
             Map.entry("RUNTIME_GRAPH_LLM_FAILED", "模型调用失败"),
             Map.entry("RUNTIME_GRAPH_TOOL_REF_REQUIRED", "工具节点没有指定要调用的业务方法或 API"),
+            Map.entry("CAPABILITY_BUSINESS_REFUSED", "业务系统已明确拒绝这次只读查询"),
             Map.entry("RUNTIME_GRAPH_TOOL_BUSINESS_RESPONSE_FAILED", "业务系统返回了失败结果"),
             Map.entry("RUNTIME_GRAPH_TOOL_FAILED", "业务方法或 API 调用失败"));
 

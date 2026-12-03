@@ -50,7 +50,7 @@ class StatefulWriteApiFixtureController {
         if (!PROJECT_SECRET.equals(key)) return ResponseEntity.status(401).body(Map.of("error", "credential required"));
         authenticatedHits.incrementAndGet();
         lastBody.set(new LinkedHashMap<>(body));
-        if (!(body.get("note") instanceof String note) || !(body.get("apiKey") instanceof String)) {
+        if (!(body.get("note") instanceof String note) || (body.containsKey("apiKey") && !(body.get("apiKey") instanceof String))) {
             return ResponseEntity.badRequest().body(Map.of("error", "invalid actual input"));
         }
         if ("BUSINESS_FAILED".equals(responseMode.get())) {
@@ -69,9 +69,13 @@ class StatefulWriteApiFixtureController {
         if ("401".equals(mode)) return ResponseEntity.status(401).body(Map.of("noteCount", noteCount()));
         if ("INVALID_JSON".equals(mode)) return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body("{");
         var result = new LinkedHashMap<String, Object>(Map.of("orderId", orderId, "noteCount", noteCount(), "note", note,
-                "apiKey", body.get("apiKey"), "echo", body.get("apiKey"), "credentialEcho", key,
+                "credentialEcho", key,
                 "notify", body.getOrDefault("notify", "ABSENT"), "priority", body.getOrDefault("priority", "ABSENT")));
         result.put("state", "NOTED");
+        if (body.containsKey("apiKey")) {
+            result.put("apiKey", body.get("apiKey"));
+            result.put("echo", body.get("apiKey"));
+        }
         if (body.containsKey("accessCode")) result.put("receivedA", body.get("accessCode"));
         if (body.containsKey("deliveryMark")) result.put("receivedB", body.get("deliveryMark"));
         return ResponseEntity.ok(result);

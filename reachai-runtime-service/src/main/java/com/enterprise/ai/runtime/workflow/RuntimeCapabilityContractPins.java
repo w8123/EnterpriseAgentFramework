@@ -3,12 +3,14 @@ package com.enterprise.ai.runtime.workflow;
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.agent.graph.GraphSpecToolContract;
 import com.enterprise.ai.agent.graph.AgentGraphNodeType;
+import com.enterprise.ai.common.resources.SdkAgentDependencies.Method;
 import com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.Objects;
 
@@ -34,6 +36,42 @@ public class RuntimeCapabilityContractPins {
 
     public String pin(String graphJson) {
         return pin(graphJson, null);
+    }
+
+    /** Check accepted method sources without persisting HTTP API pins or publishing a version. */
+    public void validateBusinessMethodReferences(RuntimeWorkflowDefinitionEntity workflow) {
+        GraphSpec graph = parse(workflow.getGraphSpecJson());
+        for (GraphSpec.Node node : graph.getNodes()) {
+            if (!"TOOL".equals(AgentGraphNodeType.normalize(node.getType()))) continue;
+            String reference = GraphSpecToolContract.resolve(node);
+            if (!isHttpApi(node, reference)) resolveBusinessMethod(node, workflow, reference);
+        }
+    }
+
+    /** Check each declared method with the release rules so the console can identify the blocking node. */
+    public List<Method> methodReadiness(RuntimeWorkflowDefinitionEntity workflow) {
+        var methods = new ArrayList<Method>();
+        for (var node : parse(workflow.getGraphSpecJson()).getNodes()) {
+            if (!"TOOL".equals(AgentGraphNodeType.normalize(node.getType()))) continue;
+            String name = GraphSpecToolContract.resolve(node);
+            if (isHttpApi(node, name)) continue;
+            String status;
+            if (name == null || name.contains(":") && !name.startsWith(workflow.getProjectCode() + ":")) {
+                status = "INVALID_REFERENCE";
+            } else {
+                try {
+                    resolveBusinessMethod(node, workflow, name);
+                    status = "ACCEPTED";
+                } catch (IllegalArgumentException invalid) {
+                    status = "NOT_READY";
+                } catch (feign.FeignException unavailable) {
+                    status = unavailable.status() == 404 ? "NOT_READY" : "UNKNOWN";
+                }
+            }
+            Object revision = node.getConfig() == null ? null : node.getConfig().get("implementationRevision");
+            methods.add(new Method(node.getId(), name, status, revision instanceof String value ? value : null));
+        }
+        return List.copyOf(methods);
     }
 
     public String pin(String graphJson, RuntimeWorkflowDefinitionEntity workflow) {
@@ -65,15 +103,9 @@ public class RuntimeCapabilityContractPins {
                 changed = true;
                 continue;
             }
-            Map<String, Object> definition = requireDefinition(reference);
-            if (workflow != null && (!Objects.equals(workflow.getProjectCode(), definition.get("projectCode"))
-                    || !Objects.equals(workflow.getProjectId(), ((Number) definition.get("projectId")).longValue()))) {
-                throw new IllegalArgumentException("BUSINESS_METHOD_WORKFLOW_PROJECT_MISMATCH");
-            }
+            Map<String, Object> definition = resolveBusinessMethod(node, workflow, reference);
             GraphSpec.CapabilityRef ref = node.getRef();
             if (ref == null) ref = new GraphSpec.CapabilityRef();
-            requireMatchingOwner(ref, "BUSINESS_METHOD", ((Number) definition.get("assetId")).longValue(),
-                    String.valueOf(definition.get("projectCode")));
             ref.setKind("TOOL");
             ref.setDefinitionId(null);
             ref.setAssetType("BUSINESS_METHOD");
@@ -92,6 +124,24 @@ public class RuntimeCapabilityContractPins {
         if (!changed) return graphJson;
         try { return mapper.writeValueAsString(graph); }
         catch (Exception invalid) { throw new IllegalArgumentException("能力契约固定失败", invalid); }
+    }
+
+    private Map<String, Object> resolveBusinessMethod(GraphSpec.Node node, RuntimeWorkflowDefinitionEntity workflow,
+                                                      String reference) {
+        Map<String, Object> definition = requireDefinition(reference);
+        Object revision = node.getConfig() == null ? null : node.getConfig().get("implementationRevision");
+        if (revision != null && !revision.equals(definition.get("implementationRevision"))) {
+            throw new IllegalArgumentException("BUSINESS_METHOD_IMPLEMENTATION_REVISION_MISMATCH");
+        }
+        if (workflow != null && (!Objects.equals(workflow.getProjectCode(), definition.get("projectCode"))
+                || !Objects.equals(workflow.getProjectId(), ((Number) definition.get("projectId")).longValue()))) {
+            throw new IllegalArgumentException("BUSINESS_METHOD_WORKFLOW_PROJECT_MISMATCH");
+        }
+        if (node.getRef() != null) {
+            requireMatchingOwner(node.getRef(), "BUSINESS_METHOD", ((Number) definition.get("assetId")).longValue(),
+                    String.valueOf(definition.get("projectCode")));
+        }
+        return definition;
     }
 
     private static void requireMatchingOwner(GraphSpec.CapabilityRef ref, String assetType, Long assetId, String projectCode) {

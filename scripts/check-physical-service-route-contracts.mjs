@@ -530,7 +530,7 @@ function routeCoveredByControl(controlRoutes, route) {
 function isCapabilityOwnedPublicRoute(route) {
   const path = route.path
   const capabilityRegistryRoute = path.startsWith('/api/registry/') &&
-      !/^\/api\/registry\/projects\/[^/]+\/agent-graphs(\/|$)/.test(path) &&
+      !/^\/api\/registry\/projects\/[^/]+\/(?:agent-graphs|agents|workflow-run-events)(\/|$)/.test(path) &&
       !/^\/api\/registry\/projects\/[^/]+\/pages(\/|$)/.test(path)
   return capabilityRegistryRoute ||
       path === '/api/capabilities' ||

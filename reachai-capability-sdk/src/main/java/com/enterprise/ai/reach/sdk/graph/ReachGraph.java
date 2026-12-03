@@ -16,12 +16,18 @@ public final class ReachGraph {
     private ReachGraph() {
     }
 
+    /** Legacy LLM graph declaration. It registers a Workflow on the platform. */
     public static Builder agent(String code) {
-        return new Builder(code);
+        return new Builder(code, true);
+    }
+
+    public static Builder workflow(String code) {
+        return new Builder(code, false);
     }
 
     public static class Builder {
         private final String code;
+        private final boolean requireLlm;
         private String name;
         private String description;
         private String executionEngine = "GRAPH_SPEC";
@@ -33,9 +39,10 @@ public final class ReachGraph {
         private final Map<String, Object> metadata = new LinkedHashMap<String, Object>();
         private NodeDraft currentNode;
 
-        private Builder(String code) {
+        private Builder(String code, boolean requireLlm) {
             this.code = requireText(code, "agent graph code");
             this.name = this.code;
+            this.requireLlm = requireLlm;
         }
 
         public Builder name(String name) {
@@ -95,8 +102,35 @@ public final class ReachGraph {
             return this;
         }
 
+        public Builder llm(String id, String modelInstanceId, String userPrompt) {
+            llm(id);
+            currentNode.config.put("modelInstanceId", requireText(modelInstanceId, "model instance id"));
+            return userPrompt(requireText(userPrompt, "user prompt"));
+        }
+
+        public Builder retrieve(String id, String knowledgeBaseCode, String queryExpression) {
+            currentNode = addNode(id, "KNOWLEDGE_RETRIEVAL");
+            currentNode.config.put("knowledgeBaseCodes", java.util.Collections.singletonList(
+                    requireText(knowledgeBaseCode, "knowledge base code")));
+            currentNode.config.put("query", requireText(queryExpression, "retrieval query"));
+            return this;
+        }
+
         public Builder capability(String id) {
             return tool(id);
+        }
+
+        /** Resolved against the authenticated registering project by ReachAI. */
+        public Builder projectMethod(String id, String methodCode) {
+            return projectMethod(id, methodCode, null);
+        }
+
+        public Builder projectMethod(String id, String methodCode, String implementationRevision) {
+            tool(id);
+            currentNode.ref.setName(requireText(methodCode, "business method code"));
+            String revision = com.enterprise.ai.reach.sdk.capability.ReachCapabilityRevision.optional(implementationRevision);
+            if (revision != null) currentNode.config.put("implementationRevision", revision);
+            return this;
         }
 
         public Builder tool(String id) {
@@ -176,6 +210,14 @@ public final class ReachGraph {
             if (spec.getExitNodeIds().isEmpty()) {
                 spec.getExitNodeIds().add(lastExecutableNodeId());
             }
+            return definition(spec);
+        }
+
+        /** Use the native GraphSpec document for conditional edges, loops and other Runtime node types. */
+        public ReachAgentGraph definition(ReachGraphSpec spec) {
+            if (spec == null || spec.getNodes() == null || spec.getNodes().isEmpty()) {
+                throw new IllegalArgumentException("workflow graph must declare at least one node");
+            }
             return new ReachAgentGraph(code, name, description, executionEngine, modelInstanceId, systemPrompt,
                     visibility, spec, metadata);
         }
@@ -238,7 +280,7 @@ public final class ReachGraph {
             if (nodes.isEmpty()) {
                 throw new IllegalArgumentException("agent graph must declare at least one node");
             }
-            if (!hasLlm) {
+            if (requireLlm && !hasLlm) {
                 throw new IllegalArgumentException("agent graph must declare at least one LLM node");
             }
             for (EdgeDraft edge : edges) {

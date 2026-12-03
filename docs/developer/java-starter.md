@@ -94,6 +94,14 @@ public class OrderQueryService {
 
 > 先开放几个只读查询，跑通了再开放写操作。
 
+只读查询遇到可以解释给用户的拒绝时，可以抛出 `com.enterprise.ai.reach.sdk.capability.ReachBusinessRefusal`。例如订单不存在和会员无权查看都可使用同一句提示，避免透露其他会员是否有这笔订单。
+
+```java
+throw new ReachBusinessRefusal("无法查询这笔订单，请核对订单号。");
+```
+
+使用固定的简短纯文本，避免拼接入参、会员信息或底层异常。由签名回调执行时，运行记录会显示 `CAPABILITY_BUSINESS_REFUSED`。如果整轮请求只调用这一个只读流程，且此前只经过输入节点，嵌入助手会原样显示业务提示。已经执行其他操作的流程继续显示整轮处理结果。
+
 ## 第 4 步：接身份桥
 
 声明了 `businessIdentityRequired = true` 的方法，需要你实现 `ReachAiSecurityContextBridge`，把平台传来的员工身份还原成业务系统的登录用户。这一步决定了 AI 能看到哪些数据，单独一篇讲：[业务身份桥](business-identity.md)。
@@ -104,8 +112,14 @@ public class OrderQueryService {
 
 启动业务系统，日志里会看到注册和同步成功的信息。然后回 ReachAI：
 
-1. 项目接入工作台里「后端 SDK」「业务服务校验」两项变绿。
-2. 左侧「业务能力」里能看到 `order.query`，见 [核对业务能力](capabilities.md)。
+1. 在项目接入工作台核对注册和实例心跳。`ANNOTATED_ONLY` 模式在注册成功后后台上报本次部署的完整方法契约。平台根据接纳策略处理新增、变更和移除。
+2. 在「业务能力」核对 `order.query`。要验证平台能反向连接业务服务，在工作台执行扫描，检查签名回调的结果。详见[核对业务能力](capabilities.md)。
+
+如需运维人员选择同步时机，设置 `reachai.capability.sync-on-startup=false`。扫描所有 Controller 的项目默认手动同步，也可以显式设置为 `true`。关闭 Bean 扫描时，启动任务会跳过能力清单上报。
+
+同一项目部署多个实例时，工作台按最近上报心跳的在线实例执行扫描，优先使用该实例的回调地址，实例未提供时使用项目地址。切换回调地址后，可在工作台重新扫描以验证当前目标。历史记录可以证明相同地址曾经接通。
+
+业务方法接入后，可用 [Java 显式定义 Agent 和 Workflow](java-definitions.md) 编排这些方法，也可在普通业务代码中[使用模型和知识检索](java-resources.md)。
 
 ## 可选：记录员工操作
 

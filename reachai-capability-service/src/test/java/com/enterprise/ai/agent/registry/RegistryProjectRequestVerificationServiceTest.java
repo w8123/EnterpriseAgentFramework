@@ -18,6 +18,23 @@ import static org.mockito.Mockito.when;
 class RegistryProjectRequestVerificationServiceTest {
 
     @Test
+    void sdkRegistrySignaturesAreBoundToTheirProjectAndAssetKind() {
+        var mapper = mock(RegistryCredentialMapper.class);
+        var nonces = mock(RegistryProjectRequestNonceStore.class);
+        when(mapper.selectOne(any())).thenReturn(credential());
+        when(nonces.tryConsume(any(), any(), any(), anyLong(), anyLong(), anyInt())).thenReturn(true);
+        var verifier = new RegistryProjectRequestVerificationService(mapper, nonces, 300, 600, 1000);
+        String agents = "/api/registry/projects/orders/agents/sync";
+        String graphs = "/api/registry/projects/orders/agent-graphs/sync";
+        var signed = ReachAiProjectRequestSigner.sign("rak_orders", "ras_orders", "orders", "POST", agents, new byte[0]);
+        assertEquals("orders", verifier.verify(request(signed, "POST", agents)).projectCode());
+        assertThrows(IllegalArgumentException.class, () -> verifier.verify(request(signed, "POST", graphs)));
+        assertThrows(IllegalArgumentException.class, () -> verifier.verify(request(signed, "POST", agents.replace("orders", "other"))));
+        var graphSignature = ReachAiProjectRequestSigner.sign("rak_orders", "ras_orders", "orders", "POST", graphs, new byte[0]);
+        assertEquals("orders", verifier.verify(request(graphSignature, "POST", graphs)).projectCode());
+    }
+
+    @Test
     void verifiesBodyBoundSessionRevocationAndRejectsCopiedExchangeSignature() {
         RegistryCredentialMapper mapper = mock(RegistryCredentialMapper.class);
         RegistryProjectRequestNonceStore nonces = mock(RegistryProjectRequestNonceStore.class);
@@ -34,6 +51,26 @@ class RegistryProjectRequestVerificationServiceTest {
 
     private static final String PATH =
             "/api/knowledge-ingress/projects/orders/biz-index/orders_idx/batch";
+
+    @Test
+    void resourceSignaturesCannotCrossProjectOrOperation() {
+        RegistryCredentialMapper mapper = mock(RegistryCredentialMapper.class);
+        RegistryProjectRequestNonceStore nonces = mock(RegistryProjectRequestNonceStore.class);
+        when(mapper.selectOne(any())).thenReturn(credential());
+        when(nonces.tryConsume(any(), any(), any(), anyLong(), anyLong(), anyInt())).thenReturn(true);
+        var service = new RegistryProjectRequestVerificationService(mapper, nonces, 300, 600, 1000);
+        byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+        String model = "/api/project-resources/orders/model/generate";
+        String search = "/api/project-resources/orders/knowledge/search";
+        for (String path : java.util.List.of(model, search)) {
+            var signed = ReachAiProjectRequestSigner.sign("rak_orders", "ras_orders", "orders", "POST", path, body);
+            assertEquals(3L, service.verify(request(signed, "POST", path)).credentialId());
+            assertThrows(IllegalArgumentException.class,
+                    () -> service.verify(request(signed, "POST", path.equals(model) ? search : model)));
+            assertThrows(IllegalArgumentException.class,
+                    () -> service.verify(request(signed, "POST", path.replace("orders", "finance"))));
+        }
+    }
 
     @Test
     void verifiesBodyBoundCredentialAndConsumesNonce() {

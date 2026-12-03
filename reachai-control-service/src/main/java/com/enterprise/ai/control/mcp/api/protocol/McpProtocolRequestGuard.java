@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.mcp.api.protocol;
 
+import com.enterprise.ai.control.mcp.application.protocol.McpWorkflowBinding;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
 import com.enterprise.ai.control.mcp.infrastructure.McpHubProperties;
 import jakarta.servlet.http.HttpServletRequest;
@@ -28,7 +29,8 @@ public class McpProtocolRequestGuard {
     public static final String MODERN_PROTOCOL_META = "io.modelcontextprotocol/protocolVersion";
 
     public static final Set<String> ALLOWED_METHODS = Set.of(
-            "initialize", "notifications/initialized", "server/discover", "tools/list", "tools/call");
+            "initialize", "notifications/initialized", "server/discover", "tools/list", "tools/call",
+            McpWorkflowBinding.METHOD);
 
     private static final String BEARER_PREFIX = "Bearer ";
 
@@ -135,7 +137,8 @@ public class McpProtocolRequestGuard {
             throw protocolError("MCP_PROTOCOL_HEADER_MISMATCH",
                     "Mcp-Method does not match the JSON-RPC method");
         }
-        String bodyName = "tools/call".equals(method) ? text(params.get("name")) : null;
+        String bodyName = "tools/call".equals(method) || McpWorkflowBinding.METHOD.equals(method)
+                ? text(params.get("name")) : null;
         String headerName = text(request == null ? null : request.getHeader(NAME_HEADER));
         if (bodyName != null && !bodyName.equals(headerName)) {
             throw protocolError("MCP_PROTOCOL_HEADER_MISMATCH",

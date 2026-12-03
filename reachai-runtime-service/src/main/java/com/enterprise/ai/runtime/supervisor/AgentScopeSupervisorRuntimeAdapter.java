@@ -72,6 +72,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
+import static com.enterprise.ai.common.capability.CapabilityInvocationResponse.BUSINESS_REFUSED;
+
 @Component
 public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdapter {
 
@@ -364,6 +366,7 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                     .hook(new SupervisorInteractionPauseHook(() -> state.confirmationPending()
                             || state.unplannedToolAttemptLimitReached()
                             || state.pageActionPreconditionFailed
+                            || state.publicReadRefusal != null
                             || state.deterministicKnowledgeAnswer != null))
                     .defaultSessionId(agentStateStore == null ? state.sessionId() : agentStateStore.defaultSessionId())
                     .stateStore(agentStateStore);
@@ -401,6 +404,7 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                     return finish(state, false, "PAGE_BRIDGE_PRECONDITION_FAILED",
                             "页面操作条件不满足，本次未完成，请检查输入后重试。", Map.of("contentStreamed", false));
                 }
+                if (state.publicReadRefusal != null) return finishReadRefusal(state);
                 String answer = response == null ? null : response.getTextContent();
                 boolean directTerminal = isDirectTerminalResponse(state, answer, model);
                 boolean incompletePlan = !state.confirmationPending()
@@ -1063,6 +1067,7 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                     "页面查询没有返回结果", Map.of("route", "RULE_FIRST_PAGE_QUERY"));
         }
 
+        if (state.publicReadRefusal != null) return finishReadRefusal(state);
         boolean success = isSuccessfulToolResult(result);
         Map<String, Object> payload = parseToolPayload(result);
         String answer = ruleFirstAnswer(payload, result, success);
@@ -1098,6 +1103,7 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
         if (state.admitDirectFlow(toolName) != null) return null;
         ToolResultBlock result = state.executeWorkflow(target.tool(), target, Map.of("question", state.userMessage()))
                 .block(Duration.ofMillis(Math.max(1_000L, state.request.config().getWorkflowTimeoutMs() + 1_000L)));
+        if (state.publicReadRefusal != null) return finishReadRefusal(state);
         String answer = state.singleKnowledgeNoEvidenceAnswer();
         boolean success = result != null && isSuccessfulToolResult(result) && answer != null;
         if (success) {
@@ -1404,6 +1410,16 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
         return Map.of("type", "object", "additionalProperties", true);
     }
 
+    private SupervisorResult finishReadRefusal(RunState state) {
+        if (!state.soleReadRequest() || state.executionPlan.snapshot().cursor() != 1) {
+            state.answerPhase.markFailed();
+            return finish(state, false, PLAN_INCOMPLETE_CODE, PLAN_INCOMPLETE_MESSAGE, Map.of("contentStreamed", false));
+        }
+        state.answerPhase.markCompleted();
+        state.phases.complete("final-answer", "final_answer", "workflow_runtime", "返回查询结果", "业务系统已说明查询结果");
+        return finish(state, true, BUSINESS_REFUSED, state.publicReadRefusal, Map.of("contentStreamed", false));
+    }
+
     private SupervisorResult finish(RunState state,
                                     boolean success,
                                     String code,
@@ -1430,6 +1446,9 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
             answer = "写入结果未确认，请核对业务记录；本次运行不会自动重发。";
         }
         Map<String, Object> metadata = new LinkedHashMap<>();
+        if (success && BUSINESS_REFUSED.equals(code) && state.publicReadRefusal != null) {
+            metadata.put("businessOutcome", "REFUSED");
+        }
         metadata.put("runtimeType", "AGENTSCOPE");
         if (state.unconfirmedOutcomeCode != null) {
             metadata.put("outcomeClass", "UNKNOWN");
@@ -1654,6 +1673,7 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
         private volatile String directFlowToolName;
         private volatile Set<String> directFlowToolNames;
         private volatile String deterministicKnowledgeAnswer;
+        private volatile String publicReadRefusal;
         private volatile String unconfirmedOutcomeCode;
         private volatile boolean pageActionPreconditionFailed;
         private String approvalResultHint;
@@ -1869,6 +1889,22 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                     && plan.planCount() == 1 && plan.plannedToolNames().size() == 1 && plan.cursor() == 1
                     && !confirmationPending() && displayUiRequest == null && request.approvalGrant() == null
                     ? candidate : null;
+        }
+
+        private boolean soleReadRequest() {
+            var plan = executionPlan.snapshot();
+            return !confirmationPending() && displayUiRequest == null && unconfirmedOutcomeCode == null
+                    && request.approvalGrant() == null && workflowCallCount.get() == 1 && !capabilitiesUsed()
+                    && managedExecutorCallCount.get() == 0 && a2aCallCount.get() == 0
+                    && plan.planCount() == 1 && plan.plannedToolNames().size() == 1;
+        }
+
+        /** A refused first read can settle a single query. Any earlier operation, retry plan or
+         * outstanding interaction retains its normal partial-failure and confirmation semantics. */
+        private boolean canDeliverReadRefusal(RuntimeGraphSpecExecutionResult result, RuntimeAgentWorkflowToolSnapshot tool) {
+            if (!Boolean.TRUE.equals(tool.getReadOnly()) || result.singleReadRefusal() == null || !soleReadRequest()) return false;
+            var plan = executionPlan.snapshot();
+            return List.of(tool.getToolName()).equals(plan.plannedToolNames()) && plan.cursor() == 0;
         }
 
         private String userFacingResultHint() {
@@ -2644,7 +2680,10 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                         result.success()
                                 ? ("已完成：" + tool.getToolName())
                                 : ("失败：" + firstText(result.code(), tool.getToolName())), Map.of("toolName", tool.getToolName()));
-                if (!result.success()) {
+                if (canDeliverReadRefusal(result, tool)) {
+                    completePlannedWorkflow(tool.getToolName());
+                    publicReadRefusal = result.answer();
+                } else if (!result.success()) {
                     if ("PAGE_BRIDGE_PRECONDITION_FAILED".equals(result.code())) {
                         pageActionPreconditionFailed = true;
                     }

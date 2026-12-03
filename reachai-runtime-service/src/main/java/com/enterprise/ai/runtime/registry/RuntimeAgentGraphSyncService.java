@@ -37,11 +37,11 @@ public class RuntimeAgentGraphSyncService {
         List<SyncGraph> definitions = graphs.stream().map(this::definition).toList();
         var receipts = workflowSync.sync(project.projectId(), project.projectCode(), syncId, apply, definitions);
         var items = receipts.stream().map(receipt -> new AgentGraphSyncItem(receipt.graphCode(),
-                receipt.workflowId(), receipt.keySlug(), apply
+                receipt.workflowId(), receipt.keySlug(), !receipt.changed() ? "UNCHANGED" : apply
                         ? (receipt.newWorkflow() ? "CREATED" : "UPDATED")
                         : (receipt.newWorkflow() ? "WOULD_CREATE" : "WOULD_UPDATE"), apply ? "applied" : "diff only")).toList();
         int created = apply ? (int) receipts.stream().filter(RuntimeSdkWorkflowSyncService.GraphReceipt::newWorkflow).count() : 0;
-        int updated = apply ? receipts.size() - created : 0;
+        int updated = apply ? (int) receipts.stream().filter(receipt -> !receipt.newWorkflow() && receipt.changed()).count() : 0;
         return new AgentGraphSyncResponse(syncId, project.projectId(), project.projectCode(),
                 graphs.size(), created, updated, items);
     }
@@ -49,7 +49,8 @@ public class RuntimeAgentGraphSyncService {
     private SyncGraph definition(AgentGraphRegistration graph) {
         if (graph == null || graph.graphSpec() == null) throw new IllegalArgumentException("SDK Agent Graph 缺少 graphSpec");
         return new SyncGraph(graph.code(), graph.name(), graph.description(), graph.executionEngine(),
-                graph.modelInstanceId(), writeJson(graph.graphSpec()), writeJson(graph.metadata()));
+                graph.modelInstanceId(), writeJson(graph.graphSpec()), writeJson(graph.metadata()),
+                graph.outputSchema() == null ? null : writeJson(graph.outputSchema()), graph.sourceRevision());
     }
 
     private ProjectRef getProject(String projectCode) {

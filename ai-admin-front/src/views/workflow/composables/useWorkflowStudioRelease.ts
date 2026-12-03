@@ -14,6 +14,7 @@ import type { GraphLintItem } from '@/views/workflow/composables/useWorkflowStud
 export interface UseWorkflowStudioReleaseDeps {
   workflowId: Readonly<Ref<string>>
   studioReadOnly: Readonly<Ref<boolean>>
+  canPublish?: Readonly<Ref<boolean>>
   studio: Ref<WorkflowWorkingCopyState | null>
   nodes: Ref<CanvasNode[]>
   graphLintErrors: Readonly<Ref<GraphLintItem[]>>
@@ -38,6 +39,7 @@ export interface UseWorkflowStudioReleaseDeps {
 export function useWorkflowStudioRelease({
   workflowId,
   studioReadOnly,
+  canPublish,
   studio,
   nodes,
   graphLintErrors,
@@ -92,8 +94,8 @@ export function useWorkflowStudioRelease({
   }
 
   async function publishWorkflow() {
-    if (studioReadOnly.value) {
-      ElMessage.info('代码托管 Workflow 当前为只读草稿，请修改后重启同步。')
+    if (!(canPublish?.value ?? !studioReadOnly.value)) {
+      ElMessage.info('当前 Workflow 不可发布。')
       return
     }
     if (ensurePanelValidationClear && !ensurePanelValidationClear()) {
@@ -155,8 +157,8 @@ export function useWorkflowStudioRelease({
   }
 
   async function handlePublishWorkflow() {
-    if (studioReadOnly.value) {
-      ElMessage.info('代码托管 Workflow 当前为只读草稿，请修改后重启同步。')
+    if (!(canPublish?.value ?? !studioReadOnly.value)) {
+      ElMessage.info('当前 Workflow 不可发布。')
       return
     }
     if (!publishForm.version?.trim()) {
@@ -186,7 +188,8 @@ export function useWorkflowStudioRelease({
     )
     publishing.value = true
     try {
-      const saved = await saveStudio()
+      // SDK synchronization owns the draft. Publish the revision the reviewer opened.
+      const saved = studio.value?.definitionAuthority === 'SDK' ? studio.value : await saveStudio()
       if (!saved) return
       if (!isCurrentPublishingWorkingCopy()) {
         ElMessage.warning('发布已取消：保存后检测到新的本地修改，请重新校验')

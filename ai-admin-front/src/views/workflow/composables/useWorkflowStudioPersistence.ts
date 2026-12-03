@@ -2,6 +2,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type { Ref } from 'vue'
 import { getWorkflowWorkingCopy, saveWorkflowWorkingCopy } from '@/api/workflow'
 import type { WorkflowWorkingCopyState } from '@/types/workflow'
+import { workflowDefinitionAuthority } from '@/utils/workflowStudio'
 import { formatJson, normalizeJson } from '@/views/workflow/composables/workflowStudioJson'
 
 export interface WorkflowStudioMetaForm {
@@ -265,7 +266,7 @@ export function useWorkflowStudioPersistence({
       workflowId: state.workflowId || state.id || fallbackWorkflowId,
       workflowKind: state.workflowKind || 'GENERAL',
       executionEngine: state.executionEngine || 'GRAPH_SPEC',
-      definitionAuthority: state.definitionAuthority || 'USER',
+      definitionAuthority: workflowDefinitionAuthority(state),
       creationChannel: state.creationChannel || 'STUDIO',
     }
     return canonical

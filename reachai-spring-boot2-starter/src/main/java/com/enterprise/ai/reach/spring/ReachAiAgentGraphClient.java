@@ -3,6 +3,7 @@ package com.enterprise.ai.reach.spring;
 import com.enterprise.ai.reach.sdk.auth.ReachAiProjectRequestHeaders;
 import com.enterprise.ai.reach.sdk.auth.ReachAiProjectRequestSigner;
 import com.enterprise.ai.reach.sdk.graph.ReachAgentGraph;
+import com.enterprise.ai.reach.sdk.agent.ReachAgent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.util.StringUtils;
 
@@ -29,6 +30,14 @@ public class ReachAiAgentGraphClient {
     }
 
     public String sync(List<ReachAgentGraph> graphs) {
+        return syncDefinitions("agent-graphs", "graphs", graphs == null ? new ArrayList<ReachAgentGraph>() : graphs);
+    }
+
+    public String syncAgents(List<ReachAgent> definitions) {
+        return syncDefinitions("agents", "agents", definitions);
+    }
+
+    private String syncDefinitions(String resource, String collection, List<?> definitions) {
         requireConfigured();
         String projectCode = properties.getProject().getCode().trim();
         if (!projectCode.matches("[a-z0-9][a-z0-9_-]{0,95}")) {
@@ -38,8 +47,24 @@ public class ReachAiAgentGraphClient {
         request.put("syncId", UUID.randomUUID().toString());
         request.put("source", "STARTER");
         request.put("apply", Boolean.TRUE);
-        request.put("graphs", graphs == null ? new ArrayList<ReachAgentGraph>() : graphs);
-        String path = "/api/registry/projects/" + projectCode + "/agent-graphs/sync";
+        request.put(collection, definitions);
+        return post(projectCode, resource + "/sync", request);
+    }
+
+    /** Optional JVM host telemetry. The request contains no employee identity, business values or exception messages. */
+    public String reportWorkflowEvent(UUID runId, String workflowCode, Long sourceRevision, String stepId,
+                                      String state, long timestampMs) {
+        requireConfigured();
+        if (sourceRevision == null || sourceRevision <= 0) throw new IllegalArgumentException("Workflow telemetry requires a positive source revision");
+        Map<String, Object> event = new LinkedHashMap<String, Object>();
+        event.put("runId", runId); event.put("workflowCode", workflowCode); event.put("sourceRevision", sourceRevision);
+        event.put("stepId", stepId); event.put("state", state); event.put("timestampMs", timestampMs);
+        return post(properties.getProject().getCode().trim(), "workflow-run-events", event);
+    }
+
+    private String post(String projectCode, String operation, Map<String, Object> request) {
+        if (!projectCode.matches("[a-z0-9][a-z0-9_-]{0,95}")) throw new IllegalStateException("Invalid ReachAI project code");
+        String path = "/api/registry/projects/" + projectCode + "/" + operation;
         try {
             byte[] exactBody = objectMapper.writeValueAsBytes(request);
             ReachAiProjectRequestHeaders signed = ReachAiProjectRequestSigner.sign(
@@ -52,7 +77,7 @@ public class ReachAiAgentGraphClient {
             return transport.exchange("POST", trimTrailingSlash(properties.getRegistry().getUrl()) + path,
                     signed.toHttpHeaders(), exactBody);
         } catch (Exception failure) {
-            throw new IllegalStateException("ReachAI agent graph sync failed", failure);
+            throw new IllegalStateException("ReachAI " + operation + " failed", failure);
         }
     }
 

@@ -1,8 +1,30 @@
-import type { AgentVisibility } from './workflow'
+import type { AgentVisibility, WorkflowDefinitionAuthority } from './workflow'
 import type { CanvasSnapshot } from './studio'
 import type { AgentSkillBindingConfig } from './skill'
 
 export type { Agent, AgentVisibility } from './workflow'
+
+/** Latest code revision, release facts and current owner evidence for a registered SDK Agent. */
+export interface SdkAgentReadiness {
+  agentId: string
+  projectId: number
+  projectCode: string
+  sourceRevision: number
+  configStatus: string
+  enabled: boolean
+  model: { alias: string; status: string }
+  workflows: Array<{
+    code: string
+    id?: string | null
+    name?: string | null
+    revision?: number | null
+    status: string
+    activeVersion?: string | null
+    pinnedByActiveAgent: boolean
+    pinnedVersions?: string[]
+    methods: Array<{ nodeId: string; reference: string | null; status: string; implementationRevision?: string | null }>
+  }>
+}
 
 /** Agent 创建 / 编辑表单。Supervisor 配置通过 AgentConfigDraft 独立保存。 */
 export interface AgentIdentityForm {
@@ -384,6 +406,7 @@ export interface WorkflowGraphNodeTypeDescriptor {
 
 /** Workflow GraphSpec 与 Studio 内存画布之间的最小投影输入。 */
 export interface WorkflowCanvasSource {
+  definitionAuthority?: WorkflowDefinitionAuthority | null
   id?: string
   keySlug?: string
   canvasJson?: string

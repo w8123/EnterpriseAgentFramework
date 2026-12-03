@@ -1,0 +1,60 @@
+name: 问题反馈（Bug Report）
+description: 报告程序缺陷、接入异常或部署问题（安全漏洞请走 Security Advisory）
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈问题！请先确认这不是安全漏洞（安全问题请按 `SECURITY.md` 通过私有渠道上报），并在提交前对日志中的密钥、令牌和业务敏感数据脱敏。
+  - type: dropdown
+    id: component
+    attributes:
+      label: 所属模块 / SDK
+      options:
+        - reachai-control-service
+        - reachai-runtime-service
+        - reachai-capability-service
+        - reachai-knowledge-service
+        - reachai-model-service
+        - ai-admin-front（管理端 / 嵌入助手）
+        - Java SDK / Spring Boot Starter
+        - Python / Node.js / PHP / Go / C# SDK
+        - 部署脚本 / Docker / 文档
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 简述发生了什么以及预期行为是什么。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 最小复现步骤
+      description: 请给出触发条件与可复现的操作步骤。
+      placeholder: |
+        1. 启动方式 / 部署环境...
+        2. 执行操作...
+        3. 观察到结果...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 运行环境与版本
+      description: 操作系统、JDK / Node / Docker 版本、当前提交号或镜像标签。
+      placeholder: |
+        - OS:
+        - 部署方式（Docker / 本地源码 / 一键安装）:
+        - Commit / 镜像版本:
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏后的错误日志或截图
+      description: 请移除所有密钥、Cookie、Token 及真实业务隐私数据。
+      render: text

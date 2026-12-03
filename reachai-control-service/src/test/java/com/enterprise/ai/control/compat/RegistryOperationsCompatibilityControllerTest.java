@@ -6,6 +6,9 @@ import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
 import com.enterprise.ai.common.internalauth.InternalServiceHmac;
 import com.enterprise.ai.control.internalauth.InternalServiceAuthSigner;
 import com.enterprise.ai.control.knowledge.CapabilityProjectRequestVerificationGateway;
+import com.enterprise.ai.control.resources.SdkWorkflowResourceBindings;
+import com.enterprise.ai.control.resources.ProjectWorkflowResourceResolver;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -29,6 +32,56 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class RegistryOperationsCompatibilityControllerTest {
+    private SdkWorkflowResourceBindings bindings() {
+        return new SdkWorkflowResourceBindings(new ObjectMapper(), mock(ProjectWorkflowResourceResolver.class));
+    }
+
+    @Test
+    void deniesClientSuppliedKnowledgePinsAndKnowledgeWriteNodes() {
+        var project = new CapabilityProjectRequestVerificationGateway.VerifiedProject(7L, "orders", 3L, "hash");
+        String forged = "{\"graphs\":[{\"graphSpec\":{\"nodes\":[{\"type\":\"KNOWLEDGE_RETRIEVAL\","
+                + "\"config\":{\"knowledgeConfig\":{\"sdkKnowledgeBindings\":[]}}}]}}]}";
+        String write = "{\"graphs\":[{\"graphSpec\":{\"nodes\":[{\"type\":\"KNOWLEDGE_WRITE\"}]}}]}";
+        assertEquals(400, assertThrows(ResponseStatusException.class, () -> bindings()
+                .resolve(project, forged.getBytes(StandardCharsets.UTF_8))).getStatusCode().value());
+        assertEquals(403, assertThrows(ResponseStatusException.class, () -> bindings()
+                .resolve(project, write.getBytes(StandardCharsets.UTF_8))).getStatusCode().value());
+    }
+
+    @Test
+    void requiresResourceGrantsForClassifierAndExtractorModelFallbacks() throws Exception {
+        var project = new CapabilityProjectRequestVerificationGateway.VerifiedProject(7L, "orders", 3L, "hash");
+        var json = new ObjectMapper();
+        var resources = mock(ProjectWorkflowResourceResolver.class);
+        when(resources.modelBinding(project, "chat")).thenReturn(com.enterprise.ai.common.resources.SdkResourceBinding.model("chat", "llm-1"));
+        var binder = new SdkWorkflowResourceBindings(json, resources);
+        var body = json.readTree("""
+                {"graphs":[{"modelInstanceId":"chat","graphSpec":{"nodes":[
+                  {"type":"INTENT_CLASSIFIER","config":{"classifierConfig":{"strategy":"HYBRID"}}},
+                  {"type":"PARAMETER_EXTRACT","config":{"parameterConfig":{"mode":"LLM"}}},
+                  {"type":"PARAMETER_EXTRACT","config":{"mode":"expression"}}]}}]}
+                """);
+        var bound = json.readTree(binder.resolve(project, json.writeValueAsBytes(body))).at("/graphs/0/graphSpec/nodes");
+        assertEquals("llm-1", bound.at("/0/config/modelInstanceId").asText());
+        assertEquals("chat", bound.at("/1/config/sdkResourceAccess/bindings/0/alias").asText());
+        assertEquals(true, bound.at("/2/config/sdkResourceAccess").isMissingNode());
+        ((com.fasterxml.jackson.databind.node.ObjectNode) body.at("/graphs/0")).remove("modelInstanceId");
+        assertThrows(ResponseStatusException.class, () -> binder.resolve(project, json.writeValueAsBytes(body)));
+    }
+
+    @Test
+    void requiresExactSignedBytesBeforeForwardingHostRunMetadata() {
+        var verifier = mock(CapabilityProjectRequestVerificationGateway.class);
+        var runtime = mock(RuntimeProxyClient.class);
+        var signer = mock(InternalServiceAuthSigner.class);
+        var controller = new RegistryOperationsCompatibilityController(mock(CapabilityProxyClient.class), runtime,
+                verifier, signer, bindings());
+        var request = new MockHttpServletRequest("POST", "/api/registry/projects/orders/workflow-run-events");
+        var body = "{\"state\":\"STARTED\"}".getBytes(StandardCharsets.UTF_8);
+        assertEquals(401, assertThrows(ResponseStatusException.class, () -> controller
+                .recordWorkflowEvent(request, "orders", body)).getStatusCode().value());
+        verifyNoInteractions(verifier, runtime, signer);
+    }
 
     @Test
     void keepsSdkRegistryOperationRouteShapeOnControlService() throws Exception {
@@ -59,7 +112,7 @@ class RegistryOperationsCompatibilityControllerTest {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
         RegistryOperationsCompatibilityController controller =
                 new RegistryOperationsCompatibilityController(capabilityProxyClient, runtimeProxyClient,
-                        mock(CapabilityProjectRequestVerificationGateway.class), mock(InternalServiceAuthSigner.class));
+                        mock(CapabilityProjectRequestVerificationGateway.class), mock(InternalServiceAuthSigner.class), bindings());
         Map<String, Object> request = Map.of("syncId", "sync-1");
         ResponseEntity<Object> delegated = ResponseEntity.ok(Map.of("syncId", "sync-1"));
 
@@ -86,7 +139,7 @@ class RegistryOperationsCompatibilityControllerTest {
         CapabilityProjectRequestVerificationGateway verifier = mock(CapabilityProjectRequestVerificationGateway.class);
         InternalServiceAuthSigner signer = mock(InternalServiceAuthSigner.class);
         RegistryOperationsCompatibilityController controller =
-                new RegistryOperationsCompatibilityController(capabilityProxyClient, runtimeProxyClient, verifier, signer);
+                new RegistryOperationsCompatibilityController(capabilityProxyClient, runtimeProxyClient, verifier, signer, bindings());
         byte[] body = "{\"graphs\":[]}".getBytes(StandardCharsets.UTF_8);
         String digest = InternalServiceHmac.bodySha256Hex(body);
         MockHttpServletRequest servletRequest =
@@ -116,7 +169,7 @@ class RegistryOperationsCompatibilityControllerTest {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
         CapabilityProjectRequestVerificationGateway verifier = mock(CapabilityProjectRequestVerificationGateway.class);
         RegistryOperationsCompatibilityController controller = new RegistryOperationsCompatibilityController(
-                mock(CapabilityProxyClient.class), runtimeProxyClient, verifier, mock(InternalServiceAuthSigner.class));
+                mock(CapabilityProxyClient.class), runtimeProxyClient, verifier, mock(InternalServiceAuthSigner.class), bindings());
         byte[] body = "{\"graphs\":[]}".getBytes(StandardCharsets.UTF_8);
 
         ResponseStatusException rejected = assertThrows(ResponseStatusException.class, () ->
@@ -125,6 +178,40 @@ class RegistryOperationsCompatibilityControllerTest {
 
         assertEquals(401, rejected.getStatusCode().value());
         verifyNoInteractions(verifier, runtimeProxyClient);
+    }
+
+    @Test
+    void sdkGraphResourcesAreResolvedOnlyAfterSignatureVerificationAndBeforeInternalSigning() throws Exception {
+        var project = new CapabilityProjectRequestVerificationGateway.VerifiedProject(7L, "orders", 3L, "hash");
+        var verifier = mock(CapabilityProjectRequestVerificationGateway.class);
+        var resources = mock(ProjectWorkflowResourceResolver.class);
+        var runtime = mock(RuntimeProxyClient.class);
+        var signer = mock(InternalServiceAuthSigner.class);
+        var json = new ObjectMapper();
+        var controller = new RegistryOperationsCompatibilityController(mock(CapabilityProxyClient.class), runtime, verifier, signer,
+                new SdkWorkflowResourceBindings(json, resources));
+        String path = "/api/registry/projects/orders/agent-graphs/sync";
+        byte[] source = """
+                {"graphs":[{"graphSpec":{"nodes":[{"type":"LLM","config":{"modelInstanceId":"chat"}},
+                {"type":"KNOWLEDGE_RETRIEVAL","config":{"knowledgeConfig":{"knowledgeBaseCodes":["policy"]}}}]}}]}
+                """.getBytes(StandardCharsets.UTF_8);
+        when(verifier.verify(any())).thenReturn(project);
+        when(resources.modelBinding(project, "chat")).thenReturn(com.enterprise.ai.common.resources.SdkResourceBinding.model("chat", "llm-1"));
+        var policy = new com.enterprise.ai.common.knowledge.ProjectKnowledgeBinding(42, "policy-v2", "orders", null);
+        when(resources.knowledge(project, "policy")).thenReturn(policy);
+        when(resources.knowledgeBinding(project, "policy", policy)).thenReturn(com.enterprise.ai.common.resources.SdkResourceBinding.knowledge("policy", 42, null));
+        controller.syncAgentGraphs(new MockHttpServletRequest("POST", path), "orders", "key", "123", "nonce",
+                InternalServiceHmac.bodySha256Hex(source), "signature", source);
+        var bytes = ArgumentCaptor.forClass(byte[].class);
+        verify(signer).sign(eq("POST"), eq(path), eq(InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL),
+                eq("orders"), eq("credential:3"), bytes.capture());
+        var graph = json.readTree(bytes.getValue()).at("/graphs/0/graphSpec");
+        assertEquals("llm-1", graph.at("/nodes/0/config/modelInstanceId").asText());
+        assertEquals("policy-v2", graph.at("/nodes/1/config/knowledgeConfig/knowledgeBaseCodes/0").asText());
+        assertEquals(42, graph.at("/nodes/1/config/knowledgeConfig/sdkKnowledgeBindings/0/baseId").asInt());
+        assertEquals("chat", graph.at("/nodes/0/config/sdkResourceAccess/bindings/0/alias").asText());
+        assertEquals("42", graph.at("/nodes/1/config/sdkResourceAccess/bindings/0/target").asText());
+        assertEquals(7L, graph.at("/nodes/1/config/sdkResourceAccess/projectId").asLong());
     }
 
 }

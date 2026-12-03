@@ -61,11 +61,61 @@ The same rule applies to front-end packages: do not fetch a browser SDK from `/a
 
 Prefer an existing dependency-management pattern if the business repo already centralizes versions.
 
+## Code-defined Workflow and Agent
+
+Use explicit Spring Beans when the project owns the definition. Declare a
+business method on its Spring service with `@ReachCapability`. For example,
+`Refunds.quote` reads an order under the current employee and returns the
+project's `RefundQuote` DTO. Mark the method `sideEffect = ReachSideEffectLevel.READ`
+and `businessIdentityRequired = true` for this case.
+
+```java
+@Bean
+public ReachWorkflow<String, RefundQuote> refundQuote(Refunds refunds) {
+    return ReachWorkflow.define("refund-quote", String.class, RefundQuote.class)
+            .name("退款试算").description("核算当前员工可查看订单的退款金额")
+            .revision(1).step("quote", refunds::quote).build();
+}
+
+@Bean
+public ReachAgent afterSales(ReachWorkflow<String, RefundQuote> refundQuote) {
+    return ReachAgent.define("after-sales").name("售后助手")
+            .description("查询订单可退金额").revision(1)
+            .instructions("用户询问退款金额时，调用退款试算并说明依据。")
+            .model("customer-service").workflow(refundQuote).build();
+}
+```
+
+Import `com.enterprise.ai.reach.sdk.workflow.ReachWorkflow`,
+`com.enterprise.ai.reach.sdk.agent.ReachAgent` and
+`org.springframework.context.annotation.Bean`. Use a model alias already granted
+to the project. The Starter registers the project, then submits the Workflow
+and Agent beans as code-owned drafts. Repeated startup of the same revision
+and definition is idempotent. Increase the definition's revision when it
+changes. Open 代码 Agent 接入 in the project to check the model, Workflow and method
+contracts. Have an authorized reviewer accept pending changes. Open the Workflow draft to inspect node
+inputs and outputs, validate and publish it, then publish the Agent configuration
+to pin its Workflow version. Make subsequent definition edits in Java.
+
+For cloud execution, JDK 8+ callers bind the published MCP tool name with
+`ReachAiPublishedTools.bind(workflow, publishedToolName)` on an application or
+employee client. Use the employee client for an employee-scoped method. The
+platform orchestrates the Workflow and the signed callback runs the Java
+method in the business service. A JDK 17+ host can add the optional
+`com.enterprise.ai:reachai-workflow-jvm` artifact and bind the same read-only
+method chain with `new ReachJvmWorkflows(host).bind(workflow)`. Implement
+`Host.authorize` against the authenticated business session and `Host.record`
+for run events. In either case the business caller invokes `bound.run(input)`
+and checks the result, including pending approval or failure. Select the
+optional JAR and standalone POM from `optionalArtifacts` in the platform's
+`/api/ai-assist/artifacts/manifest`. Run its installer after the core SDK,
+using the two declared SHA-256 values.
+
 ## Spring Configuration
 
 Add `reachai.registry`, `reachai.project`, and `reachai.capability` configuration to the active service configuration. Keep the app secret as an environment variable.
 
-The starter registers the project and instance and sends heartbeat data during SDK onboarding. Do not add startup sync. An active `PROJECT_ONBOARDING` task explicitly triggers project-scoped sync using `reachai_ai_coding_task_verify` with its taskId and `verificationKey=SDK_SYNC` after registration and heartbeat pass. Console users trigger SDK sync from the project's **业务能力 → 接入与变更**. Both are explicit actions over the same signed two-hop callback.
+The starter registers the project and sends instance heartbeats. With `ANNOTATED_ONLY`, it also reports annotated method contracts after registration. The signed two-hop callback can be verified separately. An active `PROJECT_ONBOARDING` task uses `reachai_ai_coding_task_verify` with its taskId and `verificationKey=SDK_SYNC`. Console users trigger SDK sync from the project's **业务能力 → 接入与变更** or from a missing method in 代码 Agent 接入.
 
 `reachai.project.base-url` is the business-system address as seen from the ReachAI server. It is not merely a browser URL or a local developer convenience. Do not keep `localhost`, `127.0.0.1`, or `::1` when ReachAI and the business service run on different machines, containers, or network namespaces.
 
@@ -81,7 +131,7 @@ Before writing optional `reachai.capability` scan boundary configuration:
 - Configure `reachai.capability.scan-packages` with business-owned packages only.
 - Configure `reachai.capability.exclude-packages` for framework, platform, starter, generated, and third-party packages.
 - If the business package cannot be determined confidently, stop and ask the user to choose from the candidate packages.
-- Do not add a capability startup-sync setting or call internal/public capability sync endpoints directly. An onboarding task uses `reachai_ai_coding_task_verify` for its declared `SDK_SYNC` verification.
+- Use `reachai.capability.sync-on-startup: false` for manual discovery. An onboarding task uses `reachai_ai_coding_task_verify` for its declared `SDK_SYNC` verification.
 
 Prepare the inbound callback before explicit sync:
 - ReachAI sends `POST {baseUrl}{contextPath}/reachai/registry/capabilities/sync` from the platform server to the online business-system instance.

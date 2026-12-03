@@ -33,6 +33,7 @@ public class ReachAiRegistryClient {
 
     private final ReachAiRegistryProperties properties;
     private final ReachCapabilityBeanScanner capabilityBeanScanner;
+    private final ReachCapabilityInvoker invoker;
     private final ReachAiRegistryTransport transport;
     private final String registryBaseUrl;
     private final String instanceId;
@@ -48,8 +49,14 @@ public class ReachAiRegistryClient {
     public ReachAiRegistryClient(ReachAiRegistryProperties properties,
                                  ReachCapabilityBeanScanner capabilityBeanScanner,
                                  ReachAiRegistryTransport transport) {
+        this(properties, capabilityBeanScanner, transport, null);
+    }
+
+    ReachAiRegistryClient(ReachAiRegistryProperties properties, ReachCapabilityBeanScanner capabilityBeanScanner,
+                          ReachAiRegistryTransport transport, ReachCapabilityInvoker invoker) {
         this.properties = properties;
         this.capabilityBeanScanner = capabilityBeanScanner;
+        this.invoker = invoker;
         this.transport = transport;
         this.credentialStore = new ReachAiRegistryCredentialStore(properties);
         this.credentialStore.loadIntoProperties();
@@ -96,6 +103,8 @@ public class ReachAiRegistryClient {
         }
         post("/api/registry/projects/{projectCode}/instances/heartbeat", heartbeatBody());
     }
+
+    boolean registrationConfirmed() { return registrationConfirmed.get(); }
 
     void heartbeatOrRetryRegistration() {
         if (registrationConfirmed.get()) {
@@ -171,7 +180,11 @@ public class ReachAiRegistryClient {
             item.put("httpMethod", defaultString(descriptor.getHttpMethod(), "POST"));
             item.put("baseUrl", defaultString(properties.getProject().getBaseUrl(), ""));
             item.put("contextPath", defaultString(properties.getProject().getContextPath(), ""));
-            item.put("endpointPath", defaultString(descriptor.getEndpointPath(), "/reachai/capabilities/" + urlEncodePathSegment(descriptor.getName()) + "/invoke"));
+            String revision = descriptor.getImplementationRevision();
+            String endpointPath = revision == null ? defaultString(descriptor.getEndpointPath(),
+                    "/reachai/capabilities/" + urlEncodePathSegment(descriptor.getName()) + "/invoke")
+                    : com.enterprise.ai.reach.sdk.capability.ReachCapabilityRevision.endpoint(descriptor.getName(), revision);
+            item.put("endpointPath", endpointPath);
             item.put("requestBodyType", defaultString(descriptor.getRequestBodyType(), "java.util.Map"));
             item.put("responseType", descriptor.getReturnType());
             item.put("sideEffect", descriptor.getSideEffect() == null ? "WRITE" : descriptor.getSideEffect().name());
@@ -331,6 +344,7 @@ public class ReachAiRegistryClient {
         metadata.put("retryLimit", descriptor.getRetryLimit());
         metadata.put("className", descriptor.getClassName());
         metadata.put("methodName", descriptor.getMethodName());
+        if (descriptor.getImplementationRevision() != null) metadata.put("implementationRevision", descriptor.getImplementationRevision());
         metadata.put("invokeProtocol", "REACHAI_CAPABILITY_HTTP");
         return metadata;
     }
@@ -345,6 +359,14 @@ public class ReachAiRegistryClient {
         metadata.put("supportsAutonomous", Boolean.FALSE);
         metadata.put("supportsEmbeddedExecution", Boolean.FALSE);
         metadata.put("supportsHybridExecution", Boolean.TRUE);
+        if (invoker != null) {
+            try {
+                metadata.put("methodRevisions", invoker.methodRevisions());
+            } catch (RuntimeException unavailable) {
+                log.warn("[ReachAI Registry] cannot report versioned method routes for instance={} error={}",
+                        instanceId, unavailable.toString());
+            }
+        }
 
         Map<String, Object> body = new LinkedHashMap<String, Object>();
         body.put("instanceId", instanceId);
@@ -505,8 +527,8 @@ public class ReachAiRegistryClient {
         if (properties != null && StringUtils.hasText(properties.getProject().getInstanceId())) {
             return properties.getProject().getInstanceId().trim();
         }
-        String code = properties == null ? "default" : defaultString(properties.getProject().getCode(), "default");
-        return hostName() + ":" + code;
+        String host = hostName();
+        return host.substring(0, Math.min(host.length(), 91)) + ":" + UUID.randomUUID();
     }
 
     private String trimTrailingSlash(String url) {

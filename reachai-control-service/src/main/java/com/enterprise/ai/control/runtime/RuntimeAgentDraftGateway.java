@@ -1,6 +1,7 @@
 package com.enterprise.ai.control.runtime;
 
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
+import com.enterprise.ai.common.resources.SdkAgentDependencies;
 import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.internalauth.InternalServiceAuthSigner;
@@ -20,6 +21,7 @@ import java.util.function.Supplier;
 @RequiredArgsConstructor
 public class RuntimeAgentDraftGateway {
     private static final String CONTEXT = "/internal/runtime/agent-config-drafts/context";
+    private static final String SDK_DEPENDENCIES = "/internal/runtime/agent-config-drafts/sdk-dependencies";
     private static final String VERSIONS = "/internal/runtime/agent-config-drafts/versions";
     private static final String SAVE = "/internal/runtime/agent-config-drafts/save";
     private static final String COPY = "/internal/runtime/agent-config-drafts/copy";
@@ -38,6 +40,17 @@ public class RuntimeAgentDraftGateway {
     public ResponseEntity<Object> versions(String agentId, Long projectId, String projectCode, PlatformAuthenticatedSession actor) {
         byte[] body = command(agentId, projectId, projectCode, null, null, null);
         return call(() -> runtime.readAgentConfigVersionsForProject(headers(VERSIONS, projectCode, actor, body), body));
+    }
+
+    public SdkAgentDependencies sdkDependencies(
+            String agentId, Long projectId, String projectCode, PlatformAuthenticatedSession actor) {
+        byte[] body = command(agentId, projectId, projectCode, null, null, null);
+        try {
+            return runtime.sdkDependencies(headers(SDK_DEPENDENCIES, projectCode, actor, body), body);
+        } catch (FeignException failure) {
+            if (failure.status() == 409) throw new ResponseStatusException(HttpStatus.CONFLICT, "SDK 定义已变化，请刷新依赖状态");
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "暂时无法读取 SDK 定义");
+        }
     }
 
     public ResponseEntity<Object> save(String agentId, Long projectId, String projectCode, String revision,

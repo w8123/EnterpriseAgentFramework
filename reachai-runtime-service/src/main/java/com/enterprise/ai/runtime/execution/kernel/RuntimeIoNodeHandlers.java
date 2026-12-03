@@ -105,6 +105,8 @@ final class RuntimeIoNodeHandlers {
             KnowledgeRetrievalResult result = knowledgeClient.retrieve(KnowledgeRetrievalRequest.builder()
                     .query(query)
                     .knowledgeBaseCodes(codes)
+                    .sdkKnowledgeBindings(config.containsKey("sdkKnowledgeBindings") ? objectMapper.convertValue(
+                            config.get("sdkKnowledgeBindings"), new com.fasterxml.jackson.core.type.TypeReference<List<com.enterprise.ai.common.knowledge.ProjectKnowledgeBinding>>() { }) : null)
                     .userId(userId)
                     .traceId(firstText(text(context.get("supervisorTraceId")), text(context.get("traceId"))))
                     .topK(topK)

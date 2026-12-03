@@ -71,6 +71,8 @@ node --test scripts/open-source-sync.test.mjs
 
 Java SDK 跨平台安装器运行 `node --test scripts/install-java-sdk.test.mjs` 验证摘要失败阻断；设置 `REACHAI_TEST_REAL_MAVEN` 为 Maven 命令或绝对路径，并先构建 `reachai-capability-sdk`，可额外验证安装到隔离本地仓库。
 
+更新 Java SDK 下载包时，在 JDK 17 下运行 `mvn -pl reachai-spring-boot2-starter,reachai-workflow-jvm -am package`，然后运行 `node scripts/pack-java-sdk-artifacts.mjs`。Starter 及其核心 SDK 继续以 Java 8 字节码分发，内嵌运行器使用 Java 17。
+
 ```powershell
 node scripts/verify-architecture.mjs
 node --test scripts/check-documentation.test.mjs

@@ -35,7 +35,7 @@ class RegistryCompatibilityControllerTest {
         RequestMapping controllerMapping = RegistryCompatibilityController.class.getAnnotation(RequestMapping.class);
         Method registerProject = RegistryCompatibilityController.class.getDeclaredMethod(
                 "registerProject", Map.class, String.class, String.class, String.class, String.class, String.class);
-        Method listInstances = RegistryCompatibilityController.class.getDeclaredMethod("listInstances", String.class);
+        Method listInstances = RegistryCompatibilityController.class.getDeclaredMethod("listInstances", String.class, boolean.class);
 
         assertArrayEquals(new String[] {"/api/registry/projects"}, controllerMapping.value());
         assertArrayEquals(new String[] {"/register"}, registerProject.getAnnotation(PostMapping.class).value());
@@ -94,11 +94,11 @@ class RegistryCompatibilityControllerTest {
                 "message", "success",
                 "data", List.of(Map.of("projectCode", "demo", "instanceId", "instance-1"))
         ));
-        when(capabilityProxyClient.listInstances("demo")).thenReturn(delegated);
+        when(capabilityProxyClient.listInstances("demo", false)).thenReturn(delegated);
 
-        ResponseEntity<Object> response = controller.listInstances("demo");
+        ResponseEntity<Object> response = controller.listInstances("demo", false);
 
         assertEquals(delegated, response);
-        verify(capabilityProxyClient).listInstances("demo");
+        verify(capabilityProxyClient).listInstances("demo", false);
     }
 }

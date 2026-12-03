@@ -120,6 +120,8 @@ public final class PlatformConsoleRoutePolicy {
             "/api/ai-assist/artifacts/**",
             "/api/knowledge-ingress/**",
             "/api/activity-ingress/**",
+            "/api/project-resources/*/model/generate",
+            "/api/project-resources/*/knowledge/search",
             "/.well-known/agent-card.json",
             "/mcp/**",
             "/a2a/**",

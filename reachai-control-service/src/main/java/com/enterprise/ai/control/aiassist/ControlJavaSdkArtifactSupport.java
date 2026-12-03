@@ -21,6 +21,7 @@ public final class ControlJavaSdkArtifactSupport {
     public static final String GROUP_ID = "com.enterprise.ai";
     public static final String VERSION = "1.0.0-SNAPSHOT";
     public static final String CAPABILITY_SDK = "reachai-capability-sdk";
+    public static final String WORKFLOW_JVM = "reachai-workflow-jvm";
     public static final String SPRING_BOOT2_STARTER = "reachai-spring-boot2-starter";
     public static final String CLASS_PATH_DIR = "ai-assist/artifacts/java-sdk/";
     public static final String SKILL_INSTALLER_RELATIVE_PATH = "scripts/install-java-sdk.mjs";
@@ -31,6 +32,8 @@ public final class ControlJavaSdkArtifactSupport {
     private static final Map<String, String> NOTES = Map.of(
             CAPABILITY_SDK,
             "Download the JAR and standalone consumer POM from ReachAI, verify both SHA-256 values, then install them into the business system's Maven local repository.",
+            WORKFLOW_JVM,
+            "Optional embedded runner for read-only Java workflow steps. Requires JDK 17 or later and reachai-capability-sdk.",
             SPRING_BOOT2_STARTER,
             "Install after reachai-capability-sdk. The Starter keeps Java 8-compatible bytecode and supports Spring Boot 2.7+ and Spring Boot 3 auto-configuration; a Spring Boot 3 application must still use the Java version required by its Boot release. No ReachAI source checkout or shared repository is required.");
 
@@ -44,7 +47,7 @@ public final class ControlJavaSdkArtifactSupport {
                 mavenArtifact(SPRING_BOOT2_STARTER, baseUrl));
     }
 
-    private static ControlAiAssistProjectController.SdkArtifact mavenArtifact(
+    static ControlAiAssistProjectController.SdkArtifact mavenArtifact(
             String artifactId,
             String baseUrl) {
         String jarUrl = artifactUrl(baseUrl, artifactId, "jar");
@@ -217,7 +220,7 @@ public final class ControlJavaSdkArtifactSupport {
     }
 
     private static boolean isKnownArtifact(String artifactId) {
-        return CAPABILITY_SDK.equals(artifactId)
+        return WORKFLOW_JVM.equals(artifactId) || CAPABILITY_SDK.equals(artifactId)
                 || SPRING_BOOT2_STARTER.equals(artifactId);
     }
 

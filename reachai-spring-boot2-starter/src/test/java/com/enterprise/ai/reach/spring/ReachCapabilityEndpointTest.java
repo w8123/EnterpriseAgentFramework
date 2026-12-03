@@ -20,6 +20,34 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class ReachCapabilityEndpointTest {
 
     @Test
+    void exposesOnlyExplicitRefusalsFromSignedReadOnlyCallbacks() {
+        final class Orders {
+            @ReachCapability(name = "lookup", sideEffect = com.enterprise.ai.reach.sdk.annotation.ReachSideEffectLevel.READ)
+            public String lookup() { throw new com.enterprise.ai.reach.sdk.capability.ReachBusinessRefusal("无法查询这笔订单。"); }
+            @ReachCapability(name = "cancel")
+            public String cancel() { return lookup(); }
+        }
+        Orders orders = new Orders();
+        ReachCapabilityInvoker invoker = new ReachCapabilityInvoker(new Object[]{orders});
+        ReachCapabilityEndpoint endpoint = new ReachCapabilityEndpoint(invoker,
+                new ReachCapabilityInvocationVerifier(invocationProperties()), Collections.<ReachAiSecurityContextBridge>emptyList());
+        java.util.function.Function<String, String> token = subject -> ReachAiInvocationToken.sign("secret",
+                ReachAiInvocationClaims.builder().projectCode("bzsdk").appKey("demo-key").capabilityName(subject).build(),
+                System.currentTimeMillis(), 120);
+        org.springframework.http.ResponseEntity<?> refused = (org.springframework.http.ResponseEntity<?>)
+                endpoint.invoke("lookup", token.apply("lookup"), Collections.emptyMap());
+        assertEquals(422, refused.getStatusCodeValue());
+        assertEquals("无法查询这笔订单。", ((Map<?, ?>) refused.getBody()).get("publicMessage"));
+        for (Object result : new Object[]{endpoint.invoke("cancel", token.apply("cancel"), Collections.emptyMap()),
+                new ReachCapabilityEndpoint(invoker).invoke("lookup", null, Collections.emptyMap())}) {
+            org.springframework.http.ResponseEntity<?> opaque = (org.springframework.http.ResponseEntity<?>) result;
+            assertEquals(500, opaque.getStatusCodeValue());
+            assertEquals(false, ((Map<?, ?>) opaque.getBody()).containsKey("publicMessage"));
+        }
+        assertThrows(IllegalArgumentException.class, () -> new com.enterprise.ai.reach.sdk.capability.ReachBusinessRefusal("<script>"));
+    }
+
+    @Test
     void capabilityExceptionCannotBeTurnedIntoHttpSuccessByHostAdvice() throws Exception {
         ReachCapabilityEndpoint endpoint = new ReachCapabilityEndpoint(
                 new ReachCapabilityInvoker(new Object[]{new FailingCapability()}));
@@ -34,6 +62,37 @@ class ReachCapabilityEndpointTest {
                 .readTree(result.getResponse().getContentAsByteArray());
         assertEquals(false, body.path("success").asBoolean(true));
         org.junit.jupiter.api.Assertions.assertFalse(body.toString().contains("sensitive detail"));
+    }
+
+    @Test
+    void verifiesRuleRevisionAgainstTheSignedRouteAndTheLocalBeanBeforeExecution() {
+        final class Refunds {
+            int calls;
+            @ReachCapability(name = "refund.quote", implementationRevision = "v2")
+            public int quote() { calls++; return 42; }
+        }
+        Refunds refunds = new Refunds();
+        ReachCapabilityEndpoint endpoint = new ReachCapabilityEndpoint(new ReachCapabilityInvoker(new Object[]{refunds}),
+                new ReachCapabilityInvocationVerifier(invocationProperties()), Collections.<ReachAiSecurityContextBridge>emptyList());
+        java.util.function.Function<String, String> token = subject -> ReachAiInvocationToken.sign("secret",
+                ReachAiInvocationClaims.builder().projectCode("bzsdk").appKey("demo-key").capabilityName(subject).build(),
+                System.currentTimeMillis(), 120);
+        Map<String, Object> input = Collections.emptyMap();
+        String old = token.apply("refund.quote/revisions/v1");
+        String current = token.apply("refund.quote/revisions/v2");
+        assertEquals(409, ((org.springframework.http.ResponseEntity<?>) endpoint.invokeRevision("refund.quote", "v1", old, input)).getStatusCodeValue());
+        assertEquals(409, ((org.springframework.http.ResponseEntity<?>) endpoint.invoke("refund.quote", token.apply("refund.quote"), input)).getStatusCodeValue());
+        assertThrows(ReachAiInvocationUnauthorizedException.class, () -> endpoint.invokeRevision("refund.quote", "v2", old, input));
+        assertThrows(ReachAiInvocationUnauthorizedException.class, () -> endpoint.invoke("refund.quote", current, input));
+        assertEquals(0, refunds.calls);
+        assertEquals(42, endpoint.invokeRevision("refund.quote", "v2", current, input));
+        assertEquals(1, refunds.calls);
+        ReachAiRegistryClient registry = new ReachAiRegistryClient(invocationProperties(),
+                null, new ReachAiRegistryClientTest.RecordingTransport());
+        Map<String, Object> declaration = registry.capabilityRegistrations(
+                com.enterprise.ai.reach.sdk.capability.ReachCapabilityScanner.scanClasses(Refunds.class)).get(0);
+        assertEquals("/reachai/capabilities/refund.quote/revisions/v2/invoke", declaration.get("endpointPath"));
+        assertEquals("v2", ((Map<?, ?>) declaration.get("metadata")).get("implementationRevision"));
     }
 
     @Test

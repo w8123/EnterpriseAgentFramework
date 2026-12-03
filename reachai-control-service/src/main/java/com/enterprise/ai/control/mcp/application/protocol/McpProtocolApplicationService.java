@@ -126,6 +126,23 @@ public class McpProtocolApplicationService {
                 ? "部分能力的风险契约需要管理员重新校验并发布 MCP 服务后才能使用。" : null;
     }
 
+    public McpToolCallResult callWorkflow(McpAuthenticatedSession session, McpWorkflowBinding binding,
+                                          Map<String, Object> arguments) {
+        McpClient client = session.client();
+        var matches = session.revision().tools().stream()
+                .filter(tool -> visibleTo(client, tool))
+                .filter(tool -> binding.matches(tool.name(), tool, client.projectId(), client.projectCode()))
+                .filter(tool -> allowed(client, tool))
+                .limit(2).toList();
+        var tool = McpWorkflowBinding.unique(matches);
+        return execute(session, tool, arguments).withPublishedName(tool.name());
+    }
+
+    private boolean allowed(McpClient client, McpToolProjection tool) {
+        return ControlToolAclDecisionService.DECISION_ALLOW.equals(aclDecisionService.decide(
+                client.roles(), client.projectId(), client.projectCode(), "TOOL", tool.sourceRef()));
+    }
+
     /** tools/call enforcement chain: visibility → scope → IRREVERSIBLE → Tool ACL → execution. */
     public McpToolCallResult callTool(McpAuthenticatedSession session, String toolName,
                                       Map<String, Object> arguments) {
@@ -151,12 +168,15 @@ public class McpProtocolApplicationService {
             throw new McpDomainException("MCP_TOOL_SCOPE_DENIED",
                     "tool is outside the credential tool scope: " + tool.name());
         }
-        String aclDecision = aclDecisionService.decide(
-                client.roles(), client.projectId(), client.projectCode(), "TOOL", tool.sourceRef());
-        if (!ControlToolAclDecisionService.DECISION_ALLOW.equals(aclDecision)) {
-            throw new McpDomainException("MCP_TOOL_ACL_DENIED",
-                    "Tool ACL " + aclDecision + " for source " + tool.sourceRef());
+        if (!allowed(client, tool)) {
+            throw new McpDomainException("MCP_TOOL_ACL_DENIED", "Tool ACL denied for source " + tool.sourceRef());
         }
+        return execute(session, tool, arguments);
+    }
+
+    private McpToolCallResult execute(McpAuthenticatedSession session, McpToolProjection tool,
+                                      Map<String, Object> arguments) {
+        McpClient client = session.client();
         McpRuntimeExecutionGateway.ExecutionOutcome outcome;
         try {
             outcome = executionGateway.execute(
@@ -299,7 +319,14 @@ public class McpProtocolApplicationService {
     }
 
     public record McpToolCallResult(boolean success, Map<String, Object> output,
-                                    String runId, String traceId, String errorCode) {
+                                    String runId, String traceId, String errorCode, String publishedName) {
+        public McpToolCallResult(boolean success, Map<String, Object> output, String runId, String traceId, String errorCode) {
+            this(success, output, runId, traceId, errorCode, null);
+        }
+
+        public McpToolCallResult withPublishedName(String name) {
+            return new McpToolCallResult(success, output, runId, traceId, errorCode, name);
+        }
     }
 
     public record McpAuditRequest(McpAuthenticatedSession session,

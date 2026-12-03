@@ -1397,7 +1397,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     transactional(new ScannerHttpApiSingleSourceIntakeService(apiScannerIntake, apiBindings,
                             session.getMapper(HttpApiAssetMapper.class))),
                     new CapabilityScanProjectReadinessService(session.getMapper(ProjectInstanceMapper.class), snapshots,
-                            registrySecurity, json), grouping));
+                            registrySecurity, json, session.getMapper(CapabilitySyncLogMapper.class)), grouping));
             scanProjects.setScanTransactions(manager, new com.enterprise.ai.capability.catalog.scan.CapabilityScanRevisionService(
                     session.getMapper(ScanProjectToolMapper.class), session.getMapper(HttpApiInventoryStateMapper.class),
                     session.getMapper(HttpApiInventoryMemberMapper.class), apiBindings));

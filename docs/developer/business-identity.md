@@ -110,6 +110,33 @@ public class MySecurityBridge implements ReachAiSecurityContextBridge {
 
 ## 怎么验证
 
+### 把三种身份写进 Java CI
+
+把 [SignedCapabilityFixture.java](../../reachai-spring-boot2-starter/src/test/java/com/enterprise/ai/reach/spring/testsupport/SignedCapabilityFixture.java) 复制到业务项目的 `src/test/java/com/enterprise/ai/reach/spring/testsupport/`。它用每次测试生成的项目凭据签发回调，经过 Starter 验签并执行测试 Spring 容器中的业务方法和身份桥。准备两个角色相同的有效测试账号，给其中一人创建一条测试订单，在 JUnit 中调用同一个业务方法。
+
+```java
+SignedCapabilityFixture callbacks = new SignedCapabilityFixture(context, "order-service");
+Map<String, Object> order = Collections.<String, Object>singletonMap("orderNo", ownerOrderNo);
+List<String> roles = Collections.singletonList("mall-user");
+Object owned = callbacks.invoke("order.status", "v2",
+        ReachAiInvocationClaims.builder().externalUserId(ownerId).roles(roles), order);
+assertEquals(ownerOrderNo, ((OrderStatus) owned).getOrderNo());
+
+ResponseEntity<?> other = (ResponseEntity<?>) callbacks.invoke("order.status", "v2",
+        ReachAiInvocationClaims.builder().externalUserId(otherId).roles(roles), order);
+assertEquals(422, other.getStatusCodeValue());
+assertEquals("CAPABILITY_BUSINESS_REFUSED", ((Map<?, ?>) other.getBody()).get("code"));
+
+ResponseEntity<?> app = (ResponseEntity<?>) callbacks.invoke("order.status", "v2",
+        ReachAiInvocationClaims.builder().roles(roles), order);
+assertEquals(403, app.getStatusCodeValue());
+assertEquals("CAPABILITY_BUSINESS_IDENTITY_REQUIRED", ((Map<?, ?>) app.getBody()).get("code"));
+```
+
+把方法名、实现修订、角色和 `OrderStatus` 换成自己的实现。示例的查询方法声明 `businessIdentityRequired = true`，并用 `ReachBusinessRefusal` 表达无法查看订单。若业务还有租户范围，在测试身份中设置相应租户。保留真实的数据归属判断，只为数据访问提供测试库或固定记录。将这些用例随 `mvn test` 运行。可参考 [完整的 JUnit 示例](../../reachai-spring-boot2-starter/src/test/java/com/enterprise/ai/reach/spring/testsupport/CurrentUserReadContractTest.java)。
+
+### 在业务页面验收
+
 1. 用两个权限不同的业务账号，在业务页面的助手里问同一个问题，结果应该不同，并且和各自在业务系统页面上看到的一致。
 2. 退出登录后，助手应该提示重新登录，不能继续查。
 3. 去 ReachAI「运行中心」打开这次运行，能看到调用的业务方法和执行身份。

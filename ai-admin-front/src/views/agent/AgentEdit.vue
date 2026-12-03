@@ -15,6 +15,7 @@
         <span class="app-page-header__entity-mark agent-entity-mark"><el-icon><Cpu /></el-icon></span>
       </template>
       <template v-if="!isNew" #tags>
+        <StatusTag v-if="sourceDefinition" :label="`代码定义 · ${sourceDefinition.sourceCode || form.keySlug} · r${sourceDefinition.sourceRevision}`" tone="info" />
         <StatusTag
           :label="form.enabled !== false ? '已启用' : '已停用'"
           :tone="form.enabled !== false ? 'success' : 'info'"
@@ -34,9 +35,10 @@
           <el-button v-if="canDebugAgent && canWriteAgent" :icon="VideoPlay" :loading="saving" @click="handleSaveAndDebug">保存并调试</el-button>
           <el-button v-else-if="canDebugAgent" :icon="VideoPlay" @click="openDebug">调试</el-button>
           <el-button v-if="canWriteAgent" :loading="saving" @click="handleSave">保存草稿</el-button>
-          <el-button v-if="canPublishAgent" type="primary" :loading="publishing" @click="handlePublish">发布配置</el-button>
+          <el-button v-if="canPublishAgent && (!codeDefined || draftConfig)" type="primary" :loading="publishing" @click="handlePublish">发布配置</el-button>
         </template>
         <template v-else>
+          <el-button v-if="codeDefined && draftConfig && canPublishAgent" type="primary" :loading="publishing" @click="handlePublish">发布配置</el-button>
           <el-button v-if="canDebugAgent" :icon="VideoPlay" @click="openDebug">调试</el-button>
           <el-button v-if="canWriteAgent" type="primary" :icon="EditPen" @click="activeSection = 'config'">编辑配置</el-button>
         </template>
@@ -45,7 +47,7 @@
 
     <LiquidGlassNav v-if="!isNew" source="wallpaper" class="agent-detail-tabs" aria-label="Agent 详情分区">
       <button type="button" :class="{ 'is-active': activeSection === 'overview' }" @click="activeSection = 'overview'">概览</button>
-      <button type="button" :class="{ 'is-active': activeSection === 'config' }" @click="activeSection = 'config'">配置</button>
+      <button v-if="!codeDefined" type="button" :class="{ 'is-active': activeSection === 'config' }" @click="activeSection = 'config'">配置</button>
       <button type="button" :class="{ 'is-active': activeSection === 'versions' }" @click="showVersionSection">版本记录</button>
       <button v-if="canReadEmbed" type="button" :class="{ 'is-active': activeSection === 'embed' }" @click="activeSection = 'embed'">嵌入</button>
       <button v-if="canReadRuns" type="button" class="is-link" @click="openRunRecords()">运行记录<el-icon><TopRight /></el-icon></button>
@@ -63,11 +65,14 @@
           {{ tool.workflowName || tool.workflowKeySlug || tool.workflowId }}：当前 {{ formatWorkflowVersionLabel(tool.pinnedWorkflowVersion) }} · 最新 {{ formatWorkflowVersionLabel(tool.latestWorkflowVersion) }}
         </span>
       </span>
-      <span class="agent-workflow-freshness-alert__detail">
+      <span v-if="codeDefined" class="agent-workflow-freshness-alert__detail">
+        要使用新版 Workflow，请在业务代码中提高 Agent 修订号，登记后核对并发布新草稿。
+      </span>
+      <span v-else class="agent-workflow-freshness-alert__detail">
         需要重新发布 Agent 才会用到新版本。点击「发布配置」会同时发布草稿并改用最新 Workflow 版本；
         「更新并发布」只更新 Workflow 版本，其余线上配置保持不变，未发布的草稿不受影响。
       </span>
-      <template v-if="canPublishAgent" #actions>
+      <template v-if="canPublishAgent && !codeDefined" #actions>
         <LiquidGlassButton
           size="small"
           type="warning"
@@ -92,8 +97,14 @@
       </template>
     </LiquidGlassNotice>
 
+    <LiquidGlassNotice v-if="codeDefined && (activeSection === 'overview' || activeSection === 'config')"
+      type="info" title="定义由项目代码维护">
+      <span v-if="sourceDependencies.workflows.length">声明的 Workflow：{{ sourceDependencies.workflows.join('、') }}。发布时固定已上线版本。</span>
+      <span v-else>修改定义后启动业务项目，ReachAI 会同步新修订。</span>
+      <span v-if="sourceDependencies.executor">托管执行器：{{ sourceDependencies.executor }}。</span>
+    </LiquidGlassNotice>
     <AgentDetailOverview
-      v-if="!isNew && activeSection === 'overview'"
+      v-if="!isNew && (activeSection === 'overview' || (codeDefined && activeSection === 'config'))"
       class="agent-overview-scroll"
       :model-name="selectedModelLabel"
       :system-prompt="supervisor.systemPrompt"
@@ -135,7 +146,7 @@
     <AgentVersionsPanel v-if="!isNew && activeSection === 'versions'" />
 
     <el-form
-      v-show="isNew || activeSection === 'config'"
+      v-show="!codeDefined && (isNew || activeSection === 'config')"
       ref="formRef"
       class="agent-config-form"
       :model="form"
@@ -209,6 +220,9 @@ const {
   skillBindings,
   supervisor,
   canWriteAgent,
+  codeDefined,
+  sourceDefinition,
+  sourceDependencies,
   canDebugAgent,
   canPublishAgent,
   canReadEmbed,

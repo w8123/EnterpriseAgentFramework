@@ -171,7 +171,8 @@ public class RuntimeEvalTargetSnapshotService {
                 "visibility", agent.visibility(),
                 "allowedRoles", jsonValue(agent.allowedRolesJson()),
                 "enabled", agent.enabled(),
-                "activeConfigVersionId", agent.activeConfigVersionId());
+                "activeConfigVersionId", agent.activeConfigVersionId(),
+                "definitionAuthority", agent.definitionAuthority());
     }
 
     private Map<String, Object> configSnapshot(RuntimeAgentConfigSnapshot config) {
@@ -458,7 +459,8 @@ public class RuntimeEvalTargetSnapshotService {
                 booleanValue(agentMap.get("enabled")),
                 longValue(agentMap.get("activeConfigVersionId")),
                 null,
-                null);
+                null,
+                text(agentMap.get("definitionAuthority")));
         RuntimeAgentConfigSnapshot config = RuntimeAgentConfigSnapshot.builder()
                 .id(requiredLong(configMap, "id"))
                 .agentId(requiredText(configMap, "agentId"))

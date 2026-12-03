@@ -8,6 +8,7 @@
 
 | 范围 | 当前边界 |
 | --- | --- |
+| Java 代码定义 | Java 8 应用可用 Starter 登记 Agent 和 Workflow 草稿，并调用已发布资产。JDK 17 本地运行限显式只读业务方法链，审批及包含模型等平台节点的流程使用平台编排。Agent 可绑定项目获准的 Codex 只读分析执行器。Workflow Studio 与 Agent 概览的手册截图待在一键体验环境刷新。部署与操作见 [Java 定义](developer/java-definitions.md)。 |
 | AI 工具接入与操作指引 | 管理端与 Control 需协同升级，外部 AI 的指引目录发现、按主题读取和真实任务交接仍需在目标环境验收。新版员工个人页手册截图需在一键体验环境重拍 |
 | AI Coding 任务连接 | 源码默认关闭旧 PowerShell 交接，任务通过平台 MCP 和一次性领取码绑定连接；项目接入可由 MCP 发起，旧任务可由人在详情中重新签发领取码。管理端与 Control 需协同升级，目标环境中的真实客户端领取、续接与业务验收仍需验证。Java SDK 安装器要求 Node.js 18+、JDK 和 Maven，目标 macOS 环境尚需验证；涉及的手册截图待在一键体验环境重拍 |
 | 业务方法与 HTTP API | 独立 owner、来源接纳、Console、固定 Workflow 引用和受控试运行；验收须覆盖下表 U1–U4 |

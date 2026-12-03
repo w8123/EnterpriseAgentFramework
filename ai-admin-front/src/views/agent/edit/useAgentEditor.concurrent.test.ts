@@ -73,6 +73,18 @@ beforeEach(() => {
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.restoreAllMocks() })
 
 describe('human and AI Agent draft collaboration', () => {
+  it('publishes the registered SDK draft without saving an editable copy', async () => {
+    mocks.getAgent.mockResolvedValueOnce({ data: { id: 'agent-1', projectCode: 'orders',
+      definitionAuthority: 'SDK', sourceCode: 'after-sales', sourceRevision: 2 } })
+    mocks.publish.mockResolvedValueOnce({ data: { base: { ...draft, status: 'ACTIVE' } } })
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    await mountEditor()
+    expect(editor.canWriteAgent.value).toBe(false)
+    await editor.handlePublish()
+    expect(mocks.publish).toHaveBeenCalledWith('agent-1', draft.id, 'a'.repeat(64))
+    expect(mocks.update).not.toHaveBeenCalled()
+    expect(mocks.save).not.toHaveBeenCalled()
+  })
   it('uses the published write floor when adding a Workflow', async () => {
     mocks.workflowVersions.mockResolvedValue({ data: [{ status: 'ACTIVE', snapshotJson: JSON.stringify({ businessMethodRiskFloor: 'WRITE' }) }] })
     await mountEditor()

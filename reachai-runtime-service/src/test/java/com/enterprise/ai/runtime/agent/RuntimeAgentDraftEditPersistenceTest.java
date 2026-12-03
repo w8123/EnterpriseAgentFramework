@@ -277,6 +277,79 @@ class RuntimeAgentDraftEditPersistenceTest {
                 "platform-user:42"));
     }
 
+    @Test void codeAgentRegistrationIsProjectOwnedIdempotentAndPinsWorkflowOnlyAtRelease() {
+        var json = new ObjectMapper().findAndRegisterModules();
+        var service = new RuntimeSdkAgentRegistrationService(database.mapper(RuntimeAgentMapper.class), configs, json);
+        var proxy = new ProxyFactory(service);
+        proxy.setProxyTargetClass(true);
+        proxy.addAdvice(new TransactionInterceptor(new DataSourceTransactionManager(database.jdbc().getDataSource()),
+                new AnnotationTransactionAttributeSource()));
+        var registry = (RuntimeSdkAgentRegistrationService) proxy.getProxy();
+        var first = sdkAgent(1, "检查订单");
+        var created = registry.sync("orders", new RuntimeSdkAgentRegistrationService.Batch(7L, List.of(first))).get(0);
+        assertEquals("CREATED", created.status());
+        var again = registry.sync("orders", new RuntimeSdkAgentRegistrationService.Batch(7L, List.of(first))).get(0);
+        assertEquals("UNCHANGED", again.status());
+        assertEquals(created.agentId(), again.agentId());
+        var otherProject = registry.sync("other", new RuntimeSdkAgentRegistrationService.Batch(8L, List.of(first))).get(0);
+        assertNotEquals(created.agentId(), otherProject.agentId());
+        assertThrows(RuntimeAgentConfigConflictException.class, () -> registry.sync("orders",
+                new RuntimeSdkAgentRegistrationService.Batch(7L, List.of(sdkAgent(1, "changed")))));
+        assertThrows(RuntimeAgentConfigConflictException.class, () -> configs.saveDraft(created.agentId(), changes("replace source")));
+        var update = registry.sync("orders", new RuntimeSdkAgentRegistrationService.Batch(7L, List.of(sdkAgent(2, "处理退款")))).get(0);
+        assertEquals("UPDATED", update.status());
+        assertEquals("STALE", registry.sync("orders", new RuntimeSdkAgentRegistrationService.Batch(7L, List.of(first))).get(0).status());
+        var draft = configs.list(created.agentId()).get(0);
+        assertEquals("DRAFT", draft.status());
+        assertEquals("处理退款", draft.systemPrompt());
+        assertTrue(draft.configJson().contains("refund-quote"));
+        assertTrue(draft.configJson().contains("ANALYZE_READONLY"));
+        when(catalog.resolveSdkWorkflow(7L, "orders", "refund-quote")).thenReturn("wf-1");
+        assertThrows(IllegalArgumentException.class, () -> configs.publish(created.agentId(), draft.id(), "reviewer"));
+        assertTrue(configs.resolveActive(created.agentId()).isEmpty());
+        when(catalog.current(List.of("wf-1"))).thenReturn(Map.of("wf-1", workflowEntry(42L)));
+        var reference = new RuntimeWorkflowToolCatalogQuery.Reference("wf-1", 42L);
+        when(catalog.pinned(List.of(reference))).thenReturn(Map.of(reference, workflowEntry(42L)));
+        var published = configs.publish(created.agentId(), draft.id(), "reviewer");
+        assertEquals("ACTIVE", published.status());
+        assertEquals(42L, published.tools().get(0).workflowVersionId());
+        assertThrows(RuntimeAgentConfigConflictException.class, () -> configs.copyToDraft(created.agentId(), draft.id()));
+    }
+
+    @Test void simultaneousFirstRegistrationCreatesOneAgentAndOneDraft() throws Exception {
+        var service = new RuntimeSdkAgentRegistrationService(database.mapper(RuntimeAgentMapper.class), configs, new ObjectMapper());
+        var tx = new org.springframework.transaction.support.TransactionTemplate(
+                new DataSourceTransactionManager(database.jdbc().getDataSource()));
+        tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+        var batch = new RuntimeSdkAgentRegistrationService.Batch(7L, List.of(sdkAgent(1, "查询订单")));
+        var ready = new CountDownLatch(2);
+        var start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Callable<RuntimeSdkAgentRegistrationService.Receipt> submit = () -> {
+                ready.countDown();
+                assertTrue(start.await(5, TimeUnit.SECONDS));
+                return tx.execute(status -> service.sync("orders", batch).get(0));
+            };
+            var first = executor.submit(submit);
+            var second = executor.submit(submit);
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            var left = first.get(10, TimeUnit.SECONDS);
+            var right = second.get(10, TimeUnit.SECONDS);
+            assertEquals(left.agentId(), right.agentId());
+            assertEquals(java.util.Set.of("CREATED", "UNCHANGED"), java.util.Set.of(left.status(), right.status()));
+            assertEquals(1, configs.list(left.agentId()).size());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private static RuntimeSdkAgentRegistrationService.Definition sdkAgent(long revision, String prompt) {
+        return new RuntimeSdkAgentRegistrationService.Definition("orders-help", revision, "订单助手", "", prompt,
+                "model-1", "customer-service", "order-analysis", List.of("refund-quote"), List.of());
+    }
+
     private static RuntimeWorkflowToolCatalogQuery.Entry workflowEntry(long version) {
         return new RuntimeWorkflowToolCatalogQuery.Entry(new RuntimeWorkflowToolCatalogQuery.Workflow("wf-1", "orders", "订单查询", "", true),
                 new RuntimeWorkflowToolCatalogQuery.Version(version, "v" + version, true, "{}", "{}"));

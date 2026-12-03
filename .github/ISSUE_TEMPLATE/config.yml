@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞报告（Private Security Advisory）
+    url: https://github.com/w8123/EnterpriseAgentFramework/security/advisories/new
+    about: 发现安全漏洞请勿提交公开 Issue，请通过 GitHub 私有漏洞通道上报（或查阅 SECURITY.md）。
+  - name: 文档与操作手册
+    url: https://github.com/w8123/EnterpriseAgentFramework/blob/main/docs/README.md
+    about: 部署、接入 SDK、配置 Agent / Workflow 与常见问题排查。

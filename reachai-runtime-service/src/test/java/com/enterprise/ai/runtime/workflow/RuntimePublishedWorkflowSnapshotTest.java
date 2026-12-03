@@ -9,6 +9,18 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RuntimePublishedWorkflowSnapshotTest {
+
+    @Test
+    void oldSdkModelReleasesWithoutFixedResourceGrantsRequireRegistrationAndPublication() {
+        var version = version("{\"definitionAuthority\":\"SDK\",\"projectId\":7,\"projectCode\":\"orders\",\"defaultModelInstanceId\":\"model-a\"}");
+        version.setGraphSpecSnapshotJson("{\"nodes\":[{\"id\":\"classify\",\"type\":\"INTENT_CLASSIFIER\","
+                + "\"config\":{\"classifierConfig\":{\"strategy\":\"HYBRID\"}}}],\"edges\":[]}");
+        assertThrows(IllegalArgumentException.class, () -> RuntimePublishedWorkflowSnapshot.read(version));
+        var source = new RuntimeWorkflowDefinitionEntity();
+        source.setDefinitionAuthority("SDK"); source.setProjectId(7L); source.setProjectCode("orders");
+        assertThrows(IllegalArgumentException.class, () -> RuntimePublishedWorkflowSnapshot.requireSdkResourceBindings(source,
+                "{\"nodes\":[{\"id\":\"search\",\"type\":\"KNOWLEDGE_RETRIEVAL\",\"config\":{\"knowledgeBaseCodes\":[\"old\"]}}]}"));
+    }
     @Test
     void explicitNullBlocksCallerRoutingWithoutMutatingBusinessInput() {
         var published = RuntimePublishedWorkflowSnapshot.read(version("{\"defaultModelInstanceId\":null}"));

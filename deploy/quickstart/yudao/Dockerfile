@@ -29,6 +29,7 @@ COPY reachai-capability-service/pom.xml reachai-capability-service/pom.xml
 COPY reachai-runtime-service/pom.xml reachai-runtime-service/pom.xml
 COPY reachai-control-service/pom.xml reachai-control-service/pom.xml
 COPY reachai-capability-sdk reachai-capability-sdk
+COPY reachai-workflow-jvm/pom.xml reachai-workflow-jvm/pom.xml
 COPY reachai-spring-boot2-starter reachai-spring-boot2-starter
 RUN --mount=type=cache,target=/root/.m2 \
     mvn -B -q -pl reachai-spring-boot2-starter -am install -DskipTests

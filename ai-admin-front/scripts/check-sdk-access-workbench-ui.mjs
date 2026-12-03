@@ -27,7 +27,7 @@ const javaSdkAccessSource = readFileSync(join(skillRoot, 'references/java-sdk-ac
 const platformApisSource = readFileSync(join(skillRoot, 'references/platform-apis.md'), 'utf8')
 const starterRoot = join(process.cwd(), '..', 'reachai-spring-boot2-starter/src/main/java/com/enterprise/ai/reach/spring')
 const starterPropertiesSource = readFileSync(join(starterRoot, 'ReachAiRegistryProperties.java'), 'utf8')
-const starterClientSource = readFileSync(join(starterRoot, 'ReachAiRegistryClient.java'), 'utf8')
+const registrationSource = readFileSync(join(starterRoot, 'ReachAiDefinitionRegistration.java'), 'utf8')
 const capabilityPropertiesSource = starterPropertiesSource.match(/public static class Capability \{([\s\S]*?)\n    }\n\n    public static class Embed/)?.[1] || ''
 
 assert.match(wizardSource, /项目接入工作台/, 'SdkAccessWizard should be framed as the project access workbench')
@@ -253,12 +253,13 @@ for (const [name, source] of [
   ['ReachAI Java SDK reference', javaSdkAccessSource],
   ['ReachAI platform API reference', platformApisSource],
 ]) {
-  assert.doesNotMatch(source, /sync-on-startup/, `${name} should not expose the removed capability startup sync setting`)
   assert.doesNotMatch(source, /capability-scan/, `${name} should not report SDK onboarding progress as capability-scan`)
 }
 
-assert.doesNotMatch(capabilityPropertiesSource, /syncOnStartup|isSyncOnStartup|setSyncOnStartup/, 'ReachAi capability properties should not keep the removed startup sync setting')
-assert.doesNotMatch(starterClientSource, /getCapability\(\)\.isSyncOnStartup|syncOnStartup/, 'ReachAiRegistryClient should not check startup sync during registration')
+assert.match(capabilityPropertiesSource, /syncOnStartup == null \? scanMode == ScanMode\.ANNOTATED_ONLY : syncOnStartup/,
+  'Explicit annotations should default to discovery after registration and honor an explicit override')
+assert.match(registrationSource, /getCapability\(\)\.isScanBeans\(\) && properties\.getCapability\(\)\.isSyncOnStartup\(\)[\s\S]*?scanAndSyncCapabilities\(\)/,
+  'Startup discovery must honor the capability scanning settings')
 assert.match(
   starterPropertiesSource,
   /enum ScanMode[\s\S]*ALL_CONTROLLERS[\s\S]*ANNOTATED_ONLY/,
@@ -275,7 +276,7 @@ for (const [name, source] of [
     `${name} should recommend the curated annotated-only capability surface`,
   )
 }
-assert.match(snippetSource, /启动只注册项目与实例，同步在项目内手动触发/, 'AI Coding prompt should say SDK interface sync is manually triggered inside the project')
+assert.match(snippetSource, /注解模式注册后自动同步，手动回调可在项目内触发/, 'Java setup should distinguish startup discovery from a manual callback')
 assert.match(onboardingSkillSource, /Console users trigger SDK sync from the project's \*{0,2}业务能力 → 接入与变更/, 'Packaged onboarding skill should say console SDK sync is triggered from 业务能力 → 接入与变更')
 assert.match(javaSdkAccessSource, /Console users trigger SDK sync from the project's \*{0,2}业务能力 → 接入与变更/, 'Java SDK reference should say console SDK sync is triggered from 业务能力 → 接入与变更')
 assert.match(

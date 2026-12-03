@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
 import com.enterprise.ai.agent.registry.CapabilitySnapshotEntity;
 import com.enterprise.ai.agent.registry.CapabilitySnapshotMapper;
+import com.enterprise.ai.agent.registry.CapabilitySyncLogMapper;
 import com.enterprise.ai.agent.registry.ProjectInstanceEntity;
 import com.enterprise.ai.agent.registry.ProjectInstanceMapper;
 import com.enterprise.ai.agent.registry.RegistryCredentialEntity;
@@ -19,7 +20,6 @@ import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 /** Reads current instance and signed callback evidence; configured endpoints are never treated as proof. */
 @Service
@@ -29,9 +29,11 @@ public class CapabilityScanProjectReadinessService {
     private final CapabilitySnapshotMapper capabilitySnapshotMapper;
     private final RegistrySecurityService registrySecurityService;
     private final ObjectMapper objectMapper;
+    private final CapabilitySyncLogMapper syncLogMapper;
 
     public Map<String, Object> readinessFacts(ScanProjectEntity project) {
-        return readinessFacts(project, latestInstance(project.getId()), sdkSyncCallbackCheck(project));
+        ProjectInstanceEntity latest = latestInstance(project);
+        return readinessFacts(project, latest, sdkSyncCallbackCheck(project, latest));
     }
 
     private Map<String, Object> readinessFacts(ScanProjectEntity project, ProjectInstanceEntity latest,
@@ -77,9 +79,10 @@ public class CapabilityScanProjectReadinessService {
         boolean credentialConfigured = credential != null;
         boolean aiCodingEnabled = Boolean.TRUE.equals(entity.getAiCodingAccessEnabled())
                 && StringUtils.hasText(entity.getAiCodingAccessKey());
-        CallbackCheck callback = sdkSyncCallbackCheck(entity);
+        ProjectInstanceEntity latest = latestInstance(entity);
+        CallbackCheck callback = sdkSyncCallbackCheck(entity, latest);
         SdkAccessCheckItem sdkSyncCallbackCheck = callback.item();
-        Map<String, Object> facts = readinessFacts(entity, latestInstance(entity.getId()), callback);
+        Map<String, Object> facts = readinessFacts(entity, latest, callback);
         boolean instanceExists = Boolean.TRUE.equals(facts.get("instanceExists"));
         boolean online = Boolean.TRUE.equals(facts.get("online"));
         String lastHeartbeatAt = facts.get("lastHeartbeatAt") == null ? null : String.valueOf(facts.get("lastHeartbeatAt"));
@@ -148,23 +151,24 @@ public class CapabilityScanProjectReadinessService {
                 checks);
     }
 
-    private ProjectInstanceEntity latestInstance(Long projectId) {
+    private ProjectInstanceEntity latestInstance(ScanProjectEntity project) {
         return projectInstanceMapper.selectOne(
                 Wrappers.<ProjectInstanceEntity>lambdaQuery()
-                        .eq(ProjectInstanceEntity::getProjectId, projectId)
+                        .eq(ProjectInstanceEntity::getProjectId, project.getId())
+                        .eq(ProjectInstanceEntity::getProjectCode, project.getProjectCode())
                         .orderByDesc(ProjectInstanceEntity::getLastHeartbeatAt)
+                        .orderByDesc(ProjectInstanceEntity::getId)
                         .last("LIMIT 1"));
-    }
-
-    private String resolveManifestBaseUrl(ScanProjectEntity project) {
-        return StringUtils.hasText(project.getBaseUrl()) ? project.getBaseUrl().trim() : null;
     }
 
     private record CallbackCheck(SdkAccessCheckItem item, String verifiedAt) { }
 
-    private CallbackCheck sdkSyncCallbackCheck(ScanProjectEntity project) {
-        String baseUrl = resolveManifestBaseUrl(project);
-        if (!StringUtils.hasText(baseUrl)) {
+    private CallbackCheck sdkSyncCallbackCheck(ScanProjectEntity project, ProjectInstanceEntity latest) {
+        // A newer OFFLINE replica can coexist with the ONLINE replica selected by the scan action.
+        CapabilitySdkCallbackTarget target = latest == null || "ONLINE".equalsIgnoreCase(latest.getStatus())
+                ? CapabilitySdkCallbackTarget.from(project, latest) : CapabilitySdkCallbackTarget.resolve(project, projectInstanceMapper);
+        String targetUrl = target.url();
+        if (targetUrl == null) {
             return new CallbackCheck(new SdkAccessCheckItem(
                     "SDK_SYNC_CALLBACK",
                     "SDK 同步回调",
@@ -172,9 +176,11 @@ public class CapabilityScanProjectReadinessService {
                     "尚未配置 ReachAI 服务端可访问的 reachai.project.base-url",
                     null), null);
         }
-        String targetUrl = baseUrl.replaceAll("/+$", "")
-                + normalizeContextPath(project.getContextPath())
-                + "/reachai/registry/capabilities/sync";
+        var confirmed = syncLogMapper.lastVerifiedCallback(project.getId(), targetUrl);
+        if (confirmed != null) {
+            return new CallbackCheck(new SdkAccessCheckItem("SDK_SYNC_CALLBACK", "SDK 同步回调", "PASS",
+                    "ReachAI 已核对签名回调的项目、实例和同步回执，验证时间：" + confirmed, targetUrl), confirmed.toString());
+        }
         CapabilitySnapshotEntity callbackSnapshot = capabilitySnapshotMapper.selectOne(
                 Wrappers.<CapabilitySnapshotEntity>lambdaQuery()
                         .eq(CapabilitySnapshotEntity::getProjectId, project.getId())
@@ -185,15 +191,12 @@ public class CapabilityScanProjectReadinessService {
         if (callbackSnapshot != null) {
             String verifiedAt = callbackSnapshot.getCreatedAt() == null
                     ? null : callbackSnapshot.getCreatedAt().toString();
-            if (project.getUpdateTime() != null
-                    && (callbackSnapshot.getCreatedAt() == null
-                    || callbackSnapshot.getCreatedAt().isBefore(project.getUpdateTime()))
-                    && !callbackSnapshotMatchesCurrentEndpoint(callbackSnapshot, project)) {
+            if (!callbackSnapshotMatchesCurrentEndpoint(callbackSnapshot, targetUrl)) {
                 return new CallbackCheck(new SdkAccessCheckItem(
                         "SDK_SYNC_CALLBACK",
                         "SDK 同步回调",
                         "WARN",
-                        "STALE_EVIDENCE: 项目接入配置已在上次签名回调后更新，请重新执行 SDK 同步验证",
+                        "STALE_EVIDENCE: 历史快照无法确认当前回调地址，请重新执行 SDK 同步验证",
                         targetUrl), verifiedAt);
             }
             return new CallbackCheck(new SdkAccessCheckItem(
@@ -218,8 +221,7 @@ public class CapabilityScanProjectReadinessService {
                 targetUrl), null);
     }
 
-    private boolean callbackSnapshotMatchesCurrentEndpoint(CapabilitySnapshotEntity snapshot,
-                                                           ScanProjectEntity project) {
+    private boolean callbackSnapshotMatchesCurrentEndpoint(CapabilitySnapshotEntity snapshot, String targetUrl) {
         if (!StringUtils.hasText(snapshot.getPayloadJson())) {
             return false;
         }
@@ -228,13 +230,10 @@ public class CapabilityScanProjectReadinessService {
             if (!capabilities.isArray() || capabilities.isEmpty()) {
                 return false;
             }
-            String currentBaseUrl = normalizeHttpBaseUrl(project.getBaseUrl());
-            String currentContextPath = normalizeContextPath(project.getContextPath());
             for (JsonNode capability : capabilities) {
                 String snapshotBaseUrl = normalizeHttpBaseUrl(capability.path("baseUrl").asText(null));
-                String snapshotContextPath = normalizeContextPath(capability.path("contextPath").asText(null));
-                if (!Objects.equals(currentBaseUrl, snapshotBaseUrl)
-                        || !Objects.equals(currentContextPath, snapshotContextPath)) {
+                String snapshotContextPath = capability.path("contextPath").asText(null);
+                if (!targetUrl.equals(CapabilitySdkCallbackTarget.url(snapshotBaseUrl, snapshotContextPath))) {
                     return false;
                 }
             }
@@ -253,14 +252,6 @@ public class CapabilityScanProjectReadinessService {
         } catch (IllegalArgumentException ex) {
             return false;
         }
-    }
-
-    private String normalizeContextPath(String contextPath) {
-        if (!StringUtils.hasText(contextPath)) {
-            return "";
-        }
-        String trimmed = contextPath.trim();
-        return trimmed.startsWith("/") ? trimmed : "/" + trimmed;
     }
 
     private String normalizeHttpBaseUrl(String baseUrl) {

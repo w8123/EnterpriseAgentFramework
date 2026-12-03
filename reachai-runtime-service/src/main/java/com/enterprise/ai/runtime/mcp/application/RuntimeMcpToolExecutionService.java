@@ -1,6 +1,7 @@
 package com.enterprise.ai.runtime.mcp.application;
 
 import com.enterprise.ai.common.capability.CapabilityInvocationStatus;
+import com.enterprise.ai.common.capability.HttpApiJsonBinding;
 import com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionCancellation;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionEventSink;
@@ -14,6 +15,7 @@ import com.enterprise.ai.runtime.trace.RuntimeTraceEvidenceWriter;
 import com.enterprise.ai.runtime.workflow.RuntimePublishedWorkflowSnapshot;
 import com.enterprise.ai.runtime.workflow.RuntimePublishedWorkflowSnapshotQuery;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.NullNode;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -120,9 +122,9 @@ public class RuntimeMcpToolExecutionService {
             finishMetadata.put("businessOutcome", "UNCONFIRMED");
         }
         if (outcome.nodeCount() != null) finishMetadata.put("nodeCount", outcome.nodeCount());
-        runLifecycleService.finishMcp(traceId, outcome.success(), outcome.code(),
-                !outcome.output().isEmpty(), finishMetadata);
-        finishRootTrace(root, outcome.success(), outcome.code(), !outcome.output().isEmpty());
+        boolean hasBusinessOutput = outcome.success() && !outcome.output().isEmpty();
+        runLifecycleService.finishMcp(traceId, outcome.success(), outcome.code(), hasBusinessOutput, finishMetadata);
+        finishRootTrace(root, outcome.success(), outcome.code(), hasBusinessOutput);
         return outcome;
     }
 
@@ -149,6 +151,7 @@ public class RuntimeMcpToolExecutionService {
                 return ExecutionOutcome.success(output, null, null, null);
             }
             if (result.status() == CapabilityInvocationStatus.BUSINESS_FAILED) {
+                if (result.publicReadRefusal() != null) return ExecutionOutcome.refused(result.publicReadRefusal(), null);
                 return ExecutionOutcome.failure("MCP_CAPABILITY_BUSINESS_FAILED", null, null);
             }
             return ExecutionOutcome.failure(result.code() == null ? "MCP_CAPABILITY_TECHNICAL_FAILED" : result.code(), null, null);
@@ -211,14 +214,58 @@ public class RuntimeMcpToolExecutionService {
                 return ExecutionOutcome.failure("MCP_WORKFLOW_INTERACTION_UNSUPPORTED", null, null, nodeCount);
             }
             if (!result.success()) {
-                return ExecutionOutcome.failure(firstText(result.code(), "MCP_WORKFLOW_EXECUTION_FAILED"),
-                        null, null, nodeCount);
+                String refusal = result.singleReadRefusal();
+                if (refusal != null && snapshot.sdkOutput() != null && snapshot.sdkOutput().exits().contains(result.nodeId())) {
+                    return ExecutionOutcome.refused(refusal, nodeCount);
+                }
+                String code = firstText(result.code(), "MCP_WORKFLOW_EXECUTION_FAILED");
+                if (snapshot.sdkOutput() != null && "TOOL".equals(result.nodeType())
+                        && !List.of("HTTP_API_WORKFLOW_RESULT_UNCONFIRMED", "RUNTIME_GRAPH_TOOL_BUSINESS_RESPONSE_FAILED",
+                                "CAPABILITY_PUBLISHED_CONTRACT_REQUIRED").contains(code)) {
+                    // Upstream tools may supply their own diagnostic code and message.
+                    code = "MCP_WORKFLOW_TOOL_FAILED";
+                }
+                return ExecutionOutcome.failure(code, null, null, nodeCount);
             }
+            if (snapshot.sdkOutput() != null) return typedWorkflowResult(snapshot.sdkOutput(), result, nodeCount);
             Map<String, Object> output = new LinkedHashMap<>();
             if (result.answer() != null) output.put("answer", result.answer());
             return ExecutionOutcome.success(output, null, null, nodeCount);
         } finally {
             timeout.cancel(false);
+        }
+    }
+
+    private ExecutionOutcome typedWorkflowResult(RuntimePublishedWorkflowSnapshot.SdkOutput output,
+                                                  RuntimeGraphSpecExecutionResult result, int nodeCount) {
+        final String mismatch = "MCP_WORKFLOW_OUTPUT_CONTRACT_MISMATCH";
+        Map<String, Object> metadata = result.metadata() == null ? Map.of() : result.metadata();
+        if (result.nodeId() == null || result.nodeType() == null || !output.exits().contains(result.nodeId())
+                || metadata.containsKey("errorPolicyDecision") || metadata.containsKey("businessIndexResolution")) return ExecutionOutcome.failure(mismatch, null, null, nodeCount);
+
+        Object value;
+        switch (result.nodeType()) {
+            case "TOOL" -> {
+                // A successful void method has no business data. Its legacy structuredOutput is the remote envelope.
+                if (!(metadata.get("confirmedBusinessData") instanceof Boolean present))
+                    return ExecutionOutcome.failure(mismatch, null, null, nodeCount);
+                value = present ? metadata.get("structuredOutput") : null;
+            }
+            case "ANSWER", "LLM" -> value = result.answer();
+            case "CODE", "TEMPLATE", "PARAMETER_EXTRACT" -> {
+                if (!metadata.containsKey("structuredOutput")) return ExecutionOutcome.failure(mismatch, null, null, nodeCount);
+                value = metadata.get("structuredOutput");
+            }
+            default -> { return ExecutionOutcome.failure(mismatch, null, null, nodeCount); }
+        }
+        try {
+            if (!("null".equals(output.schema().path("type").asText()) && value == null)) {
+                value = HttpApiJsonBinding.bind(output.schema(), value, objectMapper);
+            }
+            return ExecutionOutcome.success(Map.of("workflowCode", output.workflowCode(), "outputContract", output.contract(),
+                    "data", value == null ? NullNode.instance : value), null, null, nodeCount);
+        } catch (IllegalArgumentException invalid) {
+            return ExecutionOutcome.failure(mismatch, null, null, nodeCount);
         }
     }
 
@@ -362,6 +409,11 @@ public class RuntimeMcpToolExecutionService {
 
         static ExecutionOutcome failure(String code, String runId, String traceId) {
             return failure(code, runId, traceId, null);
+        }
+
+        static ExecutionOutcome refused(String message, Integer nodeCount) {
+            return new ExecutionOutcome(false, com.enterprise.ai.common.capability.CapabilityInvocationResponse.BUSINESS_REFUSED,
+                    Map.of("publicMessage", message), null, null, nodeCount);
         }
 
         static ExecutionOutcome failure(String code, String runId, String traceId, Integer nodeCount) {

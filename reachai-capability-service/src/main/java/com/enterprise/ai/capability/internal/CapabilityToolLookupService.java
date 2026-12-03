@@ -28,6 +28,9 @@ public class CapabilityToolLookupService {
         Map<String, Object> result = toMap(BusinessMethodInvocationProjection.from(method));
         result.put("assetId", method.asset().getId());
         result.put("acceptedRevisionId", method.revision().getId());
+        if (method.declaration().metadata().containsKey("implementationRevision")) {
+            result.put("implementationRevision", method.declaration().metadata().get("implementationRevision"));
+        }
         result.put("businessContractHash", method.revision().getContractHash());
         result.put("bindingHash", method.revision().getBindingHash());
         result.put("contractHash", method.revision().getInvocationHash());

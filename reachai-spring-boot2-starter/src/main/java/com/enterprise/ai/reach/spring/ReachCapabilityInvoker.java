@@ -13,6 +13,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -29,6 +30,7 @@ public class ReachCapabilityInvoker {
     private final ApplicationContext applicationContext;
     private final Object[] directBeans;
     private boolean initialized;
+    private Map<String, String> methodRevisions;
 
     public ReachCapabilityInvoker(ApplicationContext applicationContext) {
         this.applicationContext = applicationContext;
@@ -76,6 +78,41 @@ public class ReachCapabilityInvoker {
             }
         }
         return false;
+    }
+
+    boolean servesRevision(String capabilityName, String revision) {
+        ensureInitialized();
+        Handler handler = handlers.get(capabilityName);
+        if (handler == null) return revision == null;
+        String localRevision = com.enterprise.ai.reach.sdk.capability.ReachCapabilityRevision.optional(handler.capability.implementationRevision());
+        return java.util.Objects.equals(revision, localRevision);
+    }
+
+    /** A complete snapshot of the versioned routes served by this invoker. */
+    synchronized Map<String, String> methodRevisions() {
+        ensureInitialized();
+        if (methodRevisions == null) {
+            Map<String, String> versions = new LinkedHashMap<String, String>();
+            for (Map.Entry<String, Handler> entry : handlers.entrySet()) {
+                String revision = com.enterprise.ai.reach.sdk.capability.ReachCapabilityRevision.optional(
+                        entry.getValue().capability.implementationRevision());
+                if (revision != null) versions.put(entry.getKey(), revision);
+            }
+            methodRevisions = Collections.unmodifiableMap(versions);
+        }
+        return methodRevisions;
+    }
+
+    boolean requiresBusinessIdentity(String capabilityName) {
+        ensureInitialized();
+        Handler handler = handlers.get(capabilityName);
+        return handler != null && handler.capability.businessIdentityRequired();
+    }
+
+    boolean isReadOnly(String capabilityName) {
+        ensureInitialized();
+        Handler handler = handlers.get(capabilityName);
+        return handler != null && handler.capability.sideEffect() == com.enterprise.ai.reach.sdk.annotation.ReachSideEffectLevel.READ;
     }
 
     public boolean requiresBusinessIndexGuard(String capabilityName) {

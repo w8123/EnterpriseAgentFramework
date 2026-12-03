@@ -19,6 +19,8 @@ Agent 可以直接理解员工的话，但「查库存」这种事每次都应�
 
 ## 第 1 步：新建 Workflow
 
+使用 Java 显式定义的流程会在项目登记后自动出现在此列表。打开「代码定义」的流程可以核对图、节点入出参、发布和查看运行记录。修改步骤时在项目中编辑并同步，见 [Java 定义](java-definitions.md)。
+
 左侧「智能体开发 → Workflow」：
 
 ![Workflow 列表](../images/manual/dev-workflows.webp)

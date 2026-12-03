@@ -112,6 +112,31 @@ public class AgentSkillCatalogService {
         return new BindingDescriptor(summary(skill), versionView(version));
     }
 
+    /** Resolve an exact version by name before the normal binding authorization and attestation. */
+    public record VersionReference(Long skillId, Long skillVersionId) {}
+
+    public VersionReference projectVersionByName(String projectCode, String qualifiedName, String exactVersion) {
+        String[] parts = qualifiedName == null ? new String[0] : qualifiedName.split("/", -1);
+        if (parts.length != 2 || !StringUtils.hasText(parts[0]) || !StringUtils.hasText(parts[1])
+                || !StringUtils.hasText(exactVersion)) {
+            throw AgentSkillException.notFound("Skill requires publisher/name and a version");
+        }
+        String publisher = publisher(parts[0]);
+        String name = requiredName(parts[1]);
+        AgentSkillEntity skill = findSkill("PROJECT:" + projectCode, publisher, name);
+        if (skill == null) {
+            AgentSkillEntity shared = findSkill("SHARED:*", publisher, name);
+            AgentSkillEntity global = findSkill("PUBLIC:*", publisher, name);
+            if (shared != null && global != null) throw AgentSkillException.invalidState(
+                    "Ambiguous shared and public Skill: " + qualifiedName);
+            skill = shared == null ? global : shared;
+        }
+        if (skill == null) throw AgentSkillException.notFound("Skill not found: " + qualifiedName);
+        AgentSkillVersionEntity version = findVersion(skill.getId(), exactVersion);
+        if (version == null) throw AgentSkillException.notFound("Skill version not found: " + qualifiedName + "@" + exactVersion);
+        return new VersionReference(skill.getId(), version.getId());
+    }
+
     public List<ReviewView> reviews(Long skillId, Long versionId) {
         requireVersion(skillId, versionId);
         return reviewMapper.selectList(Wrappers.<AgentSkillReviewEntity>lambdaQuery()

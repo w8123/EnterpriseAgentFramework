@@ -45,6 +45,13 @@ export const developerShots = [
   }),
   devPage('dev-project-detail', '项目详情', '/registry/projects/yudao-erp'),
   devPage('dev-sdk-access', '项目接入工作台', '/registry/projects/yudao-erp/sdk-access'),
+  devPage('dev-code-agent', '代码 Agent 接入状态', '/registry/projects/' +
+    encodeURIComponent(process.env.REACHAI_SDK_EXAMPLE_PROJECT || 'yudao-erp') + '/sdk-access', async page => {
+    const panel = page.getByRole('region', { name: '代码 Agent 接入' })
+    await panel.waitFor()
+    await panel.getByText(/正在读取|正在核对/).waitFor({ state: 'hidden' })
+    return panel
+  }),
   devPage('dev-capabilities', '业务能力目录', '/business-capabilities'),
   devPage('dev-capability-detail', '业务方法详情', '/business-capabilities', async page => {
     await page.locator('tr', { hasText: '查询产品库存' }).getByText('查看').first().click()

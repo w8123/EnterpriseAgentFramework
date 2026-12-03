@@ -27,8 +27,15 @@ public final class RuntimeAgentGraphSyncContracts {
             String systemPrompt,
             String visibility,
             GraphSpec graphSpec,
-            Map<String, Object> metadata
+            Map<String, Object> metadata,
+            Map<String, Object> outputSchema,
+            Long sourceRevision
     ) {
+        public AgentGraphRegistration(String code, String name, String description, String executionEngine,
+                                      String modelInstanceId, String systemPrompt, String visibility,
+                                      GraphSpec graphSpec, Map<String, Object> metadata) {
+            this(code, name, description, executionEngine, modelInstanceId, systemPrompt, visibility, graphSpec, metadata, null, null);
+        }
     }
 
     public record AgentGraphSyncResponse(

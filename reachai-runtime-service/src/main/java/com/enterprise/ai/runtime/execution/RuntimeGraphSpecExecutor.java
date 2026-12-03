@@ -88,6 +88,11 @@ public final class RuntimeGraphSpecExecutor {
     }
 
     @Autowired(required = false)
+    public void setSdkResourceGuard(com.enterprise.ai.runtime.client.control.RuntimeSdkResourceGuard guard) {
+        engine.setSdkResourceGuard(guard);
+    }
+
+    @Autowired(required = false)
     public void setSubWorkflowPort(RuntimeSubWorkflowPort subWorkflowPort) {
         engine.setSubWorkflowPort(subWorkflowPort);
     }

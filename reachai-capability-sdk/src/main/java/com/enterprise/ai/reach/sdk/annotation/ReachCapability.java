@@ -15,6 +15,9 @@ public @interface ReachCapability {
 
     String description() default "";
 
+    /** Stable business rule revision. Change it when an incompatible implementation is deployed. */
+    String implementationRevision() default "";
+
     String domain() default "";
 
     String module() default "";

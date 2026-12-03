@@ -334,7 +334,7 @@ class ControlProxyClientContractTest {
         assertRequestHeader(registerProject, 1, "X-ReachAI-Registry-Enrollment-Token");
         assertSignatureHeaders(registerProject, 2);
 
-        Method listInstances = CapabilityProxyClient.class.getMethod("listInstances", String.class);
+        Method listInstances = CapabilityProxyClient.class.getMethod("listInstances", String.class, boolean.class);
         assertMapping(listInstances, RequestMethod.GET, "/api/registry/projects/{projectCode}/instances");
         assertEquals(ResponseEntity.class, listInstances.getReturnType());
 

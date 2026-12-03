@@ -174,7 +174,7 @@ public class RuntimeAgentConfigService {
                 || !"DRAFT".equals(draft.base().status())) throw new RuntimeAgentDraftConflictException();
         var target = requireVersion(agent.getId(), command.configVersionId());
         return new AgentDraftPublicationView(agent.getId(), agent.getProjectId(), agent.getProjectCode(),
-                draft.revision(), draft.base(), agent.getActiveConfigVersionId(), publicationWorkflowVersions(target), publicationIdentity(agent));
+                draft.revision(), draft.base(), agent.getActiveConfigVersionId(), previewWorkflowPins(agent, target), publicationIdentity(agent));
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -241,7 +241,12 @@ public class RuntimeAgentConfigService {
 
     @Transactional
     public AgentConfigVersionView saveDraft(String agentId, AgentConfigDraftRequest request) {
-        requireLockedAgent(agentId);
+        requireLockedAgent(agentId).requireStudioWrite();
+        return writeDraft(agentId, request);
+    }
+
+    /** Only the project-authenticated registration owner calls this under the Agent row lock. */
+    AgentConfigVersionView writeDraft(String agentId, AgentConfigDraftRequest request) {
         AgentConfigDraftRequest body = request == null ? emptyDraft() : request;
         RuntimeAgentConfigVersionEntity draft = configMapper.selectOne(
                 Wrappers.<RuntimeAgentConfigVersionEntity>lambdaQuery()
@@ -319,6 +324,7 @@ public class RuntimeAgentConfigService {
             String agentId, WorkflowToolRequest request, String replacedWorkflowId, String modelInstanceId,
             String publishedBy, boolean preserveToolConfiguration, AgentConfigDraftRequest initialDefaults) {
         RuntimeAgentEntity agent = requireLockedAgent(agentId);
+        agent.requireStudioWrite();
         if (request == null || !StringUtils.hasText(request.workflowId())) {
             throw new IllegalArgumentException("workflowId is required for Agent Workflow Tool");
         }
@@ -393,6 +399,7 @@ public class RuntimeAgentConfigService {
     public PublishLatestWorkflowsResult publishLatestWorkflowVersions(
             String agentId, Long expectedActiveConfigVersionId, String publishedBy) {
         RuntimeAgentEntity agent = requireLockedAgent(agentId);
+        agent.requireStudioWrite();
         if (expectedActiveConfigVersionId == null) {
             throw new IllegalArgumentException("expectedActiveConfigVersionId is required");
         }
@@ -473,6 +480,9 @@ public class RuntimeAgentConfigService {
             throw new IllegalArgumentException("only DRAFT Agent config can be published");
         }
         validatePublishable(target);
+        if ("SDK".equals(agent.getDefinitionAuthority())) {
+            replaceTools(agent.getId(), target, sdkWorkflowTools(agent, target));
+        }
         if (refreshAllWorkflowPins) pinWorkflowVersions(target, expectedWorkflowVersions);
         validatePinnedApiRisk(target);
         validateSkillBindings(target, agent.getProjectCode());
@@ -506,7 +516,7 @@ public class RuntimeAgentConfigService {
      */
     @Transactional
     public AgentConfigVersionView copyToDraft(String agentId, Long configVersionId) {
-        requireLockedAgent(agentId);
+        requireLockedAgent(agentId).requireStudioWrite();
         RuntimeAgentConfigVersionEntity source = requireVersion(agentId, configVersionId);
         if ("DRAFT".equalsIgnoreCase(source.getStatus())) {
             return toView(source);
@@ -639,7 +649,7 @@ public class RuntimeAgentConfigService {
     @Transactional
     public AgentConfigVersionView upsertWorkflowToolInDraft(String agentId,
                                                             WorkflowToolRequest requestedTool) {
-        requireLockedAgent(agentId);
+        requireLockedAgent(agentId).requireStudioWrite();
         if (requestedTool == null || !StringUtils.hasText(requestedTool.workflowId())) {
             throw new IllegalArgumentException("workflowId is required for Agent Workflow Tool");
         }
@@ -689,7 +699,7 @@ public class RuntimeAgentConfigService {
             String agentId,
             String replacedWorkflowId,
             WorkflowToolRequest requestedTool) {
-        requireLockedAgent(agentId);
+        requireLockedAgent(agentId).requireStudioWrite();
         if (!StringUtils.hasText(replacedWorkflowId)) {
             throw new IllegalArgumentException(
                     "replaceWorkflowId is required for Workflow Tool replacement");
@@ -755,6 +765,8 @@ public class RuntimeAgentConfigService {
         }
         String normalizedAgentId = agentId.trim();
         agentMapper.lockById(normalizedAgentId);
+        RuntimeAgentEntity identity = agentMapper.selectById(normalizedAgentId);
+        if (identity != null) identity.requireStudioWrite();
         toolMapper.delete(Wrappers.<RuntimeAgentWorkflowToolEntity>lambdaQuery()
                 .eq(RuntimeAgentWorkflowToolEntity::getAgentId, normalizedAgentId));
         skillBindingMapper.delete(Wrappers.<RuntimeAgentSkillBindingEntity>lambdaQuery()
@@ -1442,6 +1454,31 @@ public class RuntimeAgentConfigService {
 
     private Map<String, Long> publicationWorkflowVersions(RuntimeAgentConfigVersionEntity target) {
         return publicationWorkflowVersions(enabledPublicationTools(target));
+    }
+
+    private Map<String, Long> previewWorkflowPins(RuntimeAgentEntity agent, RuntimeAgentConfigVersionEntity target) {
+        if (!"SDK".equals(agent.getDefinitionAuthority())) return publicationWorkflowVersions(target);
+        var versions = new LinkedHashMap<String, Long>();
+        for (var tool : sdkWorkflowTools(agent, target)) {
+            versions.put(tool.workflowId(), requireActivePublishedWorkflow(tool.workflowId()).version().id());
+        }
+        return versions;
+    }
+
+    private List<WorkflowToolRequest> sdkWorkflowTools(RuntimeAgentEntity agent, RuntimeAgentConfigVersionEntity target) {
+        JsonNode codes;
+        try { codes = objectMapper.readTree(target.getConfigJson()).path("sdkWorkflowCodes"); }
+        catch (Exception invalid) { throw new IllegalArgumentException("Invalid SDK Agent Workflow references", invalid); }
+        if (!codes.isArray()) throw new IllegalArgumentException("Missing SDK Agent Workflow references");
+        List<WorkflowToolRequest> tools = new ArrayList<>();
+        for (JsonNode code : codes) {
+            String id = workflowCatalog.resolveSdkWorkflow(agent.getProjectId(), agent.getProjectCode(), code.asText());
+            Entry current = requireActivePublishedWorkflow(id);
+            if (!current.version().executable()) throw new IllegalArgumentException("Workflow is not executable: " + code.asText());
+            tools.add(new WorkflowToolRequest(id, workflowToolName(code.asText()), null, null, null, null,
+                    "workflow:" + current.workflow().keySlug(), null, true, tools.size()));
+        }
+        return tools;
     }
 
     private AgentPublicationIdentity publicationIdentity(RuntimeAgentEntity agent) {

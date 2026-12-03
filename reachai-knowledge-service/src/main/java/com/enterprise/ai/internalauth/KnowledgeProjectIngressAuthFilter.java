@@ -119,7 +119,9 @@ public class KnowledgeProjectIngressAuthFilter extends OncePerRequestFilter {
                 || !InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL.equals(source)
                 || !project.matches("[a-z0-9][a-z0-9_-]{0,95}")
                 || !credentialActor.matches("credential:[1-9][0-9]{0,18}")
-                || !path.startsWith(PREFIX + "/" + project + "/biz-index/")
+                || !(path.startsWith(PREFIX + "/" + project + "/biz-index/")
+                    || ("POST".equals(request.getMethod()) && (path.equals(PREFIX + "/" + project + "/knowledge/search")
+                    || path.equals(PREFIX + "/" + project + "/knowledge/resolve"))))
                 || timestamp.length() > 20 || nonce.length() > 128
                 || digest.length() != 64 || signature.length() != 64) {
             return null;

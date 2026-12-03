@@ -145,12 +145,14 @@ class InternalServiceAuthFilterTest {
         }
     }
 
-    @Test void agentGraphSyncRequiresProjectCredentialForTheSameProject() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"agent-graphs/sync", "agents/sync", "workflow-run-events"})
+    void sdkSourceWritesRequireProjectCredentialForTheSameProject(String operation) throws Exception {
         String secret = "agent-graph-sync-test-secret-at-least-32-bytes";
         var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024);
         var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
                 new InMemoryInternalAuthNonceStore()), properties);
-        String path = "/api/registry/projects/yudao-erp/agent-graphs/sync";
+        String path = "/api/registry/projects/yudao-erp/" + operation;
         byte[] body = "{\"graphs\":[]}".getBytes(StandardCharsets.UTF_8);
 
         var unsigned = new MockHttpServletResponse();

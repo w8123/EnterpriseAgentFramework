@@ -10,8 +10,9 @@ export function issueRegistryEnrollment(request: RegistryEnrollmentRequest) {
   return controlRequest.post<RegistryEnrollmentToken>('/api/platform/registry-enrollments', request, { errorFeedback: 'local' })
 }
 
-export function listRegistryProjectInstances(projectCode: string) {
-  return controlRequest.get<ProjectInstance[]>(`/api/registry/projects/${projectCode}/instances`)
+export function listRegistryProjectInstances(projectCode: string, onlineOnly = false) {
+  return controlRequest.get<ProjectInstance[]>(`/api/registry/projects/${encodeURIComponent(projectCode)}/instances`,
+    onlineOnly ? { params: { onlineOnly: true }, errorFeedback: 'local' } : undefined)
 }
 
 export function updateRegistryProjectInstanceStatus(projectCode: string, data: { instanceId: string; status: ProjectInstance['status'] }) {

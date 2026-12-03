@@ -51,6 +51,8 @@
     />
 
     <main v-else-if="!project || isSdkBackedProject" class="access-workbench">
+      <SdkAgentReadinessPanel v-if="project && project.projectCode === projectCode && projectCode"
+        :project-id="project.id" :project-code="projectCode" />
       <section v-show="accessMode === 'manual'" class="manual-access-pane wizard-shell">
         <section class="step-progress access-progress--refined" aria-label="SDK 接入步骤">
           <div class="access-progress">
@@ -266,6 +268,7 @@
             </section>
             <section class="config-section">
               <h3>2. 同步并核对能力</h3>
+              <p v-if="sdkLanguage === 'java'">Java 注解模式默认在项目注册后同步业务方法。可在「代码 Agent 接入」核对节点依赖。需要验证平台到业务系统的签名回调时，执行下方扫描。</p>
               <p>打开本项目的「接入与变更」，选择「同步与发现 → 扫描并同步接口」。确认同步目标、响应和实例，在能力目录核对本次开放的方法及输入输出，显式接纳需要生效的契约变化。</p>
               <el-link v-if="capabilitySyncHref" :href="capabilitySyncHref" type="primary" target="_blank" rel="noopener noreferrer">打开接入与变更</el-link>
             </section>
@@ -719,6 +722,7 @@ import { LiquidGlassButton, LiquidGlassCard, LiquidGlassNotice, LiquidGlassSelec
 import HeaderModeSwitch, { type HeaderModeOption } from '@/components/common/HeaderModeSwitch.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ProjectRouteMissingState from '@/views/registry/components/ProjectRouteMissingState.vue'
+import SdkAgentReadinessPanel from '@/views/registry/components/SdkAgentReadinessPanel.vue'
 import ProjectWorkbenchLoadErrorState from '@/views/registry/components/ProjectWorkbenchLoadErrorState.vue'
 import SdkArtifactInstall from '@/views/registry/components/SdkArtifactInstall.vue'
 import SdkBusinessConnectionIllustration from '@/views/registry/components/SdkBusinessConnectionIllustration.vue'

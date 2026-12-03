@@ -6,8 +6,13 @@
 
 | Contract | Owner service | Consumers | 浏览器直连 |
 | --- | --- | --- | --- |
+| `POST /internal/control/sdk-resource-grants/check` | `reachai-control-service` | `reachai-runtime-service` | No；仅接收 Runtime 对正文的精确签名，按项目 ID、编码、已发布资源别名和固定目标校验现行授权 |
+| `POST /internal/model/project-generation` | `reachai-model-service` | `reachai-control-service` | No；Control 精确签名，Model 核对实例状态、归属和模型类型 |
+| `POST /internal/knowledge/project-ingress/projects/{project}/knowledge/search` | `reachai-knowledge-service` | `reachai-control-service` | No；Control 使用已验证项目身份签名，Knowledge 按授权的知识库数字 ID、项目或工作区、ALL_CALLERS 及当前文件权限释放证据 |
+| `POST /internal/knowledge/project-ingress/projects/{project}/knowledge/resolve` | `reachai-knowledge-service` | `reachai-control-service` | No；Knowledge 核对实际库的项目、工作区、可读范围后返回数字 ID 和编码，供代码 Workflow 固定引用 |
 | `POST /internal/runtime/workflow-releases/context`, `POST /internal/runtime/workflow-releases/publish` | `reachai-runtime-service` | `reachai-control-service` | No；签名的平台身份、匹配项目及完整发布快照摘要；Control 负责个人审批的一次消费 |
 | `POST /internal/runtime/workflows/studio/read-only-trials` | `reachai-runtime-service` | `reachai-control-service` | No |
+| `POST /internal/runtime/agent-config-drafts/sdk-dependencies` | `reachai-runtime-service` | `reachai-control-service` | No；签名的平台会话和项目范围，返回当前代码修订、模型绑定、Workflow 与方法引用，供接入工作台读取 |
 | `POST /internal/runtime/agent-config-drafts/context`, `POST /internal/runtime/agent-config-drafts/versions`, `POST /internal/runtime/agent-config-drafts/save`, `POST /internal/runtime/agent-config-drafts/copy`, `POST /internal/runtime/agent-config-drafts/publish`, `POST /internal/runtime/agent-config-drafts/publication-context`, `POST /internal/runtime/agent-config-drafts/publish-approved` | `reachai-runtime-service` | `reachai-control-service` | No；要求签名的平台会话身份及匹配项目；审核发布固定 Workflow 版本 |
 | `POST /internal/runtime/project-agent-config-drafts/context`, `POST /internal/runtime/project-agent-config-drafts/versions`, `POST /internal/runtime/project-agent-config-drafts/save`, `POST /internal/runtime/project-agent-config-drafts/publish` | `reachai-runtime-service` | `reachai-control-service` | No；仅已验证 AI Coding 项目 Key 派生的签名 `PROJECT_CREDENTIAL`，项目归属与修订原子校验；与平台会话入口隔离 |
 | Runtime compatibility paths: `POST /api/runtime/debug-sessions`, `/stream`, `GET /{sessionId}`, `POST /{sessionId}/submit`, `/submit/stream`, `/cancel` | `reachai-runtime-service` | `reachai-control-service` | No |

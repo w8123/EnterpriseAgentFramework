@@ -1506,6 +1506,10 @@ CREATE TABLE IF NOT EXISTS `runtime_agent` (
     `name`               VARCHAR(128) NOT NULL,
     `description`        VARCHAR(512) DEFAULT NULL,
     `visibility`         VARCHAR(32)  NOT NULL DEFAULT 'PROJECT',
+    `definition_authority` VARCHAR(16) NOT NULL DEFAULT 'STUDIO',
+    `source_code` VARCHAR(96) DEFAULT NULL,
+    `source_revision` BIGINT DEFAULT NULL,
+    `source_digest` CHAR(64) DEFAULT NULL,
     `active_config_version_id` BIGINT DEFAULT NULL COMMENT '当前发布的 Agent 配置版本 ID',
     `allowed_roles_json` TEXT         DEFAULT NULL,
     `enabled`            TINYINT(1)   NOT NULL DEFAULT 1,
@@ -1513,6 +1517,7 @@ CREATE TABLE IF NOT EXISTS `runtime_agent` (
     `updated_at`         DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_ai_agent_key_slug` (`key_slug`),
+    UNIQUE KEY `uk_runtime_agent_source` (`project_id`, `source_code`),
     KEY `idx_ai_agent_project` (`project_id`, `enabled`),
     KEY `idx_ai_agent_project_code` (`project_code`, `enabled`),
     KEY `idx_runtime_agent_active_config` (`active_config_version_id`)
@@ -2090,6 +2095,19 @@ CREATE TABLE IF NOT EXISTS `runtime_managed_execution_outbox` (
   KEY `idx_runtime_managed_outbox_dispatch` (`status`, `available_at`, `lease_expires_at`, `id`),
   KEY `idx_runtime_managed_outbox_execution` (`execution_id`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Durable Managed Executor status and artifact notification outbox';
+
+CREATE TABLE IF NOT EXISTS `control_sdk_agent_registration_attempt` (
+  `project_id` BIGINT NOT NULL,
+  `project_code` VARCHAR(96) NOT NULL,
+  `agent_code` VARCHAR(96) NOT NULL,
+  `source_revision` BIGINT NOT NULL,
+  `attempt_number` BIGINT NOT NULL DEFAULT 0,
+  `model_alias` VARCHAR(128) DEFAULT NULL,
+  `diagnostic` VARCHAR(48) NOT NULL,
+  `attempted_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`project_id`, `agent_code`),
+  KEY `idx_control_sdk_agent_attempt_project` (`project_id`, `project_code`, `attempted_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS `control_managed_execution_inbox` (
   `event_id` VARCHAR(64) NOT NULL,

@@ -83,7 +83,9 @@ public class RuntimeWorkflowDebugService {
         RuntimeWorkflowDefinitionEntity saved = StringUtils.hasText(actual.workflowId())
                 ? workflowDefinitionService.findById(actual.workflowId()).orElseThrow(
                         () -> new MissingDebugWorkflow(actual.workflowId())) : null;
-        String graph = firstText(actual.graphSpecJson(), saved == null ? null : saved.getGraphSpecJson());
+        boolean sdk = saved != null && WorkflowSemanticValues.AUTHORITY_SDK.equals(saved.getDefinitionAuthority());
+        String graph = sdk ? saved.getGraphSpecJson() : firstText(actual.graphSpecJson(), saved == null ? null : saved.getGraphSpecJson());
+        if (sdk) RuntimePublishedWorkflowSnapshot.requireSdkResourceBindings(saved, graph);
         if (StringUtils.hasText(graph)) {
             GraphSpecResolution parsed = parseGraphSpec(graph);
             if (parsed.success()) graph = parsed.graphSpecJson();
@@ -98,7 +100,7 @@ public class RuntimeWorkflowDebugService {
                 WorkflowSemanticValues.normalizeExecutionEngine(firstText(
                         saved == null ? actual.executionEngine() : saved.getExecutionEngine(),
                         WorkflowSemanticValues.ENGINE_GRAPH_SPEC)),
-                firstText(actual.modelInstanceId(), saved == null ? null : saved.getDefaultModelInstanceId()),
+                sdk ? saved.getDefaultModelInstanceId() : firstText(actual.modelInstanceId(), saved == null ? null : saved.getDefaultModelInstanceId()),
                 graph, firstText(actual.canvasJson(), saved == null ? null : saved.getCanvasJson()));
     }
 

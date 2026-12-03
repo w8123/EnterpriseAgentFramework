@@ -31,6 +31,7 @@ import javax.sql.DataSource;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -142,7 +143,7 @@ class RegistryInstanceConcurrencyTest {
         LocalDateTime lastHeartbeat = LocalDateTime.now().minusDays(9).withNano(0);
         jdbc.update("UPDATE capability_project_instance SET last_heartbeat_at = ?", lastHeartbeat);
 
-        var instance = lifecycle.listInstances(project).get(0);
+        var instance = lifecycle.listInstances(project, false).get(0);
 
         assertEquals("STALE", instance.getStatus());
         assertEquals(lastHeartbeat, instance.getLastHeartbeatAt());
@@ -152,18 +153,18 @@ class RegistryInstanceConcurrencyTest {
     @Test void missingHeartbeatCannotBeReportedAsOnline() {
         heartbeat("initial");
         jdbc.update("UPDATE capability_project_instance SET last_heartbeat_at = NULL");
-        assertEquals("STALE", lifecycle.listInstances(project).get(0).getStatus());
+        assertEquals("STALE", lifecycle.listInstances(project, false).get(0).getStatus());
     }
 
     @Test void newHeartbeatRevivesExpiredOnlineObservation() {
         heartbeat("initial");
         jdbc.update("UPDATE capability_project_instance SET last_heartbeat_at = ?", LocalDateTime.now().minusDays(9));
-        assertEquals("STALE", lifecycle.listInstances(project).get(0).getStatus());
+        assertEquals("STALE", lifecycle.listInstances(project, false).get(0).getStatus());
 
         var response = tx.execute(s -> lifecycle.heartbeat(project, request("revived")));
 
         assertEquals("ONLINE", response.instance().getStatus());
-        assertEquals("ONLINE", lifecycle.listInstances(project).get(0).getStatus());
+        assertEquals("ONLINE", lifecycle.listInstances(project, false).get(0).getStatus());
     }
 
     @Test void administrativeOnlineStatusDoesNotReplaceFreshHeartbeatEvidence() {
@@ -172,7 +173,7 @@ class RegistryInstanceConcurrencyTest {
         var response = tx.execute(s -> lifecycle.updateInstanceStatus(project, "worker", "ONLINE"));
         assertEquals("STALE", response.getStatus());
         status("DISABLED");
-        assertEquals("DISABLED", lifecycle.listInstances(project).get(0).getStatus());
+        assertEquals("DISABLED", lifecycle.listInstances(project, false).get(0).getStatus());
     }
 
     @Test void cleanupIncludesExpiredOnlineObservationsAndPreservesFreshDisabledAndOtherProjects() {
@@ -185,10 +186,11 @@ class RegistryInstanceConcurrencyTest {
         insertInstance(7, "orders", "disabled", "DISABLED", now.minusDays(9));
         insertInstance(8, "other", "expired", "ONLINE", now.minusDays(9));
 
+        assertEquals(List.of("fresh"), lifecycle.listInstances(project, true).stream().map(ProjectInstanceEntity::getInstanceId).toList());
         int removed = tx.execute(s -> lifecycle.purgeOfflineInstances(project, 0));
         assertEquals(4, removed);
         assertEquals(3, instances.selectCount(null));
-        assertEquals(2, lifecycle.listInstances(project).size());
+        assertEquals(2, lifecycle.listInstances(project, false).size());
     }
 
     @Test void cleanupRespectsMinimumIdleTimeForExpiredOnlineObservations() {
@@ -198,7 +200,7 @@ class RegistryInstanceConcurrencyTest {
 
         int removed = tx.execute(s -> lifecycle.purgeOfflineInstances(project, 30));
         assertEquals(1, removed);
-        assertEquals("recently-expired", lifecycle.listInstances(project).get(0).getInstanceId());
+        assertEquals("recently-expired", lifecycle.listInstances(project, false).get(0).getInstanceId());
     }
 
     @Test void concurrentFirstHeartbeatsConvergeOnOneInstance() throws Exception {

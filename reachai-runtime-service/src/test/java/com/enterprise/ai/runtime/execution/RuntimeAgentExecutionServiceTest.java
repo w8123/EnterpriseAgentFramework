@@ -31,6 +31,36 @@ import static org.mockito.Mockito.when;
 
 class RuntimeAgentExecutionServiceTest {
 
+    @Test void sdkAgentChecksCurrentModelAndSandboxGrantsForItsPinnedVersionBeforeDispatch() {
+        var resolver = mock(RuntimeAgentExecutionContextResolver.class);
+        var supervisor = mock(SupervisorRuntimeAdapter.class);
+        var service = new RuntimeAgentExecutionService(resolver, supervisor, null, null, null, mock(RuntimeRunLifecycleService.class));
+        var client = mock(com.enterprise.ai.runtime.client.control.RuntimeSdkResourceGrantClient.class);
+        var grants = new com.enterprise.ai.runtime.client.control.RuntimeSdkResourceGuard(client);
+        service.setSdkResources(new com.enterprise.ai.runtime.agent.RuntimeSdkAgentResourceAccess(grants,
+                new com.fasterxml.jackson.databind.ObjectMapper()));
+        var sdkAgent = new RuntimeAgentExecutionView("agent-1", 7L, "orders", "orders-bot", "Orders", null, "PROJECT",
+                null, true, 7L, null, null, "SDK");
+        var pinned = activeConfig().toBuilder().modelInstanceId("released-model").configJson("""
+                {"sdkModelAlias":"assistant","sdkExecutorAlias":"review","managedExecutor":{"sandboxProfile":"ANALYZE_READONLY"}}
+                """).build();
+        when(resolver.resolvePublished("agent-1", 7L)).thenReturn(Optional.of(context(sdkAgent, pinned, List.of())));
+        var expected = new com.enterprise.ai.common.resources.SdkResourceBinding.Check(7L, "orders", List.of(
+                com.enterprise.ai.common.resources.SdkResourceBinding.model("assistant", "released-model"),
+                com.enterprise.ai.common.resources.SdkResourceBinding.executor("review")));
+        when(client.check(expected)).thenReturn(new com.enterprise.ai.common.resources.SdkResourceBinding.Decision(false),
+                new com.enterprise.ai.common.resources.SdkResourceBinding.Decision(true));
+        var body = Map.<String, Object>of("agentId", "agent-1", "message", "quote", "sdkModelAlias", "forged",
+                "sdkExecutorAlias", "forged", "modelInstanceId", "other");
+        var denied = service.executePublishedConfig("agent-1", 7L, body, false);
+        assertEquals("SDK_RESOURCE_ACCESS_DENIED", ((Map<?, ?>) denied.get("metadata")).get("code"));
+        verify(supervisor, never()).execute(any());
+        when(supervisor.execute(any())).thenReturn(new SupervisorRuntimeAdapter.SupervisorResult(
+                true, "OK", "answer", "trace-1", List.of(), Map.of(), null));
+        assertEquals(true, service.executePublishedConfig("agent-1", 7L, body, false).get("success"));
+        verify(client, org.mockito.Mockito.times(2)).check(expected);
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"public", "published", "evaluation"})
     void publicBodyCannotSupplySupervisorRecoveryState(String entry) {

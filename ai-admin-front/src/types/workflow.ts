@@ -30,6 +30,10 @@ export type WorkflowStatus = 'DRAFT' | 'ACTIVE' | 'ARCHIVED' | string
 
 export interface Agent {
   id: string
+  definitionAuthority?: 'STUDIO' | 'SDK'
+  sourceCode?: string | null
+  sourceRevision?: number | null
+  sourceDigest?: string | null
   projectId?: number | null
   projectCode?: string | null
   keySlug: string

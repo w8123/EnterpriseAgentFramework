@@ -23,6 +23,8 @@ export default defineConfig({
       'src/views/registry/components/page-workbench/PageWorkbenchPageDetail.test.ts',
       'src/views/registry/components/page-workbench/PageActionEffectReviewDialog.test.ts',
       'src/views/registry/components/SdkBusinessHeartbeatSignal.test.ts',
+      'src/views/registry/components/SdkAgentReadinessPanel.test.ts',
+      'src/views/registry/components/MethodRevisionCoverage.test.ts',
       'src/views/registry/PageAssistantWizard.test.ts',
       'src/views/registry/composables/useBusinessPageWorkbench.test.ts',
       'src/views/registry/composables/useRegistryProjectAiCodingAccess.test.ts',

@@ -49,6 +49,7 @@ COPY pom.xml ./
 COPY ai-common ai-common
 COPY ai-runtime-contract ai-runtime-contract
 COPY reachai-capability-sdk reachai-capability-sdk
+COPY reachai-workflow-jvm reachai-workflow-jvm
 COPY reachai-spring-boot2-starter reachai-spring-boot2-starter
 COPY reachai-model-service reachai-model-service
 COPY reachai-knowledge-service reachai-knowledge-service
@@ -63,6 +64,15 @@ RUN cd reachai-control-service/src/main/resources/ai-assist/artifacts/dotnet-sdk
  && sha256sum ReachAI.AspNetCore.1.0.0.nupkg | cut -d ' ' -f 1 > ReachAI.AspNetCore.1.0.0.nupkg.sha256
 # 空库首次启动自动建表用的 SQL，由 ai-common 打进 jar
 COPY sql/initV2.sql sql/initV2.sql
+RUN --mount=type=cache,target=/root/.m2 \
+    set -eu; mvn -B -q -pl reachai-spring-boot2-starter,reachai-workflow-jvm -am package -Dmaven.test.skip=true \
+ && dest=reachai-control-service/src/main/resources/ai-assist/artifacts/java-sdk \
+ && for module in reachai-capability-sdk reachai-spring-boot2-starter reachai-workflow-jvm; do \
+      name="$module-1.0.0-SNAPSHOT"; \
+      cp "$module/target/$name.jar" "$dest/$name.jar"; \
+      (cd "$dest" && sha256sum "$name.jar" | cut -d ' ' -f 1 > "$name.jar.sha256" \
+                  && sha256sum "$name.pom" | cut -d ' ' -f 1 > "$name.pom.sha256") || exit 1; \
+    done
 RUN --mount=type=cache,target=/root/.m2 \
     mvn -B -q package -DskipTests \
  && mkdir -p /out \
@@ -82,7 +92,7 @@ RUN NODE_OPTIONS=--max-old-space-size=4096 npm run build
 FROM eclipse-temurin:17-jre AS server
 ARG REACHAI_VERSION=dev
 LABEL org.opencontainers.image.title="ReachAI server" \
-      org.opencontainers.image.source="https://github.com/w8123/EnterpriseAgentFramework-dev" \
+      org.opencontainers.image.source="https://github.com/w8123/EnterpriseAgentFramework" \
       org.opencontainers.image.version="${REACHAI_VERSION}"
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
@@ -97,7 +107,7 @@ ENTRYPOINT ["/app/start-service.sh"]
 FROM nginx:1.27-alpine AS web
 ARG REACHAI_VERSION=dev
 LABEL org.opencontainers.image.title="ReachAI web" \
-      org.opencontainers.image.source="https://github.com/w8123/EnterpriseAgentFramework-dev" \
+      org.opencontainers.image.source="https://github.com/w8123/EnterpriseAgentFramework" \
       org.opencontainers.image.version="${REACHAI_VERSION}"
 COPY --from=frontend /src/ai-admin-front/dist /usr/share/nginx/html
 COPY --from=frontend /src/ai-admin-front/dist/sdk/embed-chat/versions /opt/reachai-sdk-versions

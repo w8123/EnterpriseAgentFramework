@@ -9,6 +9,7 @@ import type {
 } from '@/types/studio'
 
 export function isSdkDefinition(def: WorkflowCanvasSource) {
+  if (def.definitionAuthority) return def.definitionAuthority === 'SDK'
   const sdkGraph = def.extra?.sdkGraph
   return !!sdkGraph && typeof sdkGraph === 'object'
     && (sdkGraph as Record<string, unknown>).source === 'SDK'

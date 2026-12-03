@@ -18,7 +18,15 @@ public record RuntimeAgentExecutionView(
         Boolean enabled,
         Long activeConfigVersionId,
         LocalDateTime createdAt,
-        LocalDateTime updatedAt) {
+        LocalDateTime updatedAt,
+        String definitionAuthority) {
+
+    public RuntimeAgentExecutionView(String id, Long projectId, String projectCode, String keySlug, String name,
+            String description, String visibility, String allowedRolesJson, Boolean enabled,
+            Long activeConfigVersionId, LocalDateTime createdAt, LocalDateTime updatedAt) {
+        this(id, projectId, projectCode, keySlug, name, description, visibility, allowedRolesJson, enabled,
+                activeConfigVersionId, createdAt, updatedAt, "STUDIO");
+    }
 
     public static RuntimeAgentExecutionView fromEntity(RuntimeAgentEntity entity) {
         if (entity == null) {
@@ -36,7 +44,8 @@ public record RuntimeAgentExecutionView(
                 entity.getEnabled(),
                 entity.getActiveConfigVersionId(),
                 entity.getCreatedAt(),
-                entity.getUpdatedAt());
+                entity.getUpdatedAt(),
+                entity.getDefinitionAuthority());
     }
 
     /** Supervisor request view; RunOps receives only the selected lifecycle target facts. */
@@ -58,6 +67,7 @@ public record RuntimeAgentExecutionView(
                 runtimeType,
                 workflowToolCount,
                 createdAt,
-                updatedAt);
+                updatedAt,
+                null, definitionAuthority, null, null, null);
     }
 }

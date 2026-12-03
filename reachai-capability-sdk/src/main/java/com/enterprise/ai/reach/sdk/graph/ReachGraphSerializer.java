@@ -10,6 +10,10 @@ public final class ReachGraphSerializer {
     private ReachGraphSerializer() {
     }
 
+    public static ReachGraphSpec copyOf(ReachGraphSpec graphSpec) {
+        return OBJECT_MAPPER.convertValue(graphSpec, ReachGraphSpec.class);
+    }
+
     public static String toJson(ReachGraphSpec graphSpec) {
         try {
             return OBJECT_MAPPER.writeValueAsString(graphSpec);

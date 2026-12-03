@@ -16,12 +16,19 @@ public class ReachAiRegistryHeartbeatScheduler implements SmartLifecycle {
     private final ReachAiRegistryProperties properties;
     private final ReachAiRegistryClient registryClient;
     private final TaskScheduler taskScheduler;
+    private final ReachAiDefinitionRegistration definitions;
     private volatile boolean running;
     private ScheduledFuture<?> future;
 
     public ReachAiRegistryHeartbeatScheduler(ReachAiRegistryProperties properties,
                                              ReachAiRegistryClient registryClient,
                                              TaskScheduler taskScheduler) {
+        this(properties, registryClient, taskScheduler, null);
+    }
+
+    ReachAiRegistryHeartbeatScheduler(ReachAiRegistryProperties properties, ReachAiRegistryClient registryClient,
+                                      TaskScheduler taskScheduler, ReachAiDefinitionRegistration definitions) {
+        this.definitions = definitions;
         this.properties = properties;
         this.registryClient = registryClient;
         this.taskScheduler = taskScheduler;
@@ -74,13 +81,14 @@ public class ReachAiRegistryHeartbeatScheduler implements SmartLifecycle {
         return Integer.MAX_VALUE;
     }
 
-    private void sendHeartbeat() {
+    void sendHeartbeat() {
         if (!registryClient.isConfigured()) {
             registryClient.logConfigurationErrorIfNecessary("heartbeat");
             return;
         }
         try {
             registryClient.heartbeatOrRetryRegistration();
+            if (definitions != null) definitions.afterHeartbeat();
         } catch (Exception ex) {
             if (isCredentialError(ex)) {
                 log.error("[ReachAI Registry] heartbeat rejected project={} registryUrl={} error={}",

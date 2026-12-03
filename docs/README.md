@@ -2,7 +2,7 @@
 
 ReachAI 让员工用一句话操作企业里的业务系统：在业务系统右下角的助手里问，或者在自己的 Codex、Claude Code 里说。AI 以员工本人的身份办事，改数据要审批，每一步都有记录。
 
-手册按角色组织，找到你的角色，从第一篇开始读。所有例子都用同一套开源 ERP（芋道 ERP），截图来自真实运行的系统。
+手册按角色组织，找到你的角色，从第一篇开始读。主要示例使用开源芋道 ERP。Java 代码 Agent 的接入状态使用 NewBee 商城订单助手演示，截图来自实际运行的系统。
 
 ## 第一次了解 ReachAI
 
@@ -52,7 +52,7 @@ ReachAI 让员工用一句话操作企业里的业务系统：在业务系统右
 
 1. [开发者从这里开始](developer/overview.md)
 2. [接入第一个业务系统](developer/connect-project.md)
-3. 声明业务方法：[Java / Spring Boot](developer/java-starter.md)、[C#、Python、Node.js、Go](developer/other-sdks.md)、[没有 SDK：导入 OpenAPI](developer/openapi-import.md)
+3. 声明业务方法：[Java / Spring Boot](developer/java-starter.md)、[C#、Python、Node.js、Go](developer/other-sdks.md)、[没有 SDK：导入 OpenAPI](developer/openapi-import.md)。Java 项目还可[定义 Agent 和 Workflow](developer/java-definitions.md)、[调用模型与知识库](developer/java-resources.md)。
 4. [业务身份桥：让 AI 以员工本人身份办事](developer/business-identity.md)
 5. [核对业务能力](developer/capabilities.md)
 6. [接入模型](developer/model-setup.md)

@@ -12,7 +12,13 @@
   <strong>ReachAI · 面向企业业务系统的智能体开发与运行底座</strong>
 </p>
 
-> **Codex for Open Source application verification:** I am the owner and core maintainer of this repository. The OpenAI/ChatGPT account used for the application is associated with the masked email address `jonellmednick****@outlook.jp`. This notice is published solely to help OpenAI reviewers verify that the applicant controls this repository.
+<p align="center">
+  <a href="https://github.com/w8123/EnterpriseAgentFramework/actions/workflows/ci.yml"><img src="https://github.com/w8123/EnterpriseAgentFramework/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/w8123/EnterpriseAgentFramework/actions/workflows/codeql.yml"><img src="https://github.com/w8123/EnterpriseAgentFramework/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" /></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/w8123/EnterpriseAgentFramework"><img src="https://api.scorecard.dev/projects/github.com/w8123/EnterpriseAgentFramework/badge" alt="OpenSSF Scorecard" /></a>
+  <a href="SECURITY.md"><img src="https://img.shields.io/badge/Security-Policy-blue" alt="Security Policy" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/w8123/EnterpriseAgentFramework" alt="MIT License" /></a>
+</p>
 
 <p align="center">
   <strong>ReachAI 学习交流群</strong><br />
@@ -437,14 +443,14 @@ flowchart LR
 
 ```bash
 # Linux 服务器（给团队用）
-curl -fsSL https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework-dev/dev/deploy/install.sh | sudo bash -s -- --server
+curl -fsSL https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy/install.sh | sudo bash -s -- --server
 # 自己电脑试用（Linux / macOS）
-curl -fsSL https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework-dev/dev/deploy/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy/install.sh | bash
 ```
 
 ```powershell
 # Windows（先装好 Docker Desktop）
-irm https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework-dev/dev/deploy/install.ps1 | iex
+irm https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy/install.ps1 | iex
 ```
 
 装好后用 `reachai status / doctor / logs / backup / upgrade` 管理。配置域名和 HTTPS 见 [安装 ReachAI](docs/admin/install.md)，备份恢复和升级见 [日常运维](docs/admin/operations.md)，常见问题见 [平台常见问题和排查](docs/admin/troubleshooting.md)。
@@ -513,6 +519,14 @@ Codex、Trae、Cursor、Claude Code 等工具进入仓库后，请按以下顺�
 
 接入业务系统时，从 [SDK 与 Embed Chat 快速参考](docs/integration.md) 开始；开发 Workflow 时，从 [Workflow AI Coding](docs/ai-coding.md#workflow-api) 开始。不要根据旧截图、旧服务名或历史文档猜测当前实现。
 
+## 安全与开源治理
+
+ReachAI 同时关注**运行时业务安全**与**开源软件供应链治理**：
+
+- **运行时安全边界**：多凭证域严格隔离、平台登录限流与 CSRF 防护、RBAC 权限码与 ACL（DENY 优先）、业务写操作人工确认/审批、已发布 Workflow 风险下限固定、内部服务请求体 HMAC + 持久化 nonce 防重放与出站 SSRF 校验。详见 [身份与安全](docs/security.md) 与 [当前实现边界](docs/status.md)。
+- **供应链与工程治理**：开源仓库配置自动化 CI（含后端、管理端、多语言 SDK 与架构/SQL/文档检查）、CodeQL 静态安全分析、Dependabot 依赖更新、OpenSSF Scorecard 持续评估、容器镜像构建来源证明（Build Provenance Attestation）与最小权限工作流。
+- **负责任漏洞披露**：发现安全漏洞请勿提交公开 Issue，请按 [安全政策（SECURITY.md）](SECURITY.md) 通过 GitHub Private Vulnerability Reporting 或安全联系邮箱上报。
+
 ## 继续阅读
 
 | 文档 | 说明 |
@@ -522,6 +536,9 @@ Codex、Trae、Cursor、Claude Code 等工具进入仓库后，请按以下顺�
 | [Workflow Studio 与 Runtime](docs/workflow.md) | Agent、Supervisor、GraphSpec、Page Bridge 和发布运行 |
 | [运行治理与开放协议](docs/protocols.md) | Trace、RunOps、ACL、Guard、MCP、A2A 与 Gateway |
 | [知识、模型与企业资产](docs/data.md) | Model Gateway、Knowledge / Retrieval 和企业资产 |
+| [身份与安全](docs/security.md) | 凭证域、权限模型、执行保护与托管执行隔离 |
+| [当前实现边界](docs/status.md) | 各模块当前可用范围、限制与目标环境验收要求 |
+| [安全政策](SECURITY.md) / [参与贡献](CONTRIBUTING.md) | 漏洞披露机制、响应周期与贡献规范 |
 
 ## License
 

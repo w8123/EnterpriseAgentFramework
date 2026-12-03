@@ -91,7 +91,7 @@ public class RuntimeAgentDraftEditController {
         requireAttestedActor(request, command == null ? null : command.projectCode());
     }
 
-    private VerifiedInternalServiceAuth requireAttestedActor(HttpServletRequest request, String projectCode) {
+    static VerifiedInternalServiceAuth requireAttestedActor(HttpServletRequest request, String projectCode) {
         Object attribute = request.getAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR);
         String tenant = projectCode == null || projectCode.isBlank() ? "default" : projectCode;
         if (!(attribute instanceof VerifiedInternalServiceAuth auth)

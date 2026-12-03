@@ -23,7 +23,7 @@ public class RegistryInstanceConsoleOperations {
     private final ObjectMapper json;
 
     public ResponseEntity<?> list(String projectCode) {
-        return registry.listInstances(projectCode);
+        return registry.listInstances(projectCode, false);
     }
 
     /** {@code operation} is {@code status} or {@code purge-offline}; the bridge only carries those two console paths. */

@@ -14,7 +14,8 @@ import com.enterprise.ai.reach.sdk.annotation.ReachSideEffectLevel;
         title = "查询应收款",
         description = "按客户和日期分页查询应收款",
         sideEffect = ReachSideEffectLevel.READ,
-        businessIdentityRequired = true)
+        businessIdentityRequired = true,
+        implementationRevision = "receivable-rule-v1")
 public PageResult<ReceivableRespVO> getReceivablePage(
         @ReachParam(name = "customerName", description = "客户名称", required = false) String customerName) {
     ...
@@ -24,6 +25,9 @@ public PageResult<ReceivableRespVO> getReceivablePage(
 - `@ReachCapability` 只放在方法上；`@ReachParam` 放在参数或 DTO 字段上；`@ReachOutput` 只放在出参 DTO 字段上。
 - `sideEffect` 默认是 WRITE，查询方法一定要显式写 `READ`。
 - 声明所在模块需要依赖 `reachai-capability-sdk`（接入时一般已加）。
+- 同一方法签名的业务规则会变化时，设置 `implementationRevision`。修改规则时同步更新该值，重新同步、评审接纳契约，并重新发布引用它的 Workflow。滚动部署期间，Starter 会拒绝与已固定修订不匹配的调用。
+- 依赖当前员工、租户或数据范围的方法声明 `businessIdentityRequired = true`。云端调用时，由 Starter 验证签名，再由 `ReachAiSecurityContextBridge` 按受验证的身份建立业务登录上下文，调用后恢复原上下文。方法沿用原有角色和逐行权限检查；订单号等业务参数由 DTO 传递。
+- 开发者要组合已选方法时，可在 Workflow Bean 使用 `.step("receivables", service::getReceivablePage)`。引用 Spring Bean 上带 `@ReachCapability` 的单入参、有返回值方法。多个业务字段可归入 DTO；现有多参数方法可用 `capability(节点编码, 已接纳的能力限定名).input(参数名, 表达式)` 逐项映射。JVM 本地执行只支持直接只读方法链，由宿主按当前员工授权。
 
 ## C#（ASP.NET Core，`ReachAI.AspNetCore`）
 

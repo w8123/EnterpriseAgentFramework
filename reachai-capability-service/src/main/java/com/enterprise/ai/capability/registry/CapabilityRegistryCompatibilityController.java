@@ -4,6 +4,7 @@ import com.enterprise.ai.agent.registry.RegistryContracts.ProjectRegisterRequest
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -37,9 +38,10 @@ public class CapabilityRegistryCompatibilityController {
     }
 
     @GetMapping("/{projectCode}/instances")
-    public ResponseEntity<?> listInstances(@PathVariable String projectCode) {
+    public ResponseEntity<?> listInstances(@PathVariable String projectCode,
+                                           @RequestParam(defaultValue = "false") boolean onlineOnly) {
         try {
-            return ResponseEntity.ok(registryService.listInstances(projectCode));
+            return ResponseEntity.ok(registryService.listInstances(projectCode, onlineOnly));
         } catch (IllegalArgumentException ex) {
             return ResponseEntity.notFound().build();
         }

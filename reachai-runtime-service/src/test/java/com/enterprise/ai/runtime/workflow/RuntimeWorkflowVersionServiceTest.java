@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.workflow;
 
+import com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient;
 import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -7,10 +8,12 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -108,6 +111,65 @@ class RuntimeWorkflowVersionServiceTest {
 
         assertEquals(List.of(version), versions);
         verify(versionMapper).listByWorkflow("wf-1");
+    }
+
+    @Test
+    void sdkPublishRejectsUnsupportedOutputContractsBeforeSavingTheVersion() {
+        var workflow = workflowService.findById("wf-1").orElseThrow();
+        workflow.setDefinitionAuthority("SDK");
+        workflow.setCreationChannel("SDK_SYNC");
+        workflow.setOutputSchemaJson("{\"type\":\"object\",\"unknownConstraint\":true}");
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> service.publish("wf-1", "v1.0.0", 100, "first", "alice", REVISION));
+        assertTrue(error.getMessage().contains("SDK Workflow"));
+        assertTrue(store.isEmpty());
+    }
+
+    @Test
+    void sdkReleaseValidationTracksAcceptedMethodSourcesAndPublicationRechecksThem() {
+        var workflow = workflowService.findById("wf-1").orElseThrow();
+        workflow.setDefinitionAuthority("SDK");
+        workflow.setCreationChannel("SDK_SYNC");
+        workflow.setProjectId(42L);
+        workflow.setProjectCode("newbee-mall");
+        workflow.setGraphSpecJson("""
+                {"nodes":[{"id":"lookup","type":"TOOL","ref":{"qualifiedName":"newbee-mall:newbeeMyOrderStatus"},
+                           "config":{"implementationRevision":"v1"}}],"entryNodeId":"lookup"}
+                """);
+        var structuralValidation = RuntimeWorkflowReleaseValidationResult.builder()
+                .warn("NO_ANSWER_NODE", null, "No answer node").build();
+        when(validationService.validate(workflow)).thenReturn(structuralValidation);
+        var catalog = mock(RuntimeCapabilityCatalogClient.class);
+        var serviceWithOwnerChecks = new RuntimeWorkflowVersionService(versionMapper, workflowService, validationService,
+                new ObjectMapper(), new RuntimeCapabilityContractPins(catalog, new ObjectMapper()), releaseEvents,
+                mock(RuntimeWorkflowReferenceIndex.class));
+
+        var missing = serviceWithOwnerChecks.validateRelease("wf-1");
+        assertFalse(missing.valid());
+        assertEquals("SDK_WORKFLOW_RELEASE_CONTRACT_INVALID", missing.errors().get(0).code());
+        assertTrue(missing.errors().get(0).message().contains("能力来源或契约尚未就绪"));
+        assertEquals(structuralValidation.warnings(), missing.warnings());
+        assertTrue(store.isEmpty());
+
+        String hash = "a".repeat(64);
+        String reference = "newbee-mall:newbeeMyOrderStatus";
+        when(catalog.getToolDefinition(reference)).thenReturn(Map.ofEntries(
+                Map.entry("enabled", true), Map.entry("assetType", "BUSINESS_METHOD"), Map.entry("assetId", 7L),
+                Map.entry("projectId", 42L), Map.entry("projectCode", "newbee-mall"),
+                Map.entry("acceptedRevisionId", 8L), Map.entry("businessContractHash", hash),
+                Map.entry("bindingHash", hash), Map.entry("executionRevision", hash), Map.entry("contractHash", hash),
+                Map.entry("qualifiedName", reference), Map.entry("name", "newbeeMyOrderStatus"),
+                Map.entry("sourceAvailability", "READY"), Map.entry("implementationRevision", "v1"),
+                Map.entry("sideEffect", "READ")));
+        assertTrue(serviceWithOwnerChecks.validateRelease("wf-1").valid());
+        assertTrue(store.isEmpty());
+        assertEquals("ACTIVE", serviceWithOwnerChecks.publish("wf-1", "v1.0.0", 100, "ready", "alice", REVISION).getStatus());
+
+        when(catalog.getToolDefinition(reference)).thenReturn(null);
+        var removed = assertThrows(IllegalArgumentException.class,
+                () -> serviceWithOwnerChecks.publish("wf-1", "v1.0.1", 100, "stale", "alice", REVISION));
+        assertTrue(removed.getMessage().contains("能力来源或契约尚未就绪"));
+        assertEquals(1, store.size());
     }
 
     @Test

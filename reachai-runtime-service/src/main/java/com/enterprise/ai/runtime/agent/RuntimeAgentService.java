@@ -91,6 +91,7 @@ public class RuntimeAgentService {
         RuntimeAgentEntity current = findEntityById(id)
                 .orElseThrow(() -> new IllegalArgumentException("agent not found: " + id));
         if (update != null) {
+            if (!update.changesOnlyEnabled()) current.requireStudioWrite();
             merge(current, update);
             current.setUpdatedAt(LocalDateTime.now());
             mapper.update(null, Wrappers.<RuntimeAgentEntity>lambdaUpdate()
@@ -211,7 +212,9 @@ public class RuntimeAgentService {
                 workflowToolCount,
                 entity.getCreatedAt(),
                 entity.getUpdatedAt(),
-                staleCounts == null ? null : staleCounts.getOrDefault(entity.getId(), 0));
+                staleCounts == null ? null : staleCounts.getOrDefault(entity.getId(), 0),
+                entity.getDefinitionAuthority() == null ? "STUDIO" : entity.getDefinitionAuthority(),
+                entity.getSourceCode(), entity.getSourceRevision(), entity.getSourceDigest());
     }
 
     private void requireValidKeySlug(String keySlug) {

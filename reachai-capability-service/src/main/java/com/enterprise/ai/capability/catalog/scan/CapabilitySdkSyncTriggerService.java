@@ -1,9 +1,9 @@
 package com.enterprise.ai.capability.catalog.scan;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
 import com.enterprise.ai.agent.registry.ProjectInstanceEntity;
+import com.enterprise.ai.agent.registry.CapabilitySyncLogMapper;
 import com.enterprise.ai.agent.registry.ProjectInstanceMapper;
 import com.enterprise.ai.agent.registry.RegistryCredentialEntity;
 import com.enterprise.ai.agent.registry.RegistrySecurityService;
@@ -30,7 +30,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.time.Duration;
 
-import static com.enterprise.ai.common.util.Texts.firstText;
 
 @Service
 @RequiredArgsConstructor
@@ -41,13 +40,15 @@ public class CapabilitySdkSyncTriggerService {
     private final ProjectInstanceMapper instanceMapper;
     private final RegistrySecurityService registrySecurityService;
     private final RestTemplateBuilder restTemplateBuilder;
+    private final CapabilitySyncLogMapper syncLogMapper;
 
     public SdkSyncTriggerResponse triggerScan(Long projectId) {
         ScanProjectEntity project = scanProjectMapper.selectById(projectId);
         if (project == null) {
             throw new IllegalArgumentException("Scan project does not exist: " + projectId);
         }
-        ProjectInstanceEntity instance = latestOnlineInstance(project);
+        CapabilitySdkCallbackTarget target = CapabilitySdkCallbackTarget.resolve(project, instanceMapper);
+        ProjectInstanceEntity instance = target.instance();
         if (instance == null) {
             throw new IllegalStateException("No online SDK instance found for project: " + project.getProjectCode());
         }
@@ -55,7 +56,8 @@ public class CapabilitySdkSyncTriggerService {
                 .findPrimaryActiveCredential(project.getProjectCode())
                 .orElseThrow(() -> new IllegalStateException(
                         "No active SDK registry credential found for project: " + project.getProjectCode()));
-        String targetUrl = sdkSyncUrl(project, instance);
+        String targetUrl = target.url();
+        if (targetUrl == null) throw new IllegalStateException("SDK instance baseUrl is empty for project: " + project.getProjectCode());
         Map<String, Object> requestBody = new LinkedHashMap<>();
         requestBody.put("schema", "reachai.registry-capability-scan-request.v1");
         requestBody.put("projectId", project.getId());
@@ -73,6 +75,7 @@ public class CapabilitySdkSyncTriggerService {
                     ? Map.of()
                     : new LinkedHashMap<>((Map<String, Object>) response.getBody());
             Map<String, Object> verified = verifiedResponse(body, project, instance, targetUrl);
+            syncLogMapper.recordVerifiedCallback(project.getId(), project.getProjectCode(), targetUrl, instance.getInstanceId());
             return new SdkSyncTriggerResponse(
                     project.getId(),
                     project.getProjectCode(),
@@ -193,16 +196,6 @@ public class CapabilitySdkSyncTriggerService {
         return new SdkSyncRequestException(code, targetUrl, message, cause);
     }
 
-    private ProjectInstanceEntity latestOnlineInstance(ScanProjectEntity project) {
-        return instanceMapper.selectOne(Wrappers.<ProjectInstanceEntity>lambdaQuery()
-                .eq(ProjectInstanceEntity::getProjectId, project.getId())
-                .eq(ProjectInstanceEntity::getProjectCode, project.getProjectCode())
-                .eq(ProjectInstanceEntity::getStatus, "ONLINE")
-                .orderByDesc(ProjectInstanceEntity::getLastHeartbeatAt)
-                .orderByDesc(ProjectInstanceEntity::getId)
-                .last("limit 1"));
-    }
-
     private HttpHeaders signedHeaders(ScanProjectEntity project,
                                       RegistryCredentialEntity credential,
                                       String targetUrl) {
@@ -217,35 +210,6 @@ public class CapabilitySdkSyncTriggerService {
         headers.setContentType(MediaType.APPLICATION_JSON);
         signatureHeaders.toHttpHeaders().forEach(headers::set);
         return headers;
-    }
-
-    private String sdkSyncUrl(ScanProjectEntity project, ProjectInstanceEntity instance) {
-        String baseUrl = firstText(instance.getBaseUrl(), project.getBaseUrl());
-        if (!StringUtils.hasText(baseUrl)) {
-            throw new IllegalStateException("SDK instance baseUrl is empty for project: " + project.getProjectCode());
-        }
-        return trimTrailingSlash(baseUrl)
-                + normalizeContextPath(project.getContextPath())
-                + "/reachai/registry/capabilities/sync";
-    }
-
-    private String normalizeContextPath(String contextPath) {
-        if (!StringUtils.hasText(contextPath) || "/".equals(contextPath.trim())) {
-            return "";
-        }
-        String normalized = contextPath.trim();
-        if (!normalized.startsWith("/")) {
-            normalized = "/" + normalized;
-        }
-        return trimTrailingSlash(normalized);
-    }
-
-    private String trimTrailingSlash(String value) {
-        String normalized = value == null ? "" : value.trim();
-        while (normalized.endsWith("/") && normalized.length() > 1) {
-            normalized = normalized.substring(0, normalized.length() - 1);
-        }
-        return normalized;
     }
 
     private int intValue(Object value) {

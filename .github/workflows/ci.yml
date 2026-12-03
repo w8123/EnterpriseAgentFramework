@@ -1,9 +1,18 @@
 name: CI
 
-# 只手动运行（Actions 页面点 Run workflow）：账号没有自动 CI 的额度了（2026-11-10）。
-# 提交前请在本地跑对应检查，不要依赖 CI。
+# 公开开源库（w8123/EnterpriseAgentFramework）使用免费标准 runner，在 main 分支 push / PR 时自动运行；
+# 私有开发库仅允许手动触发（workflow_dispatch），避免消耗个人账号私有 Actions 免费额度。
 on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -20,6 +29,7 @@ env:
 jobs:
   go-sdk-compatibility:
     name: Go SDK · Go ${{ matrix.go }}
+    if: github.repository == 'w8123/EnterpriseAgentFramework' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -27,8 +37,10 @@ jobs:
         # Oldest and newest supported only: every push runs this matrix and Actions minutes are limited.
         go: ['1.22.x', '1.25.x']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: ${{ matrix.go }}
           cache-dependency-path: reachai-go/go.mod
@@ -38,6 +50,7 @@ jobs:
 
   node-sdk-compatibility:
     name: Node SDK · Node ${{ matrix.node }} / Express ${{ matrix.express }}
+    if: github.repository == 'w8123/EnterpriseAgentFramework' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -49,8 +62,10 @@ jobs:
           - node: '24'
             express: '5'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ matrix.node }}
       - run: npm ci --prefix reachai-node --no-audit --no-fund
@@ -61,28 +76,31 @@ jobs:
 
   backend:
     name: 后端测试（Maven）
+    if: github.repository == 'w8123/EnterpriseAgentFramework' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: '17'
           cache: maven
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: '10.0.403'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
       - name: 打包 Java SDK 下载产物
         # Control 对外提供 SDK/starter 下载，jar 不入库，测试前先构建并放进 classpath 资源目录
         run: |
-          mvn -B -q install -Dmaven.test.skip=true -pl reachai-capability-sdk,reachai-spring-boot2-starter -am
+          mvn -B -q install -Dmaven.test.skip=true -pl reachai-workflow-jvm,reachai-spring-boot2-starter -am
           node scripts/pack-java-sdk-artifacts.mjs
       - name: 从源码打包 C# SDK 下载产物
         working-directory: reachai-dotnet
@@ -126,7 +144,7 @@ jobs:
         run: mvn -B test -fae
       - name: 上传测试报告
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: surefire-reports
           path: '**/target/surefire-reports/*.txt'
@@ -134,6 +152,7 @@ jobs:
 
   frontend:
     name: 管理端检查与测试
+    if: github.repository == 'w8123/EnterpriseAgentFramework' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -143,8 +162,10 @@ jobs:
       run:
         working-directory: ai-admin-front
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: npm
@@ -182,13 +203,15 @@ jobs:
 
   repository:
     name: 仓库级检查
+    if: github.repository == 'w8123/EnterpriseAgentFramework' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
       - name: 开源文件与提交历史检查

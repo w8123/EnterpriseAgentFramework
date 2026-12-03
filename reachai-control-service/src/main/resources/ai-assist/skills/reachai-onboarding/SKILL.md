@@ -40,7 +40,8 @@ Prefer minimal, reviewable changes:
 - Do not invent dependency download paths such as `/repository/**`, `/maven/**`, `/repository/maven/**`, `/api/embed/sdk`, or `/npm/**`. Do not use `cd ai-admin-front && npm run build:sdk` as the business-project install path.
 - Gateway checklist is a top-level `gatewayChecklist` object list on the onboarding manifest (`id`, `description`, `required`, `verificationHint`, `failureImpact`). See `references/java-sdk-access.md`.
 - Avoid changing unrelated business logic, package structure, formatting, or dependency versions.
-- SDK onboarding must not scan or sync business APIs on application startup. After compile, registration and heartbeat succeed, an active `PROJECT_ONBOARDING` task may explicitly trigger an audited sync by calling `reachai_ai_coding_task_verify` with its taskId and `verificationKey=SDK_SYNC`. Console users trigger SDK sync from the project's 业务能力 → 接入与变更. Restrict both paths to business-owned packages and exclude framework, platform, third-party, starter, and shared infrastructure controllers.
+- When the requested integration includes a code-owned Agent or Workflow, follow the Spring Bean, review, publication and runtime binding example in `references/java-sdk-access.md`. The Starter registers these explicit definitions at startup. Add the optional `reachai-workflow-jvm` artifact only for a JDK 17+ embedded host.
+- For Java, `ANNOTATED_ONLY` reports annotated business methods after registration by default. `ALL_CONTROLLERS` defaults to manual discovery. Configure business-owned packages and exclude shared infrastructure. An active `PROJECT_ONBOARDING` task verifies the signed callback using `reachai_ai_coding_task_verify` with its taskId and `verificationKey=SDK_SYNC`. Console users trigger SDK sync from the project's 业务能力 → 接入与变更 or a missing method in 代码 Agent 接入.
 
 ## Workflow
 
@@ -56,8 +57,8 @@ Prefer minimal, reviewable changes:
    - Existing `application.yml`, `bootstrap.yml`, profile-specific config, or config-center conventions.
    - Existing Spring Security, Sa-Token, Shiro, custom login interceptors, CSRF rules, gateway routes, and ingress/firewall boundaries that can affect the inbound SDK sync callback.
 4. Resolve and add dependencies using the manifest `sdkArtifacts`, `references/java-sdk-access.md`, and `templates/pom-dependencies.xml`. Platform artifact links are the default when no corporate Maven publication exists.
-5. Add configuration using `templates/application-reachai.yml`. Do not add any capability startup-sync setting. Replace package placeholders only when preparing the explicit SDK sync boundary. Set `reachai.project.base-url` to an address reachable from the ReachAI server; use `localhost`, `127.0.0.1`, or `::1` only when ReachAI and the business service actually share the same host or network namespace.
-6. Do not scan or sync APIs at application startup. Only when the user explicitly asks to prepare API metadata, select one or two low-risk query-style business methods and annotate them with `@ReachCapability` / `@ReachParam`. Use `templates/reach-capability-example.java` only as a style example.
+5. Add configuration using `templates/application-reachai.yml`. Replace the package placeholders with the approved business scope. Set `reachai.capability.sync-on-startup: false` for manual discovery. Set `reachai.project.base-url` to an address reachable from ReachAI. Loopback works when both services share the same network namespace.
+6. When the integration includes exposing business methods, annotate the selected methods and their parameters with `@ReachCapability` and `@ReachParam`. Use `templates/reach-capability-example.java` as a style example. Confirm discovered contracts in the project and review pending changes.
 7. Inspect the business gateway boundary before declaring onboarding complete:
    - Spring Cloud Gateway, Nginx, backend-for-frontend, or front-end dev proxy configuration.
    - Existing authentication headers and current-user extraction.

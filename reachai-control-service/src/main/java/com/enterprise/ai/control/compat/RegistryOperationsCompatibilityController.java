@@ -7,6 +7,7 @@ import com.enterprise.ai.control.client.capability.CapabilityProxyClient;
 import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
 import com.enterprise.ai.control.internalauth.InternalServiceAuthSigner;
 import com.enterprise.ai.control.knowledge.CapabilityProjectRequestVerificationGateway;
+import com.enterprise.ai.control.resources.SdkWorkflowResourceBindings;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -32,6 +33,7 @@ public class RegistryOperationsCompatibilityController {
     private final RuntimeProxyClient runtimeProxyClient;
     private final CapabilityProjectRequestVerificationGateway projectRequestVerifier;
     private final InternalServiceAuthSigner internalSigner;
+    private final SdkWorkflowResourceBindings workflowResources;
 
     @PostMapping("/projects/{projectCode}/instances/heartbeat")
     public ResponseEntity<Object> heartbeat(@PathVariable String projectCode,
@@ -56,7 +58,7 @@ public class RegistryOperationsCompatibilityController {
     /**
      * SDK Agent Graph sync creates or overwrites Workflows, so it requires a
      * request-bound project signature (method, path and body digest) verified
-     * by Capability before the exact bytes are forwarded to Runtime.
+     * by Capability before Control resolves project grants and signs the result for Runtime.
      */
     @PostMapping(value = "/projects/{projectCode}/agent-graphs/sync", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Object> syncAgentGraphs(HttpServletRequest servletRequest,
@@ -68,6 +70,36 @@ public class RegistryOperationsCompatibilityController {
                                                   @RequestHeader(value = ProjectRequestAuthHeaders.SIGNATURE, required = false) String signature,
                                                   @RequestBody byte[] body) {
         byte[] payload = body == null ? new byte[0] : body;
+        var verified = verifyProjectRequest(projectRequestVerifier, servletRequest, projectCode, appKey, timestamp,
+                nonce, bodySha256, signature, payload);
+        String runtimePath = "/api/registry/projects/" + verified.projectCode() + "/agent-graphs/sync";
+        byte[] resolved = workflowResources.resolve(verified, payload);
+        return runtimeProxyClient.syncAgentGraphs(
+                verified.projectCode(),
+                internalSigner.sign("POST", runtimePath,
+                        InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL,
+                        verified.projectCode(), verified.internalActorId(), resolved),
+                resolved);
+    }
+
+    @PostMapping(value = "/projects/{projectCode}/workflow-run-events", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Object> recordWorkflowEvent(HttpServletRequest request, @PathVariable String projectCode,
+                                                       @RequestBody byte[] payload) {
+        if (payload.length > 4096) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
+        var project = verifyProjectRequest(projectRequestVerifier, request, projectCode,
+                request.getHeader(ProjectRequestAuthHeaders.APP_KEY), request.getHeader(ProjectRequestAuthHeaders.TIMESTAMP),
+                request.getHeader(ProjectRequestAuthHeaders.NONCE), request.getHeader(ProjectRequestAuthHeaders.BODY_SHA256),
+                request.getHeader(ProjectRequestAuthHeaders.SIGNATURE), payload);
+        String path = "/api/registry/projects/" + project.projectCode() + "/workflow-run-events";
+        return runtimeProxyClient.recordSdkWorkflowEvent(project.projectCode(),
+                internalSigner.sign("POST", path, InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL,
+                        project.projectCode(), project.internalActorId(), payload), payload);
+    }
+
+    static CapabilityProjectRequestVerificationGateway.VerifiedProject verifyProjectRequest(
+            CapabilityProjectRequestVerificationGateway projectRequestVerifier, HttpServletRequest servletRequest,
+            String projectCode, String appKey, String timestamp, String nonce, String bodySha256,
+            String signature, byte[] payload) {
         if (servletRequest == null || StringUtils.hasText(servletRequest.getQueryString())
                 || !StringUtils.hasText(projectCode)) {
             throw unauthorized();
@@ -77,7 +109,7 @@ public class RegistryOperationsCompatibilityController {
             throw unauthorized();
         }
         String normalizedProjectCode = projectCode.trim();
-        CapabilityProjectRequestVerificationGateway.VerifiedProject verified = projectRequestVerifier.verify(
+        return projectRequestVerifier.verify(
                 new CapabilityProjectRequestVerificationGateway.ProjectRequest(
                         normalizedProjectCode,
                         appKey,
@@ -87,13 +119,6 @@ public class RegistryOperationsCompatibilityController {
                         nonce,
                         digest,
                         signature));
-        String runtimePath = "/api/registry/projects/" + verified.projectCode() + "/agent-graphs/sync";
-        return runtimeProxyClient.syncAgentGraphs(
-                verified.projectCode(),
-                internalSigner.sign("POST", runtimePath,
-                        InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL,
-                        verified.projectCode(), verified.internalActorId(), payload),
-                payload);
     }
 
     private static ResponseStatusException unauthorized() {

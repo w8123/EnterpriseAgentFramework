@@ -20,6 +20,17 @@ public class RuntimeAgentEntity {
 
     private String keySlug;
 
+    private String definitionAuthority;
+    private String sourceCode;
+    private Long sourceRevision;
+    private String sourceDigest;
+
+    void requireStudioWrite() {
+        if ("SDK".equals(definitionAuthority)) {
+            throw new RuntimeAgentConfigConflictException("该 Agent 由项目代码定义，请在源代码中修改");
+        }
+    }
+
     private String name;
 
     private String description;

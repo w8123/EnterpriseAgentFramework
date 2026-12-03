@@ -12,6 +12,7 @@
 //   REACHAI_URL=http://localhost:18080 YUDAO_URL=http://localhost:48080
 //   REACHAI_ADMIN=admin/admin123 YUDAO_ADMIN=admin/admin123
 // 可用 REACHAI_SCREENSHOT_BROWSER=msedge 选择已安装的 Chromium 系浏览器。
+// dev-code-agent 可用 REACHAI_SDK_EXAMPLE_PROJECT 指定已登记代码 Agent 的演示项目。
 //
 // 带 fresh 标记的截图拍的是「刚装好、什么都没配」的平台，要在 reachai-init 运行前拍；
 // 其余截图需要一键体验初始化完成（芋道已接入、ERP 助手已发布）。

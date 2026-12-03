@@ -55,8 +55,9 @@ public class ReachAiHttpRegistryTransport implements ReachAiRegistryTransport {
             throw new IOException("ReachAI registry request failed: status=" + status + " redirect rejected");
         }
         if (status >= 400) {
+            String diagnostic = connection.getHeaderField(ReachAiRegistryHttpException.DIAGNOSTIC_HEADER);
             connection.disconnect();
-            throw new ReachAiRegistryHttpException(status);
+            throw new ReachAiRegistryHttpException(status, diagnostic);
         }
         return read(connection.getInputStream());
     }

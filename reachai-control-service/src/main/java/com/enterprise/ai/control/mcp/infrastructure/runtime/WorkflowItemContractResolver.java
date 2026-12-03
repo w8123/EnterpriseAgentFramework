@@ -64,7 +64,39 @@ public class WorkflowItemContractResolver implements McpItemContractResolver {
         if ("UNKNOWN".equals(declaredRisk)) declaredRisk = floor;
         return new McpToolProjection(toolName, description, inputSchemaJson,
                 McpPublicationItemKind.WORKFLOW, workflowId,
-                longValue(activeVersion.get("id")), declaredRisk, null, floor, 1);
+                longValue(activeVersion.get("id")), declaredRisk, null, floor, 1,
+                sdkWorkflow(workflowId, activeVersion));
+    }
+
+    private McpToolProjection.SdkWorkflowContract sdkWorkflow(String workflowId, Map<String, Object> version) {
+        Map<String, Object> snapshot = readMap(text(version.get("snapshotJson")));
+        if (!"SDK".equals(snapshot.get("definitionAuthority")) || !"SDK_SYNC".equals(snapshot.get("creationChannel")))
+            return null;
+        var output = readMap(text(snapshot.get("outputSchemaJson")));
+        if (output.isEmpty()) return null; // SDK definitions may intentionally have no typed output.
+        var input = readMap(text(snapshot.get("inputSchemaJson")));
+        var graph = readMap(text(version.get("graphSpecSnapshotJson")));
+        var source = mapValue(readMap(text(snapshot.get("extraJson"))).get("sdkGraph"));
+        Long projectId = longValue(snapshot.get("projectId"));
+        String project = text(snapshot.get("projectCode"));
+        String code = text(source.get("graphCode"));
+        if (!workflowId.equals(version.get("workflowId")) || !workflowId.equals(snapshot.get("id"))
+                || projectId == null || projectId <= 0 || project == null || code == null
+                || !"SDK".equals(source.get("source")) || !project.equals(source.get("projectCode"))
+                || !input.equals(graph.get("inputSchema")) || !"object".equals(input.get("type"))
+                || !(output.get("type") instanceof String)) return null;
+        return new McpToolProjection.SdkWorkflowContract(projectId, project, code, digest(input), digest(output));
+    }
+
+    private String digest(Map<String, Object> schema) {
+        try {
+            byte[] bytes = objectMapper.writer(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+                    .writeValueAsBytes(schema);
+            return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException | java.io.IOException invalid) {
+            throw new IllegalStateException("Cannot fingerprint SDK Workflow schema", invalid);
+        }
     }
 
     /** Classify only a pinned graph and owner-written release facts, never an editable draft. */

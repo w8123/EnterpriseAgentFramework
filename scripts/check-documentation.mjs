@@ -126,7 +126,7 @@ validateMarkdownFile(path.join(repoRoot, 'README.md'), false)
 
 // 模块之外的规则、设计、部署和随产品分发的 Skill 同样需要可用的引用。
 const additionalPaths = [
-  'AGENTS.md', 'CONTRIBUTING.md', 'sql/README.md',
+  'AGENTS.md', 'CONTRIBUTING.md', 'SECURITY.md', 'sql/README.md',
   'deploy/quickstart/README.md', 'managed-executor-worker/README.md',
   'ai-admin-front/DESIGN.md', 'ai-admin-front/THIRD_PARTY_NOTICES.md',
   // 官网仅在开发库分发；下面会过滤开源检出中不存在的文件。

@@ -154,15 +154,22 @@ class HttpApiWriteWorkflowE2eIntegrationTest {
         assertSafe(waiting);
         fixture.assertWriteApiCounts(0, 0);
         String rejectedId = String.valueOf(metadata(waiting).get("interactionId"));
+        assertTrue(json.valueToTree(waiting).at("/uiRequest/extension/approvalBlocked").asBoolean());
+        var blocked = executeAgent(Map.of("agentId", agentId, "interactionId", rejectedId, "sessionId", "3cd-agent-reject",
+                "idempotencyKey", "3cd-private-confirm", "uiSubmit", Map.of("action", "confirm")));
+        assertEquals("SUPERVISOR_APPROVAL_INVALID", metadata(blocked).get("code"));
+        assertTrue(String.valueOf(blocked.get("answer")).contains("SUPERVISOR_APPROVAL_CONTENT_INCOMPLETE"));
+        assertSafe(blocked); fixture.assertWriteApiCounts(0, 0);
         var rejected = executeAgent(Map.of("agentId", agentId, "interactionId", rejectedId, "sessionId", "3cd-agent-reject",
                 "idempotencyKey", "3cd-explicit-reject", "uiSubmit", Map.of("action", "reject")));
         assertEquals("SUPERVISOR_ACTION_REJECTED", metadata(rejected).get("code")); fixture.assertWriteApiCounts(0, 0);
 
-        fixture.writeWorkflowAgentPlan(validInput());
+        fixture.writeWorkflowAgentPlan(employeeApprovalInput());
         var second = executeAgent(Map.of("agentId", agentId, "message", "Append an order note", "sessionId", "3cd-agent-confirm",
                 "projectCode", "orders", "tenantId", "default"));
         assertEquals("SUPERVISOR_CONFIRMATION_REQUIRED", metadata(second).get("code")); fixture.assertWriteApiCounts(0, 0);
         assertSafe(second);
+        assertEquals(json.valueToTree(employeeApprovalInput()), json.valueToTree(second).at("/uiRequest/data/arguments"));
         fixture.writeWorkflowAgentFinish();
         var confirmation = Map.<String, Object>of("agentId", agentId, "interactionId", metadata(second).get("interactionId"),
                 "sessionId", "3cd-agent-confirm", "idempotencyKey", "3cd-explicit-confirm", "uiSubmit", Map.of("action", "confirm"));
@@ -184,11 +191,11 @@ class HttpApiWriteWorkflowE2eIntegrationTest {
 
     @Test void officialAgentCannotAutoResendAConfirmedButUnknownWriteAfterModelReplan() throws Exception {
         saveWriteDraft("WRITE"); publish("v1.0.0"); String agentId = createPublishedAgent();
-        fixture.writeWorkflowAgentPlan(validInput());
+        fixture.writeWorkflowAgentPlan(employeeApprovalInput());
         var waiting = executeAgent(Map.of("agentId", agentId, "message", "Append an order note", "sessionId", "3cd-agent-unknown",
                 "projectCode", "orders", "tenantId", "default"));
         assertEquals("SUPERVISOR_CONFIRMATION_REQUIRED", metadata(waiting).get("code")); fixture.assertWriteApiCounts(0, 0);
-        fixture.dropNextWriteApiResponse(); fixture.writeWorkflowAgentReplan(validInput());
+        fixture.dropNextWriteApiResponse(); fixture.writeWorkflowAgentReplan(employeeApprovalInput());
         var confirmed = executeAgent(Map.of("agentId", agentId, "interactionId", metadata(waiting).get("interactionId"),
                 "sessionId", "3cd-agent-unknown", "idempotencyKey", "3cd-confirm-unknown", "uiSubmit", Map.of("action", "confirm")));
         assertEquals(false, confirmed.get("success"), "a failed/unknown write must not become a successful Agent run");
@@ -319,6 +326,10 @@ class HttpApiWriteWorkflowE2eIntegrationTest {
         fixture.assertWriteApiCounts(0, 0);
     }
 
+    private Map<String, Object> employeeApprovalInput() {
+        return Map.of("orderId", "ORD-3CD", "note", "isolated-write");
+    }
+
     private Map<String, Object> validInput() {
         var input = new LinkedHashMap<String, Object>();
         input.put("orderId", "ORD-3CD"); input.put("note", "isolated-write");
@@ -381,8 +392,9 @@ class HttpApiWriteWorkflowE2eIntegrationTest {
         properties.putObject("orderId").put("type", "string");
         fixture.writeApiOwner().acceptedContract().path("requestBody").path("schema").path("properties").fields()
                 .forEachRemaining(field -> properties.set(field.getKey(), looseSchema ? json.createObjectNode() : field.getValue()));
-        if (looseSchema) schema.putArray("required").add("orderId");
-        else schema.putArray("required").add("orderId").add("note").add("apiKey");
+        var required = schema.putArray("required").add("orderId");
+        if (!looseSchema) fixture.writeApiOwner().acceptedContract().path("requestBody").path("schema").path("required")
+                .forEach(required::add);
 
         var create = new LinkedHashMap<String, Object>();
         create.put("projectId", 41L); create.put("projectCode", "orders");

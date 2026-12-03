@@ -541,7 +541,7 @@ const enrollmentSnippet = computed(() => {
     '    scan-beans: true',
     '    scan-mode: ANNOTATED_ONLY',
     '    # ANNOTATED_ONLY 只同步 @ReachCapability 业务方法；要把 Controller 接口同步为 HTTP API，',
-    '    # 改为 ALL_CONTROLLERS 并用 scan-packages 限定包名。启动只注册项目与实例，同步在项目内手动触发。',
+    '    # 改为 ALL_CONTROLLERS 并用 scan-packages 限定包名。注解模式注册后自动同步，手动回调可在项目内触发。',
   ].join('\n')
 })
 

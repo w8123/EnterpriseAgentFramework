@@ -7,6 +7,7 @@
 | Table | Owner service | Additional direct access | Notes |
 | --- | --- | --- | --- |
 | `control_page_action_effect_generation` | `reachai-control-service` | - | 页面动作审核失效的单调版本 |
+| `control_sdk_agent_registration_attempt` | `reachai-control-service` | - | 已验签项目中各代码 Agent 最近修订的登记结果及脱敏诊断 |
 | `control_page_action_effect_review` | `reachai-control-service` | - | 项目发布者对动作效应作出的不可变审核与撤销历史 |
 | `control_ai_tool_connection` | `reachai-control-service` | - | Employee's personal connection from their own AI tool (Claude Code, Codex…); key stored only as SHA-256 |
 | `control_ai_tool_connection_system` | `reachai-control-service` | - | Business systems an employee ticked for one personal AI-tool connection |
@@ -70,7 +71,7 @@
 | `runtime_http_egress_host` | `reachai-runtime-service` | - | Workflow HTTP 出站目标的项目级主机批准记录 |
 | `runtime_project_eval_setting` | `reachai-runtime-service` | - | 项目评测账号、调度和只读直达流程自动启用设置 |
 | `runtime_agent_workflow_credential` | `reachai-runtime-service` | - | Workflow credential vault metadata |
-| `runtime_agent` | `reachai-runtime-service` | - | Runtime agent catalog |
+| `runtime_agent` | `reachai-runtime-service` | - | Runtime agent catalog and project-owned SDK definition revision and digest |
 | `runtime_agent_config_version` | `reachai-runtime-service` | - | Versioned Agent Supervisor configuration |
 | `runtime_agent_workflow_tool` | `reachai-runtime-service` | - | Workflow-as-Tool allow-list per Agent configuration version |
 | `runtime_agent_skill_binding` | `reachai-runtime-service` | - | Exact published Agent Skill package plus visibility/project snapshot bound to an Agent configuration version |

@@ -95,6 +95,40 @@ class AgentScopeSupervisorRuntimeAdapterTest {
     }
 
     @Test
+    void soleReadDeliversExplicitRefusalAndPreservesPartialExecutionProtection() throws Exception {
+        var tool = tool("wf-orders", "order_lookup");
+        stubWorkflow(tool);
+        String code = "CAPABILITY_BUSINESS_REFUSED";
+        String message = "无法查询这笔订单，请核对订单号。";
+        Map<String, Object> refused = Map.of("nodeId", "lookup", "nodeType", "TOOL", "status", "FAILED", "failureCode", code);
+        for (boolean previousOperation : List.of(false, true)) {
+            var traces = new ArrayList<Map<String, Object>>();
+            if (previousOperation) traces.add(Map.of("nodeId", "save", "nodeType", "TOOL", "status", "SUCCESS"));
+            traces.add(refused);
+            when(graphExecutor.execute(any(), any(), any(), any(), any())).thenReturn(
+                    new com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult(false, code, message,
+                            "lookup", "TOOL", List.of(), Map.of("workflowNodeTraces", traces, "publicReadRefusal", message)));
+            var sequence = List.of(calls(call("plan", "record_supervisor_plan", Map.of("summary", "lookup",
+                            "steps", List.of("lookup"), "workflowToolNames", List.of("order_lookup")))),
+                    calls(call("lookup", "order_lookup", Map.of())), text("unverified reply"));
+            AtomicInteger rounds = new AtomicInteger();
+            var runtime = adapter(request -> new ModelChatResult(200, "success",
+                    sequence.get(Math.min(2, rounds.getAndIncrement()))));
+            var result = runtime.execute(new SupervisorRuntimeAdapter.SupervisorRequest(agent(), config(false), List.of(tool),
+                    Map.of("message", "lookup", "sessionId", "refusal-" + previousOperation)));
+            if (previousOperation) {
+                assertFalse(result.success());
+                assertEquals("SUPERVISOR_PLAN_INCOMPLETE", result.code());
+            } else {
+                assertTrue(result.success(), result.code());
+                assertEquals("REFUSED", result.metadata().get("businessOutcome"));
+                assertEquals(message, result.answer());
+                assertEquals(2, rounds.get());
+            }
+        }
+    }
+
+    @Test
     void soleRequiredKnowledgeNoEvidenceIsDeliveredWithoutAnotherModelRound() throws Exception {
         var tool = tool("wf-knowledge", "knowledge_lookup");
         stubWorkflow(tool);

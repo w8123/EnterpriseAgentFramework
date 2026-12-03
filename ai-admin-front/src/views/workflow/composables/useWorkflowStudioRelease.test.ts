@@ -19,7 +19,7 @@ vi.mock('element-plus', () => ({
 
 beforeEach(() => vi.resetAllMocks())
 
-function failedPublish(error: unknown) {
+function failedPublish(error: unknown, codeDefined = false) {
   vi.mocked(validateWorkflowVersion).mockResolvedValue({
     data: { valid: true, errors: [], warnings: [] },
   } as any)
@@ -30,10 +30,12 @@ function failedPublish(error: unknown) {
   const publishForm = { version: 'v1.1.0', rolloutPercent: 100, note: '保留发布说明' }
   const loadStudio = vi.fn()
   const syncPublishedPageAssistant = vi.fn()
+  const saveStudio = vi.fn(async () => ({ workflowId: 'wf-orders', revision: 'revision-1' } as any))
   const actions = useWorkflowStudioRelease({
     workflowId: ref('wf-orders'),
-    studioReadOnly: ref(false),
-    studio: ref({ workflowId: 'wf-orders', keySlug: 'orders' } as any),
+    studioReadOnly: ref(codeDefined),
+    canPublish: ref(true),
+    studio: ref({ workflowId: 'wf-orders', keySlug: 'orders', definitionAuthority: codeDefined ? 'SDK' : 'USER', revision: 'synced-r2' } as any),
     nodes: ref([]),
     graphLintErrors: computed(() => []),
     graphLintWarnings: computed(() => []),
@@ -46,14 +48,20 @@ function failedPublish(error: unknown) {
     releaseWarnings: ref([]),
     publishForm,
     validateWorkingCopy: vi.fn(),
-    saveStudio: vi.fn(async () => ({ workflowId: 'wf-orders', revision: 'revision-1' } as any)),
+    saveStudio,
     loadStudio,
     syncPublishedPageAssistant,
   })
-  return { ...actions, publishing, publishDialogOpen, publishForm, loadStudio, syncPublishedPageAssistant }
+  return { ...actions, publishing, publishDialogOpen, publishForm, loadStudio, syncPublishedPageAssistant, saveStudio }
 }
 
 describe('useWorkflowStudioRelease', () => {
+  it('publishes the reviewed SDK revision without writing the canvas', async () => {
+    const actions = failedPublish(new Error('revision changed'), true)
+    await actions.handlePublishWorkflow()
+    expect(actions.saveStudio).not.toHaveBeenCalled()
+    expect(publishWorkflowVersion).toHaveBeenCalledWith('wf-orders', expect.objectContaining({ baseRevision: 'synced-r2' }), expect.anything())
+  })
   it('explains an API-source publication rejection and preserves the release form without retrying', async () => {
     const actions = failedPublish({ response: { status: 400, data: { message: 'HTTP_API_SOURCE_NOT_READY' } } })
 
