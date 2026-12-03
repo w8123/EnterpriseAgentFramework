@@ -15,7 +15,7 @@ RUN dotnet pack ReachAI.AspNetCore/ReachAI.AspNetCore.csproj -c Release -o /out 
     -p:IncludeSourceRevisionInInformationalVersion=false -p:DebugType=none -p:DebugSymbols=false \
     -p:PathMap=/src/reachai-dotnet/ReachAI.AspNetCore=/_/src
 
-FROM node:22-bookworm-slim AS dotnet-sdk-package
+FROM node:25-bookworm-slim AS dotnet-sdk-package
 WORKDIR /package
 COPY scripts/canonicalize-nuget.mjs ./canonicalize-nuget.mjs
 COPY --from=dotnet-sdk /out/ReachAI.AspNetCore.1.0.0.nupkg ./original.nupkg
@@ -29,7 +29,7 @@ COPY scripts/pack-python-sdk-artifacts.py scripts/pack-python-sdk-artifacts.py
 RUN python -m pip install 'setuptools==80.9.0' wheel \
  && python scripts/pack-python-sdk-artifacts.py
 
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS node-sdk-package
+FROM --platform=$BUILDPLATFORM node:25-bookworm-slim AS node-sdk-package
 WORKDIR /src
 COPY reachai-node/package.json reachai-node/package-lock.json reachai-node/tsconfig.json reachai-node/README.md reachai-node/LICENSE reachai-node/
 COPY reachai-node/src reachai-node/src
@@ -80,7 +80,7 @@ RUN --mount=type=cache,target=/root/.m2 \
       cp reachai-$s-service/target/reachai-$s-service-1.0.0-SNAPSHOT.jar /out/reachai-$s-service.jar; \
     done
 
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS frontend
+FROM --platform=$BUILDPLATFORM node:25-bookworm-slim AS frontend
 WORKDIR /src/ai-admin-front
 COPY ai-admin-front/package.json ai-admin-front/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
