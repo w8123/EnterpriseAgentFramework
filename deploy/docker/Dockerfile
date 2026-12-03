@@ -21,7 +21,7 @@ COPY scripts/canonicalize-nuget.mjs ./canonicalize-nuget.mjs
 COPY --from=dotnet-sdk /out/ReachAI.AspNetCore.1.0.0.nupkg ./original.nupkg
 RUN node canonicalize-nuget.mjs original.nupkg ReachAI.AspNetCore.1.0.0.nupkg
 
-FROM --platform=$BUILDPLATFORM python:3.12-slim AS python-sdk-package
+FROM --platform=$BUILDPLATFORM python:3.15-slim AS python-sdk-package
 WORKDIR /src
 COPY reachai-python/pyproject.toml reachai-python/pyproject.toml
 COPY reachai-python/src reachai-python/src
@@ -36,7 +36,7 @@ COPY reachai-node/src reachai-node/src
 COPY scripts/pack-node-sdk-artifacts.mjs scripts/pack-node-sdk-artifacts.mjs
 RUN node scripts/pack-node-sdk-artifacts.mjs
 
-FROM --platform=$BUILDPLATFORM python:3.12-slim AS go-sdk-package
+FROM --platform=$BUILDPLATFORM python:3.15-slim AS go-sdk-package
 WORKDIR /src
 COPY reachai-go/ reachai-go/
 COPY scripts/pack-go-sdk-artifacts.py scripts/pack-go-sdk-artifacts.py
