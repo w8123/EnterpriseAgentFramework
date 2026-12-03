@@ -62,10 +62,6 @@ public class SupervisorToolPolicyService {
     private static final Pattern PAGE_TARGET = Pattern.compile(
             "(?i)(页面|界面|屏幕|按钮|控件|字段|表单|搜索框|输入框|文本框|"
                     + "\\b(?:page|screen|button|control|field|form)\\b)");
-    private static final Pattern PERSONAL_PROFILE_TARGET = Pattern.compile(
-            "(?i)(个人信息|个人资料|\\b(?:personal\\s+(?:info(?:rmation)?|profile))\\b)");
-    private static final Pattern PERSONAL_PROFILE_MUTATION = Pattern.compile(
-            "(?i)(修改|更改|更新|编辑|改(?:一下|为|成|掉|我的)?|\\b(?:modify|update|edit|change)\\b)");
     private static final Pattern GENERIC_MUTATION = Pattern.compile(
             "(?i)(修改|改|动|更新|删除|新增|创建|保存|停用|启用|禁用|恢复|归档|"
                     + "\\b(?:modify|update|edit|delete|remove|create|save|disable|enable|touch)\\b)");
@@ -525,8 +521,7 @@ public class SupervisorToolPolicyService {
         for (String clause : clauses) {
             if (NEGATED_CLAUSE.matcher(clause).find()
                     && (NEGATED_PAGE_OPERATION.matcher(clause).find()
-                    || ((PAGE_TARGET.matcher(clause).find() || PERSONAL_PROFILE_TARGET.matcher(clause).find())
-                    && GENERIC_MUTATION.matcher(clause).find()))) return false;
+                    || (PAGE_TARGET.matcher(clause).find() && GENERIC_MUTATION.matcher(clause).find()))) return false;
         }
         for (String clause : clauses) {
             if (!StringUtils.hasText(clause) || NEGATED_CLAUSE.matcher(clause).find()
@@ -535,7 +530,6 @@ public class SupervisorToolPolicyService {
             if (EXPLICIT_PAGE_INTENT.matcher(clause).find()) return true;
             if (!StringUtils.hasText(contextText(input, "pageKey"))) continue;
             if (PAGE_CONTROL.matcher(clause).find() && PAGE_CONTROL_OPERATION.matcher(clause).find()) return true;
-            if (PERSONAL_PROFILE_TARGET.matcher(clause).find() && PERSONAL_PROFILE_MUTATION.matcher(clause).find()) return true;
             if (containsAny(clause, "查", "查询", "统计", "多少", "哪些", "列表", "筛选", "读取", "总数", "查看", "获取")
                     || hasUnnegatedWriteIntent(clause)) return true;
         }

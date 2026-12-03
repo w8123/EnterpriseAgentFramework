@@ -189,19 +189,11 @@ class SupervisorToolPolicyServiceTest {
     }
 
     @Test
-    void recognizesExplicitPersonalProfileChangesInBoundPageWithoutGrantingNegatedRequests() {
+    void deniesPersonalProfileChangesAsLegacyPageActionEvenInBoundPage() {
         RuntimeAgentWorkflowToolSnapshot tool = tool("PAGE_ACTION", "team:read", false);
         for (String message : List.of(
                 "帮我改一下个人信息\n昵称 演示用户\n个性签名 快乐生活\n地址 示例街道",
                 "请帮我更改我的个人资料",
-                "更新个人信息里的昵称")) {
-            var request = new LinkedHashMap<>(input(message));
-            request.put("pageKey", "mall-home");
-            assertTrue(service.evaluate(trace, agent, config, tool, request, Map.of(), null).allowed(), message);
-        }
-        for (String message : List.of(
-                "不要改我的个人信息，然后查订单",
-                "请勿修改个人资料，查询订单",
                 "如果我要更改个人信息，需要怎么做？",
                 "请解释怎么修改个人资料")) {
             var request = new LinkedHashMap<>(input(message));
