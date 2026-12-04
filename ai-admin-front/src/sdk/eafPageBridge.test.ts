@@ -134,25 +134,31 @@ describe('createEafPageBridge pre-execution confirm', () => {
   })
 
   it('uses a non-blocking accessible dialog for the default confirmation', async () => {
-    const nativeConfirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
-    const handler = vi.fn(async () => ({ ok: true }))
-    const bridge = createEafPageBridge()
-    bridge.registerAction('page.search.applyFilters', handler)
+    const originalConfirm = Object.getOwnPropertyDescriptor(window, 'confirm')
+    const nativeConfirm = vi.fn(() => true)
+    Object.defineProperty(window, 'confirm', { value: nativeConfirm, configurable: true, writable: true })
+    try {
+      const handler = vi.fn(async () => ({ ok: true }))
+      const bridge = createEafPageBridge()
+      bridge.registerAction('page.search.applyFilters', handler)
 
-    const pending = bridge.handleEvent(request({ confirm: true, title: 'Apply filters' }))
-    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')
-    expect(dialog?.textContent).toContain('Apply filters')
-    expect(dialog?.getAttribute('aria-modal')).toBe('true')
-    expect(nativeConfirm).not.toHaveBeenCalled()
+      const pending = bridge.handleEvent(request({ confirm: true, title: 'Apply filters' }))
+      const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')
+      expect(dialog?.textContent).toContain('Apply filters')
+      expect(dialog?.getAttribute('aria-modal')).toBe('true')
+      expect(nativeConfirm).not.toHaveBeenCalled()
 
-    const confirmButton = Array.from(dialog?.querySelectorAll('button') || [])
-      .find(button => button.textContent === '确认执行') as HTMLButtonElement
-    confirmButton.click()
+      const confirmButton = Array.from(dialog?.querySelectorAll('button') || [])
+        .find(button => button.textContent === '确认执行') as HTMLButtonElement
+      confirmButton.click()
 
-    await expect(pending).resolves.toMatchObject({ status: 'SUCCESS', userConfirmed: true })
-    expect(handler).toHaveBeenCalledTimes(1)
-    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
-    nativeConfirm.mockRestore()
+      await expect(pending).resolves.toMatchObject({ status: 'SUCCESS', userConfirmed: true })
+      expect(handler).toHaveBeenCalledTimes(1)
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    } finally {
+      if (originalConfirm) Object.defineProperty(window, 'confirm', originalConfirm)
+      else delete (window as Partial<Window>).confirm
+    }
   })
 
   it('shows the full action and long parameters as text before execution', async () => {

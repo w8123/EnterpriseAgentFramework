@@ -6,7 +6,7 @@ export default defineConfig({
   define: {
     __REACHAI_EMBED_SDK__: false,
   },
-  plugins: [vue()],
+  plugins: [vue({ template: { transformAssetUrls: { includeAbsolute: false } } })],
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src'),
