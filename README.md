@@ -16,6 +16,7 @@
   <a href="https://github.com/w8123/EnterpriseAgentFramework/actions/workflows/ci.yml"><img src="https://github.com/w8123/EnterpriseAgentFramework/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/w8123/EnterpriseAgentFramework/actions/workflows/codeql.yml"><img src="https://github.com/w8123/EnterpriseAgentFramework/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" /></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/w8123/EnterpriseAgentFramework"><img src="https://api.scorecard.dev/projects/github.com/w8123/EnterpriseAgentFramework/badge" alt="OpenSSF Scorecard" /></a>
+  <a href="https://www.bestpractices.dev/projects/17501"><img src="https://www.bestpractices.dev/projects/17501/badge" alt="OpenSSF Best Practices" /></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/Security-Policy-blue" alt="Security Policy" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/w8123/EnterpriseAgentFramework" alt="MIT License" /></a>
 </p>
