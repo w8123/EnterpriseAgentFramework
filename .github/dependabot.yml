@@ -42,6 +42,8 @@ updates:
         versions: [">= 1.9.0"]
       - dependency-name: "org.apache.maven.plugins:*"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: "com.mysql:mysql-connector-j"
+        update-types: ["version-update:semver-major"]
     groups:
       maven-minor-and-patch:
         update-types:
@@ -174,3 +176,4 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: "maven"
