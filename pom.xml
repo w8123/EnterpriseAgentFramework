@@ -37,7 +37,7 @@
 
         <!-- AgentScope -->
         <agentscope.version>2.0.0</agentscope.version>
-        <langgraph4j.version>1.8.27</langgraph4j.version>
+        <langgraph4j.version>1.9.11</langgraph4j.version>
 
         <!-- Data layer (MySQL 8.0+ required) -->
         <mysql-connector-j.version>9.7.0</mysql-connector-j.version>
@@ -179,7 +179,7 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-jar-plugin</artifactId>
-                    <version>3.4.1</version>
+                    <version>3.5.1</version>
                     <configuration>
                         <!-- Repackage must start from a fresh plain JAR after parent dependency changes. -->
                         <forceCreation>true</forceCreation>
@@ -188,7 +188,7 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-compiler-plugin</artifactId>
-                    <version>3.13.0</version>
+                    <version>3.16.0</version>
                     <configuration>
                         <compilerArgs>
                             <arg>-parameters</arg>
