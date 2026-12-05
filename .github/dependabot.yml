@@ -177,3 +177,4 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
       - dependency-name: "maven"
+      - dependency-name: "mcr.microsoft.com/dotnet/sdk"
