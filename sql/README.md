@@ -52,4 +52,4 @@ MySQL DDL 可能隐式提交。执行前核对目标与恢复路径；执行后�
 
 ## 修改规则
 
-schema、索引、种子和字段语义变化同步 `initV2.sql`；已有环境需要升级时新增有明确影响说明的幂等 upgrade SQL，核对 MySQL 5.7/8 语法及 owning service。不要为了兼容未知旧数据建立永久双读或双写。
+schema、索引、种子和字段语义变化同步 `initV2.sql`；已有环境需要升级时新增有明确影响说明的幂等 upgrade SQL，核对 MySQL 8.0+ 语法及 owning service。不要为了兼容未知旧数据建立永久双读或双写。

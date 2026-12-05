@@ -21,6 +21,21 @@ updates:
       time: "09:00"
       timezone: "Asia/Shanghai"
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "org.springframework.boot:*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "org.springframework.cloud:*"
+        versions: [">= 2025.1.0"]
+      - dependency-name: "io.milvus:milvus-sdk-java"
+        versions: [">= 2.5.0"]
+      - dependency-name: "io.minio:minio"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "com.github.kagkarlsson:db-scheduler"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "com.baomidou:mybatis-plus-spring-boot3-starter"
+        versions: [">= 3.5.7"]
+      - dependency-name: "io.agentscope:*"
+        versions: [">= 2.0.1"]
     groups:
       maven-minor-and-patch:
         update-types:
@@ -35,6 +50,19 @@ updates:
       time: "09:00"
       timezone: "Asia/Shanghai"
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "vite"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "vitest"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "vue-tsc"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "element-plus"
+        versions: [">= 2.14.0"]
+      - dependency-name: "@vue/test-utils"
+        versions: [">= 2.5.0"]
     groups:
       frontend-minor-and-patch:
         update-types:
@@ -49,6 +77,11 @@ updates:
       time: "09:00"
       timezone: "Asia/Shanghai"
     open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       node-sdk-minor-and-patch:
         update-types:
@@ -63,6 +96,11 @@ updates:
       time: "09:00"
       timezone: "Asia/Shanghai"
     open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       worker-minor-and-patch:
         update-types:
@@ -119,3 +157,6 @@ updates:
       time: "09:00"
       timezone: "Asia/Shanghai"
     open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]

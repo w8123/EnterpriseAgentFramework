@@ -1,6 +1,6 @@
 import type { ProjectToolInfo } from '@/types/scanProject'
 import type { ToolParameter } from '@/types/tool'
-import * as XLSX from 'xlsx'
+import { buildSingleSheetXlsxBytes, triggerXlsxDownload, type XlsxColumnSpec } from './ooxmlXlsx'
 import { scanSensitiveTypeLabel } from './scanSensitiveLabels'
 
 function buildApiAddress(tool: ProjectToolInfo): string {
@@ -156,33 +156,39 @@ function formatSensitiveTypes(tool: ProjectToolInfo): string {
   return types.map((t) => scanSensitiveTypeLabel(t)).join('、')
 }
 
+const SCAN_EXPORT_COLUMNS: XlsxColumnSpec[] = [
+  { header: '接口名称', width: 24 },
+  { header: '接口标识', width: 32 },
+  { header: '接口地址', width: 48 },
+  { header: '接口用途', width: 36 },
+  { header: '访问方式', width: 10 },
+  { header: '请求参数', width: 72 },
+  { header: '是否涉及敏感数据', width: 18 },
+  { header: '敏感数据类型', width: 28 },
+]
+
+export function buildScanProjectToolsXlsxBytes(tools: ProjectToolInfo[]): Uint8Array {
+  const rows = tools.map((t) => [
+    (t.title || t.name).trim(),
+    t.name,
+    buildApiAddress(t),
+    (t.description || '').trim() || '-',
+    (t.httpMethod || '-').toUpperCase(),
+    buildRequestParamsExample(t),
+    formatSensitiveInvolved(t),
+    formatSensitiveTypes(t),
+  ])
+
+  return buildSingleSheetXlsxBytes({
+    name: '扫描接口',
+    columns: SCAN_EXPORT_COLUMNS,
+    rows,
+  })
+}
+
 /** 导出当前列表中的全部扫描接口（扁平行，与详情页 tools 数据源一致） */
 export function exportScanProjectToolsExcel(tools: ProjectToolInfo[], filenameBase: string): void {
-  const rows = tools.map((t) => ({
-    接口名称: (t.title || t.name).trim(),
-    接口标识: t.name,
-    接口地址: buildApiAddress(t),
-    接口用途: (t.description || '').trim() || '-',
-    访问方式: (t.httpMethod || '-').toUpperCase(),
-    请求参数: buildRequestParamsExample(t),
-    是否涉及敏感数据: formatSensitiveInvolved(t),
-    敏感数据类型: formatSensitiveTypes(t),
-  }))
-
-  const ws = XLSX.utils.json_to_sheet(rows)
-  ws['!cols'] = [
-    { wch: 24 },
-    { wch: 32 },
-    { wch: 48 },
-    { wch: 36 },
-    { wch: 10 },
-    { wch: 72 },
-    { wch: 18 },
-    { wch: 28 },
-  ]
-
-  const wb = XLSX.utils.book_new()
-  XLSX.utils.book_append_sheet(wb, ws, '扫描接口')
+  const bytes = buildScanProjectToolsXlsxBytes(tools)
   const safe = filenameBase.replace(/[/\\?*[\]:]/g, '_').slice(0, 80)
-  XLSX.writeFile(wb, `${safe || 'scan-export'}-扫描接口.xlsx`)
+  triggerXlsxDownload(bytes, `${safe || 'scan-export'}-扫描接口.xlsx`)
 }

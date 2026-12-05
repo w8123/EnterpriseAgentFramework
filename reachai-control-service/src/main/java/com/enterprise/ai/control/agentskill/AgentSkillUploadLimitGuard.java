@@ -24,7 +24,7 @@ public class AgentSkillUploadLimitGuard {
 
     @PostConstruct
     void validate() {
-        if (multipartProperties == null || !multipartProperties.getEnabled()) {
+        if (multipartProperties == null || !multipartProperties.isEnabled()) {
             throw new IllegalStateException(
                     "Spring multipart uploads must be enabled for the Agent Skill import API");
         }
