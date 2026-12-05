@@ -59,17 +59,7 @@ updates:
       timezone: "Asia/Shanghai"
     open-pull-requests-limit: 5
     ignore:
-      - dependency-name: "vite"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "vitest"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "typescript"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "vue-tsc"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "@vitejs/plugin-vue"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "vue-router"
+      - dependency-name: "*"
         update-types: ["version-update:semver-major"]
       - dependency-name: "element-plus"
         versions: [">= 2.14.0"]
@@ -90,13 +80,7 @@ updates:
       timezone: "Asia/Shanghai"
     open-pull-requests-limit: 3
     ignore:
-      - dependency-name: "typescript"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "@types/node"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "express"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "@types/express"
+      - dependency-name: "*"
         update-types: ["version-update:semver-major"]
     groups:
       node-sdk-minor-and-patch:

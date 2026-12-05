@@ -5,7 +5,7 @@
 # GitHub Actions（.github/workflows/images.yml）用它发布 ghcr.io/w8123/reachai-server 和 reachai-web。
 
 # C# SDK 作为业务系统的 NuGet 下载制品随 Control 发布。
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0.403 AS dotnet-sdk
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0.403@sha256:212fe4cb74627d5adf9817a4088906ae3edff1bd853bb27565d4b46731efe61e AS dotnet-sdk
 WORKDIR /src/reachai-dotnet
 COPY reachai-dotnet/global.json ./global.json
 COPY reachai-dotnet/ReachAI.AspNetCore ReachAI.AspNetCore
@@ -15,13 +15,13 @@ RUN dotnet pack ReachAI.AspNetCore/ReachAI.AspNetCore.csproj -c Release -o /out 
     -p:IncludeSourceRevisionInInformationalVersion=false -p:DebugType=none -p:DebugSymbols=false \
     -p:PathMap=/src/reachai-dotnet/ReachAI.AspNetCore=/_/src
 
-FROM node:22-bookworm-slim AS dotnet-sdk-package
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS dotnet-sdk-package
 WORKDIR /package
 COPY scripts/canonicalize-nuget.mjs ./canonicalize-nuget.mjs
 COPY --from=dotnet-sdk /out/ReachAI.AspNetCore.1.0.0.nupkg ./original.nupkg
 RUN node canonicalize-nuget.mjs original.nupkg ReachAI.AspNetCore.1.0.0.nupkg
 
-FROM --platform=$BUILDPLATFORM python:3.12-slim AS python-sdk-package
+FROM --platform=$BUILDPLATFORM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS python-sdk-package
 WORKDIR /src
 COPY reachai-python/pyproject.toml reachai-python/pyproject.toml
 COPY reachai-python/src reachai-python/src
@@ -29,21 +29,21 @@ COPY scripts/pack-python-sdk-artifacts.py scripts/pack-python-sdk-artifacts.py
 RUN python -m pip install 'setuptools==80.9.0' wheel \
  && python scripts/pack-python-sdk-artifacts.py
 
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS node-sdk-package
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node-sdk-package
 WORKDIR /src
 COPY reachai-node/package.json reachai-node/package-lock.json reachai-node/tsconfig.json reachai-node/README.md reachai-node/LICENSE reachai-node/
 COPY reachai-node/src reachai-node/src
 COPY scripts/pack-node-sdk-artifacts.mjs scripts/pack-node-sdk-artifacts.mjs
 RUN node scripts/pack-node-sdk-artifacts.mjs
 
-FROM --platform=$BUILDPLATFORM python:3.12-slim AS go-sdk-package
+FROM --platform=$BUILDPLATFORM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS go-sdk-package
 WORKDIR /src
 COPY reachai-go/ reachai-go/
 COPY scripts/pack-go-sdk-artifacts.py scripts/pack-go-sdk-artifacts.py
 RUN python scripts/pack-go-sdk-artifacts.py
 
 # jar 和前端静态文件与 CPU 架构无关，在构建机本身的架构上编译，多架构镜像不用模拟编译
-FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-17 AS backend
+FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-17@sha256:1a352420f7aba21f5ad08df31bab55f74c013fb491f1ae8ab1dd7ff9ed698584 AS backend
 WORKDIR /src
 COPY pom.xml ./
 COPY ai-common ai-common
@@ -80,7 +80,7 @@ RUN --mount=type=cache,target=/root/.m2 \
       cp reachai-$s-service/target/reachai-$s-service-1.0.0-SNAPSHOT.jar /out/reachai-$s-service.jar; \
     done
 
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS frontend
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS frontend
 WORKDIR /src/ai-admin-front
 COPY ai-admin-front/package.json ai-admin-front/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
@@ -89,7 +89,7 @@ COPY ai-admin-front ./
 COPY reachai-control-service/src/main/resources/ai-assist/skills/reachai-onboarding/references /src/reachai-control-service/src/main/resources/ai-assist/skills/reachai-onboarding/references
 RUN NODE_OPTIONS=--max-old-space-size=4096 npm run build
 
-FROM eclipse-temurin:17-jre AS server
+FROM eclipse-temurin:17-jre@sha256:d5ba8a33c5ed157816c148ec3010926438430d197cd435324c9ef17fd86df75f AS server
 ARG REACHAI_VERSION=dev
 LABEL org.opencontainers.image.title="ReachAI server" \
       org.opencontainers.image.source="https://github.com/w8123/EnterpriseAgentFramework" \
@@ -104,7 +104,7 @@ RUN chmod +x /app/start-service.sh && mkdir -p /app/data
 VOLUME ["/app/data"]
 ENTRYPOINT ["/app/start-service.sh"]
 
-FROM nginx:1.27-alpine AS web
+FROM nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10 AS web
 ARG REACHAI_VERSION=dev
 LABEL org.opencontainers.image.title="ReachAI web" \
       org.opencontainers.image.source="https://github.com/w8123/EnterpriseAgentFramework" \
