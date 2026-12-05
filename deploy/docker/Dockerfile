@@ -43,7 +43,7 @@ COPY scripts/pack-go-sdk-artifacts.py scripts/pack-go-sdk-artifacts.py
 RUN python scripts/pack-go-sdk-artifacts.py
 
 # jar 和前端静态文件与 CPU 架构无关，在构建机本身的架构上编译，多架构镜像不用模拟编译
-FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-17 AS backend
+FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-26 AS backend
 WORKDIR /src
 COPY pom.xml ./
 COPY ai-common ai-common
