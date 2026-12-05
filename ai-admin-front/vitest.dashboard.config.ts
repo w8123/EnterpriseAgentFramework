@@ -6,7 +6,7 @@ import { resolve } from 'path'
 process.env.TZ = 'Asia/Shanghai'
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue({ template: { transformAssetUrls: { includeAbsolute: false } } })],
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src'),

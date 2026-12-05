@@ -876,8 +876,8 @@ function getWorkflowNodeMeasurement(nodeId: string): WorkflowNodeMeasurement | u
   return {
     width,
     height,
-    sourceHandleCenters: workflowHandleCenters(graphNode?.handleBounds.source),
-    targetHandleCenters: workflowHandleCenters(graphNode?.handleBounds.target),
+    sourceHandleCenters: workflowHandleCenters(graphNode?.handleBounds.source ?? undefined),
+    targetHandleCenters: workflowHandleCenters(graphNode?.handleBounds.target ?? undefined),
   }
 }
 
