@@ -1,4 +1,4 @@
-FROM node:20.12.2-bookworm-slim AS build
+FROM node:20.12.2-bookworm-slim@sha256:72f2f046a5f8468db28730b990b37de63ce93fd1a72a40f531d6aa82afdf0d46 AS build
 
 WORKDIR /build
 COPY package.json package-lock.json tsconfig.json ./
@@ -6,7 +6,7 @@ RUN npm ci --ignore-scripts
 COPY src ./src
 RUN npm run build
 
-FROM node:20.12.2-bookworm-slim AS runtime
+FROM node:20.12.2-bookworm-slim@sha256:72f2f046a5f8468db28730b990b37de63ce93fd1a72a40f531d6aa82afdf0d46 AS runtime
 
 ARG CODEX_VERSION=0.144.3
 LABEL org.opencontainers.image.title="ReachAI Managed Executor Worker" \
