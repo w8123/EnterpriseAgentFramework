@@ -36,6 +36,12 @@ updates:
         versions: [">= 3.5.7"]
       - dependency-name: "io.agentscope:*"
         versions: [">= 2.0.1"]
+      - dependency-name: "org.mozilla:rhino"
+        versions: [">= 1.8.0"]
+      - dependency-name: "org.bsc.langgraph4j:langgraph4j-core"
+        versions: [">= 1.9.0"]
+      - dependency-name: "org.apache.maven.plugins:*"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     groups:
       maven-minor-and-patch:
         update-types:
@@ -58,6 +64,10 @@ updates:
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
       - dependency-name: "vue-tsc"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@vitejs/plugin-vue"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "vue-router"
         update-types: ["version-update:semver-major"]
       - dependency-name: "element-plus"
         versions: [">= 2.14.0"]
@@ -82,6 +92,10 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      - dependency-name: "express"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/express"
+        update-types: ["version-update:semver-major"]
     groups:
       node-sdk-minor-and-patch:
         update-types:
@@ -98,9 +112,9 @@ updates:
     open-pull-requests-limit: 3
     ignore:
       - dependency-name: "typescript"
-        update-types: ["version-update:semver-major"]
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
       - dependency-name: "@types/node"
-        update-types: ["version-update:semver-major"]
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     groups:
       worker-minor-and-patch:
         update-types:
@@ -159,4 +173,4 @@ updates:
     open-pull-requests-limit: 3
     ignore:
       - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
