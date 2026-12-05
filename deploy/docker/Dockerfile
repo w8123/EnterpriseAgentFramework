@@ -104,7 +104,7 @@ RUN chmod +x /app/start-service.sh && mkdir -p /app/data
 VOLUME ["/app/data"]
 ENTRYPOINT ["/app/start-service.sh"]
 
-FROM nginx:1.27-alpine AS web
+FROM nginx:1.31-alpine AS web
 ARG REACHAI_VERSION=dev
 LABEL org.opencontainers.image.title="ReachAI web" \
       org.opencontainers.image.source="https://github.com/w8123/EnterpriseAgentFramework" \
