@@ -40,7 +40,7 @@
         <langgraph4j.version>1.8.27</langgraph4j.version>
 
         <!-- Data layer (MySQL 8.0+ required) -->
-        <mysql-connector-j.version>9.7.0</mysql-connector-j.version>
+        <mysql-connector-j.version>26.10.0</mysql-connector-j.version>
         <mybatis-plus.version>3.5.6</mybatis-plus.version>
         <milvus-sdk.version>2.4.11</milvus-sdk.version>
         <db-scheduler.version>16.12.0</db-scheduler.version>
