@@ -30,6 +30,7 @@ export default defineConfig({
     'src/api/businessMethod.test.ts',
     'src/api/scanProject.test.ts',
     'src/utils/scanProjectBlockers.test.ts',
+    'src/utils/scanProjectToolExport.test.ts',
     'src/views/registry/composables/useRegistryProjectDetailActions.test.ts',
     'src/views/registry/composables/useRegistryProjectDetailNavigation.test.ts',
     'src/views/api/httpApiTrial.test.ts',

@@ -32,25 +32,22 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
         <!-- Spring ecosystem -->
-        <spring-boot.version>3.4.5</spring-boot.version>
-        <spring-ai.version>1.0.0</spring-ai.version>
-        <spring-ai-alibaba.version>1.0.0.2</spring-ai-alibaba.version>
-        <spring-cloud.version>2024.0.1</spring-cloud.version>
+        <spring-boot.version>3.5.16</spring-boot.version>
+        <spring-cloud.version>2025.0.3</spring-cloud.version>
 
         <!-- AgentScope -->
         <agentscope.version>2.0.0</agentscope.version>
-        <langgraph4j.version>1.8.16</langgraph4j.version>
+        <langgraph4j.version>1.8.27</langgraph4j.version>
 
-        <!-- Data layer -->
-        <!-- Current shared database is MySQL 5.7; BOM Connector/J 9.1 requires MySQL 8+. -->
-        <mysql-connector-j.version>8.0.33</mysql-connector-j.version>
+        <!-- Data layer (MySQL 8.0+ required) -->
+        <mysql-connector-j.version>9.7.0</mysql-connector-j.version>
         <mybatis-plus.version>3.5.6</mybatis-plus.version>
-        <milvus-sdk.version>2.4.1</milvus-sdk.version>
-        <db-scheduler.version>16.11.0</db-scheduler.version>
+        <milvus-sdk.version>2.4.11</milvus-sdk.version>
+        <db-scheduler.version>16.12.0</db-scheduler.version>
 
         <!-- Utilities -->
-        <hutool.version>5.8.27</hutool.version>
-        <lombok.version>1.18.34</lombok.version>
+        <hutool.version>5.8.48</hutool.version>
+        <lombok.version>1.18.48</lombok.version>
         <minio.version>8.6.0</minio.version>
 
     </properties>
@@ -83,24 +80,6 @@
                 <groupId>org.springframework.cloud</groupId>
                 <artifactId>spring-cloud-dependencies</artifactId>
                 <version>${spring-cloud.version}</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
-
-            <!-- Spring AI BOM -->
-            <dependency>
-                <groupId>org.springframework.ai</groupId>
-                <artifactId>spring-ai-bom</artifactId>
-                <version>${spring-ai.version}</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
-
-            <!-- Spring AI Alibaba BOM -->
-            <dependency>
-                <groupId>com.alibaba.cloud.ai</groupId>
-                <artifactId>spring-ai-alibaba-bom</artifactId>
-                <version>${spring-ai-alibaba.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
