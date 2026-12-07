@@ -42,7 +42,8 @@ final class RuntimeDeterministicNodeHandlers {
     RuntimeGraphSpecExecutionResult executeCondition(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
         Map<String, Object> context = execution.variables();
         Map<String, Object> config = conditionConfig(node);
-        Object rawGroups = firstPresent(config.get("conditionGroups"), config.get("groups"));
+        Object rawGroups = firstPresent(config.get("conditionGroups"),
+                firstPresent(config.get("groups"), config.get("cases")));
         String route = null;
         if (rawGroups instanceof List<?> groups) {
             for (Object rawGroup : groups) {
@@ -53,7 +54,7 @@ final class RuntimeDeterministicNodeHandlers {
                 if (!StringUtils.hasText(groupId)) {
                     continue;
                 }
-                String logic = firstText(text(group.get("logic")), "AND");
+                String logic = firstText(text(group.get("logic")), text(group.get("logicalOperator")), "AND");
                 Object rawConditions = group.get("conditions");
                 if (!(rawConditions instanceof List<?> conditions) || conditions.isEmpty()) {
                     continue;
@@ -87,7 +88,7 @@ final class RuntimeDeterministicNodeHandlers {
 
     RuntimeGraphSpecExecutionResult executeAnswer(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
         Map<String, Object> context = execution.variables();
-        Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
+        Map<String, Object> config = mergedConfig(node, "answerConfig");
         String template = firstText(
                 text(config.get("template")),
                 text(config.get("answer")),
@@ -97,26 +98,73 @@ final class RuntimeDeterministicNodeHandlers {
                 ? firstText(text(context.get("message")), text(context.get("input")),
                 "GraphSpec ANSWER node completed")
                 : valueResolver.renderTemplate(template, context);
-        return success(node, "ANSWER", answer, nodeMetadata(node, "ANSWER"));
+        boolean continueAfterAnswer = Boolean.TRUE.equals(config.get("continueAfterAnswer"))
+                || "true".equalsIgnoreCase(text(config.get("continueAfterAnswer")));
+        Map<String, Object> metadata = nodeMetadata(node, "ANSWER");
+        metadata.put("publicUserOutput", true);
+        if (continueAfterAnswer) {
+            metadata.put("continueAfterAnswer", true);
+            if (execution.eventSink() != null && StringUtils.hasText(answer)) {
+                Map<String, Object> deltaPayload = new LinkedHashMap<>();
+                deltaPayload.put("nodeId", node.getId());
+                deltaPayload.put("nodeType", "ANSWER");
+                deltaPayload.put("nodeName", firstText(node.getName(), node.getId()));
+                deltaPayload.put("publicUserOutput", true);
+                deltaPayload.put("intermediateAnswer", true);
+                execution.eventSink().onNodeDelta(node.getId(), "ANSWER", answer, deltaPayload);
+            }
+        }
+        return success(node, "ANSWER", answer, metadata);
     }
 
     RuntimeGraphSpecExecutionResult executeVariableAssign(GraphSpec.Node node,
                                                           RuntimeNodeExecutionContext execution) {
         Map<String, Object> context = execution.variables();
         Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
+        List<Map<String, Object>> operations = variableOperations(config.get("operations"));
         Map<String, Object> assignments = mapValue(config.get("assignments"));
-        if (assignments == null || assignments.isEmpty()) {
+        if (operations.isEmpty() && (assignments == null || assignments.isEmpty())) {
             return failure("RUNTIME_GRAPH_ASSIGNMENTS_REQUIRED",
-                    "VARIABLE_ASSIGN requires non-empty assignments", node.getId(), "VARIABLE_ASSIGN");
+                    "VARIABLE_ASSIGN requires non-empty assignments or operations", node.getId(), "VARIABLE_ASSIGN");
         }
         Map<String, Object> resolved = new LinkedHashMap<>();
         Map<String, String> normalizedTargets = new LinkedHashMap<>();
+        Map<String, Object> workingContext = new LinkedHashMap<>(context);
+        if (context.get(WorkflowVariableNamespaces.VAR_ROOT) instanceof Map<?, ?> existingVars) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> varsCopy = RuntimeContextCopies.copy((Map<String, Object>) existingVars);
+            workingContext.put(WorkflowVariableNamespaces.VAR_ROOT, varsCopy);
+        }
+        if (context.get(WorkflowVariableNamespaces.CONVERSATION_ROOT) instanceof Map<?, ?> existingConv) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> convCopy = RuntimeContextCopies.copy((Map<String, Object>) existingConv);
+            workingContext.put(WorkflowVariableNamespaces.CONVERSATION_ROOT, convCopy);
+        }
         try {
-            for (Map.Entry<String, Object> entry : assignments.entrySet()) {
-                String normalized = WorkflowVariableNamespaces.normalizeBusinessWriteTarget(entry.getKey());
-                Object value = valueResolver.renderInputValue(entry.getValue(), context);
-                resolved.put(normalized, value);
-                normalizedTargets.put(entry.getKey(), normalized);
+            if (!operations.isEmpty()) {
+                for (Map<String, Object> op : operations) {
+                    String rawTarget = text(op.get("target"));
+                    if (!StringUtils.hasText(rawTarget)) {
+                        throw new IllegalArgumentException("operation target is required");
+                    }
+                    String normalized = WorkflowVariableNamespaces.normalizeBusinessWriteTarget(rawTarget);
+                    String operator = firstText(text(op.get("operator")), "set").toLowerCase(Locale.ROOT);
+                    Object currentVal = valueResolver.resolveContextValue(normalized, workingContext);
+                    Object operand = "clear".equals(operator)
+                            ? null
+                            : valueResolver.renderInputValue(op.get("value"), workingContext);
+                    Object nextValue = applyVariableOperator(operator, currentVal, operand);
+                    resolved.put(normalized, nextValue);
+                    normalizedTargets.put(rawTarget, normalized);
+                    WorkflowOutputAliasWriter.writeBusinessPath(workingContext, normalized, nextValue);
+                }
+            } else {
+                for (Map.Entry<String, Object> entry : assignments.entrySet()) {
+                    String normalized = WorkflowVariableNamespaces.normalizeBusinessWriteTarget(entry.getKey());
+                    Object value = valueResolver.renderInputValue(entry.getValue(), context);
+                    resolved.put(normalized, value);
+                    normalizedTargets.put(entry.getKey(), normalized);
+                }
             }
             for (Map.Entry<String, Object> entry : resolved.entrySet()) {
                 WorkflowOutputAliasWriter.writeBusinessPath(context, entry.getKey(), entry.getValue());
@@ -133,6 +181,109 @@ final class RuntimeDeterministicNodeHandlers {
         metadata.put("structuredOutput", structured);
         metadata.put("traceSummary", Map.of("assignmentCount", resolved.size()));
         return success(node, "VARIABLE_ASSIGN", serialize(structured), metadata);
+    }
+
+    private List<Map<String, Object>> variableOperations(Object raw) {
+        if (!(raw instanceof List<?> items)) {
+            return List.of();
+        }
+        List<Map<String, Object>> ops = new ArrayList<>();
+        for (Object item : items) {
+            Map<String, Object> map = mapValue(item);
+            if (map != null && !map.isEmpty()) {
+                ops.add(map);
+            }
+        }
+        return ops;
+    }
+
+    private Object applyVariableOperator(String operator, Object current, Object operand) {
+        return switch (operator) {
+            case "set", "overwrite" -> operand;
+            case "clear" -> {
+                if (current instanceof List<?>) yield new ArrayList<>();
+                if (current instanceof Map<?, ?>) yield new LinkedHashMap<>();
+                if (current instanceof CharSequence) yield "";
+                yield null;
+            }
+            case "append" -> {
+                List<Object> list = new ArrayList<>();
+                if (current instanceof Collection<?> existing) {
+                    list.addAll(existing);
+                } else if (current != null) {
+                    list.add(current);
+                }
+                list.add(operand);
+                yield list;
+            }
+            case "extend" -> {
+                List<Object> list = new ArrayList<>();
+                if (current instanceof Collection<?> existing) {
+                    list.addAll(existing);
+                } else if (current != null) {
+                    list.add(current);
+                }
+                if (operand instanceof Collection<?> additions) {
+                    list.addAll(additions);
+                } else if (operand != null) {
+                    list.add(operand);
+                }
+                yield list;
+            }
+            case "increment", "add" -> applyArithmetic(current, operand == null ? 1 : operand, "add");
+            case "decrement", "subtract" -> applyArithmetic(current, operand == null ? 1 : operand, "subtract");
+            case "multiply" -> applyArithmetic(current, operand, "multiply");
+            case "divide" -> applyArithmetic(current, operand, "divide");
+            default -> throw new IllegalArgumentException("unsupported variable operator: " + operator);
+        };
+    }
+
+    private Number applyArithmetic(Object current, Object operand, String op) {
+        double left = current == null ? 0D : requireNumeric(current, "current value");
+        double right = requireNumeric(operand, "operand");
+        double result = switch (op) {
+            case "add" -> left + right;
+            case "subtract" -> left - right;
+            case "multiply" -> left * right;
+            case "divide" -> {
+                if (Double.compare(right, 0D) == 0) {
+                    throw new IllegalArgumentException("division by zero");
+                }
+                yield left / right;
+            }
+            default -> throw new IllegalArgumentException("unsupported arithmetic operator: " + op);
+        };
+        if (Double.isFinite(result) && result == Math.rint(result)
+                && result >= Long.MIN_VALUE && result <= Long.MAX_VALUE
+                && isIntegral(current) && isIntegral(operand) && !"divide".equals(op)) {
+            return (long) result;
+        }
+        return result;
+    }
+
+    private double requireNumeric(Object value, String label) {
+        if (value instanceof Number n) {
+            return n.doubleValue();
+        }
+        if (value instanceof CharSequence cs && StringUtils.hasText(cs)) {
+            try {
+                return Double.parseDouble(cs.toString().trim());
+            } catch (NumberFormatException ignored) {
+                // fall through
+            }
+        }
+        throw new IllegalArgumentException(label + " must be numeric: " + value);
+    }
+
+    private boolean isIntegral(Object value) {
+        if (value == null) return true;
+        if (value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long) {
+            return true;
+        }
+        if (value instanceof CharSequence cs) {
+            return cs.toString().trim().matches("-?\\d+");
+        }
+        return false;
     }
 
     RuntimeGraphSpecExecutionResult executeTemplate(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
@@ -168,7 +319,7 @@ final class RuntimeDeterministicNodeHandlers {
                 continue;
             }
             String name = firstText(text(item.get("name")), "value");
-            String source = firstText(text(item.get("source")), "lastOutput");
+            String source = firstText(text(item.get("source")), text(item.get("expression")), "lastOutput");
             Object value = valueResolver.renderInputValue(source, context);
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("name", name);
@@ -176,6 +327,7 @@ final class RuntimeDeterministicNodeHandlers {
             row.put("value", value);
             normalizedItems.add(row);
         }
+        Map<String, Object> metadata = nodeMetadata(node, "VARIABLE_AGGREGATOR");
         Object structured;
         String answer;
         switch (mode) {
@@ -183,6 +335,26 @@ final class RuntimeDeterministicNodeHandlers {
                 List<Object> values = normalizedItems.stream().map(item -> item.get("value")).toList();
                 structured = values;
                 answer = serialize(values);
+            }
+            case "first_non_empty" -> {
+                Object picked = null;
+                String pickedName = null;
+                String pickedSource = null;
+                for (Map<String, Object> item : normalizedItems) {
+                    Object candidate = item.get("value");
+                    if (!isEmptyValue(candidate)) {
+                        picked = candidate;
+                        pickedName = String.valueOf(item.get("name"));
+                        pickedSource = String.valueOf(item.get("source"));
+                        break;
+                    }
+                }
+                structured = picked;
+                answer = picked == null
+                        ? ""
+                        : (picked instanceof CharSequence text ? text.toString() : serialize(picked));
+                if (pickedName != null) metadata.put("pickedName", pickedName);
+                if (pickedSource != null) metadata.put("pickedSource", pickedSource);
             }
             case "text" -> {
                 String template = firstText(text(config.get("template")), "");
@@ -213,7 +385,6 @@ final class RuntimeDeterministicNodeHandlers {
                 answer = serialize(object);
             }
         }
-        Map<String, Object> metadata = nodeMetadata(node, "VARIABLE_AGGREGATOR");
         metadata.put("structuredOutput", structured);
         metadata.put("aggregateMode", mode);
         metadata.put("traceSummary", Map.of("mode", mode, "itemCount", normalizedItems.size()));
@@ -325,7 +496,7 @@ final class RuntimeDeterministicNodeHandlers {
         }
         Map<String, Object> merged = new LinkedHashMap<>(nested);
         config.forEach((key, value) -> {
-            if (!nestedKey.equals(key)) {
+            if (!nestedKey.equals(key) && value != null) {
                 merged.put(key, value);
             }
         });
@@ -346,8 +517,10 @@ final class RuntimeDeterministicNodeHandlers {
         if (!(value instanceof Map<?, ?> condition)) {
             return false;
         }
-        Object left = resolveConditionOperand(condition.get("left"), context, true);
-        Object right = resolveConditionOperand(condition.get("right"), context, false);
+        Object rawLeft = condition.get("left") != null ? condition.get("left") : condition.get("variable");
+        Object rawRight = condition.get("right") != null ? condition.get("right") : condition.get("value");
+        Object left = resolveConditionOperand(rawLeft, context, true);
+        Object right = resolveConditionOperand(rawRight, context, false);
         String operator = firstText(text(condition.get("operator")), "equals").toLowerCase(Locale.ROOT);
         return switch (operator) {
             case "exists", "not_empty" -> !isEmptyValue(left);
@@ -356,10 +529,10 @@ final class RuntimeDeterministicNodeHandlers {
             case "not_equals", "neq" -> !valuesEqual(left, right);
             case "contains" -> containsValue(left, right);
             case "not_contains" -> !containsValue(left, right);
-            case "gt" -> compareValues(left, right) > 0;
-            case "gte" -> compareValues(left, right) >= 0;
-            case "lt" -> compareValues(left, right) < 0;
-            case "lte" -> compareValues(left, right) <= 0;
+            case "gt" -> left != null && right != null && compareValues(left, right) > 0;
+            case "gte" -> left != null && right != null && compareValues(left, right) >= 0;
+            case "lt" -> left != null && right != null && compareValues(left, right) < 0;
+            case "lte" -> left != null && right != null && compareValues(left, right) <= 0;
             case "starts_with" -> left != null && right != null && String.valueOf(left).startsWith(String.valueOf(right));
             case "ends_with" -> left != null && right != null && String.valueOf(left).endsWith(String.valueOf(right));
             case "in" -> inList(left, right);
@@ -431,13 +604,18 @@ final class RuntimeDeterministicNodeHandlers {
         }
         String candidate = raw.trim();
         if (candidate.contains("{{")) {
-            return valueResolver.renderTemplate(candidate, context);
+            return valueResolver.renderInputValue(candidate, context);
         }
         boolean looksLikeExpression = expressionByDefault
                 || candidate.startsWith("$.")
                 || candidate.startsWith("params.")
                 || candidate.startsWith("nodeOutput.")
                 || candidate.startsWith("state.")
+                || candidate.startsWith("var.")
+                || candidate.startsWith("conversation.")
+                || candidate.startsWith("env.")
+                || candidate.startsWith("sys.")
+                || candidate.startsWith("item.")
                 || context.containsKey(candidate);
         if (!looksLikeExpression) {
             return raw;

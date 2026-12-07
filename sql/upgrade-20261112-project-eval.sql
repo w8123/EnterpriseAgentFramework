@@ -1,7 +1,6 @@
 -- 2026-11-12 每个业务系统自动评测：选择评测的助手、只读评测账号、每天几点评测，以及「重复的只读请求自动变成直达流程」开关。
 -- 一张新表，不改已有表；可重复执行。未执行时自动评测页会报错，其他功能不受影响（评测照旧不调用业务能力）。
 -- owner: runtime_project_eval_setting → reachai-runtime-service。
-USE reach_ai;
 
 CREATE TABLE IF NOT EXISTS `runtime_project_eval_setting` (
     `project_code`                VARCHAR(96)  NOT NULL COMMENT '业务系统（项目编码）',

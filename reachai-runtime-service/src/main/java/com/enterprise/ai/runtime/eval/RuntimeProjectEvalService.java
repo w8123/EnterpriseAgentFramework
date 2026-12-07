@@ -15,10 +15,13 @@ import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelChatRequest;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelChatRequest.ChatMessage;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelChatResult;
+import com.enterprise.ai.runtime.trace.usage.RuntimeModelUsageRecorder;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -30,10 +33,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Automatic evaluation for every business system connected through ReachAI, with no system-specific
@@ -54,7 +60,22 @@ public class RuntimeProjectEvalService {
     static final List<String> FAILURE_PHRASES = List.of("暂时不可用", "还没有向员工开放能力", "调用失败", "出错了",
             "无法查询", "无法获取", "无法访问", "无法完成", "无法为您", "暂时无法", "查询失败", "获取失败", "未能查询",
             "未能获取", "凭据过期", "凭据已过期", "没有权限", "稍后再试", "稍后重试");
-    static final List<String> EMPTY_PHRASES = List.of("没有找到", "未找到", "查不到", "没有查询到", "没有符合", "暂无");
+    static final List<String> EMPTY_PHRASES = List.of("没有找到", "未找到", "查不到", "没有查询到", "没有符合");
+    /** Ambiguous phrase that often appears inside valid records (e.g. 备注：暂无), checked contextually by the judge. */
+    static final List<String> AMBIGUOUS_EMPTY_PHRASES = List.of("暂无");
+    private static final String DAILY_SCHEDULER_LOCK = "reachai:project-eval-daily";
+    private static final int SAMPLE_REFRESH_DAYS = 7;
+    private static final Pattern AUTH_HEADER = Pattern.compile("(?i)\\b(?:bearer|basic)\\s+[A-Za-z0-9._~+/=-]{6,}");
+    private static final Pattern JWT_TOKEN = Pattern.compile("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b");
+    private static final Pattern API_KEY = Pattern.compile("\\b(?:sk|pk|ak|rk|ghp|gho|xox[baprs])-[A-Za-z0-9_-]{12,}\\b");
+    private static final Pattern SECRET_JSON_FIELD = Pattern.compile(
+            "(?i)(\"(?:password|passwd|pwd|secret|token|access_?token|refresh_?token|api_?key|app_?secret|authorization|idCard|id_card|bankCard|bank_card)\"\\s*:\\s*\")([^\"\\\\]*(?:\\\\.[^\"\\\\]*)*)(\")");
+    private static final Pattern EMAIL = Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
+    private static final Pattern MOBILE = Pattern.compile("(?<!\\d)(1[3-9]\\d)\\d{4}(\\d{4})(?!\\d)");
+    private static final Pattern LONG_NUMBER = Pattern.compile("(?<!\\d)\\d{12,}[\\dXx]?(?!\\d)");
+    private static final Pattern TRUNCATED_JSON_VALUE = Pattern.compile(":\\s*\"((?:[^\"\\\\]|\\\\.)+)\"");
+    private static final Set<String> IGNORED_LEAF_FRAGMENTS = Set.of(
+            "ok", "success", "true", "false", "null", "***", "******", "***@***");
     private static final int SCHEMA_PREVIEW = 600;
     private static final int SAMPLE_PREVIEW = 1200;
 
@@ -72,6 +93,8 @@ public class RuntimeProjectEvalService {
     private final RuntimeModelServiceClient models;
     private final ObjectMapper objectMapper;
     private final boolean schedulerEnabled;
+    private final RuntimeModelUsageRecorder usageRecorder;
+    private final JdbcTemplate jdbcTemplate;
 
     public RuntimeProjectEvalService(RuntimeProjectEvalSettingMapper settingMapper,
                                      RuntimeEvalDatasetService datasetService,
@@ -86,7 +109,29 @@ public class RuntimeProjectEvalService {
                                      RuntimeAssistantCapabilityClient capabilities,
                                      RuntimeModelServiceClient models,
                                      ObjectMapper objectMapper,
-                                     @Value("${reachai.project-eval.scheduler-enabled:true}") boolean schedulerEnabled) {
+                                     boolean schedulerEnabled) {
+        this(settingMapper, datasetService, experimentService, suiteService, experimentMapper, itemMapper,
+                datasetItemMapper, scoreMapper, agents, agentConfigs, capabilities, models, objectMapper,
+                schedulerEnabled, null, null);
+    }
+
+    @Autowired
+    public RuntimeProjectEvalService(RuntimeProjectEvalSettingMapper settingMapper,
+                                     RuntimeEvalDatasetService datasetService,
+                                     RuntimeEvalExperimentService experimentService,
+                                     RuntimeEvalEvaluatorSuiteService suiteService,
+                                     RuntimeEvalExperimentMapper experimentMapper,
+                                     RuntimeEvalExperimentItemMapper itemMapper,
+                                     RuntimeEvalDatasetItemMapper datasetItemMapper,
+                                     RuntimeEvalScoreMapper scoreMapper,
+                                     RuntimeAgentIdentityQuery agents,
+                                     RuntimeAgentConfigService agentConfigs,
+                                     RuntimeAssistantCapabilityClient capabilities,
+                                     RuntimeModelServiceClient models,
+                                     ObjectMapper objectMapper,
+                                     @Value("${reachai.project-eval.scheduler-enabled:true}") boolean schedulerEnabled,
+                                     @Autowired(required = false) RuntimeModelUsageRecorder usageRecorder,
+                                     @Autowired(required = false) JdbcTemplate jdbcTemplate) {
         this.settingMapper = settingMapper;
         this.datasetService = datasetService;
         this.experimentService = experimentService;
@@ -101,6 +146,8 @@ public class RuntimeProjectEvalService {
         this.models = models;
         this.objectMapper = objectMapper;
         this.schedulerEnabled = schedulerEnabled;
+        this.usageRecorder = usageRecorder;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     public SettingView setting(String projectCode) {
@@ -210,6 +257,7 @@ public class RuntimeProjectEvalService {
                 List<String> forbidden = new ArrayList<>(FAILURE_PHRASES);
                 forbidden.addAll(EMPTY_PHRASES);
                 expected.put("answerNotContains", forbidden);
+                expected.put("answerNotEmptyOnly", AMBIGUOUS_EMPTY_PHRASES);
             }
             expected.put("maxLatencyMs", 60_000);
             Map<String, Object> item = new LinkedHashMap<>();
@@ -270,6 +318,16 @@ public class RuntimeProjectEvalService {
         if (setting.getDatasetId() == null) {
             generate(code, actor);
             setting = settingMapper.selectById(code);
+        } else if (scheduled && (setting.getLastGeneratedAt() == null
+                || setting.getLastGeneratedAt().isBefore(LocalDateTime.now().minusDays(SAMPLE_REFRESH_DAYS)))) {
+            // Refresh stale sampled ground truth periodically before scheduled daily evaluation.
+            try {
+                generate(code, actor);
+                setting = settingMapper.selectById(code);
+            } catch (RuntimeException refreshFailed) {
+                log.warn("daily eval sample refresh skipped for {}; reusing existing dataset: {}",
+                        code, refreshFailed.getMessage());
+            }
         }
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("tenantId", TENANT);
@@ -315,28 +373,38 @@ public class RuntimeProjectEvalService {
         return result;
     }
 
-    /** Hourly: start the daily run of every system whose hour has come and that has not run today. */
+    /** Hourly: start the daily run of every system whose hour has come and that has not run its daily eval today. */
     @Scheduled(cron = "${reachai.project-eval.cron:0 7 * * * *}")
     public void runDue() {
         if (!schedulerEnabled) return;
-        List<RuntimeProjectEvalSettingEntity> due;
-        try {
-            int hour = LocalDateTime.now().getHour();
-            due = settingMapper.selectList(Wrappers.<RuntimeProjectEvalSettingEntity>lambdaQuery()
-                    .eq(RuntimeProjectEvalSettingEntity::getEnabled, true)
-                    .eq(RuntimeProjectEvalSettingEntity::getRunHour, hour));
-        } catch (RuntimeException unavailable) {
-            log.debug("project eval scheduler skipped: {}", unavailable.getMessage());
-            return;
-        }
-        LocalDateTime today = LocalDate.now().atStartOfDay();
-        for (RuntimeProjectEvalSettingEntity setting : due) {
-            if (setting.getLastRunAt() != null && !setting.getLastRunAt().isBefore(today)) continue;
-            try {
-                run(setting.getProjectCode(), "system:daily-eval", true);
-            } catch (RuntimeException failure) {
-                log.warn("daily eval of {} did not start: {}", setting.getProjectCode(), failure.getMessage());
-            }
+        javax.sql.DataSource dataSource = jdbcTemplate == null ? null : jdbcTemplate.getDataSource();
+        boolean ran = com.enterprise.ai.common.lock.MySqlAdvisoryLock.runIfAcquired(
+                dataSource, DAILY_SCHEDULER_LOCK, () -> {
+                    List<RuntimeProjectEvalSettingEntity> due;
+                    try {
+                        int hour = LocalDateTime.now().getHour();
+                        due = settingMapper.selectList(Wrappers.<RuntimeProjectEvalSettingEntity>lambdaQuery()
+                                .eq(RuntimeProjectEvalSettingEntity::getEnabled, true)
+                                .eq(RuntimeProjectEvalSettingEntity::getRunHour, hour));
+                    } catch (RuntimeException unavailable) {
+                        log.debug("project eval scheduler skipped: {}", unavailable.getMessage());
+                        return;
+                    }
+                    String todayDailySuffix = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE) + "-daily";
+                    for (RuntimeProjectEvalSettingEntity setting : due) {
+                        String dailyKey = KEY_PREFIX + setting.getProjectCode() + ":" + todayDailySuffix;
+                        Long existingDaily = experimentMapper.selectCount(Wrappers.<RuntimeEvalExperimentEntity>lambdaQuery()
+                                .eq(RuntimeEvalExperimentEntity::getIdempotencyKey, dailyKey));
+                        if (existingDaily != null && existingDaily > 0) continue;
+                        try {
+                            run(setting.getProjectCode(), "system:daily-eval", true);
+                        } catch (RuntimeException failure) {
+                            log.warn("daily eval of {} did not start: {}", setting.getProjectCode(), failure.getMessage());
+                        }
+                    }
+                });
+        if (!ran) {
+            log.debug("project eval scheduler skipped: another replica holds the lock");
         }
     }
 
@@ -372,7 +440,7 @@ public class RuntimeProjectEvalService {
                 CallResult result = capabilities.call(new CallRequest(setting.getTenantId(), setting.getProjectCode(),
                         setting.getEvalUserId(), name, arguments, Boolean.TRUE));
                 if (result != null && result.success() && result.output() != null && !result.output().isEmpty()) {
-                    samples.put(name, limit(json(result.output()), SAMPLE_PREVIEW));
+                    samples.put(name, limit(maskSample(json(result.output())), SAMPLE_PREVIEW));
                 } else {
                     String said = result == null ? "没有返回" : firstNonBlank(result.message(), result.errorCode(), "返回为空");
                     problem.set("用评测账号试读「" + name + "」失败：" + limit(said, 160));
@@ -439,6 +507,11 @@ public class RuntimeProjectEvalService {
                         ChatMessage.builder().role("user").content("能力列表：\n" + catalog).build()))
                 .options(Map.of("temperature", 0.3))
                 .build());
+        if (usageRecorder != null && result != null && result.getData() != null && result.getData().getUsage() != null) {
+            var usage = result.getData().getUsage();
+            usageRecorder.record("project-eval-gen", RuntimeModelUsageRecorder.SOURCE_PROJECT_EVAL,
+                    modelInstanceId, usage.getPromptTokens(), usage.getCompletionTokens());
+        }
         if (result == null || result.getData() == null || !StringUtils.hasText(result.getData().getContent())) {
             throw new IllegalArgumentException("模型没有返回评测问题，请检查助手使用的模型");
         }
@@ -474,13 +547,17 @@ public class RuntimeProjectEvalService {
             String question = node.path("question").asText("").trim();
             if (!names.contains(capability) || question.length() < 4 || question.length() > 120) continue;
             if (!seenCapabilities.add(capability) || !seenQuestions.add(question)) continue;
-            // Only fragments that really are in the sampled data may decide pass or fail.
+            // Only fragments that really are in sampled JSON leaf values (never keys or masked tokens) may decide pass/fail.
             String sample = samples.get(capability);
             List<String> expect = new ArrayList<>();
             if (sample != null) {
+                List<String> leafValues = extractSampleLeafValues(sample);
                 for (JsonNode fragment : node.path("expect")) {
                     String fragmentText = fragment.asText("").trim();
-                    if (fragmentText.length() >= 2 && fragmentText.length() <= 30 && sample.contains(fragmentText)
+                    if (fragmentText.length() >= 2 && fragmentText.length() <= 30
+                            && !IGNORED_LEAF_FRAGMENTS.contains(fragmentText.toLowerCase(Locale.ROOT))
+                            && !fragmentText.contains("***")
+                            && leafValues.stream().anyMatch(value -> value.contains(fragmentText))
                             && !expect.contains(fragmentText) && expect.size() < 3) {
                         expect.add(fragmentText);
                     }
@@ -528,7 +605,7 @@ public class RuntimeProjectEvalService {
         List<String> parts = new ArrayList<>();
         if (raw.contains("usedBusinessData")) parts.add("没有查业务数据就回答了");
         if (raw.contains("answerContainsAny")) parts.add("回答里没有出现系统里真实存在的数据");
-        if (raw.contains("answerNotContains")) parts.add("回答说查不到、系统不可用或出错");
+        if (raw.contains("answerNotContains") || raw.contains("answerNotEmptyOnly")) parts.add("回答说查不到、系统不可用或出错");
         if (raw.contains("capabilityLastCallFailed")) parts.add("调用业务能力失败了");
         if (raw.contains("interactionPending")) parts.add("停下来等用户确认");
         if (raw.contains("success") && parts.isEmpty()) parts.add("助手运行失败");
@@ -609,6 +686,51 @@ public class RuntimeProjectEvalService {
 
     private static Integer integer(Object value) {
         return value instanceof Number number ? number.intValue() : null;
+    }
+
+    static String maskSample(String value) {
+        if (value == null || value.isEmpty()) return "";
+        String masked = SECRET_JSON_FIELD.matcher(value).replaceAll("$1***$3");
+        masked = AUTH_HEADER.matcher(masked).replaceAll("***");
+        masked = JWT_TOKEN.matcher(masked).replaceAll("***");
+        masked = API_KEY.matcher(masked).replaceAll("***");
+        masked = EMAIL.matcher(masked).replaceAll("***@***");
+        masked = MOBILE.matcher(masked).replaceAll("$1****$2");
+        return LONG_NUMBER.matcher(masked).replaceAll("******");
+    }
+
+    List<String> extractSampleLeafValues(String sample) {
+        List<String> values = new ArrayList<>();
+        if (!StringUtils.hasText(sample)) return values;
+        try {
+            JsonNode tree = objectMapper.readTree(sample);
+            collectLeafValues(tree, values);
+            return values;
+        } catch (Exception truncatedJson) {
+            // Sample may have been truncated at SAMPLE_PREVIEW; extract quoted values after ':' so JSON keys never match.
+            Matcher matcher = TRUNCATED_JSON_VALUE.matcher(sample);
+            while (matcher.find()) {
+                String candidate = matcher.group(1).trim();
+                if (candidate.length() >= 2) values.add(candidate);
+            }
+            return values;
+        }
+    }
+
+    private static void collectLeafValues(JsonNode node, List<String> out) {
+        if (node == null || node.isNull()) return;
+        if (node.isValueNode()) {
+            String text = node.asText("").trim();
+            if (text.length() >= 2) out.add(text);
+            return;
+        }
+        if (node.isArray()) {
+            for (JsonNode child : node) collectLeafValues(child, out);
+            return;
+        }
+        if (node.isObject()) {
+            node.fields().forEachRemaining(entry -> collectLeafValues(entry.getValue(), out));
+        }
     }
 
     private static String limit(String value, int max) {

@@ -29,7 +29,12 @@ export function portValue(value: unknown): StudioPort[] | null {
     .filter((item) => !!item.id)
 }
 
-export function defaultPorts(kind: CanvasNodeKind, direction: 'input' | 'output', alias?: string): StudioPort[] {
+export function defaultPorts(
+  kind: CanvasNodeKind,
+  direction: 'input' | 'output',
+  alias?: string,
+  data?: Partial<CanvasNode['data']>,
+): StudioPort[] {
   if (kind === 'start') {
     return direction === 'output'
       ? [{ id: 'input', name: 'input', type: 'message', required: true }]
@@ -53,10 +58,14 @@ export function defaultPorts(kind: CanvasNodeKind, direction: 'input' | 'output'
     return [{ id: output, name: output, type: 'object' }]
   }
   if (kind === 'approval') {
-    return [
+    const ports: StudioPort[] = [
       { id: 'approved', name: 'approved', type: 'boolean' },
       { id: 'rejected', name: 'rejected', type: 'boolean' },
     ]
+    if (data?.approvalConfig?.onTimeout === 'route_timeout') {
+      ports.push({ id: 'timeout', name: 'timeout', type: 'boolean' })
+    }
+    return ports
   }
   if (kind === 'loop') {
     return [{ id: 'output', name: 'output', type: 'array' }]
@@ -93,7 +102,39 @@ export function dynamicOutputPorts(data: CanvasNode['data']): StudioPort[] | nul
   if (data.kind === 'classifier') {
     return classifierOutputPorts(data.classifierConfig || defaultClassifierConfig())
   }
+  if (data.kind === 'approval') {
+    return defaultPorts('approval', 'output', data.outputAlias, data)
+  }
   return null
+}
+
+export function isMultiSelectUserChoice(config?: InteractionNodeConfig | null): boolean {
+  if (!config || config.interactionType !== 'USER_CHOICE') return false
+  const component = String(config.component || '').trim().toLowerCase().replace(/[-\s]+/g, '_')
+  return component === 'multi_select'
+}
+
+export function interactionChoiceRouteItems(config?: InteractionNodeConfig | null): Array<{
+  routeId: string
+  label: string
+  description?: string
+}> {
+  if (!config || config.interactionType !== 'USER_CHOICE' || isMultiSelectUserChoice(config)) {
+    return []
+  }
+  const items: Array<{ routeId: string; label: string; description?: string }> = []
+  const seen = new Set<string>()
+  for (const option of config.options || []) {
+    const routeId = (option.route?.trim() || String(option.value ?? '').trim())
+    if (!routeId || seen.has(routeId)) continue
+    seen.add(routeId)
+    items.push({
+      routeId,
+      label: option.label?.trim() || String(option.value ?? routeId),
+      ...(option.description?.trim() ? { description: option.description.trim() } : {}),
+    })
+  }
+  return items
 }
 
 export function userInputOutputPorts(fields: StudioFieldSchema[], outputAlias = 'params'): StudioPort[] {
@@ -121,25 +162,43 @@ export function interactionOutputPorts(config: InteractionNodeConfig, outputAlia
   const alias = outputAlias || config.outputAlias || 'interaction_output'
   const ports: StudioPort[] = [{ id: alias, name: alias, type: 'object', required: false }]
   const seen = new Set<string>([alias])
+  const pushPort = (port: StudioPort) => {
+    if (!port.id || seen.has(port.id)) return
+    seen.add(port.id)
+    ports.push(port)
+  }
   if (config.interactionType === 'COLLECT_INPUT' || config.interactionType === 'USER_CHOICE'
       || config.interactionType === 'CONFIRM_ACTION' || config.interactionType === 'REVIEW_EDIT') {
     for (const field of config.fields || []) {
       const key = fieldKey(field)
       if (!key) continue
-      const id = `${alias}.${key}`
-      if (seen.has(id)) continue
-      seen.add(id)
-      ports.push({
-        id,
-        name: id,
+      pushPort({
+        id: `${alias}.${key}`,
+        name: `${alias}.${key}`,
         type: field.type || 'string',
         required: field.required === true,
         source: alias,
       })
     }
   }
-  if (config.interactionType === 'PRESENT_OUTPUT' && !seen.has(`${alias}.acknowledged`)) {
-    ports.push({ id: `${alias}.acknowledged`, name: `${alias}.acknowledged`, type: 'boolean', source: alias })
+  if (config.interactionType === 'CONFIRM_ACTION') {
+    pushPort({ id: `${alias}.confirmed`, name: `${alias}.confirmed`, type: 'boolean', source: alias })
+    pushPort({ id: `${alias}.action`, name: `${alias}.action`, type: 'string', source: alias })
+    pushPort({ id: `${alias}.route`, name: `${alias}.route`, type: 'string', source: alias })
+    pushPort({ id: 'confirm', name: '确认', type: 'boolean', required: false })
+    pushPort({ id: 'reject', name: '拒绝', type: 'boolean', required: false })
+  }
+  if (config.interactionType === 'USER_CHOICE') {
+    const valType = isMultiSelectUserChoice(config) ? 'array' : 'string'
+    pushPort({ id: `${alias}.value`, name: `${alias}.value`, type: valType, source: alias })
+    pushPort({ id: `${alias}.selected`, name: `${alias}.selected`, type: valType, source: alias })
+    pushPort({ id: `${alias}.route`, name: `${alias}.route`, type: 'string', source: alias })
+    for (const item of interactionChoiceRouteItems(config)) {
+      pushPort({ id: item.routeId, name: item.label, type: 'boolean', required: false })
+    }
+  }
+  if (config.interactionType === 'PRESENT_OUTPUT') {
+    pushPort({ id: `${alias}.acknowledged`, name: `${alias}.acknowledged`, type: 'boolean', source: alias })
   }
   return ports
 }

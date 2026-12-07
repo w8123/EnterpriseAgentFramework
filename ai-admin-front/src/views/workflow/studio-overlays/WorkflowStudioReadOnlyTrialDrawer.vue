@@ -81,6 +81,7 @@
     </div>
     <template #footer>
       <div class="trial-actions">
+        <LiquidGlassButton :disabled="running" @click="$emit('switch-sandbox')">改用沙箱调试</LiquidGlassButton>
         <LiquidGlassButton v-if="dirty" :disabled="running || saving" :loading="saving" @click="$emit('save')">保存草稿</LiquidGlassButton>
         <LiquidGlassButton type="primary" :disabled="Boolean(reason)" :loading="running" @click="run">只读试运行</LiquidGlassButton>
       </div>
@@ -110,6 +111,7 @@ defineEmits<{
   (event: 'open-runops', traceId: string): void
   (event: 'focus-node', nodeId: string): void
   (event: 'save'): void
+  (event: 'switch-sandbox'): void
 }>()
 const open = defineModel<boolean>('open', { required: true })
 const { targets, fields, reason, running, error, invalidField, result, inputParams, message,

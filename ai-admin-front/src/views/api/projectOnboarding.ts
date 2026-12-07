@@ -11,11 +11,19 @@ export interface OnboardingFacts {
   authStatus: string | null
   /** 指向本项目、并且已打开「员工使用」的发布里，对员工可见的能力数；null 表示没有这样的发布 */
   employeeToolCount: number | null
+  /** 当前账号是否有权查看员工发布；false 时展示 unknown 而非误导 todo */
+  publishReadable?: boolean
   /** 员工登录入口：true 有、false 没有、null 当前账号看不到（不是平台管理员） */
   loginEntry: boolean | null
+  /** 当前账号是否有权查看自动评测；false 时展示 unknown 而非误导 todo */
+  evalReadable?: boolean
   evalAccount: boolean
-  /** 最近一次评测的通过率（0 到 1）；null 表示还没评测过 */
+  /** 自动评测是否已选定要评测的助手（未传默认 true，兼容旧测试） */
+  evalAgentReady?: boolean
+  /** 最近一次已完成评测的通过率（0 到 1）；null 表示还没完成过评测 */
   lastPassRate: number | null
+  /** 最近一次评测状态（COMPLETED / FAILED / CANCELLED 等） */
+  lastRunStatus?: string | null
 }
 
 export interface OnboardingStep {
@@ -50,11 +58,13 @@ export function onboardingSteps(facts: OnboardingFacts): OnboardingStep[] {
           detail: facts.authStatus === 'BLOCKED' ? '配置有问题，需要重新保存。' : '填业务系统的服务地址和凭据；可以让平台用账号密码自动登录换令牌。',
           action: { kind: 'auth', label: '去配置' } }
 
-  const publish: OnboardingStep = !hasAccepted || !authDone
-    ? { key: 'publish', title: '发布给员工和助手', state: 'blocked', detail: '先完成前两步。' }
-    : published
-      ? { key: 'publish', title: '发布给员工和助手', state: 'done', detail: `员工和助手现在能用 ${facts.employeeToolCount} 个能力。`, action: { kind: 'publish', label: '继续发布' } }
-      : { key: 'publish', title: '发布给员工和助手', state: 'todo', detail: '把接口变成员工的 AI 工具和助手能直接调用的能力，查询类的不用审批。', action: { kind: 'publish', label: '去发布' } }
+  const publish: OnboardingStep = facts.publishReadable === false
+    ? { key: 'publish', title: '发布给员工和助手', state: 'unknown', detail: '当前账号没有查看 MCP 发布的权限，无法确认发布状态。' }
+    : !hasAccepted || !authDone
+      ? { key: 'publish', title: '发布给员工和助手', state: 'blocked', detail: '先完成前两步。' }
+      : published
+        ? { key: 'publish', title: '发布给员工和助手', state: 'done', detail: `员工和助手现在能用 ${facts.employeeToolCount} 个能力。`, action: { kind: 'publish', label: '继续发布' } }
+        : { key: 'publish', title: '发布给员工和助手', state: 'todo', detail: '把接口变成员工的 AI 工具和助手能直接调用的能力，查询类的不用审批。', action: { kind: 'publish', label: '去发布' } }
 
   // 平台看不出业务系统里有没有嵌 AI 面板，所以登录入口不算必做：嵌了面板的系统员工本来就有身份。
   let login: OnboardingStep
@@ -69,12 +79,18 @@ export function onboardingSteps(facts: OnboardingFacts): OnboardingStep[] {
   }
 
   let evaluation: OnboardingStep
-  if (!published) {
+  if (facts.evalReadable === false) {
+    evaluation = { key: 'eval', title: '自动评测', state: 'unknown', detail: '当前账号没有自动评测权限，需要具备「评测助手」权限的人查看。' }
+  } else if (!published) {
     evaluation = { key: 'eval', title: '自动评测', state: 'blocked', detail: '发布后才能评测助手答得对不对。' }
   } else if (!facts.evalAccount) {
     evaluation = { key: 'eval', title: '自动评测', state: 'todo', detail: '配一个只能查询的平台评测账号，平台就能自己出题、自己评分。', action: { kind: 'eval-account', label: '使用平台评测账号' } }
-  } else if (facts.lastPassRate === null) {
-    evaluation = { key: 'eval', title: '自动评测', state: 'todo', detail: '评测账号已配好，还没评测过。', action: { kind: 'eval-open', label: '去评测' } }
+  } else if (facts.evalAgentReady === false) {
+    evaluation = { key: 'eval', title: '自动评测', state: 'todo', detail: '评测账号已配好，但还没有选择要评测的助手。', action: { kind: 'eval-open', label: '去选择助手' } }
+  } else if (facts.lastPassRate === null || (facts.lastRunStatus && facts.lastRunStatus !== 'COMPLETED')) {
+    evaluation = { key: 'eval', title: '自动评测', state: 'todo', detail: '评测账号已配好，还没完成过有效评测。', action: { kind: 'eval-open', label: '去评测' } }
+  } else if (facts.lastPassRate <= 0) {
+    evaluation = { key: 'eval', title: '自动评测', state: 'todo', detail: '最近一次评测通过率 0%，请先排查失败原因后再重测。', action: { kind: 'eval-open', label: '查看失败原因' } }
   } else {
     evaluation = { key: 'eval', title: '自动评测', state: 'done', detail: `最近一次评测通过率 ${percent(facts.lastPassRate)}。`, action: { kind: 'eval-open', label: '查看评测' } }
   }

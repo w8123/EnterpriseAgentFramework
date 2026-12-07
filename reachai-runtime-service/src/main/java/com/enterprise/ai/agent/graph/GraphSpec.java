@@ -26,6 +26,9 @@ public class GraphSpec {
     /** Workflow-level constants readable as env.NAME; never secrets (use Workflow credentials for those). */
     private Map<String, Object> env;
 
+    /** Multi-turn conversation variables readable/writable as conversation.NAME across turns. */
+    private List<Map<String, Object>> conversationVariables;
+
     @Singular
     private List<Node> nodes;
 

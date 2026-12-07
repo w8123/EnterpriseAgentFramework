@@ -4,16 +4,20 @@ import type {
   EvalOpsDatasetItemInput,
   EvalOpsDatasetSummary,
   EvalOpsDatasetVersion,
+  EvalOpsEvaluatorConfig,
+  EvalOpsEvaluatorSuiteVersion,
   EvalOpsExperimentCreateRequest,
   EvalOpsExperimentDetail,
   EvalOpsExperimentSummary,
+  EvalTargetType,
 } from '@/types/agentEval'
-export function listEvalOpsDatasets(params?: { targetId?: string }) {
+
+export function listEvalOpsDatasets(params?: { targetId?: string; targetType?: EvalTargetType }) {
   return controlRequest.get<EvalOpsDatasetSummary[]>('/api/runtime/evals/v2/datasets', { params })
 }
 
 export function createEvalOpsDataset(payload: {
-  targetType: 'AGENT'
+  targetType: EvalTargetType
   targetId: string
   projectCode?: string
   name: string
@@ -53,7 +57,22 @@ export function createEvalOpsDatasetVersionFromTrace(datasetId: number, payload:
   )
 }
 
-export function listEvalOpsExperiments(params?: { targetId?: string }) {
+export function listEvalOpsEvaluatorSuites() {
+  return controlRequest.get<EvalOpsEvaluatorSuiteVersion[]>('/api/runtime/evals/v2/evaluator-suites')
+}
+
+export function createEvalOpsEvaluatorSuite(payload: {
+  name: string
+  config: {
+    schemaVersion?: number
+    passThreshold: number
+    evaluators: EvalOpsEvaluatorConfig[]
+  }
+}) {
+  return controlRequest.post<EvalOpsEvaluatorSuiteVersion>('/api/runtime/evals/v2/evaluator-suites', payload)
+}
+
+export function listEvalOpsExperiments(params?: { targetId?: string; targetType?: EvalTargetType }) {
   return controlRequest.get<EvalOpsExperimentSummary[]>('/api/runtime/evals/v2/experiments', { params })
 }
 

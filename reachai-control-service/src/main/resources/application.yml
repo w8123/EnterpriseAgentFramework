@@ -1,5 +1,6 @@
 ﻿server:
   port: ${SERVER_PORT:18603}
+  forward-headers-strategy: native
 
 spring:
   application:

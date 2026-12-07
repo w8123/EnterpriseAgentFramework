@@ -157,6 +157,40 @@ class RegistryProjectRequestVerificationServiceTest {
                 () -> service.verify(request(signed, "POST", PATH.replace("batch", "upsert"))));
     }
 
+    @Test
+    void verifiesProjectWorkflowExecutionEndpointsForOwnProjectOnly() {
+        RegistryCredentialMapper mapper = mock(RegistryCredentialMapper.class);
+        RegistryProjectRequestNonceStore nonceStore = mock(RegistryProjectRequestNonceStore.class);
+        when(mapper.selectOne(any())).thenReturn(credential());
+        when(nonceStore.tryConsume(any(), any(), any(), anyLong(), anyLong(), anyInt())).thenReturn(true);
+        var service = new RegistryProjectRequestVerificationService(mapper, nonceStore, 300, 600, 1000);
+        byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+
+        for (String postPath : java.util.List.of(
+                "/api/project-workflows/orders/run",
+                "/api/project-workflows/orders/stream",
+                "/api/project-workflows/orders/start",
+                "/api/project-workflows/orders/executions/query",
+                "/api/project-workflows/orders/executions/wfe_123456/signal",
+                "/api/project-workflows/orders/executions/wfe_123456/cancel")) {
+            var signed = ReachAiProjectRequestSigner.sign("rak_orders", "ras_orders", "orders", "POST", postPath, body);
+            assertEquals("orders", service.verify(request(signed, "POST", postPath)).projectCode());
+            assertThrows(IllegalArgumentException.class,
+                    () -> service.verify(request(signed, "GET", postPath)));
+            assertThrows(IllegalArgumentException.class,
+                    () -> service.verify(request(signed, "POST", postPath.replace("/orders/", "/other/"))));
+        }
+
+        for (String getPath : java.util.List.of(
+                "/api/project-workflows/orders/executions/wfe_123456",
+                "/api/project-workflows/orders/executions/wfe_123456/trace")) {
+            var signed = ReachAiProjectRequestSigner.sign("rak_orders", "ras_orders", "orders", "GET", getPath, new byte[0]);
+            assertEquals("orders", service.verify(request(signed, "GET", getPath)).projectCode());
+            assertThrows(IllegalArgumentException.class,
+                    () -> service.verify(request(signed, "POST", getPath)));
+        }
+    }
+
     private static RegistryProjectRequestVerificationService.ProjectRequest request(
             ReachAiProjectRequestHeaders headers, String method, String path) {
         return new RegistryProjectRequestVerificationService.ProjectRequest(

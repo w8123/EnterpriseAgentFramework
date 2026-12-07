@@ -34,6 +34,18 @@ final class RuntimeWorkflowProposalPromptBuilder {
                 .filter(item -> !item.aiAuthoringEnabled())
                 .map(RuntimeWorkflowNodeCapabilityDescriptor::type)
                 .collect(Collectors.joining(", "));
+        List<String> enabledInteractionVariants = nodeCapabilityRegistry.find("INTERACTION")
+                .map(RuntimeWorkflowNodeCapabilityDescriptor::enabledVariants)
+                .filter(list -> !list.isEmpty())
+                .orElse(List.of("PRESENT_OUTPUT"));
+        String interactionRule = "INTERACTION is variant-restricted to enabled variants: "
+                + String.join(", ", enabledInteractionVariants)
+                + ". Closed variants (such as REVIEW_EDIT and CUSTOM) are forbidden. "
+                + "For display-only structured output, use config.interactionType=PRESENT_OUTPUT with dataExpression set to an explicit producer output when possible and presentation.mode=card_only. "
+                + "When interactive pause/resume variants are enabled: "
+                + "COLLECT_INPUT uses fields=[{\"key\":\"fieldName\",\"label\":\"字段\",\"type\":\"string|number|boolean|select|multi_select\",\"required\":true}] and outputAlias; "
+                + "USER_CHOICE uses options=[{\"value\":\"opt_a\",\"label\":\"选项A\",\"route\":\"opt_a\"}] with condition=\"route:<route>\" edges (or component=\"multi_select\" with an unconditional always edge); "
+                + "CONFIRM_ACTION uses title/message and condition=\"route:confirm\" + condition=\"route:reject\" edges.";
         StringBuilder prompt = new StringBuilder("""
                 You are Workflow Studio's workflow proposal generator. Return only strict JSON.
                 Generate a complete workflow proposal from the user's requirement.
@@ -43,25 +55,29 @@ final class RuntimeWorkflowProposalPromptBuilder {
                 If a business step has no matching resource, still generate the node and mark it as a placeholder by setting config.needsConfiguration=true and config.placeholderReason.
                 Do not output START/END nodes or edges. Set entryNodeId and exitNodeIds explicitly; every edge.from and edge.to must reference a real node id.
                 Never invent node kinds outside nodeTypes. Closed / non-authorable types are forbidden: %s.
-                INTERACTION is variant-restricted: author it only with config.interactionType=PRESENT_OUTPUT. COLLECT_INPUT, USER_CHOICE, CONFIRM_ACTION, REVIEW_EDIT and other pause/resume variants are forbidden. PRESENT_OUTPUT must be display-only, must set dataExpression to an explicit producer output when possible, and should use presentation.mode=card_only for structured business results.
+                %s
                 Required JSON shape:
                 {"summary":"short summary","entryNodeId":"real node id","exitNodeIds":["real node id"],"nodes":[{"id":"stable_snake_case","type":"canonical node type","label":"display name","description":"what it does","config":{},"inputs":[],"outputs":[]}],"edges":[{"id":"optional","from":"real node id","to":"real node id","condition":"always|approved|rejected|route:key|success|error","sourceHandle":"optional","targetHandle":"optional"}],"warnings":[]}
                 inputs and outputs must be arrays of port objects like {"id":"portId","name":"portName","type":"any"}, never bare strings.
-                Config inputMapping, assignments, args, inputSchema and outputSchema must be JSON objects, never arrays.
-                VARIABLE_ASSIGN example: config.assignments={"count":"nodeOutput.dictionary_count"}. An integer tool return is the producer root value; never append .data unless its declared response schema contains that property.
-                """.formatted(authorableTypes, closedTypes));
+                Config inputMapping, assignments, args and inputSchema must be JSON objects, never arrays. Non-LLM outputSchema must be a JSON object; for LLM structured output, config.outputSchema may be a JSON array of field objects like [{"name":"riskLevel","type":"string","required":true,"description":"风险等级"}].
+                VARIABLE_ASSIGN example: config.assignments={"count":"nodeOutput.dictionary_count","conversation.lastTopic":"params.topic"} for simple overwrite, or config.operations=[{"target":"tags","operator":"append","value":"vip"},{"target":"conversation.turnCounter","operator":"increment","value":1}] supporting set|append|extend|clear|increment|decrement|multiply|divide. Graph-level multi-turn variables are declared via conversationVariables / SET_CONVERSATION_VARIABLES and static constants via env / SET_ENV. An integer tool return is the producer root value; never append .data unless its declared response schema contains that property.
+                """.formatted(authorableTypes, closedTypes, interactionRule));
         prompt.append("""
 
                 Node config examples (use the same keys):
-                - CODE (pure computation, no network or files): {"language":"javascript","inputs":{"items":"nodeOutput.query"},"code":"function main(inputs) { return { total: inputs.items.length }; }","outputs":{"total":"number"}}. Simple field mapping can use {"language":"expression","outputs":{"name":"params.name"}}.
+                - LLM structured output & context: {"outputFormat":"json","structuredOutput":true,"strictJsonSchema":true,"outputSchema":[{"name":"riskLevel","type":"string","required":true,"description":"LOW|MEDIUM|HIGH"},{"name":"reason","type":"string","required":true,"description":"判断原因"}],"contextVariables":["nodeOutput.kb_search"]}. Downstream nodes can reference nodeOutput.<llmNodeId>.riskLevel directly.
+                - ANSWER: {"template":"最终结论：{{ nodeOutput.llm_node }}"} for terminal reply (included in exitNodeIds), or {"template":"正在核验订单，请稍候...","continueAfterAnswer":true} for an intermediate streaming progress message that continues to downstream nodes (NOT in exitNodeIds).
+                - CODE (sandbox computation, no network or host files): JavaScript {"language":"javascript","inputs":{"items":"nodeOutput.query"},"code":"function main(inputs) { return { total: inputs.items.length }; }","outputs":{"total":"number"}}, Python {"language":"python","inputs":{"items":"nodeOutput.query"},"code":"def main(inputs):\\n    return {'total': len(inputs.get('items') or [])}","outputs":{"total":"number"}}, or expression {"language":"expression","outputs":{"name":"params.name"}}.
                 - LIST_OPERATOR: {"source":"nodeOutput.query","outputAlias":"picked","operations":[{"type":"filter","logic":"AND","conditions":[{"left":"item.quantity","operator":"lt","right":"10"}]},{"type":"sort","field":"quantity","order":"asc"},{"type":"limit","count":20}]}. Output fields: items, count, first, last.
-                - LOOP over a list: {"mode":"FOREACH","collection":"params.orders","itemAlias":"item","indexAlias":"index","outputAlias":"results","bodyOutput":"lastOutput","maxIterations":100,"parallelism":1,"errorMode":"TERMINATE","bodyEntry":"body_node","bodyExit":"body_node","bodyNodeIds":["body_node"]}. Body nodes have no edges to or from outside the loop; the LOOP node has one always edge to the next step.
+                - DOCUMENT_EXTRACT (text/HTML/Markdown/CSV/JSON/base64 or reachai-file:// binary parsing via Docling): {"sourceExpression":"params.fileRef","format":"text|markdown|json","fields":[{"name":"invoiceNo","type":"string","source":"INV-([0-9]+)"}]}. Output fields: text, format, charCount, data (when json), fields, and flat extracted field keys.
+                - LOOP (FOREACH or WHILE): FOREACH {"mode":"FOREACH","collection":"params.orders","itemAlias":"item","indexAlias":"index","outputAlias":"results","bodyOutput":"lastOutput","maxIterations":100,"parallelism":1,"errorMode":"TERMINATE","bodyEntry":"body_node","bodyExit":"body_node","bodyNodeIds":["body_node"]}; WHILE {"mode":"WHILE","loopVariables":{"attempt":0},"breakLogic":"OR","breakConditions":[{"left":"var.attempt","operator":"gte","right":"3"}],"maxIterations":10,"errorMode":"TERMINATE","bodyEntry":"body_node","bodyExit":"body_node","bodyNodeIds":["body_node"]}. Body nodes have no edges to or from outside the loop; the LOOP node has one always edge to the next step.
                 - PARALLEL: {"maxConcurrency":4,"failureMode":"FAIL_FAST"}; give it two or more always edges to branch nodes and join the branches on one VARIABLE_AGGREGATOR node.
-                - HUMAN_APPROVAL (the person running the workflow confirms before a write): {"title":"确认新建客户","prompt":"将新建客户 {{ params.name }}，确认吗？","timeoutSeconds":3600}; route with condition route:approved and route:rejected. Put it before write steps when the requirement asks for confirmation.
+                - HUMAN_APPROVAL: {"title":"确认新建客户","prompt":"将新建客户 {{ params.name }}，确认吗？","approverMode":"RUNNER|ASSIGNED","approverUsers":[],"approverRoles":[],"timeoutSeconds":3600,"onTimeout":"fail|route_timeout"}; route with condition route:approved and route:rejected (plus condition route:timeout when onTimeout="route_timeout"). Put it before write steps when the requirement asks for confirmation.
+                - MCP_CALL (external MCP server over Streamable HTTP JSON-RPC 2.0): {"serverUrl":"https://mcp.example.com/mcp","toolName":"query_ticket","inputMapping":{"id":"params.ticketId"},"headers":{},"credentialRef":"","timeoutMs":30000,"outputAlias":"mcp_out"}. When no MCP server URL/ref is known, set needsConfiguration=true and placeholderReason.
                 - KNOWLEDGE_WRITE: {"knowledgeBaseCode":"<from knowledgeBases>","titleExpression":"标题模板","contentExpression":"lastOutput"}. It is a write; only use it when the requirement asks to save content into a knowledge base.
-                - SUB_WORKFLOW calls another published workflow: there is no workflow list in this request, so emit it only as a placeholder with config.needsConfiguration=true and config.placeholderReason naming the workflow to choose.
+                - SUB_WORKFLOW calls another published workflow ({"workflowId":"...","versionId":1,"inputMapping":{}}); when no workflow list is supplied, emit it as a placeholder with config.needsConfiguration=true and config.placeholderReason naming the workflow to choose.
                 IF_ELSE operators: equals, not_equals, contains, not_contains, starts_with, ends_with, in, not_in, regex, gt, gte, lt, lte, empty, not_empty, exists, is_number, is_text, is_list, is_object, is_boolean.
-                Variables: params.<field>, nodeOutput.<nodeId>, var.<outputAlias>, sys.userId / sys.projectCode / sys.today / sys.now, env.<name>.
+                Variables & Templates: params.<field>, nodeOutput.<nodeId>, var.<outputAlias>, conversation.<name>, sys.userId / sys.projectCode / sys.today / sys.now, env.<name>. Supports array indexing (e.g. nodeOutput.kb.hits[0].content or hits.0.content), safe pipe filters (default, length, join, upper, lower, trim, json, first, last, truncate), and bounded {% if ... %} / {% for x in list %} blocks in TEMPLATE and ANSWER.
                 """);
         prompt.append("""
 

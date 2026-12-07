@@ -63,7 +63,7 @@ public class RuntimeHttpApiConnectionService {
             throw new Conflict("HTTP_API_NOT_ACCEPTED", "当前 API 契约或来源尚不能配置试调用");
         }
         HttpApiConsoleContracts.ConnectionSaveRequest save = command.save();
-        String origin = origin(save.origin());
+        String origin = origin(save.origin(), owner.projectCode());
         String mode = save.authMode() == null ? "" : save.authMode().toUpperCase(Locale.ROOT);
         RuntimeWorkflowCredentialRuntime credential = selectedCredential(mode, save.credentialRef(), owner);
         String authReason = HttpApiConsolePolicy.connectionAuthReason(owner.acceptedContract(), mode,
@@ -139,7 +139,7 @@ public class RuntimeHttpApiConnectionService {
             throw new IllegalArgumentException("project connection request is incomplete");
         }
         HttpApiConsoleContracts.ConnectionSaveRequest save = command.save();
-        String origin = origin(save.origin());
+        String origin = origin(save.origin(), owner.projectCode());
         String mode = save.authMode() == null ? "" : save.authMode().toUpperCase(Locale.ROOT);
         if (!AUTH_MODES.contains(mode)) throw new Conflict("HTTP_API_AUTH_MISMATCH", "连接认证方式不在支持范围");
         RuntimeWorkflowCredentialRuntime credential = selectedCredential(mode, save.credentialRef(), owner);
@@ -271,6 +271,10 @@ public class RuntimeHttpApiConnectionService {
     }
 
     public String origin(String raw) {
+        return origin(raw, null);
+    }
+
+    public String origin(String raw, String projectCode) {
         if (!StringUtils.hasText(raw) || !raw.equals(raw.trim()) || raw.contains("\\")) {
             throw new IllegalArgumentException("服务地址必须是完整的 HTTP(S) origin");
         }
@@ -291,7 +295,7 @@ public class RuntimeHttpApiConnectionService {
         try { normalized = new URI(scheme, null, uri.getHost().toLowerCase(Locale.ROOT),
                 uri.getPort(), null, null, null).toString(); }
         catch (Exception invalid) { throw new IllegalArgumentException("服务地址格式无效", invalid); }
-        egress.validateUri(normalized + "/");
+        egress.validateUri(normalized + "/", projectCode);
         return normalized;
     }
 
@@ -327,7 +331,7 @@ public class RuntimeHttpApiConnectionService {
         RuntimeWorkflowCredentialRuntime credential = null;
         if (reason == null) {
             try {
-                origin(effective.origin());
+                origin(effective.origin(), owner.projectCode());
                 credential = selectedCredential(effective.authMode(), effective.credentialRef(), owner);
                 reason = HttpApiConsolePolicy.connectionAuthReason(owner.acceptedContract(), effective.authMode(),
                         credential == null ? null : credential.type(), credentialHeader(credential));

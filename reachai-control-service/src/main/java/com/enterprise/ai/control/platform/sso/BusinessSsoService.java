@@ -50,9 +50,13 @@ public class BusinessSsoService {
 
     static final Duration STATE_TTL = Duration.ofMinutes(5);
     static final String CALLBACK_PATH = "/api/platform/auth/sso/callback";
+    static final String STATE_COOKIE_NAME = "reachai_sso_state";
     private static final int MAX_STATES = 10_000;
     static final int MAX_PASSWORD_FAILURES = 5;
+    static final int MAX_IP_PASSWORD_FAILURES = 20;
     static final Duration PASSWORD_LOCK = Duration.ofMinutes(10);
+    private static final java.util.regex.Pattern TEMPLATE_TOKEN =
+            java.util.regex.Pattern.compile("\\{\\{(username|password_md5|password)\\}\\}");
 
     private final BusinessSsoProviderStore store;
     private final BusinessSsoSecretCipher cipher;
@@ -65,7 +69,7 @@ public class BusinessSsoService {
     private final Clock clock;
     private final Map<String, PendingLogin> states = new ConcurrentHashMap<>();
     private final PasswordLoginAttempts passwordAttempts =
-            new PasswordLoginAttempts(10_000, MAX_PASSWORD_FAILURES, PASSWORD_LOCK);
+            new PasswordLoginAttempts(10_000, MAX_PASSWORD_FAILURES, MAX_IP_PASSWORD_FAILURES, PASSWORD_LOCK);
     private final SecureRandom random = new SecureRandom();
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -100,6 +104,15 @@ public class BusinessSsoService {
 
     /** The business system's login URL to send the browser to. */
     public String start(String code, String origin) {
+        return startInternal(code, origin, false).location();
+    }
+
+    /** Starts OAuth2 login and binds {@code state} to an HttpOnly cookie to prevent Login CSRF. */
+    public StartOutcome startFlow(String code, String origin) {
+        return startInternal(code, origin, true);
+    }
+
+    private StartOutcome startInternal(String code, String origin, boolean bindCookie) {
         BusinessSsoProvider provider = store.find(code).filter(this::usable)
                 .orElseThrow(() -> new BusinessSsoException("这个登录方式没有启用"));
         if (provider.passwordMode()) throw new BusinessSsoException("这个登录方式需要在登录页输入账号和密码");
@@ -109,28 +122,43 @@ public class BusinessSsoService {
             if (states.size() >= MAX_STATES) throw new BusinessSsoException("登录的人太多了，请稍后再试");
         }
         String state = randomHex();
+        String cookieToken = bindCookie ? randomHex() : null;
+        String cookieHash = cookieToken == null ? null : sha256Hex(cookieToken);
         String redirectUri = origin + CALLBACK_PATH;
-        states.put(state, new PendingLogin(provider.code(), redirectUri, now.plus(STATE_TTL)));
+        states.put(state, new PendingLogin(provider.code(), redirectUri, cookieHash, now.plus(STATE_TTL)));
         Map<String, String> query = new LinkedHashMap<>();
         query.put("response_type", "code");
         query.put("client_id", provider.clientId());
         query.put("redirect_uri", redirectUri);
         query.put("state", state);
         if (StringUtils.hasText(provider.scope())) query.put("scope", provider.scope());
-        return provider.authorizeUrl() + (provider.authorizeUrl().contains("?") ? "&" : "?") + encodeQuery(query);
+        String location = provider.authorizeUrl() + (provider.authorizeUrl().contains("?") ? "&" : "?") + encodeQuery(query);
+        List<String> cookies = cookieToken == null ? List.of() : List.of(buildStateCookie(cookieToken, origin, STATE_TTL.toSeconds()));
+        return new StartOutcome(location, cookies);
     }
 
     /** Finishes the sign-in. Never throws: a failure becomes a redirect back to the login page with the reason. */
     public Outcome callback(String code, String state, String error, HttpServletRequest request) {
         PendingLogin pending = state == null ? null : states.remove(state);
         String ip = clientIp(request);
+        List<String> clearCookie = pending != null && pending.stateCookieHash() != null
+                ? List.of(buildStateCookie("", request != null && request.isSecure() ? "https://" : "http://", 0))
+                : List.of();
         if (pending == null || pending.expired(clock.instant())) {
-            return failed(null, null, null, ip, "登录链接已过期，请回到登录页重新点一次");
+            return withCookies(failed(null, null, null, ip, "登录链接已过期，请回到登录页重新点一次"), clearCookie);
+        }
+        if (pending.stateCookieHash() != null) {
+            String browserToken = readCookie(request, STATE_COOKIE_NAME);
+            if (!StringUtils.hasText(browserToken)
+                    || !constantTimeEquals(pending.stateCookieHash(), sha256Hex(browserToken.trim()))) {
+                return withCookies(failed(pending.providerCode(), null, null, ip,
+                        "登录会话校验失败，请回到登录页重新点击登录"), clearCookie);
+            }
         }
         BusinessSsoProvider provider = store.find(pending.providerCode()).filter(this::usable).orElse(null);
-        if (provider == null) return failed(pending.providerCode(), null, null, ip, "这个登录方式已经停用");
-        if (StringUtils.hasText(error)) return failed(provider.code(), null, null, ip, "业务系统没有同意这次登录");
-        if (!StringUtils.hasText(code)) return failed(provider.code(), null, null, ip, "业务系统没有返回登录凭证");
+        if (provider == null) return withCookies(failed(pending.providerCode(), null, null, ip, "这个登录方式已经停用"), clearCookie);
+        if (StringUtils.hasText(error)) return withCookies(failed(provider.code(), null, null, ip, "业务系统没有同意这次登录"), clearCookie);
+        if (!StringUtils.hasText(code)) return withCookies(failed(provider.code(), null, null, ip, "业务系统没有返回登录凭证"), clearCookie);
         String externalUserId = null;
         String userName = null;
         try {
@@ -141,16 +169,16 @@ public class BusinessSsoService {
             if (externalUserId == null) {
                 throw new BusinessSsoException("业务系统的用户信息里没有「" + provider.userIdPath() + "」，请检查认证源配置");
             }
-            return signedIn(provider, externalUserId, userName, request, ip, accessToken);
+            return withCookies(signedIn(provider, externalUserId, userName, request, ip, accessToken), clearCookie);
         } catch (BusinessSsoException failure) {
-            return failed(provider.code(), externalUserId, userName, ip, failure.getMessage());
+            return withCookies(failed(provider.code(), externalUserId, userName, ip, failure.getMessage()), clearCookie);
         } catch (PlatformExternalLoginService.BoundAccountDisabledException disabled) {
-            return failed(provider.code(), externalUserId, userName, ip, "你的管理端账号已被停用，请联系管理员");
+            return withCookies(failed(provider.code(), externalUserId, userName, ip, "你的管理端账号已被停用，请联系管理员"), clearCookie);
         } catch (BusinessUserDisabledException disabled) {
-            return failed(provider.code(), externalUserId, userName, ip, "你的账号在 ReachAI 已被停用，请联系管理员");
+            return withCookies(failed(provider.code(), externalUserId, userName, ip, "你的账号在 ReachAI 已被停用，请联系管理员"), clearCookie);
         } catch (RuntimeException unexpected) {
             log.warn("[BusinessSso] {} sign-in failed: {}", provider.code(), unexpected.toString());
-            return failed(provider.code(), externalUserId, userName, ip, "登录失败，请稍后再试");
+            return withCookies(failed(provider.code(), externalUserId, userName, ip, "登录失败，请稍后再试"), clearCookie);
         }
     }
 
@@ -159,9 +187,13 @@ public class BusinessSsoService {
         Optional<PlatformExternalLoginService.ConsoleLogin> console = consoleLogins.signInBoundAccount(
                 provider.code(), externalUserId, request,
                 details(provider.code(), provider.projectCode(), externalUserId, userName, ip, null));
-        return console.isPresent()
-                ? new Outcome("/", console.get().cookies())
-                : employeeLogin(provider, externalUserId, userName, ip, businessToken);
+        if (console.isPresent()) {
+            if (employeeTokens != null) {
+                employeeTokens.signedIn(provider, "default", externalUserId, businessToken);
+            }
+            return new Outcome("/", console.get().cookies());
+        }
+        return employeeLogin(provider, externalUserId, userName, ip, businessToken);
     }
 
     /**
@@ -205,10 +237,13 @@ public class BusinessSsoService {
                 }
                 throw refusedBySystem;
             }
-            rejectWrappedFailure(answer);
-            // Only a login token in the answer proves the password was right; "no error" is not proof.
-            Object rawToken = path(answer, login.tokenPath());
-            String token = rawToken instanceof String || rawToken instanceof Number ? text(rawToken) : null;
+            try {
+                rejectWrappedFailure(answer);
+            } catch (BusinessSsoException wrappedRefusal) {
+                throw new BusinessSsoException("账号或密码不对");
+            }
+            // Only a plausible non-numeric login token proves the password was right; "no error" is not proof.
+            String token = extractPasswordToken(path(answer, login.tokenPath()));
             if (token == null) throw new BusinessSsoException("账号或密码不对");
             Map<String, Object> identity = answer;
             if (StringUtils.hasText(provider.userInfoUrl())) {
@@ -251,7 +286,7 @@ public class BusinessSsoService {
         return new PasswordOutcome(null, List.of(), reason);
     }
 
-    /** Fills the login template; every value is escaped for the body it goes into. */
+    /** Fills the login template in a single pass; prevents second-order placeholder expansion. */
     static String render(String template, String username, String password, boolean form) {
         String md5;
         try {
@@ -260,9 +295,21 @@ public class BusinessSsoService {
         } catch (java.security.NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
         }
-        return template.replace("{{username}}", escape(username, form))
-                .replace("{{password_md5}}", md5)
-                .replace("{{password}}", escape(password, form));
+        String escapedUser = escape(username, form);
+        String escapedPass = escape(password, form);
+        java.util.regex.Matcher matcher = TEMPLATE_TOKEN.matcher(template);
+        StringBuilder out = new StringBuilder(template.length() + 64);
+        while (matcher.find()) {
+            String replacement = switch (matcher.group(1)) {
+                case "username" -> escapedUser;
+                case "password_md5" -> md5;
+                case "password" -> escapedPass;
+                default -> matcher.group(0);
+            };
+            matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(replacement));
+        }
+        matcher.appendTail(out);
+        return out.toString();
     }
 
     private static String escape(String value, boolean form) {
@@ -309,14 +356,85 @@ public class BusinessSsoService {
         return response;
     }
 
-    /** 芋道 and similar frameworks answer HTTP 200 with {@code {"code": 401, "msg": "..."}} on failure. */
+    /** Rejects wrapped HTTP 200 failures (success=false, ok=false, non-success code/resultCode/errcode/status). */
     private static void rejectWrappedFailure(Map<String, Object> response) {
-        Object code = response.get("code");
-        if (code instanceof Number number && number.intValue() != 0 && number.intValue() != 200
-                && !response.containsKey("access_token")) {
-            String message = text(response.get("msg"));
+        if (response == null) {
+            return;
+        }
+        if (isExplicitFalse(response.get("success")) || isExplicitFalse(response.get("ok"))) {
+            String message = failureMessage(response);
             throw new BusinessSsoException("业务系统拒绝登录" + (message == null ? "" : "：" + message));
         }
+        if (response.containsKey("access_token")) {
+            return;
+        }
+        for (String key : List.of("code", "resultCode", "errcode", "errorCode", "errCode", "status")) {
+            Object raw = response.get(key);
+            if (raw == null) continue;
+            Long numeric = parseNumericCode(raw);
+            if (numeric != null && numeric != 0L && numeric != 200L && numeric != 201L && numeric != 204L) {
+                String message = failureMessage(response);
+                throw new BusinessSsoException("业务系统拒绝登录" + (message == null ? "" : "：" + message));
+            }
+            if (raw instanceof String s) {
+                String lower = s.trim().toLowerCase(java.util.Locale.ROOT);
+                if ("fail".equals(lower) || "failed".equals(lower) || "error".equals(lower)) {
+                    String message = failureMessage(response);
+                    throw new BusinessSsoException("业务系统拒绝登录" + (message == null ? "" : "：" + message));
+                }
+            }
+        }
+    }
+
+    static String extractPasswordToken(Object rawToken) {
+        if (!(rawToken instanceof String raw)) {
+            return null;
+        }
+        String token = raw.trim();
+        if (token.length() < 4 || token.length() > 4096) {
+            return null;
+        }
+        if (token.matches("^\\d+$")) {
+            return null;
+        }
+        for (int i = 0; i < token.length(); i++) {
+            char ch = token.charAt(i);
+            // Tokens must be printable ASCII without whitespace; never accept Chinese/prose error messages.
+            if (ch <= 0x20 || ch >= 0x7f) {
+                return null;
+            }
+        }
+        return token;
+    }
+
+    private static boolean isExplicitFalse(Object value) {
+        return Boolean.FALSE.equals(value)
+                || (value instanceof String s && "false".equalsIgnoreCase(s.trim()));
+    }
+
+    private static Long parseNumericCode(Object raw) {
+        if (raw instanceof Number number) {
+            return number.longValue();
+        }
+        if (raw instanceof String s) {
+            String trimmed = s.trim();
+            if (trimmed.matches("^-?\\d{1,12}$")) {
+                try {
+                    return Long.parseLong(trimmed);
+                } catch (NumberFormatException ignored) {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String failureMessage(Map<String, Object> response) {
+        for (String key : List.of("msg", "message", "resultMsg", "errmsg", "errorMessage", "error_description", "error")) {
+            String msg = text(response.get(key));
+            if (msg != null) return msg;
+        }
+        return null;
     }
 
     private Outcome employeeLogin(BusinessSsoProvider provider, String externalUserId, String userName, String ip,
@@ -324,8 +442,8 @@ public class BusinessSsoService {
         String system = provider.projectCode();
         SyncedBusinessUser synced = userSync.syncKeepingRoles(new AttestedBusinessUser(
                 null, system, externalUserId, null, userName, List.of()));
-        if (synced.roles().isEmpty() && StringUtils.hasText(provider.defaultRole())) {
-            // Nobody has given this employee a role in the system yet: start them on the entry's default role.
+        if (synced.newlyCreated() && synced.roles().isEmpty() && StringUtils.hasText(provider.defaultRole())) {
+            // Only seed the default role on first account creation; never undo an admin's role removal.
             synced = userSync.sync(new AttestedBusinessUser(
                     null, system, externalUserId, null, userName, List.of(provider.defaultRole())));
         }
@@ -416,10 +534,55 @@ public class BusinessSsoService {
         return HexFormat.of().formatHex(bytes);
     }
 
-    private record PendingLogin(String providerCode, String redirectUri, Instant expiresAt) {
+    private static String buildStateCookie(String value, String origin, long maxAgeSeconds) {
+        StringBuilder cookie = new StringBuilder();
+        cookie.append(STATE_COOKIE_NAME).append('=').append(value)
+                .append("; Path=").append(CALLBACK_PATH)
+                .append("; Max-Age=").append(Math.max(0L, maxAgeSeconds))
+                .append("; HttpOnly; SameSite=Lax");
+        if (origin != null && origin.toLowerCase(java.util.Locale.ROOT).startsWith("https://")) {
+            cookie.append("; Secure");
+        }
+        return cookie.toString();
+    }
+
+    private static String readCookie(HttpServletRequest request, String name) {
+        if (request == null || request.getCookies() == null) return null;
+        for (jakarta.servlet.http.Cookie cookie : request.getCookies()) {
+            if (name.equals(cookie.getName())) return cookie.getValue();
+        }
+        return null;
+    }
+
+    private static Outcome withCookies(Outcome outcome, List<String> extraCookies) {
+        if (extraCookies == null || extraCookies.isEmpty()) return outcome;
+        List<String> merged = new ArrayList<>(outcome.cookies());
+        merged.addAll(extraCookies);
+        return new Outcome(outcome.location(), List.copyOf(merged));
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    private static boolean constantTimeEquals(String a, String b) {
+        if (a == null || b == null) return false;
+        return java.security.MessageDigest.isEqual(
+                a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private record PendingLogin(String providerCode, String redirectUri, String stateCookieHash, Instant expiresAt) {
         boolean expired(Instant now) {
             return !now.isBefore(expiresAt);
         }
+    }
+
+    public record StartOutcome(String location, List<String> cookies) {
     }
 
     public record LoginButton(String code, String label, String mode) {

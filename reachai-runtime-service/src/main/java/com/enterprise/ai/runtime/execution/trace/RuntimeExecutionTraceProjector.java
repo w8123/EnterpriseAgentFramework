@@ -21,7 +21,7 @@ public final class RuntimeExecutionTraceProjector implements RuntimeGraphSpecExe
 
     private final RuntimeGraphSpecExecutionEventSink delegate;
     private final List<ProjectedNode> nodes = new ArrayList<>();
-    private final Map<String, ProjectedNode> activeNodes = new LinkedHashMap<>();
+    private final Map<String, java.util.ArrayDeque<ProjectedNode>> activeNodes = new LinkedHashMap<>();
     private long lastSequence;
     private long eventCount;
     private Instant runStartedAt;
@@ -82,6 +82,14 @@ public final class RuntimeExecutionTraceProjector implements RuntimeGraphSpecExe
         delegate.onExecutionCancelled(safePayload);
     }
 
+    private static final java.util.Set<String> SAFE_NESTED_TRACE_KEYS = java.util.Set.of(
+            "nodeId", "nodeType", "nodeName", "status", "startedAt", "endedAt", "latencyMs",
+            "attempt", "maxAttempts", "errorPolicy", "fallbackNodeId", "nextNodeId",
+            "outcomeClass", "businessOutcome", "qualifiedName", "failureCategory",
+            "retryableFailure", "sideEffect", "dispatchStage", "nonRecoverableWrite",
+            "httpStatus", "inputField", "interactionId", "interactionType", "failureCode",
+            "subWorkflow", "parentNodeId");
+
     public synchronized RuntimeGraphSpecExecutionResult project(RuntimeGraphSpecExecutionResult result) {
         if (result == null) {
             return null;
@@ -89,9 +97,10 @@ public final class RuntimeExecutionTraceProjector implements RuntimeGraphSpecExe
         Map<String, Object> metadata = result.metadata() == null
                 ? new LinkedHashMap<>()
                 : new LinkedHashMap<>(result.metadata());
-        List<Map<String, Object>> nodeTraces = nodes.stream()
+        List<Map<String, Object>> projectedNodes = nodes.stream()
                 .map(ProjectedNode::toTraceMap)
                 .toList();
+        List<Map<String, Object>> nodeTraces = mergeSubWorkflowTraces(projectedNodes, result.metadata());
         metadata.put("workflowNodeTraces", nodeTraces);
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("schemaVersion", PROJECTION_SCHEMA_VERSION);
@@ -106,6 +115,51 @@ public final class RuntimeExecutionTraceProjector implements RuntimeGraphSpecExe
         return new RuntimeGraphSpecExecutionResult(
                 result.success(), result.code(), result.answer(), result.nodeId(), result.nodeType(),
                 result.steps(), metadata, result.resumeCheckpoint());
+    }
+
+    private static List<Map<String, Object>> mergeSubWorkflowTraces(
+            List<Map<String, Object>> projectedNodes,
+            Map<String, Object> engineMetadata) {
+        if (engineMetadata == null || !(engineMetadata.get("workflowNodeTraces") instanceof List<?> rawEngineTraces)) {
+            return projectedNodes;
+        }
+        Map<String, List<Map<String, Object>>> nestedByParent = new LinkedHashMap<>();
+        List<Map<String, Object>> unattached = new ArrayList<>();
+        for (Object item : rawEngineTraces) {
+            if (!(item instanceof Map<?, ?> map) || !Boolean.TRUE.equals(map.get("subWorkflow"))) {
+                continue;
+            }
+            Map<String, Object> sanitized = new LinkedHashMap<>();
+            map.forEach((k, v) -> {
+                String key = String.valueOf(k);
+                if (v != null && SAFE_NESTED_TRACE_KEYS.contains(key)) {
+                    sanitized.put(key, v);
+                }
+            });
+            String parentId = sanitized.get("parentNodeId") == null ? null : String.valueOf(sanitized.get("parentNodeId"));
+            if (parentId != null) {
+                nestedByParent.computeIfAbsent(parentId, ignored -> new ArrayList<>()).add(Map.copyOf(sanitized));
+            } else {
+                unattached.add(Map.copyOf(sanitized));
+            }
+        }
+        if (nestedByParent.isEmpty() && unattached.isEmpty()) {
+            return projectedNodes;
+        }
+        List<Map<String, Object>> merged = new ArrayList<>(projectedNodes.size() + 4);
+        for (Map<String, Object> nodeTrace : projectedNodes) {
+            merged.add(nodeTrace);
+            Object nodeId = nodeTrace.get("nodeId");
+            if (nodeId != null) {
+                List<Map<String, Object>> children = nestedByParent.remove(String.valueOf(nodeId));
+                if (children != null) {
+                    merged.addAll(children);
+                }
+            }
+        }
+        nestedByParent.values().forEach(merged::addAll);
+        merged.addAll(unattached);
+        return List.copyOf(merged);
     }
 
     private void project(RuntimeExecutionEvent event) {
@@ -132,12 +186,21 @@ public final class RuntimeExecutionTraceProjector implements RuntimeGraphSpecExe
                 event.nodeId(), event.nodeType(), event.nodeName(), event.occurredAt());
         nodes.add(node);
         if (event.nodeId() != null) {
-            activeNodes.put(event.nodeId(), node);
+            activeNodes.computeIfAbsent(event.nodeId(), ignored -> new java.util.ArrayDeque<>()).addLast(node);
         }
     }
 
     private void finishNode(RuntimeExecutionEvent event) {
-        ProjectedNode node = event.nodeId() == null ? null : activeNodes.remove(event.nodeId());
+        ProjectedNode node = null;
+        if (event.nodeId() != null) {
+            java.util.ArrayDeque<ProjectedNode> queue = activeNodes.get(event.nodeId());
+            if (queue != null && !queue.isEmpty()) {
+                node = queue.pollFirst();
+                if (queue.isEmpty()) {
+                    activeNodes.remove(event.nodeId());
+                }
+            }
+        }
         if (node == null) {
             node = new ProjectedNode(event.nodeId(), event.nodeType(), event.nodeName(), event.occurredAt());
             nodes.add(node);

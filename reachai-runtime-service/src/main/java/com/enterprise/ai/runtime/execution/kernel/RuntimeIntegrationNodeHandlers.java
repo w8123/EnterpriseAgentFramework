@@ -20,6 +20,7 @@ import java.util.Map;
 /** SUB_WORKFLOW and KNOWLEDGE_WRITE: nodes that reach another workflow or another service. */
 final class RuntimeIntegrationNodeHandlers {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(RuntimeIntegrationNodeHandlers.class);
     static final int MAX_SUB_WORKFLOW_DEPTH = 3;
     static final String SUB_WORKFLOW_STACK_KEY = "__subWorkflowStack";
     private static final String TRUSTED_IDENTITY_CONTEXT_KEY = RuntimeTrustedExecutionContexts.IDENTITY_CONTEXT_KEY;
@@ -112,6 +113,10 @@ final class RuntimeIntegrationNodeHandlers {
         request.put("params", new LinkedHashMap<>(inputs));
         String message = text(inputs.get("message"));
         request.put("message", message == null ? "" : message);
+        String effectiveWorkflowId = firstText(text(context.get("workflowId")), workflowId);
+        if (StringUtils.hasText(effectiveWorkflowId)) {
+            request.put("workflowId", effectiveWorkflowId);
+        }
         if (context.get(WorkflowVariableNamespaces.SYS_ROOT) instanceof Map<?, ?> sys) {
             request.put(WorkflowVariableNamespaces.SYS_ROOT, new LinkedHashMap<>((Map<String, Object>) sys));
         }
@@ -134,7 +139,17 @@ final class RuntimeIntegrationNodeHandlers {
         trace.put("childSteps", child.steps() == null ? 0 : child.steps().size());
         metadata.put("traceSummary", trace);
         if (child.metadata() != null && child.metadata().get("workflowNodeTraces") instanceof List<?> traces) {
-            metadata.put("subWorkflowTraces", traces);
+            List<Map<String, Object>> taggedTraces = new ArrayList<>();
+            for (Object item : traces) {
+                if (item instanceof Map<?, ?> traceMap) {
+                    Map<String, Object> copy = new LinkedHashMap<>();
+                    traceMap.forEach((k, v) -> copy.put(String.valueOf(k), v));
+                    copy.put("subWorkflow", true);
+                    copy.put("parentNodeId", node.getId());
+                    taggedTraces.add(copy);
+                }
+            }
+            metadata.put("subWorkflowTraces", taggedTraces);
         }
         if ("RUNTIME_GRAPH_CANCELLED".equals(child.code())) {
             return new RuntimeGraphSpecExecutionResult(false, "RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled",
@@ -232,6 +247,8 @@ final class RuntimeIntegrationNodeHandlers {
             response = knowledgeWriteClient.writeText(new RuntimeKnowledgeWriteClient.WriteTextRequest(
                     kbCode, content, title, projectCode, runKey));
         } catch (RuntimeException ex) {
+            log.warn("KNOWLEDGE_WRITE failed for kb={} nodeId={}: {} - {}",
+                    kbCode, node.getId(), ex.getClass().getSimpleName(), ex.getMessage());
             Map<String, Object> failed = new LinkedHashMap<>(metadata);
             failed.put("nonRecoverableWrite", true);
             failed.put("dispatchStage", "UNKNOWN");

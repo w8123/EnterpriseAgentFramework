@@ -210,11 +210,20 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         allItems.addAll(externalItems);
 
         allItems.sort(Comparator.comparingDouble(RetrievalTestResponse.RetrievalItem::getScore).reversed());
-        List<RetrievalTestResponse.RetrievalItem> topItems = allItems.stream()
-                .limit(topK).collect(Collectors.toList());
-
-        // 补充文件名和chunkIndex
-        enrichRetrievalItems(topItems);
+        List<KnowledgeMetadataFilter> metadataFilters = request.getMetadataFilters();
+        List<RetrievalTestResponse.RetrievalItem> topItems;
+        if (metadataFilters != null && !metadataFilters.isEmpty()) {
+            enrichRetrievalItems(allItems);
+            allItems = allItems.stream()
+                    .filter(item -> KnowledgeMetadataFilter.matchesAll(
+                            metadataFilters, request.getMetadataFilterLogic(), metadataAttributes(item)))
+                    .collect(Collectors.toList());
+            topItems = allItems.stream().limit(topK).collect(Collectors.toList());
+        } else {
+            topItems = allItems.stream().limit(topK).collect(Collectors.toList());
+            // 补充文件名和chunkIndex
+            enrichRetrievalItems(topItems);
+        }
         topItems = authorization.retain(request.getAccessSnapshot(), topItems);
         // A base that failed (model service or vector store not ready yet, e.g. right after a restart)
         // is not evidence of "no answer": recording it as a miss pollutes the hit log, and callers
@@ -269,12 +278,16 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                 .collect(Collectors.toSet());
         List<FileInfo> files = fileInfoRepository.selectList(
                 new LambdaQueryWrapper<FileInfo>().in(FileInfo::getFileId, fileIds));
-        Map<String, String> fileNameMap = files.stream()
-                .collect(Collectors.toMap(FileInfo::getFileId, FileInfo::getFileName, (a, b) -> a));
+        Map<String, FileInfo> fileMap = files.stream()
+                .collect(Collectors.toMap(FileInfo::getFileId, f -> f, (a, b) -> a));
 
         // 从 chunkId 中提取 chunkIndex（格式: fileId_chunk_N）
         items.forEach(item -> {
-            item.setFileName(fileNameMap.getOrDefault(item.getFileId(), "未知文件"));
+            FileInfo info = fileMap.get(item.getFileId());
+            item.setFileName(info != null && StringUtils.hasText(info.getFileName()) ? info.getFileName() : "未知文件");
+            if (info != null && StringUtils.hasText(info.getFileType())) {
+                item.setFileType(info.getFileType());
+            }
             String chunkId = item.getChunkId();
             if (chunkId != null && chunkId.contains("_chunk_")) {
                 try {
@@ -308,11 +321,27 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                 .build();
     }
 
+    private static Map<String, String> metadataAttributes(RetrievalTestResponse.RetrievalItem item) {
+        Map<String, String> attrs = new LinkedHashMap<>();
+        if (item == null) return attrs;
+        if (item.getFileName() != null) attrs.put("fileName", item.getFileName());
+        if (item.getFileType() != null) attrs.put("fileType", item.getFileType());
+        if (item.getFileId() != null) attrs.put("fileId", item.getFileId());
+        if (item.getTitle() != null) attrs.put("title", item.getTitle());
+        if (item.getElementType() != null) attrs.put("elementType", item.getElementType());
+        if (item.getSectionPath() != null) attrs.put("sectionPath", item.getSectionPath());
+        if (item.getKnowledgeBaseCode() != null) attrs.put("knowledgeBaseCode", item.getKnowledgeBaseCode());
+        return attrs;
+    }
+
     private RetrievalTestResponse.RetrievalItem buildRetrievalItem(KnowledgeBase kb, Chunk chunk) {
         return RetrievalTestResponse.RetrievalItem.builder()
                 .chunkDbId(chunk.getId())
                 .chunkId(chunk.getVectorId())
                 .fileId(chunk.getFileId())
+                .title(chunk.getTitle())
+                .elementType(chunk.getElementType())
+                .sectionPath(chunk.getSectionPath())
                 .content(chunk.getContent())
                 .score(0f)
                 .hitCount(chunk.getHitCount() != null ? chunk.getHitCount() : 0)

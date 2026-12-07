@@ -48,6 +48,12 @@ const routeRows = computed(() =>
     .filter((row): row is AiDecisionRouteRow => Boolean(row) && Number(row!.runs) > 0),
 )
 
+function formatLatency(ms: number) {
+  const safe = Math.max(0, Number(ms) || 0)
+  if (safe < 1000) return `${Math.max(1, Math.round(safe))} ms`
+  return `${(safe / 1000).toFixed(1)} 秒`
+}
+
 async function loadRoutes(current: number) {
   try {
     const { data } = await getAiDecisionRoutes({ days: props.days, projectCode: props.projectCode || undefined })
@@ -106,7 +112,7 @@ onBeforeUnmount(() => {
         <article v-for="row in routeRows" :key="row.route" class="route-summary__item">
           <span>{{ routeLabels[String(row.route).toUpperCase()]?.label || row.route }}</span>
           <strong>{{ formatCount(Number(row.runs)) }} 次</strong>
-          <small>平均 {{ Math.max(1, Math.round(Number(row.avgLatencyMs) / 1000)) }} 秒 · {{ formatTokens(Number(row.avgTokens)) }} Token</small>
+          <small>平均 {{ formatLatency(Number(row.avgLatencyMs)) }} · {{ formatTokens(Number(row.avgTokens)) }} Token</small>
           <small>{{ routeLabels[String(row.route).toUpperCase()]?.hint }}</small>
         </article>
       </div>

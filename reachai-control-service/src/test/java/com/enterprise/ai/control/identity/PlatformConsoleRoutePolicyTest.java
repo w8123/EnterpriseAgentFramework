@@ -38,6 +38,8 @@ class PlatformConsoleRoutePolicyTest {
     @Test
     void coversConsoleWorkflowProjectAndCapabilityOperations() {
         assertProtected("/api/workflows/wf_1/working-copy");
+        assertProtected("/api/workflows/wf_1/external-api");
+        assertProtected("/api/workflows/wf_1/external-api/rotate-secret");
         assertProtected("/api/agents/agent_1/config-versions");
         assertProtected("/api/skills/11/versions/21/reviews");
         assertProtected("/api/skill-market/probes");
@@ -93,6 +95,13 @@ class PlatformConsoleRoutePolicyTest {
         assertNotProtected("/api/workflows/wf_1/ai-coding/context");
         assertNotProtected("/api/runtime/agents/execute");
         assertNotProtected("/api/v1/agents/demo/chat");
+        assertNotProtected("/api/v1/workflows/wf_1/parameters");
+        assertNotProtected("/api/v1/workflows/wf_1/run");
+        assertNotProtected("/api/v1/workflows/wf_1/stream");
+        assertNotProtected("/api/v1/workflows/wf_1/start");
+        assertNotProtected("/api/v1/workflows/wf_1/executions/wfe_1");
+        assertNotProtected("/api/v1/workflows/wf_1/executions/wfe_1/trace");
+        assertNotProtected("/api/v1/workflows/wf_1/executions/wfe_1/cancel");
         assertNotProtected("/api/ai-assist/artifacts/embed-chat/1.0.0.tgz");
         assertNotProtected("/api/ai-assist/skills/reachai-onboarding/latest.zip");
         assertNotProtected("/api/knowledge-ingress/projects/orders/biz-index/orders_idx/batch");

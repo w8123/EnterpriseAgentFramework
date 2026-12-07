@@ -43,6 +43,16 @@ describe('WorkflowStudioPublishDialog release evidence', () => {
     expect(dialog.text()).toContain('1 个阻断项 / 1 个提醒项')
   })
 
+  it('emits focus-node when clicking an error or warning node badge', async () => {
+    const dialog = mountDialog([{ code: 'NODE_CONFIG_INVALID', level: 'ERROR',
+      nodeId: 'llm_1', message: '缺少提示词' }])
+    const nodeButtons = dialog.findAll('button.check-node')
+    expect(nodeButtons).toHaveLength(2)
+    await nodeButtons[0].trigger('click')
+    await nodeButtons[1].trigger('click')
+    expect(dialog.emitted('focus-node')).toEqual([['llm_1'], ['userInput_1790961255263']])
+  })
+
   it('preserves the existing error, checking and pending publication gates', async () => {
     const dialog = mountDialog([{ code: 'HTTP_API_SOURCE_CHANGED', level: 'ERROR', message: '来源变化' }])
     const publish = () => dialog.findAll('button').find(button => button.text() === '确认发布')!
@@ -56,5 +66,48 @@ describe('WorkflowStudioPublishDialog release evidence', () => {
     await dialog.setProps({ publishing: true })
     expect(publish().attributes('disabled')).toBeDefined()
     expect(dialog.findAll('button').find(button => button.text() === '取消')!.attributes('disabled')).toBeDefined()
+  })
+
+  it('shows structural diff summary and emits focus-node when clicking added/modified diff nodes', async () => {
+    const active = JSON.stringify({
+      schemaVersion: 2,
+      entryNodeId: 'a',
+      exitNodeIds: ['a'],
+      nodes: [{ id: 'a', type: 'LLM', name: '分析', config: { systemPrompt: 'old' } }],
+      edges: [],
+    })
+    const draft = JSON.stringify({
+      schemaVersion: 2,
+      entryNodeId: 'a',
+      exitNodeIds: ['b'],
+      nodes: [
+        { id: 'a', type: 'LLM', name: '分析', config: { systemPrompt: 'new' } },
+        { id: 'b', type: 'ANSWER', name: '答复', config: { template: '{{ lastOutput }}' } },
+      ],
+      edges: [{ from: 'a', to: 'b', condition: 'always' }],
+    })
+    wrapper = mount(WorkflowStudioPublishDialog, {
+      props: {
+        open: true, publishing: false, releaseChecking: false, releaseValidationReady: true,
+        releaseErrors: [], releaseWarnings: [], publishWarnings: [],
+        activeGraphSpecJson: active, draftGraphSpecJson: draft, activeVersionName: 'v1.0.0',
+        form: { version: 'v1.1.0', note: '新增回复节点' },
+        beforeClose: (done: () => void) => done(),
+        releaseValidationKey: item => `${item.code}:${item.nodeId ?? ''}`,
+      },
+      global: { plugins: [ElementPlus], stubs: { AppDialog: {
+        props: ['modelValue', 'title'],
+        template: '<section v-if="modelValue" role="dialog" :aria-label="title"><slot /><slot name="footer" /></section>',
+      } } },
+    })
+    expect(wrapper.text()).toContain('结构变更摘要（较当前线上 v1.0.0）')
+    expect(wrapper.text()).toContain('新增节点 1')
+    expect(wrapper.text()).toContain('修改节点 1')
+
+    const diffNodeButtons = wrapper.findAll('.publish-diff-panel button.check-node')
+    expect(diffNodeButtons.map((b) => b.text())).toEqual(['b', 'a'])
+    await diffNodeButtons[0].trigger('click')
+    await diffNodeButtons[1].trigger('click')
+    expect(wrapper.emitted('focus-node')).toEqual([['b'], ['a']])
   })
 })

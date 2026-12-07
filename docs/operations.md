@@ -36,6 +36,8 @@ node scripts/check-physical-service-smoke.mjs
 
 内嵌助手有一套可重复执行的走查评测：`node scripts/assistant-eval.mjs` 会登录业务系统，在各业务页面向助手提出 [assistant-walkthrough-v1.json](evals/assistant-walkthrough-v1.json) 里的问题，按预期词和禁用词判定回答，并记录每个任务的耗时，报告写到 `eval-reports/`。地址和账号用 `EVAL_BASE_URL`、`EVAL_USERNAME`、`EVAL_PASSWORD` 指定。每个任务都会真实调用模型；发版后跑一次并和上一次报告对比通过率与耗时，token 用量在「用量与成本 → 推理与流程」查看。
 
+此外，「AI 使用情况 · 自动优化」支持按业务系统配置每日（或手动）真实数据自动评测：需执行 [upgrade-20261112-project-eval.sql](../sql/upgrade-20261112-project-eval.sql) 并启用 Runtime `reachai.runtime.eval.worker-enabled=true`（并发度 `reachai.runtime.eval.worker-concurrency` 默认 3）。Control 与 Runtime 双侧强制仅调用只读能力；无嵌入登录的系统可使用内置只读评测身份 `reachai-eval` 先读取一页真实样本出题并校验回答中的数据命中与末次调用状态。开启 Java Starter 或 PHP SDK 的主动感知（`reachai.activity.enabled`）前需执行 [upgrade-20261109-activity-perception.sql](../sql/upgrade-20261109-activity-perception.sql) 与 [upgrade-20261206-audit-hardening.sql](../sql/upgrade-20261206-audit-hardening.sql)，核对敏感查询参数脱敏与租户隔离。
+
 `BUILD SUCCESS`、HTTP 200 和 health UP 不能单独证明以上业务结果。需要逐 token 输出的入口检查浏览器 Network 的实际增量，不只看 Content-Type。
 
 ## 专题准入

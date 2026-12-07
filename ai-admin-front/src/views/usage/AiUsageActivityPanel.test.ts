@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   getActivityInsights: vi.fn(),
   generateActivityInsights: vi.fn(),
   updateActivityInsight: vi.fn(),
+  deleteActivityInsight: vi.fn(),
   updateActivitySetting: vi.fn(),
   getModelInstances: vi.fn(),
 }))
@@ -21,6 +22,7 @@ vi.mock('@/api/mcp', () => ({
   getActivityInsights: (...a: unknown[]) => mocks.getActivityInsights(...a),
   generateActivityInsights: (...a: unknown[]) => mocks.generateActivityInsights(...a),
   updateActivityInsight: (...a: unknown[]) => mocks.updateActivityInsight(...a),
+  deleteActivityInsight: (...a: unknown[]) => mocks.deleteActivityInsight(...a),
   updateActivitySetting: (...a: unknown[]) => mocks.updateActivitySetting(...a),
 }))
 vi.mock('@/api/model', () => ({ getModelInstances: (...a: unknown[]) => mocks.getModelInstances(...a) }))
@@ -184,6 +186,20 @@ describe('AiUsageActivityPanel', () => {
     expect(mocks.updateActivitySetting).toHaveBeenCalledWith('yudao-erp', {
       enabled: true, captureSearch: true, hideUserNames: false, retentionDays: 90,
     })
+  })
+
+  it('deletes an insight and keeps collection settings available even if report loading fails', async () => {
+    mocks.getActivityReport.mockRejectedValue(new Error('timeout'))
+    mocks.deleteActivityInsight.mockResolvedValue({ data: { deleted: true } })
+    const wrapper = mountPanel('yudao-erp')
+    await flushPromises()
+    expect(wrapper.findAll('.glass-button').some((b) => b.text() === '采集设置')).toBe(true)
+    await wrapper.get('[data-name="insights"]').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.glass-button').find((b) => b.text() === '删除')!.trigger('click')
+    await flushPromises()
+    expect(mocks.deleteActivityInsight).toHaveBeenCalledWith('yudao-erp', 7)
+    expect(wrapper.text()).not.toContain('「新增客户」容易失败')
   })
 })
 

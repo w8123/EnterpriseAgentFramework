@@ -15,8 +15,8 @@ import java.util.Set;
 final class RuntimeNodeTimeoutSafety {
     private static final Set<String> READ_ONLY_TYPES = Set.of(
             "USER_INPUT", "IF_ELSE", "VARIABLE_ASSIGN", "TEMPLATE", "ANSWER", "CODE", "LLM",
-            "INTENT_CLASSIFIER", "VARIABLE_AGGREGATOR", "LIST_OPERATOR", "PARAMETER_EXTRACT",
-            "KNOWLEDGE_RETRIEVAL");
+            "INTENT_CLASSIFIER", "VARIABLE_AGGREGATOR", "LIST_OPERATOR", "DOCUMENT_EXTRACT",
+            "PARAMETER_EXTRACT", "KNOWLEDGE_RETRIEVAL");
 
     private RuntimeNodeTimeoutSafety() {
     }

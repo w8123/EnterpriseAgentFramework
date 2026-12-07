@@ -1,0 +1,33 @@
+-- Existing ReachAI databases. Creates the Runtime-owned project workflow execution and idempotency table.
+-- Safe to apply before restarting reachai-runtime-service; enables cross-instance execution queries,
+-- businessKey lookup, OTLP trace retrieval, and atomic project-scoped idempotencyKey deduplication.
+CREATE TABLE IF NOT EXISTS `runtime_project_workflow_execution` (
+  `execution_id` VARCHAR(96) NOT NULL,
+  `trace_id` VARCHAR(96) NOT NULL,
+  `project_id` BIGINT DEFAULT NULL,
+  `project_code` VARCHAR(96) NOT NULL,
+  `workflow_id` VARCHAR(96) NOT NULL,
+  `workflow_code` VARCHAR(128) DEFAULT NULL,
+  `version_id` BIGINT DEFAULT NULL,
+  `status` VARCHAR(32) NOT NULL,
+  `success` TINYINT(1) NOT NULL DEFAULT 0,
+  `waiting` TINYINT(1) NOT NULL DEFAULT 0,
+  `code` VARCHAR(128) DEFAULT NULL,
+  `answer` LONGTEXT DEFAULT NULL,
+  `structured_output_json` LONGTEXT DEFAULT NULL,
+  `node_id` VARCHAR(128) DEFAULT NULL,
+  `node_type` VARCHAR(64) DEFAULT NULL,
+  `interaction_id` VARCHAR(128) DEFAULT NULL,
+  `ui_request_json` LONGTEXT DEFAULT NULL,
+  `error_message` LONGTEXT DEFAULT NULL,
+  `idempotency_key` VARCHAR(128) DEFAULT NULL,
+  `request_fingerprint` VARCHAR(128) DEFAULT NULL,
+  `business_key` VARCHAR(128) DEFAULT NULL,
+  `otel_trace_json` LONGTEXT DEFAULT NULL,
+  `started_at` DATETIME(6) NOT NULL,
+  `updated_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`execution_id`),
+  UNIQUE KEY `uk_rpwe_project_idem` (`project_code`, `idempotency_key`),
+  KEY `idx_rpwe_project_biz` (`project_code`, `business_key`, `updated_at`),
+  KEY `idx_rpwe_project_updated` (`project_code`, `updated_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Runtime-owned cross-instance project workflow executions, idempotency records and OTLP trace snapshots';

@@ -105,7 +105,8 @@ for (const file of markdownFiles) {
 }
 
 const rootPom = readText(path.join(repoRoot, 'pom.xml'))
-const serviceModules = [...rootPom.matchAll(/<module>([^<]+-service)<\/module>/g)].map((match) => match[1])
+const allPomModules = [...rootPom.matchAll(/<module>([^<]+)<\/module>/g)].map((match) => match[1])
+const serviceModules = allPomModules.filter((name) => name.endsWith('-service'))
 for (const moduleName of serviceModules) {
   const readme = path.join(repoRoot, moduleName, 'README.md')
   if (!fs.existsSync(readme)) {
@@ -114,10 +115,13 @@ for (const moduleName of serviceModules) {
 }
 
 const moduleReadmes = [
-  ...serviceModules.map((name) => path.join(repoRoot, name, 'README.md')),
+  ...allPomModules.map((name) => path.join(repoRoot, name, 'README.md')),
   path.join(repoRoot, 'ai-admin-front', 'README.md'),
-  path.join(repoRoot, 'reachai-capability-sdk', 'README.md'),
-  path.join(repoRoot, 'reachai-spring-boot2-starter', 'README.md'),
+  path.join(repoRoot, 'reachai-dotnet', 'README.md'),
+  path.join(repoRoot, 'reachai-python', 'README.md'),
+  path.join(repoRoot, 'reachai-node', 'README.md'),
+  path.join(repoRoot, 'reachai-php', 'README.md'),
+  path.join(repoRoot, 'reachai-go', 'README.md'),
 ]
 for (const readme of moduleReadmes) {
   if (fs.existsSync(readme)) validateMarkdownFile(readme)
@@ -134,6 +138,7 @@ const additionalPaths = [
   '.cursor/rules/reachai-project.mdc',
 ]
 const additionalRoots = [
+  'reachai-control-service/src/main/resources/ai-assist/guides',
   'reachai-control-service/src/main/resources/ai-assist/skills',
   'ai-admin-front/src/assets/ai-coding-providers',
 ]

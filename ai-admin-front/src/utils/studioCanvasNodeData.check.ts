@@ -419,4 +419,132 @@ const roundTripAnswerAlias = aliasRoundTrip.nodes.find((node) => node.id === 'fi
 assertPresent(roundTripAnswerAlias, 'answer alias node should survive round trip')
 assertEqual(roundTripAnswerAlias.config?.template, 'Completed: {{ lastOutput }}')
 
+const branchRoundTripSpec: WorkflowGraphSpec = {
+  schemaVersion: 2,
+  entryNodeId: 'approval_gate',
+  exitNodeIds: ['done_answer'],
+  nodes: [
+    {
+      id: 'approval_gate',
+      type: 'HUMAN_APPROVAL',
+      name: '超时审批',
+      config: {
+        title: '高风险审批',
+        prompt: '请确认执行',
+        timeoutSeconds: 1800,
+        onTimeout: 'route_timeout',
+      },
+    },
+    {
+      id: 'choice_gate',
+      type: 'INTERACTION',
+      name: '选择方案',
+      config: {
+        interactionType: 'USER_CHOICE',
+        title: '请选择处理方式',
+        message: '请选择后续处理路径',
+        options: [
+          { value: 'fast_track', label: '快速通道', description: '优先处理' },
+          { value: 'manual_review', label: '人工复核', route: 'review_branch' },
+        ],
+      },
+    },
+    {
+      id: 'confirm_gate',
+      type: 'INTERACTION',
+      name: '确认提交',
+      config: {
+        interactionType: 'CONFIRM_ACTION',
+        title: '确认提交订单',
+        message: '提交后不可撤回，是否确认？',
+        protectedAction: 'orders.submit',
+      },
+    },
+    { id: 'done_answer', type: 'ANSWER', config: { template: 'Done' } },
+  ],
+  edges: [
+    { from: 'approval_gate', to: 'choice_gate', condition: 'route:approved' },
+    { from: 'approval_gate', to: 'done_answer', condition: 'route:rejected' },
+    { from: 'approval_gate', to: 'confirm_gate', condition: 'route:timeout' },
+    { from: 'choice_gate', to: 'confirm_gate', condition: 'route:fast_track' },
+    { from: 'choice_gate', to: 'done_answer', condition: 'route:review_branch' },
+    { from: 'confirm_gate', to: 'done_answer', condition: 'route:confirm' },
+    { from: 'confirm_gate', to: 'done_answer', condition: 'route:reject' },
+  ],
+}
+
+const branchBase = { ...base, graphSpec: branchRoundTripSpec }
+const branchCanvas = definitionToCanvas(branchBase)
+
+const hydratedApprovalGate = branchCanvas.nodes.find((node) => node.id === 'approval_gate')
+assertPresent(hydratedApprovalGate, 'approval_gate should hydrate')
+assertEqual(hydratedApprovalGate.data.approvalConfig?.onTimeout, 'route_timeout')
+assertDeepEqual(
+  (hydratedApprovalGate.data.outputs || []).map((port) => port.id),
+  ['approved', 'rejected', 'timeout'],
+)
+const timeoutCanvasEdge = branchCanvas.edges.find(
+  (edge) => edge.source === 'approval_gate' && edge.condition === 'route:timeout',
+)
+assertPresent(timeoutCanvasEdge, 'approval timeout edge should hydrate')
+assertEqual(timeoutCanvasEdge.sourceHandle, 'timeout')
+
+const hydratedChoiceGate = branchCanvas.nodes.find((node) => node.id === 'choice_gate')
+assertPresent(hydratedChoiceGate, 'choice_gate should hydrate')
+assertEqual(hydratedChoiceGate.data.interactionConfig?.component, 'CHOICE')
+assertEqual(hydratedChoiceGate.data.interactionConfig?.options?.length, 2)
+const choiceFastEdge = branchCanvas.edges.find(
+  (edge) => edge.source === 'choice_gate' && edge.condition === 'route:fast_track',
+)
+const choiceCustomRouteEdge = branchCanvas.edges.find(
+  (edge) => edge.source === 'choice_gate' && edge.condition === 'route:review_branch',
+)
+assertPresent(choiceFastEdge, 'USER_CHOICE value route edge should hydrate')
+assertEqual(choiceFastEdge.sourceHandle, 'fast_track')
+assertPresent(choiceCustomRouteEdge, 'USER_CHOICE explicit route edge should hydrate')
+assertEqual(choiceCustomRouteEdge.sourceHandle, 'review_branch')
+
+const hydratedConfirmGate = branchCanvas.nodes.find((node) => node.id === 'confirm_gate')
+assertPresent(hydratedConfirmGate, 'confirm_gate should hydrate')
+assertEqual(hydratedConfirmGate.data.interactionConfig?.component, 'CONFIRM')
+const confirmEdge = branchCanvas.edges.find(
+  (edge) => edge.source === 'confirm_gate' && edge.condition === 'route:confirm',
+)
+const rejectEdge = branchCanvas.edges.find(
+  (edge) => edge.source === 'confirm_gate' && edge.condition === 'route:reject',
+)
+assertPresent(confirmEdge, 'CONFIRM_ACTION confirm edge should hydrate')
+assertEqual(confirmEdge.sourceHandle, 'confirm')
+assertPresent(rejectEdge, 'CONFIRM_ACTION reject edge should hydrate')
+assertEqual(rejectEdge.sourceHandle, 'reject')
+
+const serializedBranchSpec = canvasToDefinition(branchBase, branchCanvas).graphSpec
+assertPresent(serializedBranchSpec, 'branch GraphSpec should round-trip')
+const roundTripApprovalTimeoutEdge = serializedBranchSpec.edges.find(
+  (edge) => edge.from === 'approval_gate' && edge.condition === 'route:timeout',
+)
+assertPresent(roundTripApprovalTimeoutEdge, 'approval route:timeout edge should survive round trip')
+assertEqual(roundTripApprovalTimeoutEdge.sourceHandle, 'timeout')
+
+const roundTripChoiceNode = serializedBranchSpec.nodes.find((node) => node.id === 'choice_gate')
+assertPresent(roundTripChoiceNode, 'USER_CHOICE node should survive round trip')
+assertEqual(roundTripChoiceNode.config?.message, '请选择后续处理路径')
+assertEqual((roundTripChoiceNode.config?.options as Array<{ value?: string }>)[0]?.value, 'fast_track')
+assertPresent(
+  serializedBranchSpec.edges.find((edge) => edge.from === 'choice_gate' && edge.condition === 'route:review_branch'),
+  'USER_CHOICE route:review_branch edge should survive round trip',
+)
+
+const roundTripConfirmNode = serializedBranchSpec.nodes.find((node) => node.id === 'confirm_gate')
+assertPresent(roundTripConfirmNode, 'CONFIRM_ACTION node should survive round trip')
+assertEqual(roundTripConfirmNode.config?.protectedAction, 'orders.submit')
+assertPresent(
+  serializedBranchSpec.edges.find((edge) => edge.from === 'confirm_gate' && edge.condition === 'route:confirm' && edge.sourceHandle === 'confirm'),
+  'CONFIRM_ACTION route:confirm edge should survive round trip',
+)
+assertPresent(
+  serializedBranchSpec.edges.find((edge) => edge.from === 'confirm_gate' && edge.condition === 'route:reject' && edge.sourceHandle === 'reject'),
+  'CONFIRM_ACTION route:reject edge should survive round trip',
+)
+
 console.log('studio canvas node data checks passed')

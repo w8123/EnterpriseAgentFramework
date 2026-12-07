@@ -22,6 +22,7 @@ final class RuntimeNodeRetryPolicy {
         if (retry == null || !Boolean.TRUE.equals(retry.getEnabled())) {
             return false;
         }
+        String normalizedType = AgentGraphNodeType.normalize(nodeType);
         if (failure != null) {
             if (failure.success()
                     || failure.isWaitingUser()
@@ -29,16 +30,21 @@ final class RuntimeNodeRetryPolicy {
                     || "RUNTIME_GRAPH_CANCELLED".equals(failure.code())) {
                 return false;
             }
-            if (!isRetryableFailure(nodeType, failure)) {
+            if (!isRetryableFailure(normalizedType, failure)) {
                 return false;
             }
         }
-        Optional<AgentGraphNodeType> type = AgentGraphNodeType.find(nodeType);
+        Optional<AgentGraphNodeType> type = AgentGraphNodeType.find(normalizedType);
         if (type.isEmpty() || !type.get().retryable()) {
             return false;
         }
-        if ("HTTP_REQUEST".equals(nodeType)) {
+        if ("HTTP_REQUEST".equals(normalizedType)) {
             if (!ioNodeHandlers.allowsAutomaticHttpRetry(node)) {
+                return false;
+            }
+        }
+        if ("MCP_CALL".equals(normalizedType)) {
+            if (!RuntimeMcpClientNodeHandler.allowsAutomaticMcpRetry(node)) {
                 return false;
             }
         }
@@ -84,7 +90,8 @@ final class RuntimeNodeRetryPolicy {
         if (Boolean.TRUE.equals(retryableFlag)) {
             return true;
         }
-        if ("HTTP_REQUEST".equals(nodeType)) {
+        String normalizedType = AgentGraphNodeType.normalize(nodeType);
+        if ("HTTP_REQUEST".equals(normalizedType) || "MCP_CALL".equals(normalizedType)) {
             if (code.startsWith("RUNTIME_HTTP_STATUS_")) {
                 try {
                     int status = Integer.parseInt(code.substring("RUNTIME_HTTP_STATUS_".length()));

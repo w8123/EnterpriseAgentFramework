@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import ElementPlus, { ElTooltip } from 'element-plus'
+import ElementPlus, { ElDropdown, ElTooltip } from 'element-plus'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
+import AiHandoffDialog from '@/components/ai-access/AiHandoffDialog.vue'
 import RunOpsDetail from './RunOpsDetail.vue'
 import type { RunDetail, RunSummary } from '@/types/runops'
 
@@ -10,6 +12,7 @@ const api = vi.hoisted(() => ({
   createTraceWorkflowCandidateTask: vi.fn(),
   getTraceWorkflowCandidateEligibility: vi.fn(),
   replayRunOpsTrace: vi.fn(),
+  issueAiCodingHandoff: vi.fn(),
 }))
 
 vi.mock('@/api/runops', () => api)
@@ -17,7 +20,7 @@ vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { traceId: 'owned-completed-run' }, query: {} }),
   useRouter: () => ({ push: vi.fn() }),
 }))
-vi.mock('@/api/aiCodingTasks', () => ({ issueAiCodingHandoff: vi.fn() }))
+vi.mock('@/api/aiCodingTasks', () => ({ issueAiCodingHandoff: api.issueAiCodingHandoff }))
 vi.mock('@/auth/platformAccess', () => ({
   hasPlatformResourcePermission: () => false,
   PLATFORM_PERMISSION_RUNOPS_OPERATE: 'runops:operate',
@@ -32,7 +35,7 @@ vi.mock('@/composables/useAiCodingTask', async () => {
   return { useAiCodingTask: () => ({ selectedTaskDetail: ref(null), reset: vi.fn() }) }
 })
 
-function mountDetail() {
+function mountDetail(extraStubs: Record<string, unknown> = {}) {
   return mount(RunOpsDetail, {
     global: {
       plugins: [ElementPlus],
@@ -43,6 +46,7 @@ function mountDetail() {
         AppDrawer: true,
         AiCodingTaskDetailPanel: true,
         RunOpsInvestigationWorkbench: true,
+        ...extraStubs,
       },
     },
   })
@@ -146,5 +150,78 @@ describe('RunOps read-only refresh keyboard behavior', () => {
       expect(wrapper.find('.run-conclusion-copy p').text()).toBe('具体子节点失败')
       expect(wrapper.find('.run-conclusion-copy p').text()).not.toContain('TLS')
     } finally { wrapper.unmount() }
+  })
+
+  it('includes run-diagnose AiHandoffButton in header and opens AiHandoffDialog directly for candidate tasks without nested AiHandoffButton', async () => {
+    const summary: RunSummary = {
+      traceId: 'owned-completed-run',
+      projectCode: 'orders',
+      runType: 'AGENT',
+      entryType: 'DEBUG',
+      status: 'COMPLETED',
+    }
+    api.getRunOpsDetail.mockResolvedValue({ data: { summary, guardDecisions: [], repairHints: [], toolCalls: [], spans: [] } })
+    api.getTraceWorkflowCandidateEligibility.mockResolvedValue({
+      data: {
+        eligible: true,
+        traceId: 'owned-completed-run',
+        sourceWorkflowId: 'wf-1',
+        sourceWorkflowVersion: 'v1',
+        evidence: ['trace completed'],
+        blockers: [],
+      },
+    })
+    api.createTraceWorkflowCandidateTask.mockResolvedValue({
+      data: { created: true, task: { taskId: 'task-42' } },
+    })
+    api.issueAiCodingHandoff.mockResolvedValue({
+      data: { taskId: 'task-42', activationCode: 'claim-99' },
+    })
+
+    const wrapper = mountDetail({
+      AppDialog: {
+        props: ['modelValue', 'title'],
+        template: '<div v-if="modelValue" class="app-dialog-stub" :data-title="title"><slot /><slot name="footer" /></div>',
+      },
+      AiHandoffPanel: {
+        props: ['active', 'scenario', 'context'],
+        template: '<div class="ai-handoff-panel-stub"><slot name="notice" /><slot name="fallback" /></div>',
+      },
+    })
+    try {
+      await flushPromises()
+      const headerHandoff = wrapper.getComponent(AiHandoffButton)
+      expect(headerHandoff.props('scenario')).toBe('run-diagnose')
+      expect(headerHandoff.props('context')).toEqual({
+        projectCode: 'orders',
+        traceId: 'owned-completed-run',
+      })
+
+      wrapper.findComponent(ElDropdown).vm.$emit('command', 'candidate')
+      await flushPromises()
+      const createButton = wrapper.findAll('.app-dialog-stub button')
+        .find(button => button.text().trim() === '创建 AI Coding 任务')
+      expect(createButton).toBeDefined()
+      await createButton!.trigger('click')
+      await flushPromises()
+
+      expect(api.createTraceWorkflowCandidateTask).toHaveBeenCalledWith('owned-completed-run', { executorProvider: 'CODEX' })
+      expect(api.issueAiCodingHandoff).toHaveBeenCalledWith('task-42')
+
+      const handoffDialog = wrapper.findAllComponents(AiHandoffDialog)
+        .find(dialog => dialog.props('scenario') === 'ai-coding-task')
+      expect(handoffDialog).toBeDefined()
+      expect(handoffDialog!.props('modelValue')).toBe(true)
+      expect(handoffDialog!.props('context')).toEqual({
+        taskId: 'task-42',
+        claimCode: 'claim-99',
+      })
+      expect(handoffDialog!.findAllComponents(AiHandoffButton)).toHaveLength(0)
+      expect(handoffDialog!.text()).toContain('使用平台 AI 连接领取候选任务')
+      expect(handoffDialog!.text()).toContain('关闭')
+      expect(handoffDialog!.text()).toContain('查看任务闭环')
+    } finally {
+      wrapper.unmount()
+    }
   })
 })

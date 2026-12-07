@@ -165,6 +165,43 @@ class RuntimeWorkflowDocumentCanonicalizerTest {
     }
 
     @Test
+    void preservesCanvasStickyNotesAndRejectsUnknownNoteFields() throws Exception {
+        String canonicalJson = canonicalizer.canonicalizeCanvasJson("""
+                {
+                  "schemaVersion": 1,
+                  "layoutVersion": 1,
+                  "nodes": [],
+                  "edges": [],
+                  "notes": [
+                    {
+                      "id": "note-1",
+                      "position": {"x": 80, "y": 40},
+                      "text": "人工审批前需先校验金额",
+                      "color": "yellow",
+                      "width": 240,
+                      "height": 150
+                    }
+                  ]
+                }
+                """);
+        JsonNode canvas = objectMapper.readTree(canonicalJson);
+        assertEquals(1, canvas.path("notes").size());
+        assertEquals("note-1", canvas.path("notes").get(0).path("id").asText());
+        assertEquals("人工审批前需先校验金额", canvas.path("notes").get(0).path("text").asText());
+        assertEquals("yellow", canvas.path("notes").get(0).path("color").asText());
+
+        assertThrows(IllegalArgumentException.class, () -> canonicalizer.canonicalizeCanvasJson("""
+                {
+                  "schemaVersion": 1,
+                  "layoutVersion": 1,
+                  "nodes": [],
+                  "edges": [],
+                  "notes": [{"id": "n1", "position": {"x": 0, "y": 0}, "injected": true}]
+                }
+                """));
+    }
+
+    @Test
     void rejectsJsonNullDocuments() {
         assertThrows(IllegalArgumentException.class, () -> canonicalizer.canonicalizeGraphSpecJson("null"));
         assertThrows(IllegalArgumentException.class, () -> canonicalizer.canonicalizeCanvasJson("null"));

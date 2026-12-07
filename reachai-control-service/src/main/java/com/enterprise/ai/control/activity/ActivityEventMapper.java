@@ -65,10 +65,10 @@ public interface ActivityEventMapper extends BaseMapper<ActivityEventEntity> {
             + " FROM control_activity_event e " + SCOPE + " GROUP BY DATE(e.occurred_at) ORDER BY day</script>")
     List<Map<String, Object>> byDay(@Param("projectCode") String projectCode, @Param("since") LocalDateTime since);
 
-    @Select("SELECT id, project_code, tenant_id, user_id, operation_key, operation_name, page_path, keyword, outcome,"
+    @Select("SELECT id, project_code, tenant_id, user_id, operation_key, operation_name, page_path, outcome,"
             + " error_message, occurred_at FROM control_activity_event"
             + " WHERE project_code = #{projectCode} AND occurred_at >= #{since}"
-            + " ORDER BY tenant_id, user_id, occurred_at, id LIMIT #{limit}")
+            + " ORDER BY occurred_at DESC, id DESC LIMIT #{limit}")
     List<ActivityEventEntity> forMining(@Param("projectCode") String projectCode,
                                         @Param("since") LocalDateTime since, @Param("limit") int limit);
 

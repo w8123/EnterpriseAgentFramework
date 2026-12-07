@@ -1,9 +1,18 @@
 import type { EvalOpsDatasetSummary, EvalOpsExperimentSummary } from '@/types/agentEval'
-import type { Agent } from '@/types/workflow'
+import type { Agent, WorkflowWorkingCopy } from '@/types/workflow'
 
 export interface EvalAgentRow {
   agentId: string
   agentName: string
+  projectCode: string
+  datasetCount: number
+  experimentCount: number
+  latestExperiment?: EvalOpsExperimentSummary
+}
+
+export interface EvalWorkflowRow {
+  workflowId: string
+  workflowName: string
   projectCode: string
   datasetCount: number
   experimentCount: number
@@ -86,5 +95,44 @@ export function buildEvalAgentRows(
     (right.latestExperiment ? experimentTime(right.latestExperiment) : '')
       .localeCompare(left.latestExperiment ? experimentTime(left.latestExperiment) : '')
     || left.agentName.localeCompare(right.agentName)
+  ))
+}
+
+export function buildEvalWorkflowRows(
+  workflows: WorkflowWorkingCopy[],
+  datasets: EvalOpsDatasetSummary[],
+  experiments: EvalOpsExperimentSummary[],
+): EvalWorkflowRow[] {
+  const wfById = new Map(workflows.map(wf => [wf.id, wf]))
+  const rows = new Map<string, EvalWorkflowRow>()
+  const rowFor = (workflowId: string, projectCode?: string | null): EvalWorkflowRow => {
+    let row = rows.get(workflowId)
+    if (!row) {
+      const wf = wfById.get(workflowId)
+      row = {
+        workflowId,
+        workflowName: wf?.name || wf?.keySlug || workflowId,
+        projectCode: wf?.projectCode || projectCode || '',
+        datasetCount: 0,
+        experimentCount: 0,
+      }
+      rows.set(workflowId, row)
+    }
+    return row
+  }
+  for (const dataset of datasets) {
+    if (dataset.targetType !== 'WORKFLOW' || !dataset.targetId) continue
+    rowFor(dataset.targetId, dataset.projectCode).datasetCount += 1
+  }
+  for (const experiment of sortExperimentsByRecent(experiments)) {
+    if (experiment.targetType !== 'WORKFLOW' || !experiment.targetId) continue
+    const row = rowFor(experiment.targetId, experiment.projectCode)
+    row.experimentCount += 1
+    row.latestExperiment ??= experiment
+  }
+  return [...rows.values()].sort((left, right) => (
+    (right.latestExperiment ? experimentTime(right.latestExperiment) : '')
+      .localeCompare(left.latestExperiment ? experimentTime(left.latestExperiment) : '')
+    || left.workflowName.localeCompare(right.workflowName)
   ))
 }

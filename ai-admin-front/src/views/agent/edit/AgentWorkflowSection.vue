@@ -201,6 +201,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { LiquidGlassButton } from '@/components/common/liquid-glass'
 import { Check, Document, MoreFilled, Plus, Rank, Search } from '@element-plus/icons-vue'
 import AppDialog from '@/components/common/AppDialog.vue'
@@ -209,14 +210,12 @@ import { useAgentEditorContext } from './useAgentEditor'
 import AgentLearnedFlowPanel from './AgentLearnedFlowPanel.vue'
 import { useRoute } from 'vue-router'
 
-const agentId = String(useRoute().params.id || '')
-
-/** 启用直达流程会在服务端发布助手的新版本，重新载入页面以免继续编辑旧版本。 */
-function reloadAfterLearnedFlow() {
-  window.location.reload()
-}
+const route = useRoute()
+const agentId = computed(() => String(route.params.id || ''))
 
 const {
+  loadAgentConfig,
+  refreshConfigVersions,
   workflowPickerVisible,
   workflowPickerApplying,
   workflowPickerKeyword,
@@ -249,6 +248,12 @@ const {
   formatWorkflowVersionLabel,
   formatWorkflowKindLabel,
 } = useAgentEditorContext()
+
+/** 启用直达流程后局部刷新版本与配置，不整页重载丢失未保存编辑。 */
+async function reloadAfterLearnedFlow() {
+  if (!agentId.value) return
+  await Promise.all([loadAgentConfig(), refreshConfigVersions()])
+}
 </script>
 
 <style scoped lang="scss">

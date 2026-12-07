@@ -35,13 +35,15 @@
       </button>
       <button
         class="status-pill"
-        :class="{ active: inspectorPanel === 'variables' }"
+        :class="{ active: inspectorPanel === 'variables', warning: (activeMockCount || 0) > 0 }"
         type="button"
         :aria-expanded="inspectorPanel === 'variables'"
         @click="emit('toggle-inspector', 'variables')"
       >
+        <span v-if="(activeMockCount || 0) > 0" class="status-dot"></span>
         <strong>变量</strong>
         <em>{{ variableCount }}</em>
+        <span v-if="(activeMockCount || 0) > 0" class="mock-pill">Mock {{ activeMockCount }}</span>
       </button>
       <button
         v-if="!hideAi"
@@ -68,6 +70,7 @@ defineProps<{
   validationLabel: string
   validationTagType: 'danger' | 'warning' | 'success' | 'info'
   variableCount: number
+  activeMockCount?: number
   aiOpen: boolean
   /** View-only roles cannot use AI editing. */
   hideAi?: boolean
@@ -203,6 +206,16 @@ const emit = defineEmits<{
 
 .status-pill.success .status-dot {
   background: var(--status-success);
+}
+
+.mock-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-warning) 16%, transparent);
+  color: var(--status-warning);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.3;
 }
 
 @media (max-width: 760px) {

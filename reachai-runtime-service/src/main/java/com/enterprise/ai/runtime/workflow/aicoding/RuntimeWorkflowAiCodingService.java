@@ -484,7 +484,7 @@ public class RuntimeWorkflowAiCodingService {
         if (graph.getNodes() == null) return null;
         Set<String> safeTypes = Set.of("USER_INPUT", "ANSWER", "IF_ELSE", "VARIABLE_ASSIGN", "TEMPLATE",
                 "VARIABLE_AGGREGATOR", "INTENT_CLASSIFIER", "PARAMETER_EXTRACT", "LLM", "KNOWLEDGE_RETRIEVAL",
-                "LOOP", "PARALLEL", "CODE", "LIST_OPERATOR", "INTERACTION", "PAGE_ACTION");
+                "LOOP", "PARALLEL", "CODE", "LIST_OPERATOR", "DOCUMENT_EXTRACT", "INTERACTION", "PAGE_ACTION");
         for (GraphSpec.Node node : graph.getNodes()) {
             if (node == null || !safeTypes.contains(node.getType())) return null;
             if ("PAGE_ACTION".equals(node.getType())) {
@@ -838,7 +838,8 @@ public class RuntimeWorkflowAiCodingService {
                             operation.edge(),
                             operation.edgeId(),
                             operation.entryNodeId(),
-                            operation.exitNodeIds());
+                            operation.exitNodeIds(),
+                            operation.conversationVariables());
                 })
                 .toList();
     }
@@ -1077,7 +1078,18 @@ public class RuntimeWorkflowAiCodingService {
                                       GraphSpec.Edge edge,
                                       String edgeId,
                                       String entryNodeId,
-                                      List<String> exitNodeIds) {
+                                      List<String> exitNodeIds,
+                                      List<Map<String, Object>> conversationVariables) {
+        public GraphPatchOperation(Op op,
+                                   GraphSpec.Node node,
+                                   String nodeId,
+                                   Map<String, Object> patch,
+                                   GraphSpec.Edge edge,
+                                   String edgeId,
+                                   String entryNodeId,
+                                   List<String> exitNodeIds) {
+            this(op, node, nodeId, patch, edge, edgeId, entryNodeId, exitNodeIds, null);
+        }
 
         public enum Op {
             ADD_NODE,
@@ -1088,7 +1100,9 @@ public class RuntimeWorkflowAiCodingService {
             DELETE_EDGE,
             SET_ENTRY_NODE,
             SET_EXIT_NODES,
-            SET_INPUT_SCHEMA
+            SET_INPUT_SCHEMA,
+            SET_ENV,
+            SET_CONVERSATION_VARIABLES
         }
     }
 

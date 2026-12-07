@@ -1,8 +1,10 @@
+export type EvalTargetType = 'AGENT' | 'WORKFLOW'
+
 export interface EvalOpsDatasetSummary {
   id: number
   tenantId: string
   projectCode?: string | null
-  targetType: 'AGENT' | string
+  targetType: EvalTargetType | string
   targetId: string
   name: string
   description?: string | null
@@ -179,15 +181,47 @@ export interface EvalOpsExperimentDetail {
   resultsTruncated: boolean
 }
 
+export interface EvalOpsEvaluatorConfig {
+  key: string
+  type: 'RUNTIME_SUCCESS' | 'DETERMINISTIC_ASSERTIONS' | 'LATENCY_BUDGET' | 'LLM_JUDGE'
+  weight?: number
+  required?: boolean
+  maxLatencyMs?: number
+  modelInstanceId?: string
+  rubric?: string
+  passScore?: number
+  systemPrompt?: string
+}
+
+export interface EvalOpsEvaluatorSuiteVersion {
+  id: number
+  tenantId: string
+  name: string
+  versionNo: number
+  status: string
+  config: {
+    schemaVersion?: number
+    passThreshold?: number
+    evaluators?: EvalOpsEvaluatorConfig[]
+  }
+  fingerprintSha256: string
+  createdBy?: string | null
+  createdAt?: string
+}
+
 export interface EvalOpsExperimentCreateRequest {
-  targetType: 'AGENT'
+  targetType: EvalTargetType
   targetId: string
   projectCode?: string
   name: string
   datasetVersionId: number
+  evaluatorSuiteVersionId?: number
+  singleVariant?: boolean
   repeatCount: number
-  baselineConfigVersionId: number
-  candidateConfigVersionId: number
+  baselineConfigVersionId?: number
+  candidateConfigVersionId?: number
+  baselineWorkflowVersionId?: number
+  candidateWorkflowVersionId?: number
   idempotencyKey: string
   gateConfig?: {
     minCandidateScore?: number

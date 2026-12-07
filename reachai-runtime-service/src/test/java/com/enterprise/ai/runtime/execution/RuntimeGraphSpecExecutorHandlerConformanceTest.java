@@ -67,7 +67,9 @@ class RuntimeGraphSpecExecutorHandlerConformanceTest {
         assertEquals("RUNTIME_GRAPH_SUB_WORKFLOW_REQUIRED", codes.get("SUB_WORKFLOW"));
         assertEquals("RUNTIME_GRAPH_KNOWLEDGE_WRITE_KB_REQUIRED", codes.get("KNOWLEDGE_WRITE"));
         assertEquals("RUNTIME_GRAPH_INTERACTION_WAITING", codes.get("HUMAN_APPROVAL"));
-        assertEquals(21, codes.size());
+        assertEquals("RUNTIME_MCP_CLIENT_UNAVAILABLE", codes.get("MCP_CALL"));
+        assertNotEquals(UNSUPPORTED, codes.get("DOCUMENT_EXTRACT"));
+        assertEquals(23, codes.size());
     }
 
     @Test
@@ -106,6 +108,8 @@ class RuntimeGraphSpecExecutorHandlerConformanceTest {
                 "PARALLEL",
                 "CODE",
                 "LIST_OPERATOR",
+                "DOCUMENT_EXTRACT",
+                "MCP_CALL",
                 "SUB_WORKFLOW",
                 "KNOWLEDGE_WRITE",
                 "HUMAN_APPROVAL"), RuntimeGraphSpecExecutor.handledNodeTypes());
@@ -206,7 +210,8 @@ class RuntimeGraphSpecExecutorHandlerConformanceTest {
             case "PARALLEL" -> """
                     {"entryNodeId":"n1","nodes":[{"id":"n1","type":"PARALLEL","config":{}}],"exitNodeIds":["n1"]}
                     """;
-            case "CODE", "LIST_OPERATOR", "SUB_WORKFLOW", "KNOWLEDGE_WRITE", "HUMAN_APPROVAL" -> """
+            case "CODE", "LIST_OPERATOR", "DOCUMENT_EXTRACT", "MCP_CALL",
+                    "SUB_WORKFLOW", "KNOWLEDGE_WRITE", "HUMAN_APPROVAL" -> """
                     {"entryNodeId":"n1","nodes":[{"id":"n1","type":"%s","config":{}}],"exitNodeIds":["n1"]}
                     """.formatted(nodeType);
             default -> throw new IllegalArgumentException("unexpected handled type: " + nodeType);

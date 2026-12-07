@@ -1,6 +1,7 @@
 export type AutomationStatus = 'DRAFT' | 'ACTIVE' | 'PAUSED' | 'COMPLETED' | 'ARCHIVED'
 export type AutomationTargetType = 'AGENT' | 'WORKFLOW'
-export type AutomationTriggerType = 'CRON' | 'ONCE'
+export type AutomationTriggerType = 'CRON' | 'ONCE' | 'WEBHOOK'
+export type AutomationWebhookAuthMode = 'BEARER' | 'HMAC_SHA256'
 export type AutomationMisfirePolicy = 'SKIP' | 'FIRE_ONCE' | 'CATCH_UP'
 export type AutomationConcurrencyPolicy = 'SKIP' | 'QUEUE' | 'ALLOW'
 export type AutomationOccurrenceStatus =
@@ -39,6 +40,19 @@ export interface AutomationExecutionPolicyCommand {
   maxBackoffSeconds: number
 }
 
+export interface AutomationWebhookConfigCommand {
+  authMode: AutomationWebhookAuthMode
+  payloadMapping?: Record<string, string>
+  rotateSecret?: boolean
+}
+
+export interface AutomationWebhookConfigView {
+  endpointPath: string
+  authMode: AutomationWebhookAuthMode
+  secretHint?: string | null
+  payloadMapping: Record<string, string>
+}
+
 export interface AutomationUpsertCommand {
   name: string
   description?: string
@@ -51,6 +65,7 @@ export interface AutomationUpsertCommand {
   schedule: AutomationScheduleCommand
   executionPolicy: AutomationExecutionPolicyCommand
   input: Record<string, unknown>
+  webhook?: AutomationWebhookConfigCommand
 }
 
 export interface AutomationSummary {
@@ -99,6 +114,7 @@ export interface AutomationVersion {
   fingerprintSha256: string
   createdBy?: string
   createdAt?: string
+  webhook?: AutomationWebhookConfigView | null
 }
 
 export interface AutomationAttempt {
@@ -119,7 +135,7 @@ export interface AutomationOccurrence {
   occurrenceKey: string
   automationKey: string
   automationVersionId: number
-  sourceType: 'SCHEDULE' | 'MANUAL' | 'RETRY'
+  sourceType: 'SCHEDULE' | 'MANUAL' | 'RETRY' | 'WEBHOOK'
   scheduledAt: string
   availableAt: string
   status: AutomationOccurrenceStatus
@@ -140,6 +156,7 @@ export interface AutomationDetail {
   currentVersion?: AutomationVersion
   versions: AutomationVersion[]
   recentOccurrences: AutomationOccurrence[]
+  issuedWebhookSecret?: string | null
 }
 
 export interface AutomationReadiness {

@@ -101,6 +101,7 @@ export function useWorkflowStudioTraceProjection(sources: WorkflowStudioTracePro
           nodeId: step.nodeId,
           status: debugStepStatus(step.status),
           elapsedMs: step.elapsedMs,
+          tokenCost: extractStepTokenCost(step),
           input: stringifyDebugPayload(step.input),
           output: stringifyDebugPayload(step.output ?? step.statePatch),
           errorCode: step.errorCode,
@@ -141,6 +142,7 @@ export function useWorkflowStudioTraceProjection(sources: WorkflowStudioTracePro
         nodeId,
         status: item.success ? 'success' : 'error',
         elapsedMs: item.elapsedMs,
+        tokenCost: typeof item.tokenCost === 'number' && item.tokenCost > 0 ? item.tokenCost : undefined,
         input: item.argsJson,
         output: item.resultSummary,
         errorCode: item.errorCode,
@@ -220,6 +222,25 @@ function preferNodeTraceState(previous: WorkflowNodeTraceState | undefined, next
     : { ...previous, ...next }
 }
 
+function extractStepTokenCost(step: { rawOutput?: unknown; output?: unknown }): number | undefined {
+  for (const candidate of [step.rawOutput, step.output]) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue
+    const record = candidate as Record<string, unknown>
+    const direct = Number(record.totalTokens ?? record.tokenCost)
+    if (Number.isFinite(direct) && direct > 0) return Math.round(direct)
+    const usage = record.usage
+    if (usage && typeof usage === 'object' && !Array.isArray(usage)) {
+      const usageRec = usage as Record<string, unknown>
+      const total = Number(usageRec.totalTokens ?? usageRec.total_tokens)
+      if (Number.isFinite(total) && total > 0) return Math.round(total)
+      const prompt = Number(usageRec.promptTokens ?? usageRec.prompt_tokens ?? 0)
+      const completion = Number(usageRec.completionTokens ?? usageRec.completion_tokens ?? 0)
+      if (Number.isFinite(prompt + completion) && prompt + completion > 0) return Math.round(prompt + completion)
+    }
+  }
+  return undefined
+}
+
 function spanToNodeTraceState(span: RunSpan): WorkflowNodeTraceState | null {
   const nodeId = (span.nodeId || '').trim()
   if (!nodeId) return null
@@ -229,6 +250,7 @@ function spanToNodeTraceState(span: RunSpan): WorkflowNodeTraceState | null {
     nodeId,
     status,
     elapsedMs: span.latencyMs,
+    tokenCost: typeof span.tokenCost === 'number' && span.tokenCost > 0 ? span.tokenCost : undefined,
     spanType: span.spanType,
     toolName: span.toolName,
     input: span.inputSummary,

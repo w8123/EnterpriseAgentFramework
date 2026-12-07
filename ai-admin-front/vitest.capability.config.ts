@@ -45,6 +45,7 @@ export default defineConfig({
     'src/views/api/httpApiBatchImport.test.ts',
       'src/views/api/projectOnboarding.test.ts',
       'src/views/api/components/ProjectOnboardingGuide.test.ts',
+      'src/views/api/components/HttpEgressHostDialog.test.ts',
     'src/utils/businessPageUrl.test.ts',
     'src/utils/a2aHub.test.ts',
     'src/views/api-market/ApiMarket.test.ts',

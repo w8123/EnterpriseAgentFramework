@@ -22,6 +22,7 @@ import org.springframework.util.StringUtils;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -187,17 +188,29 @@ public class RuntimeWorkflowHttpApiService implements RuntimeHttpApiToolExecutio
         int current = 0;
         int writes = 0;
         int other = 0;
-        for (RuntimeWorkflowHttpApiPinEntity row : pins.selectList(
-                com.baomidou.mybatisplus.core.toolkit.Wrappers.<RuntimeWorkflowHttpApiPinEntity>lambdaQuery()
-                        .eq(RuntimeWorkflowHttpApiPinEntity::getProjectId, projectId)
-                        .eq(RuntimeWorkflowHttpApiPinEntity::getProjectCode, projectCode.trim())
-                        .isNotNull(RuntimeWorkflowHttpApiPinEntity::getWorkflowVersionId))) {
+        Map<String, Current> currentCache = new LinkedHashMap<>();
+        List<RuntimeWorkflowHttpApiPinEntity> activePins = pins.selectActiveProjectPins(projectId, projectCode.trim());
+        if (activePins == null) {
+            activePins = List.of();
+        }
+        for (RuntimeWorkflowHttpApiPinEntity row : activePins) {
+            String cacheKey = row.getApiId() + "|" + row.getQualifiedName();
             Current now;
-            try {
-                now = current(row.getApiId(), row.getQualifiedName(), row.getProjectId(), row.getProjectCode());
-            } catch (RuntimeException changed) {
-                other++;
-                continue;
+            if (currentCache.containsKey(cacheKey)) {
+                now = currentCache.get(cacheKey);
+                if (now == null) {
+                    other++;
+                    continue;
+                }
+            } else {
+                try {
+                    now = current(row.getApiId(), row.getQualifiedName(), row.getProjectId(), row.getProjectCode());
+                    currentCache.put(cacheKey, now);
+                } catch (RuntimeException changed) {
+                    currentCache.put(cacheKey, null);
+                    other++;
+                    continue;
+                }
             }
             String credentialRevision = now.credential() == null ? null : now.credential().revision();
             if (!Objects.equals(row.getEnvironment(), now.owner().environment())
@@ -354,9 +367,11 @@ public class RuntimeWorkflowHttpApiService implements RuntimeHttpApiToolExecutio
                     return new Invocation(false, "HTTP_API_WORKFLOW_RESULT_UNCONFIRMED", null, null, null,
                             sideEffect, "UNCONFIRMED");
                 }
-                // A failed sign-in is the admin's to fix; its plain reason is carried to the answer.
+                // Carry plain operator/user guidance for login and employee-token failures.
+                boolean carryMessage = "RUNTIME_HTTP_LOGIN_FAILED".equals(response.code())
+                        || isEmployeeTokenCode(response.code());
                 return new Invocation(false, response.code(),
-                        "RUNTIME_HTTP_LOGIN_FAILED".equals(response.code()) ? response.body() : null, status, null,
+                        carryMessage ? response.body() : null, status, null,
                         sideEffect, preDispatch ? "NOT_DISPATCHED" : "CONFIRMED");
             }
             if (write && !HttpApiRequestPolicy.confirmsResponse(current.owner().acceptedContract(), response.parsedBody())) {
@@ -381,16 +396,19 @@ public class RuntimeWorkflowHttpApiService implements RuntimeHttpApiToolExecutio
         }
     }
 
+    private static final com.fasterxml.jackson.databind.ObjectMapper BUSINESS_ERROR_MAPPER =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+
     /**
      * The failure a business system reports inside an HTTP 200 body, or null. Deliberately narrow: an
-     * explicit {@code success=false}, or an HTTP-like error number (400-599) in a code field with no data.
+     * explicit {@code success=false}, or an error code in a response envelope with no data payload.
      */
     static String businessError(Object parsedBody) {
         java.util.Map<?, ?> body;
         if (parsedBody instanceof java.util.Map<?, ?> map) {
             body = map;
         } else if (parsedBody instanceof com.fasterxml.jackson.databind.JsonNode node && node.isObject()) {
-            body = new com.fasterxml.jackson.databind.ObjectMapper().convertValue(node, java.util.Map.class);
+            body = BUSINESS_ERROR_MAPPER.convertValue(node, java.util.Map.class);
         } else {
             return null;
         }
@@ -401,11 +419,25 @@ public class RuntimeWorkflowHttpApiService implements RuntimeHttpApiToolExecutio
                 if (body.get(key) != null) payload = true;
             }
             if (!payload) {
-                for (String key : java.util.List.of("code", "resultCode", "errcode", "errorCode", "errCode", "status")) {
-                    Object value = body.get(key);
-                    Long number = value instanceof Number n ? Long.valueOf(n.longValue())
-                            : value instanceof String text && text.matches("\\d{3}") ? Long.valueOf(text) : null;
-                    if (number != null && number >= 400 && number <= 599) failed = true;
+                boolean looksLikeEntity = body.containsKey("id")
+                        && !body.containsKey("code") && !body.containsKey("resultCode")
+                        && !body.containsKey("errcode") && !body.containsKey("errorCode")
+                        && !body.containsKey("errCode")
+                        && !body.containsKey("msg") && !body.containsKey("message") && !body.containsKey("error");
+                if (!looksLikeEntity) {
+                    for (String key : java.util.List.of("code", "resultCode", "errcode", "errorCode", "errCode", "status")) {
+                        Object value = body.get(key);
+                        Long number = value instanceof Number n ? Long.valueOf(n.longValue())
+                                : value instanceof String text && text.matches("-?\\d{1,12}") ? Long.valueOf(text) : null;
+                        if (number == null) continue;
+                        if (number >= 400 && number <= 599) {
+                            failed = true;
+                        } else if (!"status".equals(key) && number != 0L && number != 200L && number != 201L && number != 204L
+                                && (body.containsKey("msg") || body.containsKey("message") || body.containsKey("errmsg")
+                                || body.containsKey("errorMessage") || body.containsKey("resultMsg") || body.containsKey("error"))) {
+                            failed = true;
+                        }
+                    }
                 }
             }
         }
@@ -419,26 +451,47 @@ public class RuntimeWorkflowHttpApiService implements RuntimeHttpApiToolExecutio
     }
 
     /**
-     * A list query without its paging parameters gets the first page of ten. Many systems reject a list
-     * call without them (or with a size below their minimum) even when the contract marks them optional,
-     * and a hint in a flow's field description only reaches flows generated after the hint was written.
+     * Injects first-page defaults ONLY when the API contract declares a paired pagination shape
+     * (both a page-index parameter and a page-size parameter in query), avoiding hijacking standalone
+     * domain filters such as {@code size}, {@code limit}, {@code current}, or {@code rows}.
      */
     static void fillPagingDefaults(com.fasterxml.jackson.databind.JsonNode contract, Map<String, Object> query) {
+        String pageParam = null;
+        String sizeParam = null;
         for (com.fasterxml.jackson.databind.JsonNode parameter : contract.path("parameters")) {
             String name = parameter.path("name").asText("");
             String type = parameter.path("schema").path("type").asText("");
             if ("PATH".equals(parameter.path("location").asText()) || name.isEmpty()
                     || !("integer".equals(type) || "number".equals(type))) continue;
-            Object given = query.get(name);
-            if (given != null && StringUtils.hasText(String.valueOf(given))) continue;
             String lower = name.toLowerCase(java.util.Locale.ROOT);
-            if (lower.matches("page|pageno|pagenum|pagenumber|pageindex|current|currentpage")) query.put(name, 1);
-            else if (lower.matches("pagesize|size|limit|rows|perpage|per_page|page_size")) query.put(name, 10);
+            if (pageParam == null && lower.matches("page|pageno|pagenum|pagenumber|pageindex|current|currentpage")) {
+                pageParam = name;
+            } else if (sizeParam == null && lower.matches("pagesize|size|limit|rows|perpage|per_page|page_size")) {
+                sizeParam = name;
+            }
+        }
+        if (pageParam == null || sizeParam == null) {
+            return;
+        }
+        Object givenPage = query.get(pageParam);
+        if (givenPage == null || !StringUtils.hasText(String.valueOf(givenPage))) {
+            query.put(pageParam, 1);
+        }
+        Object givenSize = query.get(sizeParam);
+        if (givenSize == null || !StringUtils.hasText(String.valueOf(givenSize))) {
+            query.put(sizeParam, 10);
         }
     }
 
+    private static boolean isEmployeeTokenCode(String code) {
+        return code != null && Set.of(
+                "RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED",
+                "RUNTIME_HTTP_EMPLOYEE_TOKEN_UNAVAILABLE",
+                "RUNTIME_HTTP_EMPLOYEE_TOKEN_UNSUPPORTED").contains(code);
+    }
+
     private static boolean preDispatchCode(String code) {
-        return code != null && (code.startsWith("RUNTIME_HTTP_EGRESS_") || Set.of(
+        return code != null && (code.startsWith("RUNTIME_HTTP_EGRESS_") || isEmployeeTokenCode(code) || Set.of(
                 "RUNTIME_HTTP_CREDENTIAL_REVISION_CHANGED", "RUNTIME_HTTP_CREDENTIAL_DENIED",
                 "RUNTIME_HTTP_CREDENTIAL_UNAVAILABLE", "RUNTIME_HTTP_URL_REQUIRED", "RUNTIME_HTTP_LOGIN_FAILED",
                 "RUNTIME_HTTP_CREDENTIAL_TYPE_UNSUPPORTED").contains(code));

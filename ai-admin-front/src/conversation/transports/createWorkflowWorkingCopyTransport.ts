@@ -325,8 +325,8 @@ export function createWorkflowWorkingCopyTransport(
     kind: 'workflow-working-copy',
     capabilities: {
       eventStreaming: tryStream,
-      tokenStreaming: false,
-      abort: false,
+      tokenStreaming: tryStream,
+      abort: tryStream,
       restore: true,
       structuredInitialInput: true,
       pageActions: false,

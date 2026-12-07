@@ -28,16 +28,79 @@ final class RuntimeCodeSandbox {
     private static final int OBSERVER_THRESHOLD = 10_000;
 
     private static final String PRELUDE = String.join("\n",
-            "delete String.prototype.repeat;",
-            "delete String.prototype.padStart;",
-            "delete String.prototype.padEnd;",
-            "delete Array.prototype.fill;",
+            "(function () {",
+            "  var MAX_STR = 100000;",
+            "  var MAX_ARR = 10000;",
+            "  var origRepeat = String.prototype.repeat;",
+            "  String.prototype.repeat = function (count) {",
+            "    var s = String(this);",
+            "    var n = Math.floor(Number(count) || 0);",
+            "    if (n < 0 || !isFinite(n)) throw new RangeError('Invalid count value');",
+            "    if (s.length * n > MAX_STR) throw new RangeError('String repeat exceeds sandbox limit');",
+            "    if (origRepeat) return origRepeat.call(s, n);",
+            "    var out = '';",
+            "    for (var i = 0; i < n; i++) out += s;",
+            "    return out;",
+            "  };",
+            "  String.prototype.padStart = function (targetLen, padStr) {",
+            "    var s = String(this);",
+            "    var n = Math.floor(Number(targetLen) || 0);",
+            "    if (n > MAX_STR) throw new RangeError('String padStart exceeds sandbox limit');",
+            "    if (s.length >= n) return s;",
+            "    var pad = padStr === undefined ? ' ' : String(padStr);",
+            "    if (!pad) return s;",
+            "    var need = n - s.length;",
+            "    var prefix = '';",
+            "    while (prefix.length < need) prefix += pad;",
+            "    return prefix.slice(0, need) + s;",
+            "  };",
+            "  String.prototype.padEnd = function (targetLen, padStr) {",
+            "    var s = String(this);",
+            "    var n = Math.floor(Number(targetLen) || 0);",
+            "    if (n > MAX_STR) throw new RangeError('String padEnd exceeds sandbox limit');",
+            "    if (s.length >= n) return s;",
+            "    var pad = padStr === undefined ? ' ' : String(padStr);",
+            "    if (!pad) return s;",
+            "    var need = n - s.length;",
+            "    var suffix = '';",
+            "    while (suffix.length < need) suffix += pad;",
+            "    return s + suffix.slice(0, need);",
+            "  };",
+            "  var origFill = Array.prototype.fill;",
+            "  if (origFill) {",
+            "    Array.prototype.fill = function (value, start, end) {",
+            "      if (this && this.length > MAX_ARR) throw new RangeError('Array fill exceeds sandbox limit');",
+            "      return origFill.call(this, value, start, end);",
+            "    };",
+            "  }",
+            "})();",
             "var __reachaiRun = function (__code, __inputJson) {",
-            "  var main = (new Function(__code + '\\n;return typeof main === \"function\" ? main : null;'))();",
+            "  var __logs = [];",
+            "  var __logChars = 0;",
+            "  var __appendLog = function (level, args) {",
+            "    if (__logs.length >= 50 || __logChars >= 10000) return;",
+            "    var parts = [];",
+            "    for (var i = 0; i < args.length; i++) {",
+            "      var v = args[i];",
+            "      if (typeof v === 'string') parts.push(v);",
+            "      else { try { parts.push(JSON.stringify(v)); } catch (e) { parts.push(String(v)); } }",
+            "    }",
+            "    var line = (level === 'log' ? '' : '[' + level + '] ') + parts.join(' ');",
+            "    if (line.length > 500) line = line.slice(0, 500) + '...';",
+            "    __logChars += line.length;",
+            "    __logs.push(line);",
+            "  };",
+            "  var console = {",
+            "    log: function () { __appendLog('log', arguments); },",
+            "    info: function () { __appendLog('info', arguments); },",
+            "    warn: function () { __appendLog('warn', arguments); },",
+            "    error: function () { __appendLog('error', arguments); }",
+            "  };",
+            "  var main = (new Function('console', __code + '\\n;return typeof main === \"function\" ? main : null;'))(console);",
             "  if (typeof main !== 'function') throw new Error('CODE_MAIN_MISSING');",
             "  var result = main(JSON.parse(__inputJson));",
             "  if (result === undefined) result = null;",
-            "  return JSON.stringify(result);",
+            "  return JSON.stringify({ result: result, logs: __logs });",
             "};");
 
     private static final ContextFactory FACTORY = new SandboxContextFactory();
@@ -45,8 +108,8 @@ final class RuntimeCodeSandbox {
     private RuntimeCodeSandbox() {
     }
 
-    /** Runs {@code main(inputs)} from the script and returns its result as JSON text. */
-    static String run(String code, String inputJson, long timeoutMs) {
+    /** Runs {@code main(inputs)} and returns the raw JSON envelope {@code {"result":...,"logs":[...]}}. */
+    static String runEnvelope(String code, String inputJson, long timeoutMs) {
         if (code == null || code.isBlank()) {
             throw new CodeFailure("RUNTIME_GRAPH_CODE_REQUIRED", "代码为空");
         }
@@ -61,15 +124,16 @@ final class RuntimeCodeSandbox {
         try {
             Budget budget = new Budget(System.currentTimeMillis() + limit);
             cx.putThreadLocal(Budget.class, budget);
-            ScriptableObject scope = cx.initSafeStandardObjects(null, true);
+            ScriptableObject scope = cx.initSafeStandardObjects(null, false);
             cx.evaluateString(scope, PRELUDE, "prelude", 1, null);
+            scope.sealObject();
             Object runner = ScriptableObject.getProperty(scope, "__reachaiRun");
             if (!(runner instanceof Function function)) {
                 throw new CodeFailure("RUNTIME_GRAPH_CODE_FAILED", "沙箱初始化失败");
             }
             Object result = function.call(cx, scope, scope, new Object[]{code, inputJson == null ? "null" : inputJson});
-            String json = result == null || result == Scriptable.NOT_FOUND ? "null" : Context.toString(result);
-            if (json.length() > MAX_OUTPUT_JSON_LENGTH) {
+            String json = result == null || result == Scriptable.NOT_FOUND ? "{\"result\":null,\"logs\":[]}" : Context.toString(result);
+            if (json.length() > MAX_OUTPUT_JSON_LENGTH + 16_384) {
                 throw new CodeFailure("RUNTIME_GRAPH_CODE_OUTPUT_TOO_LARGE", "代码节点的输出超过 1MB");
             }
             return json;

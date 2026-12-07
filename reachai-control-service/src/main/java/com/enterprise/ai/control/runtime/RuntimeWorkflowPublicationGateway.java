@@ -3,6 +3,7 @@ package com.enterprise.ai.control.runtime;
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
 import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
+import com.enterprise.ai.control.identity.PlatformDelegatedRequestScope;
 import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.internalauth.InternalServiceAuthSigner;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -10,9 +11,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.server.ResponseStatusException;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /** Workflow-owner facts are read after checking both permissions in the same project. */
 @Service
@@ -22,20 +26,37 @@ public class RuntimeWorkflowPublicationGateway implements com.enterprise.ai.cont
     private final RuntimeManagementAccess access;
     private final InternalServiceAuthSigner signer;
     private final ObjectMapper json;
+    private final PlatformDelegatedRequestScope delegatedScope = new PlatformDelegatedRequestScope();
 
     public ResponseEntity<Object> context(PlatformAuthenticatedSession actor, String workflowId, String revision, String version, String note) {
-        Map<String, Object> command = command(actor, workflowId, revision, version, note);
-        return send(actor, command, false);
+        return runInActorScope(actor, () -> {
+            Map<String, Object> command = command(actor, workflowId, revision, version, note);
+            return send(actor, command, false);
+        });
     }
 
     public ResponseEntity<Object> publish(PlatformAuthenticatedSession actor, String workflowId, String revision, String version, String note,
                                           Long expectedProjectId, String expectedProjectCode, String digest) {
-        Map<String, Object> command = command(actor, workflowId, revision, version, note);
-        if (!java.util.Objects.equals(expectedProjectId, command.get("projectId"))
-                || !java.util.Objects.equals(expectedProjectCode, command.get("projectCode"))
-                || digest == null || !digest.matches("[0-9a-f]{64}")) throw new ResponseStatusException(HttpStatus.CONFLICT);
-        command.put("expectedPublicationDigest", digest);
-        return send(actor, command, true);
+        return runInActorScope(actor, () -> {
+            Map<String, Object> command = command(actor, workflowId, revision, version, note);
+            if (!java.util.Objects.equals(expectedProjectId, command.get("projectId"))
+                    || !java.util.Objects.equals(expectedProjectCode, command.get("projectCode"))
+                    || digest == null || !digest.matches("[0-9a-f]{64}")) throw new ResponseStatusException(HttpStatus.CONFLICT);
+            command.put("expectedPublicationDigest", digest);
+            return send(actor, command, true);
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private ResponseEntity<Object> runInActorScope(PlatformAuthenticatedSession actor,
+                                                   Supplier<ResponseEntity<Object>> action) {
+        if (actor == null || actor.user() == null || actor.user().getId() == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+        if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes) {
+            return (ResponseEntity<Object>) delegatedScope.run(actor, request -> action.get());
+        }
+        return action.get();
     }
 
     private Map<String, Object> command(PlatformAuthenticatedSession actor, String id, String revision, String version, String note) {

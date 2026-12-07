@@ -2,11 +2,15 @@ package com.enterprise.ai.runtime.execution;
 
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.enterprise.ai.runtime.execution.interaction.WorkflowApprovalAssignment;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
@@ -28,6 +32,12 @@ public class RuntimeInteractionExpiryProcessor {
     private final RuntimeWorkflowInteractionSessionService sessionService;
     private final RuntimeInteractionExpiryTracePort tracePort;
     private final RuntimeSupervisorApprovalService supervisorApprovals;
+    private volatile WorkflowExternalDecisionResumePort externalDecisionResumePort;
+
+    @Autowired(required = false)
+    public void setExternalDecisionResumePort(WorkflowExternalDecisionResumePort externalDecisionResumePort) {
+        this.externalDecisionResumePort = externalDecisionResumePort;
+    }
 
     public List<RuntimeInteractionSessionEntity> findExpiredCandidates(LocalDateTime now, int batchSize) {
         LocalDateTime cutoff = now == null ? LocalDateTime.now() : now;
@@ -66,6 +76,11 @@ public class RuntimeInteractionExpiryProcessor {
         if (session.getExpiresAt() == null || session.getExpiresAt().isAfter(expiredAt)) {
             return false;
         }
+        Map<String, Object> continuation = sessionService.readMap(session.getContinuationJson());
+        if (RuntimeWorkflowApprovalService.isTimeoutRouteEnabled(continuation)
+                && !(continuation.get(WorkflowApprovalAssignment.DECISION_KEY) instanceof Map<?, ?>)) {
+            return markTimedOutForRoute(session, continuation, expiredAt);
+        }
         int revision = session.getRevision() == null ? 0 : session.getRevision();
         Map<String, Object> result = Map.of(
                 "code", "RUNTIME_INTERACTION_EXPIRED",
@@ -93,6 +108,76 @@ public class RuntimeInteractionExpiryProcessor {
         session.setResultJson(sessionService.writeJson(result));
         session.setUpdateTime(expiredAt);
         return true;
+    }
+
+    /**
+     * When HUMAN_APPROVAL is configured with onTimeout=route_timeout, expiry records a synthetic
+     * timeout decision instead of closing the session as EXPIRED, preserving a 24h pickup window
+     * for the runner to resume cleanly along route:timeout without elevating credentials.
+     */
+    private boolean markTimedOutForRoute(RuntimeInteractionSessionEntity session,
+                                         Map<String, Object> continuation,
+                                         LocalDateTime expiredAt) {
+        int revision = session.getRevision() == null ? 0 : session.getRevision();
+        Map<String, Object> timeoutDecision = RuntimeWorkflowApprovalService.buildTimeoutDecision(expiredAt);
+        continuation.put(WorkflowApprovalAssignment.DECISION_KEY, timeoutDecision);
+        continuation.put("timeoutRouted", true);
+        WorkflowApprovalAssignment assignment =
+                WorkflowApprovalAssignment.fromMap(continuation.get(WorkflowApprovalAssignment.METADATA_KEY));
+        Map<String, Object> ui = RuntimeWorkflowApprovalService.pendingUiRequest(
+                sessionService.readMap(session.getUiRequestJson()),
+                assignment == null ? new WorkflowApprovalAssignment(List.of(), List.of(), false) : assignment,
+                timeoutDecision);
+        LocalDateTime pickupUntil = expiredAt.plusHours(RuntimeWorkflowApprovalService.DECIDED_PICKUP_HOURS);
+        String nextContinuationJson = sessionService.writeJson(continuation);
+        String nextUiJson = sessionService.writeJson(ui);
+        UpdateWrapper<RuntimeInteractionSessionEntity> update = new UpdateWrapper<>();
+        update.eq("id", session.getId())
+                .eq("status", WAITING_USER)
+                .eq("revision", revision)
+                .le("expires_at", expiredAt)
+                .set("continuation_json", nextContinuationJson)
+                .set("ui_request_json", nextUiJson)
+                .set("expires_at", pickupUntil)
+                .set("revision", revision + 1)
+                .set("update_time", expiredAt);
+        if (sessionMapper.update(null, update) != 1) {
+            return false;
+        }
+        sessionService.writeEvent(session.getId(), "APPROVAL_TIMED_OUT", Map.of(
+                "reason", "ttl_route_timeout",
+                "route", "timeout",
+                "pickupUntil", pickupUntil.toString()),
+                "runtime-expiry-reconciler");
+        session.setContinuationJson(nextContinuationJson);
+        session.setUiRequestJson(nextUiJson);
+        session.setExpiresAt(pickupUntil);
+        session.setRevision(revision + 1);
+        session.setUpdateTime(expiredAt);
+        notifyExternalDecisionAfterCommit(session, "TIMEOUT_POLICY");
+        return true;
+    }
+
+    private void notifyExternalDecisionAfterCommit(RuntimeInteractionSessionEntity session, String decisionSource) {
+        WorkflowExternalDecisionResumePort port = this.externalDecisionResumePort;
+        if (port == null || session == null || !"WORKFLOW".equals(session.getSourceType())
+                || !StringUtils.hasText(session.getAppId()) || !StringUtils.hasText(session.getRunId())) {
+            return;
+        }
+        String projectCode = session.getAppId().trim();
+        String runId = session.getRunId().trim();
+        String interactionId = session.getId();
+        Runnable task = () -> port.onExternalDecisionRecorded(projectCode, runId, interactionId, decisionSource);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    task.run();
+                }
+            });
+        } else {
+            task.run();
+        }
     }
 
     /** The caller's REQUIRES_NEW transaction includes session, event, Trace and RunOps writes. */

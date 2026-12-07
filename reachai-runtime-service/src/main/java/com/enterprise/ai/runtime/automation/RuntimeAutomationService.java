@@ -1,14 +1,18 @@
 package com.enterprise.ai.runtime.automation;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.enterprise.ai.runtime.credential.RuntimeWorkflowCredentialCipher;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.Collection;
@@ -30,10 +34,15 @@ import static com.enterprise.ai.runtime.automation.RuntimeAutomationViews.Execut
 import static com.enterprise.ai.runtime.automation.RuntimeAutomationViews.OccurrenceView;
 import static com.enterprise.ai.runtime.automation.RuntimeAutomationViews.ReadinessView;
 import static com.enterprise.ai.runtime.automation.RuntimeAutomationViews.UpsertCommand;
+import static com.enterprise.ai.runtime.automation.RuntimeAutomationViews.WebhookConfigCommand;
+import static com.enterprise.ai.runtime.automation.RuntimeAutomationViews.WebhookConfigView;
+import static com.enterprise.ai.runtime.automation.RuntimeAutomationViews.WebhookTriggerRequest;
 
 @Service
 @RequiredArgsConstructor
 public class RuntimeAutomationService {
+
+    private static final String AUTOMATION_KEY_PATTERN = "aut_[a-f0-9]{32}";
 
     private final RuntimeAutomationMapper automationMapper;
     private final RuntimeAutomationVersionMapper versionMapper;
@@ -46,8 +55,20 @@ public class RuntimeAutomationService {
     private final RuntimeAutomationJsonSupport json;
     private final ObjectProvider<RuntimeAutomationEnginePort> engineProvider;
 
+    private RuntimeWorkflowCredentialCipher credentialCipher;
+    private Clock clock = Clock.systemUTC();
+
     @Value("${reachai.runtime.automation.enabled:false}")
     private boolean enabled;
+
+    @Autowired(required = false)
+    public void setCredentialCipher(RuntimeWorkflowCredentialCipher credentialCipher) {
+        this.credentialCipher = credentialCipher;
+    }
+
+    void setClock(Clock clock) {
+        this.clock = clock == null ? Clock.systemUTC() : clock;
+    }
 
     public List<AutomationSummaryView> list(String tenantId,
                                             String projectCode,
@@ -78,6 +99,10 @@ public class RuntimeAutomationService {
     }
 
     public AutomationDetailView get(String automationKey, Actor actor) {
+        return getWithIssuedSecret(automationKey, actor, null);
+    }
+
+    private AutomationDetailView getWithIssuedSecret(String automationKey, Actor actor, String issuedWebhookSecret) {
         Actor verifiedActor = requireActor(actor);
         RuntimeAutomationEntity automation = required(automationKey, verifiedActor);
         List<RuntimeAutomationVersionEntity> versions = versionMapper.selectList(
@@ -89,15 +114,16 @@ public class RuntimeAutomationService {
                 .findFirst().orElse(null);
         return new AutomationDetailView(
                 summary(automation, current),
-                current == null ? null : versionView(current),
-                versions.stream().map(this::versionView).toList(),
-                occurrences(automationKey, null, 20, verifiedActor));
+                current == null ? null : versionView(automation, current),
+                versions.stream().map(v -> versionView(automation, v)).toList(),
+                occurrences(automationKey, null, 20, verifiedActor),
+                issuedWebhookSecret);
     }
 
     @Transactional
     public AutomationDetailView create(UpsertCommand command, Actor actor) {
         Actor verifiedActor = requireActor(actor);
-        NormalizedDefinition definition = normalize(command, null, verifiedActor);
+        NormalizedDefinition definition = normalize(command, null, null, verifiedActor);
         LocalDateTime now = now();
         RuntimeAutomationEntity automation = new RuntimeAutomationEntity();
         automation.setAutomationKey("aut_" + UUID.randomUUID().toString().replace("-", ""));
@@ -118,12 +144,14 @@ public class RuntimeAutomationService {
         versionMapper.insert(version);
         automation.setCurrentVersionId(version.getId());
         automation.setNextFireAt(definition.activate()
-                ? RuntimeAutomationScheduleCalculator.utc(scheduleCalculator.next(version, Instant.now())) : null);
+                ? RuntimeAutomationScheduleCalculator.utc(scheduleCalculator.next(version, clock.instant())) : null);
         automationMapper.updateById(automation);
-        command(automation, version, definition.activate() ? "UPSERT" : "CANCEL");
+        boolean scheduleEngineActive = definition.activate() && !"WEBHOOK".equals(version.getTriggerType());
+        command(automation, version, scheduleEngineActive ? "UPSERT" : "CANCEL");
         event(automation.getId(), null, "AUTOMATION_CREATED", verifiedActor,
                 Map.of("status", automation.getStatus(), "versionId", version.getId()));
-        return get(automation.getAutomationKey(), verifiedActor);
+        return getWithIssuedSecret(automation.getAutomationKey(), verifiedActor,
+                definition.webhook() == null ? null : definition.webhook().issuedSecret());
     }
 
     @Transactional
@@ -135,7 +163,9 @@ public class RuntimeAutomationService {
             throw RuntimeAutomationException.conflict(
                     "AUTOMATION_NOT_MUTABLE", "Automation cannot be edited in state " + current.getStatus());
         }
-        NormalizedDefinition definition = normalize(command, current, verifiedActor);
+        RuntimeAutomationVersionEntity previousVersion = current.getCurrentVersionId() == null
+                ? null : versionMapper.selectById(current.getCurrentVersionId());
+        NormalizedDefinition definition = normalize(command, current, previousVersion, verifiedActor);
         Integer latestVersion = Optional.ofNullable(versionMapper.selectOne(
                         Wrappers.<RuntimeAutomationVersionEntity>lambdaQuery()
                                 .eq(RuntimeAutomationVersionEntity::getAutomationId, current.getId())
@@ -147,7 +177,7 @@ public class RuntimeAutomationService {
         String nextStatus = definition.activate() ? "ACTIVE"
                 : ("DRAFT".equals(current.getStatus()) ? "DRAFT" : "PAUSED");
         LocalDateTime nextFireAt = "ACTIVE".equals(nextStatus)
-                ? RuntimeAutomationScheduleCalculator.utc(scheduleCalculator.next(version, Instant.now())) : null;
+                ? RuntimeAutomationScheduleCalculator.utc(scheduleCalculator.next(version, clock.instant())) : null;
         if (automationMapper.updateVersion(
                 current.getId(), current.getRevision(), definition.name(), definition.description(),
                 definition.target().projectId(), definition.target().projectCode(), version.getId(),
@@ -155,11 +185,161 @@ public class RuntimeAutomationService {
             throw revisionConflict();
         }
         RuntimeAutomationEntity updated = automationMapper.selectById(current.getId());
-        command(updated, version, "ACTIVE".equals(nextStatus) ? "UPSERT" : "CANCEL");
+        boolean scheduleEngineActive = "ACTIVE".equals(nextStatus) && !"WEBHOOK".equals(version.getTriggerType());
+        command(updated, version, scheduleEngineActive ? "UPSERT" : "CANCEL");
         if (!"ACTIVE".equals(nextStatus)) occurrenceMapper.cancelPendingForAutomation(current.getId());
         event(current.getId(), null, "AUTOMATION_VERSION_CREATED", verifiedActor,
                 Map.of("versionId", version.getId(), "status", nextStatus));
-        return get(automationKey, verifiedActor);
+        return getWithIssuedSecret(automationKey, verifiedActor,
+                definition.webhook() == null ? null : definition.webhook().issuedSecret());
+    }
+
+    @Transactional
+    public AutomationDetailView rotateWebhookSecret(String automationKey, Long expectedRevision, Actor actor) {
+        Actor verifiedActor = requireActor(actor);
+        RuntimeAutomationEntity current = required(automationKey, verifiedActor);
+        requireExpectedRevision(expectedRevision, current);
+        if (!RuntimeAutomationTypes.MUTABLE_STATES.contains(current.getStatus())) {
+            throw RuntimeAutomationException.conflict(
+                    "AUTOMATION_NOT_MUTABLE", "Automation cannot rotate webhook secret in state " + current.getStatus());
+        }
+        RuntimeAutomationVersionEntity previous = requiredCurrentVersion(current);
+        if (!"WEBHOOK".equals(previous.getTriggerType())) {
+            throw RuntimeAutomationException.badRequest(
+                    "AUTOMATION_NOT_WEBHOOK", "Only WEBHOOK automations have a webhook secret");
+        }
+        String authMode = RuntimeAutomationWebhookSupport.normalizeAuthMode(previous.getWebhookAuthMode());
+        Map<String, String> mapping = RuntimeAutomationWebhookSupport.readPayloadMapping(
+                previous.getWebhookPayloadMappingJson(), json.mapper());
+        String newSecret = RuntimeAutomationWebhookSupport.generateSecret();
+        String newCiphertext = encryptWebhookSecret(newSecret, authMode);
+        Integer latestVersion = Optional.ofNullable(versionMapper.selectOne(
+                        Wrappers.<RuntimeAutomationVersionEntity>lambdaQuery()
+                                .eq(RuntimeAutomationVersionEntity::getAutomationId, current.getId())
+                                .orderByDesc(RuntimeAutomationVersionEntity::getVersionNo).last("LIMIT 1")))
+                .map(RuntimeAutomationVersionEntity::getVersionNo).orElse(0);
+
+        RuntimeAutomationVersionEntity rotated = new RuntimeAutomationVersionEntity();
+        rotated.setAutomationId(current.getId());
+        rotated.setVersionNo(latestVersion + 1);
+        rotated.setTargetType(previous.getTargetType());
+        rotated.setTargetId(previous.getTargetId());
+        rotated.setTargetVersionId(previous.getTargetVersionId());
+        rotated.setTargetSnapshotJson(previous.getTargetSnapshotJson());
+        rotated.setTriggerType("WEBHOOK");
+        rotated.setTimeZone(previous.getTimeZone());
+        rotated.setWebhookAuthMode(authMode);
+        rotated.setWebhookSecretHash(RuntimeAutomationWebhookSupport.sha256Hex(newSecret));
+        rotated.setWebhookSecretCiphertext(newCiphertext);
+        rotated.setWebhookSecretHint(RuntimeAutomationWebhookSupport.secretHint(newSecret));
+        rotated.setWebhookPayloadMappingJson(mapping.isEmpty() ? null : json.write(mapping));
+        rotated.setMisfirePolicy(previous.getMisfirePolicy());
+        rotated.setMisfireGraceSeconds(previous.getMisfireGraceSeconds());
+        rotated.setMaxCatchUp(previous.getMaxCatchUp());
+        rotated.setConcurrencyPolicy(previous.getConcurrencyPolicy());
+        rotated.setMaxConcurrentRuns(previous.getMaxConcurrentRuns());
+        rotated.setTimeoutSeconds(previous.getTimeoutSeconds());
+        rotated.setMaxAttempts(previous.getMaxAttempts());
+        rotated.setInitialBackoffSeconds(previous.getInitialBackoffSeconds());
+        rotated.setMaxBackoffSeconds(previous.getMaxBackoffSeconds());
+        rotated.setInputJson(previous.getInputJson());
+        rotated.setPrincipalType(previous.getPrincipalType());
+        rotated.setPrincipalId(previous.getPrincipalId());
+        rotated.setPrincipalSnapshotJson(previous.getPrincipalSnapshotJson());
+        rotated.setInteractionPolicy(previous.getInteractionPolicy());
+        rotated.setFingerprintSha256(json.fingerprint(Map.of(
+                "previousFingerprint", defaultText(previous.getFingerprintSha256(), ""),
+                "rotatedVersion", latestVersion + 1,
+                "secretHint", rotated.getWebhookSecretHint())));
+        rotated.setCreatedBy(verifiedActor.userId());
+        rotated.setCreatedAt(now());
+        versionMapper.insert(rotated);
+
+        if (automationMapper.updateVersion(
+                current.getId(), current.getRevision(), current.getName(), current.getDescription(),
+                current.getProjectId(), current.getProjectCode(), rotated.getId(),
+                current.getStatus(), null, verifiedActor.userId()) != 1) {
+            throw revisionConflict();
+        }
+        event(current.getId(), null, "AUTOMATION_WEBHOOK_SECRET_ROTATED", verifiedActor,
+                Map.of("versionId", rotated.getId(), "secretHint", rotated.getWebhookSecretHint()));
+        return getWithIssuedSecret(automationKey, verifiedActor, newSecret);
+    }
+
+    @Transactional
+    public OccurrenceView triggerWebhook(String automationKey, WebhookTriggerRequest request) {
+        if (!StringUtils.hasText(automationKey) || !automationKey.trim().matches(AUTOMATION_KEY_PATTERN)) {
+            throw RuntimeAutomationException.badRequest("AUTOMATION_KEY_INVALID", "invalid Automation key");
+        }
+        String key = automationKey.trim();
+        RuntimeAutomationEntity automation = automationMapper.selectOne(
+                Wrappers.<RuntimeAutomationEntity>lambdaQuery()
+                        .eq(RuntimeAutomationEntity::getAutomationKey, key)
+                        .last("LIMIT 1"));
+        RuntimeAutomationVersionEntity version = (automation == null || automation.getCurrentVersionId() == null)
+                ? null : versionMapper.selectById(automation.getCurrentVersionId());
+        if (automation == null || version == null || !"WEBHOOK".equals(version.getTriggerType())) {
+            throw new RuntimeAutomationException(
+                    HttpStatus.UNAUTHORIZED, "AUTOMATION_WEBHOOK_UNAUTHORIZED", "Invalid webhook endpoint or secret");
+        }
+        WebhookTriggerRequest safeReq = request == null
+                ? new WebhookTriggerRequest("", Map.of(), null) : request;
+        RuntimeAutomationWebhookSupport.verifyAuthentication(
+                version, safeReq.rawBody(), safeReq.headers(), credentialCipher, clock);
+        if (!"ACTIVE".equals(automation.getStatus())) {
+            throw RuntimeAutomationException.conflict(
+                    "AUTOMATION_NOT_ACTIVE",
+                    "Webhook automation is not active (current status: " + automation.getStatus() + ")");
+        }
+        validateStoredTarget(automation, version);
+
+        String deliveryId = RuntimeAutomationWebhookSupport.normalizeDeliveryId(safeReq.deliveryId());
+        String occurrenceKey = deliveryId != null
+                ? "webhook:" + automation.getId() + ":" + deliveryId
+                : "webhook:" + automation.getId() + ":" + UUID.randomUUID();
+        if (deliveryId != null) {
+            RuntimeAutomationOccurrenceEntity existingOcc = occurrenceMapper.selectOne(
+                    Wrappers.<RuntimeAutomationOccurrenceEntity>lambdaQuery()
+                            .eq(RuntimeAutomationOccurrenceEntity::getAutomationId, automation.getId())
+                            .eq(RuntimeAutomationOccurrenceEntity::getOccurrenceKey, occurrenceKey)
+                            .last("LIMIT 1"));
+            if (existingOcc != null) {
+                return occurrenceView(automation, existingOcc, attempts(existingOcc.getId()));
+            }
+        }
+
+        Map<String, Object> baseInput = json.readMap(version.getInputJson());
+        Map<String, String> mapping = RuntimeAutomationWebhookSupport.readPayloadMapping(
+                version.getWebhookPayloadMappingJson(), json.mapper());
+        Map<String, Object> mappedInput = RuntimeAutomationWebhookSupport.buildMappedInput(
+                baseInput, safeReq.rawBody(), safeReq.headers(), mapping, deliveryId, clock.instant(), json.mapper());
+
+        RuntimeAutomationOccurrenceEntity occurrence;
+        try {
+            occurrence = insertOccurrence(
+                    automation, version, "WEBHOOK", occurrenceKey, json.write(mappedInput));
+        } catch (DuplicateKeyException duplicate) {
+            if (deliveryId != null) {
+                RuntimeAutomationOccurrenceEntity existingOcc = occurrenceMapper.selectOne(
+                        Wrappers.<RuntimeAutomationOccurrenceEntity>lambdaQuery()
+                                .eq(RuntimeAutomationOccurrenceEntity::getAutomationId, automation.getId())
+                                .eq(RuntimeAutomationOccurrenceEntity::getOccurrenceKey, occurrenceKey)
+                                .last("LIMIT 1"));
+                if (existingOcc != null) {
+                    return occurrenceView(automation, existingOcc, attempts(existingOcc.getId()));
+                }
+            }
+            throw duplicate;
+        }
+        automationMapper.updateFireTimes(automation.getId(), null, now());
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("occurrenceKey", occurrenceKey);
+        if (deliveryId != null) {
+            detail.put("deliveryId", deliveryId);
+        }
+        eventWithActorType(automation.getId(), occurrence.getId(), "AUTOMATION_WEBHOOK_TRIGGERED",
+                "WEBHOOK", "webhook:" + key, detail);
+        return occurrenceView(automation, occurrence, List.of());
     }
 
     @Transactional
@@ -288,8 +468,8 @@ public class RuntimeAutomationService {
         requireExpectedRevision(expectedRevision, current);
         RuntimeAutomationVersionEntity version = requiredCurrentVersion(current);
         LocalDateTime nextFire = "ACTIVE".equals(nextStatus)
-                ? RuntimeAutomationScheduleCalculator.utc(scheduleCalculator.next(version, Instant.now())) : null;
-        if ("ACTIVE".equals(nextStatus) && nextFire == null) {
+                ? RuntimeAutomationScheduleCalculator.utc(scheduleCalculator.next(version, clock.instant())) : null;
+        if ("ACTIVE".equals(nextStatus) && !"WEBHOOK".equals(version.getTriggerType()) && nextFire == null) {
             throw RuntimeAutomationException.conflict(
                     "AUTOMATION_SCHEDULE_EXHAUSTED",
                     "The pinned schedule has no future fire time; create a new version instead");
@@ -299,7 +479,8 @@ public class RuntimeAutomationService {
             throw revisionConflict();
         }
         RuntimeAutomationEntity updated = automationMapper.selectById(current.getId());
-        command(updated, version, "ACTIVE".equals(nextStatus) ? "UPSERT" : "CANCEL");
+        boolean scheduleEngineActive = "ACTIVE".equals(nextStatus) && !"WEBHOOK".equals(version.getTriggerType());
+        command(updated, version, scheduleEngineActive ? "UPSERT" : "CANCEL");
         if (!"ACTIVE".equals(nextStatus)) occurrenceMapper.cancelPendingForAutomation(current.getId());
         event(current.getId(), null, "AUTOMATION_" + nextStatus, verifiedActor, Map.of());
         return get(automationKey, verifiedActor);
@@ -307,6 +488,7 @@ public class RuntimeAutomationService {
 
     private NormalizedDefinition normalize(UpsertCommand command,
                                            RuntimeAutomationEntity existing,
+                                           RuntimeAutomationVersionEntity previousVersion,
                                            Actor actor) {
         if (command == null) {
             throw RuntimeAutomationException.badRequest(
@@ -327,6 +509,9 @@ public class RuntimeAutomationService {
         NormalizedExecutionPolicy policy = normalizePolicy(command.executionPolicy());
         Map<String, Object> input = json.normalizeInput(command.input());
         boolean activate = Boolean.TRUE.equals(command.activate());
+        NormalizedWebhook webhook = "WEBHOOK".equals(schedule.type())
+                ? normalizeWebhook(command.webhook(), previousVersion)
+                : null;
         return new NormalizedDefinition(
                 name,
                 json.limit(trim(command.description()), 1000),
@@ -335,7 +520,53 @@ public class RuntimeAutomationService {
                 schedule,
                 policy,
                 input,
-                activate);
+                activate,
+                webhook);
+    }
+
+    private NormalizedWebhook normalizeWebhook(WebhookConfigCommand command,
+                                               RuntimeAutomationVersionEntity previousVersion) {
+        String authMode = RuntimeAutomationWebhookSupport.normalizeAuthMode(
+                command == null ? null : command.authMode());
+        Map<String, String> mapping = RuntimeAutomationWebhookSupport.normalizePayloadMapping(
+                command == null ? null : command.payloadMapping());
+        boolean rotateRequested = command != null && Boolean.TRUE.equals(command.rotateSecret());
+        boolean canReusePrevious = !rotateRequested
+                && previousVersion != null
+                && "WEBHOOK".equals(previousVersion.getTriggerType())
+                && StringUtils.hasText(previousVersion.getWebhookSecretHash())
+                && (!"HMAC_SHA256".equals(authMode) || StringUtils.hasText(previousVersion.getWebhookSecretCiphertext()));
+        if (canReusePrevious) {
+            return new NormalizedWebhook(
+                    authMode,
+                    previousVersion.getWebhookSecretHash(),
+                    previousVersion.getWebhookSecretCiphertext(),
+                    previousVersion.getWebhookSecretHint(),
+                    mapping,
+                    null);
+        }
+        String rawSecret = RuntimeAutomationWebhookSupport.generateSecret();
+        String ciphertext = encryptWebhookSecret(rawSecret, authMode);
+        return new NormalizedWebhook(
+                authMode,
+                RuntimeAutomationWebhookSupport.sha256Hex(rawSecret),
+                ciphertext,
+                RuntimeAutomationWebhookSupport.secretHint(rawSecret),
+                mapping,
+                rawSecret);
+    }
+
+    private String encryptWebhookSecret(String rawSecret, String authMode) {
+        if (credentialCipher != null) {
+            return credentialCipher.encrypt(rawSecret);
+        }
+        if ("HMAC_SHA256".equals(authMode)) {
+            throw new RuntimeAutomationException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "AUTOMATION_WEBHOOK_HMAC_UNAVAILABLE",
+                    "Webhook HMAC-SHA256 mode requires AGENT_WORKFLOW_CREDENTIAL_SECRET encryption key");
+        }
+        return null;
     }
 
     private NormalizedExecutionPolicy normalizePolicy(ExecutionPolicyCommand command) {
@@ -375,6 +606,14 @@ public class RuntimeAutomationService {
         version.setCronExpression(definition.schedule().cronExpression());
         version.setFireAt(RuntimeAutomationScheduleCalculator.utc(definition.schedule().fireAt()));
         version.setTimeZone(definition.schedule().timeZone().getId());
+        if (definition.webhook() != null) {
+            version.setWebhookAuthMode(definition.webhook().authMode());
+            version.setWebhookSecretHash(definition.webhook().secretHash());
+            version.setWebhookSecretCiphertext(definition.webhook().secretCiphertext());
+            version.setWebhookSecretHint(definition.webhook().secretHint());
+            version.setWebhookPayloadMappingJson(
+                    definition.webhook().payloadMapping().isEmpty() ? null : json.write(definition.webhook().payloadMapping()));
+        }
         version.setMisfirePolicy(definition.schedule().misfirePolicy());
         version.setMisfireGraceSeconds(definition.schedule().misfireGraceSeconds());
         version.setMaxCatchUp(definition.schedule().maxCatchUp());
@@ -419,6 +658,15 @@ public class RuntimeAutomationService {
             RuntimeAutomationVersionEntity version,
             String source,
             String key) {
+        return insertOccurrence(automation, version, source, key, version.getInputJson());
+    }
+
+    private RuntimeAutomationOccurrenceEntity insertOccurrence(
+            RuntimeAutomationEntity automation,
+            RuntimeAutomationVersionEntity version,
+            String source,
+            String key,
+            String inputSnapshotJson) {
         RuntimeAutomationOccurrenceEntity occurrence = new RuntimeAutomationOccurrenceEntity();
         LocalDateTime now = now();
         occurrence.setOccurrenceKey(key);
@@ -431,7 +679,7 @@ public class RuntimeAutomationService {
         occurrence.setPriority(100);
         occurrence.setAttemptCount(0);
         occurrence.setMaxAttempts(version.getMaxAttempts());
-        occurrence.setInputSnapshotJson(version.getInputJson());
+        occurrence.setInputSnapshotJson(inputSnapshotJson);
         occurrence.setPrincipalSnapshotJson(version.getPrincipalSnapshotJson());
         occurrence.setCreatedAt(now);
         occurrence.setUpdatedAt(now);
@@ -487,12 +735,21 @@ public class RuntimeAutomationService {
                        String type,
                        Actor actor,
                        Map<String, Object> detail) {
+        eventWithActorType(automationId, occurrenceId, type, "PLATFORM_USER", actor.userId(), detail);
+    }
+
+    private void eventWithActorType(Long automationId,
+                                    Long occurrenceId,
+                                    String type,
+                                    String actorType,
+                                    String actorId,
+                                    Map<String, Object> detail) {
         RuntimeAutomationEventEntity event = new RuntimeAutomationEventEntity();
         event.setAutomationId(automationId);
         event.setOccurrenceId(occurrenceId);
         event.setEventType(type);
-        event.setActorType("PLATFORM_USER");
-        event.setActorId(actor.userId());
+        event.setActorType(actorType);
+        event.setActorId(actorId);
         event.setDetailJson(json.write(detail));
         event.setCreatedAt(now());
         eventMapper.insert(event);
@@ -508,14 +765,24 @@ public class RuntimeAutomationService {
                 version == null ? null : version.getTargetId(),
                 version == null ? null : version.getTargetVersionId(),
                 version == null ? null : version.getTriggerType(),
-                scheduleLabel(version),
+                scheduleLabel(automation, version),
                 version == null ? null : version.getTimeZone(),
                 RuntimeAutomationScheduleCalculator.instantText(automation.getNextFireAt()),
                 RuntimeAutomationScheduleCalculator.instantText(automation.getLastFireAt()),
                 RuntimeAutomationScheduleCalculator.instantText(automation.getUpdatedAt()));
     }
 
-    private AutomationVersionView versionView(RuntimeAutomationVersionEntity value) {
+    private AutomationVersionView versionView(RuntimeAutomationEntity automation,
+                                              RuntimeAutomationVersionEntity value) {
+        WebhookConfigView webhookView = null;
+        if ("WEBHOOK".equals(value.getTriggerType())) {
+            webhookView = new WebhookConfigView(
+                    RuntimeAutomationWebhookSupport.ENDPOINT_PREFIX + automation.getAutomationKey(),
+                    defaultText(value.getWebhookAuthMode(), "BEARER"),
+                    value.getWebhookSecretHint(),
+                    RuntimeAutomationWebhookSupport.readPayloadMapping(
+                            value.getWebhookPayloadMappingJson(), json.mapper()));
+        }
         return new AutomationVersionView(
                 value.getId(), number(value.getVersionNo(), 0), value.getTargetType(), value.getTargetId(),
                 value.getTargetVersionId(), json.readMap(value.getTargetSnapshotJson()),
@@ -527,7 +794,8 @@ public class RuntimeAutomationService {
                 number(value.getMaxAttempts(), 3), number(value.getInitialBackoffSeconds(), 10),
                 number(value.getMaxBackoffSeconds(), 300), json.readMap(value.getInputJson()),
                 value.getPrincipalType(), value.getPrincipalId(), value.getFingerprintSha256(),
-                value.getCreatedBy(), RuntimeAutomationScheduleCalculator.instantText(value.getCreatedAt()));
+                value.getCreatedBy(), RuntimeAutomationScheduleCalculator.instantText(value.getCreatedAt()),
+                webhookView);
     }
 
     private OccurrenceView occurrenceView(RuntimeAutomationEntity automation,
@@ -616,8 +884,11 @@ public class RuntimeAutomationService {
         return value == null ? fallback : value;
     }
 
-    private String scheduleLabel(RuntimeAutomationVersionEntity version) {
+    private String scheduleLabel(RuntimeAutomationEntity automation, RuntimeAutomationVersionEntity version) {
         if (version == null) return null;
+        if ("WEBHOOK".equals(version.getTriggerType())) {
+            return RuntimeAutomationWebhookSupport.ENDPOINT_PREFIX + automation.getAutomationKey();
+        }
         return "CRON".equals(version.getTriggerType())
                 ? version.getCronExpression()
                 : RuntimeAutomationScheduleCalculator.instantText(version.getFireAt());
@@ -645,7 +916,7 @@ public class RuntimeAutomationService {
     }
 
     private LocalDateTime now() {
-        return LocalDateTime.now(java.time.Clock.systemUTC());
+        return LocalDateTime.now(clock);
     }
 
     public record Actor(String tenantId, String userId) {
@@ -659,7 +930,17 @@ public class RuntimeAutomationService {
             RuntimeAutomationScheduleCalculator.NormalizedSchedule schedule,
             NormalizedExecutionPolicy policy,
             Map<String, Object> input,
-            boolean activate) {
+            boolean activate,
+            NormalizedWebhook webhook) {
+    }
+
+    private record NormalizedWebhook(
+            String authMode,
+            String secretHash,
+            String secretCiphertext,
+            String secretHint,
+            Map<String, String> payloadMapping,
+            String issuedSecret) {
     }
 
     private record NormalizedExecutionPolicy(

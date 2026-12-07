@@ -9,6 +9,28 @@
     <el-tooltip content="搜索节点 Ctrl+F" placement="top">
       <el-button :icon="Search" circle aria-label="搜索节点" @click="emit('search')" />
     </el-tooltip>
+    <el-tooltip :content="boxSelectMode ? '退出框选（切换回拖拽平移）' : '框选多选节点（也可按住 Shift 框选）'" placement="top">
+      <el-button
+        :icon="Select"
+        circle
+        :class="{ 'is-active': boxSelectMode }"
+        aria-label="框选多选模式"
+        @click="emit('toggle-box-select')"
+      />
+    </el-tooltip>
+    <el-tooltip content="添加画布便签" placement="top">
+      <el-button :icon="EditPen" circle aria-label="添加画布便签" :disabled="readOnly" @click="emit('add-note')" />
+    </el-tooltip>
+    <el-tooltip :content="relHighlightActive ? '取消上下游链路高亮' : '高亮选中节点的上下游依赖链路'" placement="top">
+      <el-button
+        :icon="Connection"
+        circle
+        :class="{ 'is-active': relHighlightActive }"
+        :disabled="!hasSelectedNode && !relHighlightActive"
+        aria-label="高亮上下游依赖链路"
+        @click="emit('toggle-rel-highlight')"
+      />
+    </el-tooltip>
     <el-divider direction="vertical" />
     <el-tooltip content="撤销 Ctrl+Z" placement="top">
       <el-button :icon="RefreshLeft" circle aria-label="撤销" :disabled="readOnly || !canUndo" @click="emit('undo')" />
@@ -43,7 +65,7 @@
 </template>
 
 <script setup lang="ts">
-import { Aim, CopyDocument, Files, Operation, Rank, RefreshLeft, RefreshRight, Search, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
+import { Aim, Connection, CopyDocument, EditPen, Files, Operation, Rank, RefreshLeft, RefreshRight, Search, Select, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
 import LiquidGlassLayer from '@/components/common/LiquidGlassLayer.vue'
 
 /** Floating canvas tools; each button mirrors a keyboard shortcut handled by the Studio page. */
@@ -55,10 +77,15 @@ defineProps<{
   canPaste: boolean
   hasSelectedNode: boolean
   layoutRunning: boolean
+  boxSelectMode?: boolean
+  relHighlightActive?: boolean
 }>()
 
 const emit = defineEmits<{
   search: []
+  'toggle-box-select': []
+  'add-note': []
+  'toggle-rel-highlight': []
   undo: []
   redo: []
   copy: []
@@ -102,7 +129,8 @@ const emit = defineEmits<{
   color: var(--text-secondary);
 }
 
-.canvas-operator-panel .el-button:not(.is-disabled):hover {
+.canvas-operator-panel .el-button:not(.is-disabled):hover,
+.canvas-operator-panel .el-button.is-active {
   background: var(--el-color-primary-light-9);
   color: var(--brand-primary);
 }

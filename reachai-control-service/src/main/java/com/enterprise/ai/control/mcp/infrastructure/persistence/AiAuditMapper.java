@@ -21,7 +21,7 @@ public interface AiAuditMapper {
             FROM control_mcp_call_log l
             LEFT JOIN control_ai_tool_connection c ON c.id = l.connection_id
             WHERE l.connection_id IS NOT NULL
-              AND l.method = 'tools/call'
+              AND l.method IN ('tools/call', 'assistant/tools/call')
               AND l.tool_name IS NOT NULL
               AND l.tool_name &lt;&gt; 'reachai_approval_status'
               AND l.created_at &gt;= #{since}

@@ -1,5 +1,5 @@
 <template>
-  <LiquidGlassCard class="ai-setup" as="div" source="wallpaper">
+  <LiquidGlassCard class="ai-setup" as="div" :source="cardSource">
     <template v-if="!prompt">
       <section :aria-labelledby="toolsTitleId">
         <h2 :id="toolsTitleId" ref="toolsHeading" tabindex="-1">选择你正在用的 AI 工具</h2>
@@ -131,7 +131,7 @@
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { ElIcon } from 'element-plus'
 import { ArrowDown, ArrowRight, Check, Connection, CopyDocument, Document, Lock, Setting, TopRight } from '@element-plus/icons-vue'
-import { LiquidGlassButton, LiquidGlassCard } from '@/components/common/liquid-glass'
+import { LiquidGlassButton, LiquidGlassCard, type LiquidGlassSource } from '@/components/common/liquid-glass'
 import { AI_TOOL_OPTIONS, type AiClientId, type AiToolKind, type AiToolOption } from './aiAccess'
 
 const props = withDefaults(defineProps<{
@@ -139,6 +139,7 @@ const props = withDefaults(defineProps<{
   scopeHint?: string
   scopeSummary?: string
   tools?: AiToolOption[]
+  cardSource?: LiquidGlassSource
   /** Kept only in memory, immediately after creating a credential. */
   prompt?: string | null
   creating?: boolean
@@ -146,7 +147,7 @@ const props = withDefaults(defineProps<{
   disabledReason?: string
   error?: string
   tryPhrases?: string[]
-}>(), { scopeHint: '', scopeSummary: '', tools: () => AI_TOOL_OPTIONS, prompt: null, creating: false, canCreate: true, disabledReason: '', error: '', tryPhrases: () => [] })
+}>(), { scopeHint: '', scopeSummary: '', tools: () => AI_TOOL_OPTIONS, cardSource: 'wallpaper', prompt: null, creating: false, canCreate: true, disabledReason: '', error: '', tryPhrases: () => [] })
 
 const emit = defineEmits<{ (event: 'create'): void; (event: 'done'): void }>()
 const toolKind = defineModel<AiToolKind>('toolKind', { required: true })

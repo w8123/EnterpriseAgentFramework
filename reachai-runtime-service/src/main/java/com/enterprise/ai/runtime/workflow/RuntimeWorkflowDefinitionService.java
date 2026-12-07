@@ -3,6 +3,7 @@ package com.enterprise.ai.runtime.workflow;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowDeletionReferences;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -11,7 +12,9 @@ import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -21,6 +24,7 @@ import java.util.regex.Pattern;
 public class RuntimeWorkflowDefinitionService {
 
     private static final Pattern KEY_SLUG = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{1,127}");
+    private static final ObjectMapper HOT_TUNE_JSON = new ObjectMapper();
 
     private final RuntimeWorkflowDefinitionMapper mapper;
     private final RuntimeWorkflowVersionMapper versionMapper;
@@ -230,6 +234,48 @@ public class RuntimeWorkflowDefinitionService {
             RuntimeWorkflowDefinitionEntity latest = findById(id).orElse(current);
             throw revisionConflict(id, baseRevision, latest.getUpdatedAt());
         }
+        referenceIndex.indexDraft(current);
+        return current;
+    }
+
+    /**
+     * Applies governed non-structural parameter hot-tuning overrides to an SDK-defined Workflow while
+     * keeping its code-owned skeleton, edges, tool refs, and resource bindings immutable.
+     */
+    @Transactional
+    public RuntimeWorkflowDefinitionEntity applySdkParamOverrides(String id,
+                                                                  Map<String, Map<String, Object>> overrides,
+                                                                  String baseRevision) {
+        RuntimeWorkflowDefinitionEntity current = lockForRelease(id, baseRevision);
+        if (!WorkflowSemanticValues.AUTHORITY_SDK.equals(current.getDefinitionAuthority())) {
+            throw new IllegalArgumentException("仅代码定义（SDK）的 Workflow 使用参数热调接口");
+        }
+        Map<String, Object> extra = RuntimeSdkWorkflowHotTuneSupport.parseExtra(current.getExtraJson(), HOT_TUNE_JSON);
+        String baseGraph = extra.get("sdkBaseGraphSpecJson") instanceof String raw && StringUtils.hasText(raw)
+                ? raw
+                : current.getGraphSpecJson();
+        if (!extra.containsKey("sdkBaseGraphSpecJson") && StringUtils.hasText(baseGraph)) {
+            extra.put("sdkBaseGraphSpecJson", baseGraph);
+        }
+        String mergedGraph = RuntimeSdkWorkflowHotTuneSupport.validateAndApply(baseGraph, overrides, HOT_TUNE_JSON);
+        mergedGraph = documentCanonicalizer.canonicalizeGraphSpecJson(mergedGraph);
+        if (overrides == null || overrides.isEmpty()) {
+            extra.remove(RuntimeSdkWorkflowHotTuneSupport.EXTRA_KEY);
+        } else {
+            Map<String, Object> copy = new LinkedHashMap<>();
+            overrides.forEach((k, v) -> {
+                if (k != null && v != null && !v.isEmpty()) copy.put(k.trim(), new LinkedHashMap<>(v));
+            });
+            extra.put(RuntimeSdkWorkflowHotTuneSupport.EXTRA_KEY, copy);
+        }
+        try {
+            current.setExtraJson(HOT_TUNE_JSON.writeValueAsString(extra));
+        } catch (Exception ex) {
+            throw new IllegalArgumentException("无法序列化 SDK 热调参数", ex);
+        }
+        current.setGraphSpecJson(mergedGraph);
+        current.setUpdatedAt(nextRevision(current.getUpdatedAt()));
+        mapper.updateById(current);
         referenceIndex.indexDraft(current);
         return current;
     }

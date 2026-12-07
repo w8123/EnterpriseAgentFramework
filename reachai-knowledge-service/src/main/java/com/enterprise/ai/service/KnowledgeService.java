@@ -17,6 +17,12 @@ public interface KnowledgeService {
     void importChunks(KnowledgeImportRequest request);
 
     /**
+     * 工作流文本原子分阶段覆盖写入（含内容摘要幂等快速返回）
+     */
+    com.enterprise.ai.service.impl.KnowledgeIndexWriteService.WorkflowUpsertOutcome upsertWorkflowText(
+            com.enterprise.ai.service.impl.KnowledgeIndexWriteService.WorkflowUpsertCommand command);
+
+    /**
      * 根据知识库编码列表解析 KnowledgeBase 实体。
      * 若为空，返回全部已启用的知识库。
      */

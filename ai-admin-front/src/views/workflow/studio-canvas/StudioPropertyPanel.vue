@@ -218,14 +218,35 @@
                 </el-button>
               </div>
               <div class="hint">只运行此节点不会继续执行后面的节点；「从这里往后运行」沿用上次调试的数据，从这个节点一直跑到结束。</div>
-              <div v-if="debugResult?.nodeId === node.id" class="node-trace-block">
-                <span>
-                  输出
-                  <el-tag size="small" :type="debugResult.success ? 'success' : 'danger'">
-                    {{ debugResult.success ? '通过' : '失败' }}
-                  </el-tag>
-                </span>
-                <pre>{{ formatJson(debugResult.outputState || debugResult.nodeOutput || {}) }}</pre>
+              <div v-if="debugResult?.nodeId === node.id" class="node-debug-result-card">
+                <div class="node-trace-head">
+                  <div class="node-trace-meta">
+                    <el-tag size="small" :type="debugResult.success ? 'success' : 'danger'">
+                      {{ debugResult.success ? '通过' : '失败' }}
+                    </el-tag>
+                    <span v-if="debugResult.elapsedMs != null">{{ formatElapsed(debugResult.elapsedMs) }}</span>
+                    <span v-if="debugResult.lastRoute">分支：{{ debugResult.lastRoute }}</span>
+                  </div>
+                  <el-button size="small" text @click="copyJson(debugResult.nodeOutput ?? debugResult.outputState)">复制输出</el-button>
+                </div>
+                <LiquidGlassNotice
+                  v-if="!debugResult.success && (debugResult.errorMessage || debugResult.errorCode)"
+                  :title="debugResult.errorCode ? `${debugResult.errorCode}: ${debugResult.errorMessage || ''}` : (debugResult.errorMessage || '节点执行失败')"
+                  type="error"
+                  source="backdrop"
+                />
+                <div class="node-trace-block">
+                  <span>节点输出（nodeOutput）</span>
+                  <pre>{{ formatJson(debugResult.nodeOutput ?? null) }}</pre>
+                </div>
+                <div v-if="singleNodeLogs.length" class="node-trace-block">
+                  <span>控制台日志（console.log）</span>
+                  <pre>{{ singleNodeLogs.join('\n') }}</pre>
+                </div>
+                <details v-if="debugResult.outputState" class="node-trace-block node-state-details">
+                  <summary>完整输出状态（outputState）</summary>
+                  <pre>{{ formatJson(debugResult.outputState) }}</pre>
+                </details>
               </div>
             </el-form>
           </el-tab-pane>
@@ -276,6 +297,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { Component } from 'vue'
+import { ElMessage } from 'element-plus'
 import { Aim, ArrowLeft, ArrowRight, Delete, Operation } from '@element-plus/icons-vue'
 import ModelSelectEmptyState from '@/components/model/ModelSelectEmptyState.vue'
 import ModelProviderIcon from '@/views/model/components/ModelProviderIcon.vue'
@@ -345,8 +367,20 @@ const nodeModelProvider = computed(() => resolveStudioLlmProvider(props.node?.da
   modelOptions: props.modelOptions,
 }))
 const isBoundary = computed(() => props.node?.data.kind === 'start' || props.node?.data.kind === 'end')
+const singleNodeLogs = computed<string[]>(() => {
+  const direct = props.debugResult?.nodeLogs
+  if (Array.isArray(direct) && direct.length) return direct.map(String)
+  const nested = (props.debugResult?.outputState as Record<string, unknown> | undefined)?.nodeLogs
+  return Array.isArray(nested) ? nested.map(String) : []
+})
 const resizing = ref(false)
 const propertyContent = ref<HTMLElement | null>(null)
+
+watch([isBoundary, () => props.tab], ([boundary, currentTab]) => {
+  if (boundary && currentTab === 'test') {
+    emit('update:tab', 'config')
+  }
+})
 
 watch([() => props.node?.id, () => props.tab], async () => {
   await nextTick()
@@ -365,6 +399,15 @@ function modelOptionLabel(item: ModelInstance) {
 
 function formatJson(value: unknown) {
   return JSON.stringify(value, null, 2)
+}
+
+async function copyJson(value: unknown) {
+  try {
+    await navigator.clipboard.writeText(formatJson(value ?? {}))
+    ElMessage.success('已复制节点输出')
+  } catch {
+    ElMessage.warning('当前浏览器环境不支持自动复制')
+  }
 }
 
 function traceStatusText(status: WorkflowNodeTraceState['status']) {
@@ -766,5 +809,17 @@ onBeforeUnmount(() => stopResize?.())
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.5;
+}
+
+.node-debug-result-card {
+  display: grid;
+  gap: 10px;
+}
+
+.node-state-details summary {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
 }
 </style>

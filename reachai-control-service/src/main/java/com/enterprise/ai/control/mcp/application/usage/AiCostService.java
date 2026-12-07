@@ -39,6 +39,7 @@ public class AiCostService {
             Map.entry("EMBED", "EMBED"),
             Map.entry("MCP", "MCP"),
             Map.entry("AUTOMATION", "AUTOMATION"),
+            Map.entry("API", "API"),
             Map.entry("DEBUG", "BUILD"),
             Map.entry("WORKFLOW_STUDIO", "BUILD"),
             Map.entry("STUDIO_READ_ONLY_TRIAL", "BUILD"),
@@ -50,10 +51,12 @@ public class AiCostService {
             "EMBED", "业务系统里的 AI 对话",
             "MCP", "员工自己的 AI 工具调用流程",
             "AUTOMATION", "自动化任务",
+            "API", "外部 API 与 SDK 调用",
             "BUILD", "搭建、调试与评测",
             "OTHER", "其他");
     static final Map<String, String> UNATTRIBUTED_LABELS = Map.of(
             "AUTOMATION", "自动化任务",
+            "API", "外部 API 与 SDK 调用",
             "BUILD", "搭建与调试",
             "MCP", "员工 AI 工具（未识别账号）",
             "EMBED", "业务系统对话（未识别账号）",

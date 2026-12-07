@@ -4,6 +4,7 @@ import com.enterprise.ai.reach.sdk.graph.ReachAgentGraph;
 import com.enterprise.ai.reach.sdk.agent.ReachAgent;
 import com.enterprise.ai.reach.sdk.client.ReachAiClientConfig;
 import com.enterprise.ai.reach.sdk.client.ReachAiResources;
+import com.enterprise.ai.reach.sdk.client.ReachWorkflowClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -87,6 +88,17 @@ public class ReachAiRegistryAutoConfiguration {
                 .endpoint(properties.getRegistry().getUrl()).projectCode(properties.getProject().getCode())
                 .appKey(properties.getRegistry().getAppKey()).appSecret(properties.getRegistry().getAppSecret()).build(),
                 (url, headers, bytes) -> transport.exchange("POST", url, headers, bytes));
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public ReachWorkflowClient reachWorkflowClient(ReachAiRegistryProperties properties, ReachAiRegistryTransport transport) {
+        return new ReachWorkflowClient(() -> ReachAiClientConfig.builder()
+                .endpoint(properties.getRegistry().getUrl()).projectCode(properties.getProject().getCode())
+                .appKey(properties.getRegistry().getAppKey()).appSecret(properties.getRegistry().getAppSecret()).build(),
+                (method, url, headers, bytes) -> transport.exchange(
+                        method, url, headers, "GET".equalsIgnoreCase(method) ? null : bytes),
+                null);
     }
 
     @Bean
@@ -188,12 +200,31 @@ public class ReachAiRegistryAutoConfiguration {
     @ConditionalOnClass(name = "org.springframework.web.servlet.config.annotation.WebMvcConfigurer")
     static class ActivityConfiguration {
 
+        @Bean(name = "reachAiActivityTaskScheduler")
+        @ConditionalOnMissingBean(name = "reachAiActivityTaskScheduler")
+        public TaskScheduler reachAiActivityTaskScheduler() {
+            ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+            scheduler.setPoolSize(1);
+            scheduler.setThreadNamePrefix("reachai-activity-flush-");
+            scheduler.setDaemon(true);
+            return scheduler;
+        }
+
         @Bean
         @ConditionalOnMissingBean
-        public ReachAiActivityRecorder reachAiActivityRecorder(ReachAiRegistryProperties properties,
-                                                               ReachAiRegistryTransport transport,
-                                                               @Qualifier("reachAiRegistryTaskScheduler") TaskScheduler taskScheduler) {
-            ReachAiActivityRecorder recorder = new ReachAiActivityRecorder(properties, transport);
+        public ReachAiActivityRecorder reachAiActivityRecorder(
+                ReachAiRegistryProperties properties,
+                ReachAiRegistryTransport transport,
+                @Qualifier("reachAiActivityTaskScheduler") TaskScheduler taskScheduler) {
+            ReachAiRegistryTransport activityTransport = transport;
+            if (transport != null && transport.getClass() == ReachAiHttpRegistryTransport.class) {
+                // Isolate activity reporting from the registry transport's 120s read timeout.
+                ReachAiHttpRegistryTransport shortTimeout = new ReachAiHttpRegistryTransport();
+                shortTimeout.setConnectTimeoutMs(properties.getActivity().getConnectTimeoutMs());
+                shortTimeout.setReadTimeoutMs(properties.getActivity().getReadTimeoutMs());
+                activityTransport = shortTimeout;
+            }
+            ReachAiActivityRecorder recorder = new ReachAiActivityRecorder(properties, activityTransport);
             taskScheduler.scheduleWithFixedDelay(() -> {
                 try {
                     recorder.flush();
@@ -216,8 +247,9 @@ public class ReachAiRegistryAutoConfiguration {
 
         @Bean
         @ConditionalOnMissingBean
-        public ReachAiActivityResponseAdvice reachAiActivityResponseAdvice(ReachAiRegistryProperties properties) {
-            return new ReachAiActivityResponseAdvice(properties);
+        public ReachAiActivityResponseAdvice reachAiActivityResponseAdvice(ReachAiRegistryProperties properties,
+                                                                           ReachAiActivityRecorder recorder) {
+            return new ReachAiActivityResponseAdvice(properties, recorder);
         }
 
         @Bean

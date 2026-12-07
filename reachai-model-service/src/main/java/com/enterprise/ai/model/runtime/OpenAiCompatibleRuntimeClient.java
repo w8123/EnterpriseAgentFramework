@@ -400,7 +400,22 @@ public class OpenAiCompatibleRuntimeClient {
             for (ChatRequest.ChatMessage msg : request.getMessages()) {
                 ObjectNode m = messages.addObject();
                 m.put("role", normalizeRole(msg.getRole()));
-                m.put("content", msg.getContent() == null ? "" : msg.getContent());
+                List<String> validImages = validateImageUrls(msg.getImageUrls());
+                if (!validImages.isEmpty()) {
+                    ArrayNode parts = m.putArray("content");
+                    if (msg.getContent() != null && !msg.getContent().isEmpty()) {
+                        ObjectNode textPart = parts.addObject();
+                        textPart.put("type", "text");
+                        textPart.put("text", msg.getContent());
+                    }
+                    for (String imageUrl : validImages) {
+                        ObjectNode imgPart = parts.addObject();
+                        imgPart.put("type", "image_url");
+                        imgPart.putObject("image_url").put("url", imageUrl);
+                    }
+                } else {
+                    m.put("content", msg.getContent() == null ? "" : msg.getContent());
+                }
                 if (msg.getName() != null) m.put("name", msg.getName());
                 if (msg.getToolCallId() != null) m.put("tool_call_id", msg.getToolCallId());
                 if (msg.getReasoningContent() != null) m.put("reasoning_content", msg.getReasoningContent());
@@ -425,6 +440,37 @@ public class OpenAiCompatibleRuntimeClient {
             root.set("tool_choice", choice);
         }
         return root;
+    }
+
+    private static final int MAX_VISION_IMAGES_PER_MESSAGE = 8;
+    private static final int MAX_VISION_IMAGE_URI_LENGTH = 8 * 1024 * 1024;
+
+    private static List<String> validateImageUrls(List<String> rawUrls) {
+        if (rawUrls == null || rawUrls.isEmpty()) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>();
+        for (String raw : rawUrls) {
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            if (result.size() >= MAX_VISION_IMAGES_PER_MESSAGE) {
+                throw new BizException(400, "单条消息最多支持 " + MAX_VISION_IMAGES_PER_MESSAGE + " 张图片输入。");
+            }
+            String trimmed = raw.trim();
+            if (trimmed.length() > MAX_VISION_IMAGE_URI_LENGTH) {
+                throw new BizException(400, "单张图片内容超过大小限制。");
+            }
+            String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
+            boolean allowed = lower.startsWith("https://")
+                    || lower.startsWith("http://")
+                    || (lower.startsWith("data:image/") && lower.contains(";base64,"));
+            if (!allowed) {
+                throw new BizException(400, "图片输入仅支持 http(s) URL 或 data:image/*;base64 数据 URI。");
+            }
+            result.add(trimmed);
+        }
+        return result;
     }
 
     /** package-visible：合并 default + request options 并 assertAllowed。 */

@@ -53,4 +53,18 @@ describe('EmbedShortcutBar', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(String(fetchMock.mock.calls[1][0])).toContain('route=%2Fb')
   })
+
+  it('allows dismissing a tips-only bar when no shortcuts exist', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => ok({
+      shortcuts: [],
+      tips: [{ id: 9, title: '提交订单易错', advice: '先选择仓库' }],
+    })))
+    const wrapper = mount(EmbedShortcutBar, {
+      props: { apiBase: '/api/embed', getToken: async () => 'tok', route: '/order' },
+    })
+    await flushPromises()
+    expect(wrapper.find('.eaf-shortcuts__tip').exists()).toBe(true)
+    await wrapper.get('.eaf-shortcuts__close').trigger('click')
+    expect(wrapper.find('.eaf-shortcuts').exists()).toBe(false)
+  })
 })

@@ -16,6 +16,7 @@
         </template>
         <template #actions>
           <LiquidGlassButton source="wallpaper" :icon="Compass" @click="router.push('/skill-market')">Skill 市场</LiquidGlassButton>
+          <AiHandoffButton v-if="canImportSkills || canImportSharedOrPublic" scenario="skill-manage" />
           <LiquidGlassButton source="wallpaper" v-if="canImportSkills" type="primary" :icon="Upload" @click="openImport">导入标准包</LiquidGlassButton>
         </template>
       </PageHeader>
@@ -408,6 +409,7 @@ import SkillCatalogCard from './components/SkillCatalogCard.vue'
 import { skillStatusLabel as statusLabel, skillStatusTone as statusTone, skillScopeLabel as scopeLabel, skillPublisherTrustLabel as publisherTrustLabel } from '@/utils/skillLabels'
 import MetricStrip from '@/components/common/MetricStrip.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
+import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
 import type { MetricStripItem } from '@/components/common/glassWorkbench'
 import { useCollapsiblePageHeader } from '@/composables/useCollapsiblePageHeader'

@@ -32,10 +32,16 @@ public final class WorkflowPlatformReader {
 
     private final ObjectMapper json;
     private final HttpApiDocumentFetcher fetcher;
+    private final String projectCode;
 
     WorkflowPlatformReader(ObjectMapper json, HttpApiDocumentFetcher fetcher) {
+        this(json, fetcher, null);
+    }
+
+    WorkflowPlatformReader(ObjectMapper json, HttpApiDocumentFetcher fetcher, String projectCode) {
         this.json = json;
         this.fetcher = fetcher;
+        this.projectCode = projectCode;
     }
 
     /** platform: DIFY or N8N. {@code webhookUrls}: one per line, optionally prefixed by the HTTP method. */
@@ -327,7 +333,9 @@ public final class WorkflowPlatformReader {
     private JsonNode readJson(String url, Map<String, String> headers, String platform) {
         HttpApiDocumentFetcher.Fetched fetched;
         try {
-            fetched = fetcher.fetchJson(url, headers);
+            fetched = StringUtils.hasText(projectCode)
+                    ? fetcher.fetchJson(url, headers, projectCode)
+                    : fetcher.fetchJson(url, headers);
         } catch (IllegalArgumentException failed) {
             String message = failed.getMessage() == null ? "" : failed.getMessage();
             if (message.contains("401") || message.contains("403")) {

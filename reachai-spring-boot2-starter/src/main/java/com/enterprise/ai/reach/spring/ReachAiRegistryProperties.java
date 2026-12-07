@@ -306,7 +306,7 @@ public class ReachAiRegistryProperties {
         private boolean enabled = false;
         /** GET parameters whose value is treated as a search word. */
         private List<String> searchParameters = new ArrayList<String>(java.util.Arrays.asList(
-                "keyword", "keywords", "q", "query", "search", "searchKey", "name", "title", "code", "no"));
+                "keyword", "keywords", "q", "query", "search", "searchKey", "searchText", "kw"));
         /** Ant-style paths never recorded (ReachAI's own endpoints, health checks…). */
         private List<String> excludePaths = new ArrayList<String>(java.util.Arrays.asList(
                 "/reachai/**", "/actuator/**", "/error", "/favicon.ico"));
@@ -317,6 +317,8 @@ public class ReachAiRegistryProperties {
         private int maxQueueSize = 2000;
         private int batchSize = 200;
         private long flushIntervalMs = 10000L;
+        private int connectTimeoutMs = 2000;
+        private int readTimeoutMs = 5000;
 
         public boolean isEnabled() { return enabled; }
         public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -334,5 +336,9 @@ public class ReachAiRegistryProperties {
         public void setBatchSize(int value) { batchSize = Math.max(1, Math.min(500, value)); }
         public long getFlushIntervalMs() { return flushIntervalMs; }
         public void setFlushIntervalMs(long value) { flushIntervalMs = Math.max(1000L, value); }
+        public int getConnectTimeoutMs() { return connectTimeoutMs; }
+        public void setConnectTimeoutMs(int value) { connectTimeoutMs = Math.max(100, Math.min(10000, value)); }
+        public int getReadTimeoutMs() { return readTimeoutMs; }
+        public void setReadTimeoutMs(int value) { readTimeoutMs = Math.max(200, Math.min(15000, value)); }
     }
 }

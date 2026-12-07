@@ -65,10 +65,10 @@ public class RuntimeEvalExperimentService {
         }
 
         String targetType = upper(defaultText(request, "targetType", "AGENT"));
-        if (!"AGENT".equals(targetType)) {
-            throw new IllegalArgumentException("Eval experiment targetType currently supports AGENT only");
+        if (!"AGENT".equals(targetType) && !"WORKFLOW".equals(targetType)) {
+            throw new IllegalArgumentException("Eval experiment targetType supports AGENT or WORKFLOW only");
         }
-        String requestedTargetId = requiredText(request, "targetId", "agentId");
+        String requestedTargetId = requiredText(request, "targetId", "agentId", "workflowId");
         RuntimeEvalDatasetVersionEntity datasetVersion = resolveDatasetVersion(request);
         RuntimeEvalDatasetEntity dataset = datasetMapper.selectById(datasetVersion.getDatasetId());
         if (dataset == null
@@ -86,21 +86,21 @@ public class RuntimeEvalExperimentService {
                 optionalLong(request == null ? null : request.get("evaluatorSuiteVersionId")), tenantId, actor);
         int repeatCount = boundedInt(request == null ? null : request.get("repeatCount"), 1,
                 1, MAX_REPEAT_COUNT, "repeatCount");
-        List<PreparedVariant> variants = captureVariants(request, requestedTargetId, tenantId, actor);
+        List<PreparedVariant> variants = captureVariants(request, targetType, requestedTargetId, tenantId, actor);
         String targetId = variants.stream()
                 .filter(value -> "BASELINE".equals(value.role()))
-                .map(value -> value.target().executionContext().agent().id())
+                .map(PreparedVariant::resolvedTargetId)
                 .findFirst().orElseThrow();
         if (!targetId.equals(dataset.getTargetId())) {
-            throw new IllegalArgumentException("Eval dataset version does not belong to the resolved Agent target");
+            throw new IllegalArgumentException("Eval dataset version does not belong to the resolved " + targetType + " target");
         }
         String resolvedProjectCode = variants.stream()
                 .filter(value -> "BASELINE".equals(value.role()))
-                .map(value -> value.target().executionContext().agent().projectCode())
+                .map(PreparedVariant::resolvedProjectCode)
                 .findFirst().orElse(null);
         if (StringUtils.hasText(dataset.getProjectCode())
                 && !Objects.equals(dataset.getProjectCode(), resolvedProjectCode)) {
-            throw new IllegalArgumentException("Eval dataset project does not match the resolved Agent target");
+            throw new IllegalArgumentException("Eval dataset project does not match the resolved " + targetType + " target");
         }
         long taskCount = (long) variants.size() * datasetItems.size() * repeatCount;
         if (taskCount > MAX_TASKS) {
@@ -148,10 +148,10 @@ public class RuntimeEvalExperimentService {
             variant.setVariantKey(prepared.key());
             variant.setDisplayName(prepared.displayName());
             variant.setVariantRole(prepared.role());
-            variant.setTargetSnapshotId(prepared.target().snapshot().getId());
-            variant.setTargetConfigVersionId(prepared.target().snapshot().getAgentConfigVersionId());
-            variant.setTargetConfigStatus(prepared.target().snapshot().getSourceStatus());
-            variant.setTargetFingerprint(prepared.target().snapshot().getFingerprintSha256());
+            variant.setTargetSnapshotId(prepared.snapshot().getId());
+            variant.setTargetConfigVersionId(prepared.snapshot().getAgentConfigVersionId());
+            variant.setTargetConfigStatus(prepared.snapshot().getSourceStatus());
+            variant.setTargetFingerprint(prepared.snapshot().getFingerprintSha256());
             variant.setStatus("QUEUED");
             variant.setSummaryJson(json.canonicalJson(Map.of()));
             variant.setCreatedAt(now);
@@ -348,21 +348,24 @@ public class RuntimeEvalExperimentService {
     }
 
     private List<PreparedVariant> captureVariants(Map<String, Object> request,
+                                                  String targetType,
                                                   String targetId,
                                                   String tenantId,
                                                   String actor) {
         List<Map<String, Object>> requested = json.mapList(request == null ? null : request.get("variants"));
-        // A scheduled check of one Agent's current config: one baseline, nothing to compare against.
+        // A scheduled or standalone check of one target's current config/version: one baseline, nothing to compare against.
         boolean single = booleanValue(request == null ? null : request.get("singleVariant"), false);
+        Long defaultBaselineVersion = optionalLong(firstValue(request, "baselineWorkflowVersionId", "baselineConfigVersionId"));
+        Long defaultCandidateVersion = optionalLong(firstValue(request, "candidateWorkflowVersionId", "candidateConfigVersionId", "workflowVersionId", "configVersionId"));
         if (single) {
             requested = List.of(json.ordered("key", "current", "displayName", "当前版本", "role", "BASELINE",
-                    "configVersionId", optionalLong(request == null ? null : request.get("baselineConfigVersionId"))));
+                    "configVersionId", defaultBaselineVersion));
         } else if (requested.isEmpty()) {
             requested = List.of(
                     json.ordered("key", "baseline", "displayName", "Baseline", "role", "BASELINE",
-                            "configVersionId", optionalLong(request == null ? null : request.get("baselineConfigVersionId"))),
+                            "configVersionId", defaultBaselineVersion),
                     json.ordered("key", "candidate", "displayName", "Candidate", "role", "CANDIDATE",
-                            "configVersionId", optionalLong(firstValue(request, "candidateConfigVersionId", "configVersionId"))));
+                            "configVersionId", defaultCandidateVersion));
         }
         if ((!single && requested.size() < 2) || requested.size() > MAX_VARIANTS) {
             throw new IllegalArgumentException("Eval experiment requires 2 to " + MAX_VARIANTS + " variants");
@@ -370,7 +373,7 @@ public class RuntimeEvalExperimentService {
         Set<String> keys = new HashSet<>();
         int baselineCount = 0;
         List<PreparedVariant> result = new ArrayList<>();
-        String resolvedAgentId = null;
+        String resolvedTargetId = null;
         for (Map<String, Object> value : requested) {
             String key = requiredText(value, "key", "variantKey");
             if (!key.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,47}")) {
@@ -384,16 +387,30 @@ public class RuntimeEvalExperimentService {
                 throw new IllegalArgumentException("Eval variant role is invalid: " + role);
             }
             if ("BASELINE".equals(role)) baselineCount++;
-            Long configVersionId = optionalLong(value.get("configVersionId"));
-            RuntimeEvalTargetSnapshotService.CapturedTarget target = targetSnapshotService.captureAgent(
-                    targetId, configVersionId, tenantId, actor);
-            String currentAgentId = target.executionContext().agent().id();
-            if (resolvedAgentId == null) {
-                resolvedAgentId = currentAgentId;
-            } else if (!resolvedAgentId.equals(currentAgentId)) {
-                throw new IllegalArgumentException("Eval variants resolved to different Agent targets: " + key);
+            Long versionId = optionalLong(firstValue(value, "workflowVersionId", "configVersionId"));
+            RuntimeEvalTargetSnapshotEntity snapshot;
+            String currentTargetId;
+            String currentProjectCode;
+            if ("WORKFLOW".equals(targetType)) {
+                RuntimeEvalTargetSnapshotService.CapturedWorkflowTarget target =
+                        targetSnapshotService.captureWorkflow(targetId, versionId, tenantId, actor);
+                snapshot = target.snapshot();
+                currentTargetId = target.workflowId();
+                currentProjectCode = target.projectCode();
+            } else {
+                RuntimeEvalTargetSnapshotService.CapturedTarget target = targetSnapshotService.captureAgent(
+                        targetId, versionId, tenantId, actor);
+                snapshot = target.snapshot();
+                currentTargetId = target.executionContext().agent().id();
+                currentProjectCode = target.executionContext().agent().projectCode();
             }
-            result.add(new PreparedVariant(key, defaultText(value, "displayName", key), role, target));
+            if (resolvedTargetId == null) {
+                resolvedTargetId = currentTargetId;
+            } else if (!resolvedTargetId.equals(currentTargetId)) {
+                throw new IllegalArgumentException("Eval variants resolved to different " + targetType + " targets: " + key);
+            }
+            result.add(new PreparedVariant(key, defaultText(value, "displayName", key), role,
+                    snapshot, currentTargetId, currentProjectCode));
         }
         if (single) {
             return List.copyOf(result);
@@ -403,8 +420,8 @@ public class RuntimeEvalExperimentService {
         }
         PreparedVariant baseline = result.stream().filter(value -> "BASELINE".equals(value.role())).findFirst().orElseThrow();
         boolean allSame = result.stream().filter(value -> "CANDIDATE".equals(value.role()))
-                .allMatch(value -> baseline.target().snapshot().getFingerprintSha256()
-                        .equals(value.target().snapshot().getFingerprintSha256()));
+                .allMatch(value -> baseline.snapshot().getFingerprintSha256()
+                        .equals(value.snapshot().getFingerprintSha256()));
         if (allSame && !booleanValue(request == null ? null : request.get("allowSameTarget"), false)) {
             throw new IllegalArgumentException("Baseline and candidate resolve to the same target fingerprint");
         }
@@ -615,7 +632,9 @@ public class RuntimeEvalExperimentService {
             String key,
             String displayName,
             String role,
-            RuntimeEvalTargetSnapshotService.CapturedTarget target) {
+            RuntimeEvalTargetSnapshotEntity snapshot,
+            String resolvedTargetId,
+            String resolvedProjectCode) {
     }
 
     private record VariantMetrics(

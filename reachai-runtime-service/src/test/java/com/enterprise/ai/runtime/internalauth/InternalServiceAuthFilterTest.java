@@ -344,6 +344,35 @@ class InternalServiceAuthFilterTest {
         assertEquals(401, remote.getStatus());
     }
 
+    @Test
+    void automationWebhookRouteAcceptsWorkflowApiKeyAndBlocksNonWebhookAutomationRoutes() throws Exception {
+        String secret = "runtime-automation-webhook-filter-secret-32bytes";
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024);
+        var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
+                new InMemoryInternalAuthNonceStore()), properties);
+        String webhookPath = "/internal/runtime/automations/aut_0123456789abcdef0123456789abcdef:webhook";
+        String runPath = "/internal/runtime/automations/aut_0123456789abcdef0123456789abcdef:run";
+        byte[] body = "{\"rawBody\":\"{}\"}".getBytes(StandardCharsets.UTF_8);
+
+        var accepted = new MockHttpServletResponse();
+        filter.doFilter(signedRequest(secret, webhookPath, body, "aut-wh-ok", "POST",
+                InternalServiceAuthHeaders.IDENTITY_SOURCE_WORKFLOW_API_KEY, "default", "webhook:aut_0123456789abcdef0123456789abcdef"),
+                accepted, new MockFilterChain());
+        assertEquals(200, accepted.getStatus());
+
+        var wrongIdentity = new MockHttpServletResponse();
+        filter.doFilter(signedRequest(secret, webhookPath, body, "aut-wh-wrong-id", "POST",
+                InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "default", "1"),
+                wrongIdentity, new MockFilterChain());
+        assertEquals(401, wrongIdentity.getStatus());
+
+        var blockedRun = new MockHttpServletResponse();
+        filter.doFilter(signedRequest(secret, runPath, body, "aut-run-blocked", "POST",
+                InternalServiceAuthHeaders.IDENTITY_SOURCE_WORKFLOW_API_KEY, "default", "webhook:aut_0123456789abcdef0123456789abcdef"),
+                blockedRun, new MockFilterChain());
+        assertEquals(401, blockedRun.getStatus());
+    }
+
     private static MockHttpServletRequest signedRequest(
             String secret, String path, byte[] body, String nonce) {
         return signedRequest(

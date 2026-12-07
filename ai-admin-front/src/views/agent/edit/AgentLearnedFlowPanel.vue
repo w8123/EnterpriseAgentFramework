@@ -11,13 +11,20 @@
       <li v-for="item in candidates" :key="item.sourceRef" class="learned-flow-panel__item">
         <div class="learned-flow-panel__copy">
           <strong>{{ item.title }}</strong>
-          <small>推理完成 {{ item.runCount }} 次，平均 {{ seconds(item.avgLatencyMs) }} 秒</small>
+          <small>推理完成 {{ item.runCount }} 次，平均 {{ formatLatency(item.avgLatencyMs) }}</small>
         </div>
         <div class="learned-flow-panel__actions">
           <span v-if="item.attached" class="asset-pill is-success">已启用</span>
           <template v-else-if="item.workflowId">
             <el-button link type="primary" @click="openStudio(item.workflowId)">查看草稿</el-button>
-            <el-button type="primary" :loading="busy === item.sourceRef" @click="enable(item)">确认启用</el-button>
+            <el-button
+              v-if="canPublish"
+              type="primary"
+              :loading="busy === item.sourceRef"
+              @click="enable(item)"
+            >
+              确认启用
+            </el-button>
           </template>
           <el-button v-else :loading="busy === item.sourceRef" @click="draft(item)">生成流程草稿</el-button>
         </div>
@@ -27,9 +34,15 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { platformSessionUser } from '@/auth/platformSession'
+import {
+  hasPlatformPermission,
+  PLATFORM_PERMISSION_AGENT_PUBLISH,
+  PLATFORM_PERMISSION_WORKFLOW_PUBLISH,
+} from '@/auth/platformAccess'
 import {
   draftLearnedFlow,
   enableLearnedFlow,
@@ -43,9 +56,16 @@ const emit = defineEmits<{ (event: 'enabled'): void }>()
 const router = useRouter()
 const candidates = ref<LearnedFlowCandidate[]>([])
 const busy = ref('')
+const canPublish = computed(() => {
+  const perms = platformSessionUser.value?.permissions
+  return hasPlatformPermission(perms, PLATFORM_PERMISSION_AGENT_PUBLISH)
+    && hasPlatformPermission(perms, PLATFORM_PERMISSION_WORKFLOW_PUBLISH)
+})
 
-function seconds(ms: number) {
-  return Math.max(1, Math.round((ms || 0) / 1000))
+function formatLatency(ms: number) {
+  const safe = Math.max(0, Number(ms) || 0)
+  if (safe < 1000) return `${Math.max(1, Math.round(safe))} ms`
+  return `${(safe / 1000).toFixed(1)} 秒`
 }
 
 async function load() {
@@ -81,7 +101,7 @@ async function enable(item: LearnedFlowCandidate) {
   }
   busy.value = item.sourceRef
   try {
-    await enableLearnedFlow(props.agentId, item.sourceRef, 'admin-ui')
+    await enableLearnedFlow(props.agentId, item.sourceRef)
     ElMessage.success('已启用')
     await load()
     emit('enabled')
@@ -97,6 +117,9 @@ function openStudio(workflowId?: string | null) {
 }
 
 onMounted(load)
+watch(() => props.agentId, (next, prev) => {
+  if (next && next !== prev) void load()
+})
 </script>
 
 <style scoped lang="scss">

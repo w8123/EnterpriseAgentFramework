@@ -25,7 +25,7 @@
 | 步骤 | 做什么 | 读哪篇 |
 | --- | --- | --- |
 | ① 接入项目 | 在「项目管理」建项目，拿到 72 小时有效的接入令牌 | [接入第一个业务系统](connect-project.md) |
-| ② 声明业务方法 | Java 用 Starter + `@ReachCapability`；其他语言用对应 SDK；没法改代码就导入 OpenAPI | [Java](java-starter.md) / [C#、Python、Node、Go](other-sdks.md) / [OpenAPI 导入](openapi-import.md) |
+| ② 声明业务方法 | Java 用 Starter + `@ReachCapability`（也可[用代码定义 Agent 与 Workflow](java-definitions.md)）；其他语言用对应 SDK；没法改代码就导入接口文档或抓包 | [Java](java-starter.md) / [C#、Python、Node、Go、PHP](other-sdks.md) / [OpenAPI 导入](openapi-import.md) |
 | ③ 接身份桥 | 把平台传来的员工身份还原成业务系统的登录用户 | [业务身份桥](business-identity.md) |
 | ④ 核对业务能力 | 在「业务能力」看平台收到了什么，试调用 | [核对业务能力](capabilities.md) |
 | ⑤ 编排和配置 | 准备模型，把业务方法编成 Workflow，交给 Agent | [接入模型](model-setup.md) / [Workflow](first-workflow.md) / [Agent](agent.md) |

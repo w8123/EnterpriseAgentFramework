@@ -33,6 +33,10 @@ final class RuntimeAutomationJsonSupport {
                 .configure(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY, true);
     }
 
+    ObjectMapper mapper() {
+        return mapper;
+    }
+
     Map<String, Object> normalizeInput(Map<String, Object> value) {
         Map<String, Object> copy = deepMap(value == null ? Map.of() : value);
         rejectSecrets(copy, "input");

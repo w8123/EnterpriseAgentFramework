@@ -204,6 +204,34 @@ class KnowledgeRetrievalInternalControllerTest {
         org.junit.jupiter.api.Assertions.assertNull(captor.getValue().getUserId());
     }
 
+    @Test
+    void forwardsUserAclOnlyForVerifiedPlatformIdentityDomain() {
+        KnowledgeRetrievalCore core = mock(KnowledgeRetrievalCore.class);
+        when(core.retrieve(any())).thenReturn(KnowledgeRetrievalCoreResponse.builder().items(List.of()).build());
+        KnowledgeRetrievalInternalController controller = new KnowledgeRetrievalInternalController(core);
+
+        controller.retrieve(new KnowledgeRetrievalInternalController.RetrievalRequest(
+                "q", List.of("kb1"), "platform-user-7", 5, null, "hybrid", false,
+                null, null, null, null, "PLATFORM"));
+
+        ArgumentCaptor<KnowledgeRetrievalCoreRequest> platformCaptor = ArgumentCaptor.forClass(KnowledgeRetrievalCoreRequest.class);
+        verify(core).retrieve(platformCaptor.capture());
+        assertEquals("platform-user-7", platformCaptor.getValue().getUserId());
+        assertEquals("platform-user-7", platformCaptor.getValue().getAuditUserId());
+
+        KnowledgeRetrievalCore bizCore = mock(KnowledgeRetrievalCore.class);
+        when(bizCore.retrieve(any())).thenReturn(KnowledgeRetrievalCoreResponse.builder().items(List.of()).build());
+        KnowledgeRetrievalInternalController bizController = new KnowledgeRetrievalInternalController(bizCore);
+        bizController.retrieve(new KnowledgeRetrievalInternalController.RetrievalRequest(
+                "q", List.of("kb1"), "emp-1001", 5, null, "hybrid", false,
+                null, null, null, null, "PROJECT:erp-demo"));
+
+        ArgumentCaptor<KnowledgeRetrievalCoreRequest> bizCaptor = ArgumentCaptor.forClass(KnowledgeRetrievalCoreRequest.class);
+        verify(bizCore).retrieve(bizCaptor.capture());
+        assertNull(bizCaptor.getValue().getUserId(), "external business-project user IDs must not authorize platform file grants");
+        assertEquals("emp-1001", bizCaptor.getValue().getAuditUserId());
+    }
+
     private static MockMvc mockMvc(KnowledgeRetrievalCore core,
                                    org.springframework.validation.beanvalidation.LocalValidatorFactoryBean validator) {
         return MockMvcBuilders

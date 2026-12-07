@@ -210,11 +210,24 @@ public class RuntimeSdkWorkflowSyncService implements RuntimeHostWorkflowSourceP
         // This former recursive copy is not release history; published snapshots remain in the version table.
         extra.remove("previousExtraJson");
         extra.put("overwriteMode", "DRAFT_ONLY"); extra.put("sdkGraph", sdk);
+        Map<String, Map<String, Object>> existingOverrides = RuntimeSdkWorkflowHotTuneSupport.extractOverrides(extra);
+        String effectiveGraphSpecJson = item.graphSpecJson();
+        if (!existingOverrides.isEmpty()) {
+            extra.put("sdkBaseGraphSpecJson", item.graphSpecJson());
+            RuntimeSdkWorkflowHotTuneSupport.ReapplyResult reapplied =
+                    RuntimeSdkWorkflowHotTuneSupport.reapplySurvivingOverrides(item.graphSpecJson(), existingOverrides, json);
+            effectiveGraphSpecJson = reapplied.effectiveGraphSpecJson();
+            if (reapplied.survivingOverrides().isEmpty()) {
+                extra.remove(RuntimeSdkWorkflowHotTuneSupport.EXTRA_KEY);
+            } else {
+                extra.put(RuntimeSdkWorkflowHotTuneSupport.EXTRA_KEY, reapplied.survivingOverrides());
+            }
+        }
         var draft = new RuntimeWorkflowDefinitionEntity();
         draft.setKeySlug(item.keySlug()); draft.setName(item.name()); draft.setDescription(item.description());
         draft.setProjectId(projectId); draft.setProjectCode(projectCode);
         draft.setWorkflowKind(WorkflowSemanticValues.KIND_GENERAL); draft.setExecutionEngine(item.executionEngine());
-        draft.setGraphSpecJson(item.graphSpecJson()); draft.setCanvasJson(item.canvasJson());
+        draft.setGraphSpecJson(effectiveGraphSpecJson); draft.setCanvasJson(item.canvasJson());
         draft.setInputSchemaJson(item.inputSchemaJson()); draft.setDefaultModelInstanceId(item.modelInstanceId());
         draft.setOutputSchemaJson(item.outputSchemaJson());
         if (existing == null) draft.setStatus("DRAFT");
@@ -224,22 +237,7 @@ public class RuntimeSdkWorkflowSyncService implements RuntimeHostWorkflowSourceP
     }
 
     private String layout(GraphSpec spec) {
-        var nodes = new ArrayList<Map<String, Object>>();
-        nodes.add(layoutNode("start", 60));
-        int index = 0;
-        for (var node : spec.getNodes()) nodes.add(layoutNode(node.getId(), 260 + index++ * 220));
-        nodes.add(layoutNode("end", 260 + Math.max(index, 1) * 220));
-        var edges = new ArrayList<Map<String, Object>>();
-        int edgeIndex = 0;
-        for (var edge : spec.getEdges()) {
-            edges.add(Map.of("id", firstText(edge.getId(), "sdk-e-" + edgeIndex++),
-                    "label", firstText(edge.getCondition(), "always"), "style", "smoothstep"));
-        }
-        return write(Map.of("schemaVersion", 1, "layoutVersion", 1, "nodes", nodes, "edges", edges));
-    }
-
-    private Map<String, Object> layoutNode(String id, int x) {
-        return Map.of("id", id, "position", Map.of("x", x, "y", 220));
+        return write(RuntimeSdkWorkflowLayeredLayout.buildCanvas(spec));
     }
 
     private String modelInstanceId(GraphSpec spec) {

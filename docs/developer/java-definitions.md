@@ -68,7 +68,9 @@ public RefundQuote quote(@ReachParam(name = "orderId") String orderId) {
 
 删除 Bean 或者停止其中一个实例后，平台保留已登记资产和历史运行。退役时应先核对 Agent 和发布连接的依赖，再停用对应入口。
 
-旧的 `ReachGraph.agent(...)` 仍按 Workflow 图登记。新项目使用 `ReachWorkflow.define(...)` 声明流程，使用 `ReachAgent.define(...)` 声明会出现在 Agent 列表的智能体。
+旧的 `ReachGraph.agent(...)` 仍按 Workflow 图登记。纯业务方法链推荐用 `ReachWorkflow.define(...)`；需要在 Java 代码中直接编排完整工作流图（结构化/视觉/只读工具循环 `LLM`、`DOCUMENT_EXTRACT`、`IF_ELSE`、`INTENT_CLASSIFIER`、`VARIABLE_ASSIGN` 多操作符、`HTTP_REQUEST`、`CODE`、`LIST_OPERATOR`、`LOOP`、`PARALLEL`、`SUB_WORKFLOW`、`HUMAN_APPROVAL`、中间 `ANSWER` 及节点重试/超时/容错策略）时，可使用 Java 8 DSL `ReachGraph.workflow(...)` 与路径辅助类 `ReachVars`，也可在 Workflow Studio 的「Workflow 源码」抽屉导出 Java / Python / TypeScript 代码。JDK 17 模块 `reachai-workflow-jvm` 除线性 `ReachJvmWorkflows` 外，另提供 `ReachJvmGraphRunner` 用于进程内本地只读执行与单测验证 `ReachGraph`（支持分支、模板、文档抽取、显式只读工具绑定及可选本地模型/知识桥接，含审批或写操作的节点本地拒绝）。代码同步的 Workflow 骨架与权限绑定保持只读，平台层支持通过 `applySdkParamOverrides` 对白名单安全参数（Prompt、温度、检索 `topK`、回复模板、审批文案）做受控热调并在后续 SDK 同步中自动保留存活项。使用 `ReachAgent.define(...)` 声明会出现在 Agent 列表的智能体。
+
+Spring Boot Starter 会自动装配 `ReachWorkflowClient` Bean（按 `reachai.registry.*` 与 `reachai.project.code` 签名鉴权），业务服务可直接 `@Autowired ReachWorkflowClient` 对本项目已发布 Workflow 发起同步 `run(...)`、SSE Token 流式 `stream(...)`、异步 `start(...)` + `awaitCompletion(...)`、有界并发批处理 `runBatch(...)`、挂起恢复 `signal(...)` / `approve(...)` / `reject(...)` 或 `cancel(...)`，并可通过 `RunOptions` 传入 `idempotencyKey` 与 `businessKey`。
 
 升级旧的 SDK 流程时，先给项目授权原来使用的模型和知识库，再登记和发布新修订。旧快照如果缺少可验证的资源绑定，会在使用该资源时被拒绝。项目知识库授权仅开放检索，含 `KNOWLEDGE_WRITE` 的 SDK 图会在登记时被拒绝。完整兼容规则见 [SDK 接入协议](../contracts/sdk-protocol.md)。
 

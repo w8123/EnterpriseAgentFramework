@@ -58,6 +58,9 @@ public interface RuntimeModelServiceClient {
             private String toolCallId;
 
             private String name;
+
+            @JsonAlias("image_urls")
+            private List<String> imageUrls;
         }
     }
 

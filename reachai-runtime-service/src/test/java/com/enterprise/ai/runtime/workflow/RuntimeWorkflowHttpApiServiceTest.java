@@ -71,7 +71,7 @@ class RuntimeWorkflowHttpApiServiceTest {
         assertEquals("fixture-r3", browser.path("browserRevision").asText());
         graph = browser.path("graphSpecJson").asText();
         reference = json.readTree(graph).at("/nodes/0/ref/qualifiedName").asText();
-        db = new RuntimeQueryTestDatabase(List.of("runtime_workflow_http_api_pin"),
+        db = new RuntimeQueryTestDatabase(List.of("runtime_workflow_http_api_pin", "runtime_workflow_version"),
                 RuntimeWorkflowHttpApiPinMapper.class);
         upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var mvc = MockMvcBuilders.standaloneSetup(controller).build();
@@ -288,11 +288,37 @@ class RuntimeWorkflowHttpApiServiceTest {
         assertEquals(0, requests.get());
     }
 
+    @Test
+    void refreshingSkipsRetiredWorkflowVersionsAndOnlyRefreshesActiveRelease() {
+        credentialRevision.set("revision-1");
+        publishVersion(100L, "v1", "RETIRED");
+        publishVersion(101L, "v2", "ACTIVE");
+        credentialRevision.set("revision-2");
+
+        var refresh = projection.refreshReadOnlyCredentialPins(41L, "orders");
+        assertEquals(1, refresh.refreshed());
+        String retiredRev = db.jdbc().queryForObject(
+                "SELECT credential_revision FROM runtime_workflow_http_api_pin WHERE workflow_version_id = 100",
+                String.class);
+        String activeRev = db.jdbc().queryForObject(
+                "SELECT credential_revision FROM runtime_workflow_http_api_pin WHERE workflow_version_id = 101",
+                String.class);
+        assertEquals("revision-1", retiredRev);
+        assertEquals("revision-2", activeRev);
+    }
+
     private String publish() {
+        return publishVersion(101L, "v1", "ACTIVE");
+    }
+
+    private String publishVersion(long versionId, String versionName, String status) {
         var workflow = new RuntimeWorkflowDefinitionEntity();
         workflow.setId("wf-api"); workflow.setProjectId(41L); workflow.setProjectCode("orders");
         String published = contractPins.pin(graph, workflow);
-        contractPins.bindPublishedGraph(published, 101L);
+        db.jdbc().update(
+                "INSERT INTO runtime_workflow_version (id, workflow_id, version, snapshot_json, status) VALUES (?, ?, ?, '{}', ?)",
+                versionId, workflow.getId(), versionName, status);
+        contractPins.bindPublishedGraph(published, versionId);
         contractPins.validatePinned(published);
         return published;
     }

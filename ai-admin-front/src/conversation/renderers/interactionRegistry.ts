@@ -15,6 +15,7 @@ export type BuiltinRendererKey =
   | 'summary_card'
   | 'list_card'
   | 'output_card'
+  | 'markdown'
   | 'page_action'
   | 'approval_pending'
   | 'custom'
@@ -45,6 +46,7 @@ const COMPONENT_TO_KIND: Record<string, BuiltinRendererKey> = {
   summary_card: 'summary_card',
   list_card: 'list_card',
   output_card: 'output_card',
+  markdown: 'markdown',
   page_action: 'page_action',
   approval_pending: 'approval_pending',
   custom: 'custom',

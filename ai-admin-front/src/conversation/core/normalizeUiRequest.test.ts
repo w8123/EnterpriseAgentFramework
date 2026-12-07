@@ -70,4 +70,28 @@ describe('normalizeUiRequest', () => {
     expect(uiPresentationMode({ component: 'detail' })).toBe('text_and_card')
     expect(uiPresentationMode({ component: 'detail', presentation: { mode: 'unknown' } })).toBe('text_and_card')
   })
+
+  it('preserves top-level USER_CHOICE options and treats MARKDOWN as readonly non-blocking', () => {
+    const choice = normalizeUiRequest({
+      component: 'CHOICE',
+      interactionId: 'ix-choice',
+      options: [
+        { value: 'fast', label: '快速处理', description: '优先队列', route: 'fast_lane' },
+        'fallback_opt',
+      ],
+    })
+    expect(choice?.component).toBe('choice')
+    expect(choice?.options).toEqual([
+      { value: 'fast', label: '快速处理', description: '优先队列', route: 'fast_lane' },
+      { value: 'fallback_opt', label: 'fallback_opt' },
+    ])
+
+    const md = normalizeUiRequest({
+      component: 'MARKDOWN',
+      title: '结果摘要',
+      data: '### 完成',
+    })
+    expect(md?.component).toBe('markdown')
+    expect(isBlockingUiRequest(md)).toBe(false)
+  })
 })

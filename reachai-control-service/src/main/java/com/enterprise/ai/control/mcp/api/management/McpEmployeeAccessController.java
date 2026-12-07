@@ -10,13 +10,14 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
 
 /** 「员工可用」: lets employees of one business system use this publication from their own AI tools. */
 @RestController
-@RequestMapping("/api/mcp/publications/{publicationId}/employee-access")
+@RequestMapping("/api/mcp")
 public class McpEmployeeAccessController {
 
     private final McpEmployeeAccessService service;
@@ -34,11 +35,37 @@ public class McpEmployeeAccessController {
         this.auditService = auditService;
     }
 
-    @GetMapping
+    @GetMapping("/publications/{publicationId}/employee-access")
     public EmployeeAccessView get(HttpServletRequest request, @PathVariable long publicationId) {
         access.require(request, McpHubManagementAccess.READ);
         return withHiddenTools(service.find(publicationId).map(EmployeeAccessView::of)
                 .orElse(new EmployeeAccessView(publicationId, null, null, null, false, true, 0, 0)));
+    }
+
+    /** Single-call lookup of the project's employee publication to avoid N+1 scans from project onboarding/publish UIs. */
+    @GetMapping("/employee-access/by-project")
+    public ProjectEmployeeAccessView getByProject(HttpServletRequest request, @RequestParam String projectCode) {
+        String code = projectCode == null ? "" : projectCode.trim();
+        access.requireScoped(request, McpHubManagementAccess.READ, code);
+        return service.findByProjectCode(code)
+                .map(found -> {
+                    EmployeeAccessView enriched = withHiddenTools(EmployeeAccessView.of(found));
+                    var pub = publications.findById(found.publicationId()).orElse(null);
+                    return new ProjectEmployeeAccessView(
+                            true,
+                            found.publicationId(),
+                            pub == null ? null : pub.name(),
+                            pub == null || pub.state() == null ? null : pub.state().name(),
+                            enriched.projectId(),
+                            enriched.projectCode(),
+                            enriched.displayName(),
+                            enriched.enabled(),
+                            enriched.writeApprovalRequired(),
+                            enriched.toolCount(),
+                            enriched.hiddenToolCount());
+                })
+                .orElse(new ProjectEmployeeAccessView(
+                        false, null, null, null, null, code.isEmpty() ? null : code, null, false, true, 0, 0));
     }
 
     /**
@@ -58,7 +85,7 @@ public class McpEmployeeAccessController {
                 .orElse(view);
     }
 
-    @PutMapping
+    @PutMapping("/publications/{publicationId}/employee-access")
     public EmployeeAccessView save(HttpServletRequest request, @PathVariable long publicationId,
                                    @RequestBody SaveRequest body) {
         PlatformAuthenticatedSession session = access.require(request, McpHubManagementAccess.MANAGE_PUBLICATIONS);
@@ -82,5 +109,11 @@ public class McpEmployeeAccessController {
             return new EmployeeAccessView(access.publicationId(), access.projectId(), access.projectCode(),
                     access.displayName(), access.enabled(), access.writeApprovalRequired(), 0, 0);
         }
+    }
+
+    public record ProjectEmployeeAccessView(boolean found, Long publicationId, String publicationName,
+                                            String publicationState, Long projectId, String projectCode,
+                                            String displayName, boolean enabled, boolean writeApprovalRequired,
+                                            int toolCount, int hiddenToolCount) {
     }
 }

@@ -8,6 +8,7 @@ import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutor;
 import com.enterprise.ai.runtime.execution.WorkflowExecutionStatus;
 import com.enterprise.ai.runtime.execution.event.RuntimeExecutionEvent;
+import com.enterprise.ai.runtime.execution.kernel.RuntimeDebugPinSupport;
 import com.enterprise.ai.runtime.execution.policy.RuntimeEvalExecutionContext;
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.enterprise.ai.runtime.trace.WorkflowTraceSanitizer;
@@ -43,6 +44,12 @@ public class RuntimeWorkflowDebugService {
     private final RuntimeWorkflowDocumentCanonicalizer documentCanonicalizer;
     private final RuntimeTraceRootService rootSpans;
     private final RuntimeTraceSpanTerminationService spanTermination;
+    private volatile RuntimeWorkflowConversationService conversationService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setConversationService(RuntimeWorkflowConversationService conversationService) {
+        this.conversationService = conversationService;
+    }
 
     public DebugRunResult debugRun(DebugRunRequest request) {
         return debugRun(request, RuntimeGraphSpecExecutionEventSink.NOOP, RuntimeGraphSpecExecutionCancellation.none());
@@ -84,7 +91,8 @@ public class RuntimeWorkflowDebugService {
                 ? workflowDefinitionService.findById(actual.workflowId()).orElseThrow(
                         () -> new MissingDebugWorkflow(actual.workflowId())) : null;
         boolean sdk = saved != null && WorkflowSemanticValues.AUTHORITY_SDK.equals(saved.getDefinitionAuthority());
-        String graph = sdk ? saved.getGraphSpecJson() : firstText(actual.graphSpecJson(), saved == null ? null : saved.getGraphSpecJson());
+        String requestedGraph = firstText(actual.graphSpecJson(), serializeOptionalGraphSpec(actual.graphSpec()));
+        String graph = sdk ? saved.getGraphSpecJson() : firstText(requestedGraph, saved == null ? null : saved.getGraphSpecJson());
         if (sdk) RuntimePublishedWorkflowSnapshot.requireSdkResourceBindings(saved, graph);
         if (StringUtils.hasText(graph)) {
             GraphSpecResolution parsed = parseGraphSpec(graph);
@@ -163,9 +171,24 @@ public class RuntimeWorkflowDebugService {
                 : RuntimeEvalExecutionContext.none();
         long started = System.currentTimeMillis();
         Map<String, Object> context = inputContext(actual.message(), definition.modelInstanceId(), actual.inputParams());
+        String debugConversationId = text(debugOption(actual.debugOptions(), "conversationId"));
+        RuntimeWorkflowConversationService currentConvService = this.conversationService;
+        RuntimeWorkflowConversationService.ConversationState activeConversation = null;
+        if (currentConvService != null && StringUtils.hasText(debugConversationId) && !resume) {
+            activeConversation = currentConvService.load(
+                    "studio-debug", firstText(definition.workflowId(), "draft"), debugConversationId);
+            currentConvService.applyToContext(context, activeConversation);
+        }
+        if (trial == null && identity.source() == WorkflowExecutionIdentity.Source.DEBUG_UNTRUSTED) {
+            RuntimeDebugPinSupport.applySafeVariableOverrides(context, debugOption(actual.debugOptions(), "variableOverrides"));
+            RuntimeDebugPinSupport.bindPinnedOutputs(context, debugOption(actual.debugOptions(), "pinnedOutputs"));
+        }
         // Server-owned run identity so nodes (e.g. knowledge hit logs) link back to this run; inputs cannot spoof it.
         context.remove("supervisorTraceId");
         context.put("traceId", traceId);
+        if (StringUtils.hasText(definition.workflowId())) {
+            context.put("workflowId", definition.workflowId());
+        }
         GraphSpecResolution resolved = resolveGraphSpec(definition.graphSpecJson());
         WorkflowTraceHandle trace = resume
                 ? continueOrBeginWorkflowTrace(traceId, definition, context)
@@ -182,7 +205,7 @@ public class RuntimeWorkflowDebugService {
         try {
             execution = StringUtils.hasText(entryNodeId)
                 ? graphSpecExecutor.executeFromNode(
-                        resolved.graphSpecJson(), context, entryNodeId, sink, cancel, evaluation)
+                        resolved.graphSpecJson(), context, entryNodeId, sink, cancel, identity, evaluation)
                 : graphSpecExecutor.execute(
                         resolved.graphSpecJson(), context, sink, cancel, identity, evaluation);
         } catch (RuntimeException unexpected) {
@@ -191,6 +214,13 @@ public class RuntimeWorkflowDebugService {
                     "试运行结果未确认，请先核对 Run/Trace，勿直接重试", null, null);
         }
         finishWorkflowTrace(trace, execution);
+        if (currentConvService != null && activeConversation != null && execution != null
+                && execution.success() && !execution.isWaitingUser()) {
+            Map<String, Object> convVars = RuntimeWorkflowConversationService.extractConversationVariables(execution, context);
+            currentConvService.recordTurn("studio-debug", firstText(definition.workflowId(), "draft"),
+                    activeConversation.conversationId(), convVars,
+                    firstText(actual.message(), text(context.get("message"))), execution.answer());
+        }
         return toDebugRunResult(runId, traceId, actual.message(), context, resolved.graph(), execution, started, nodeInputs);
     }
 
@@ -203,12 +233,15 @@ public class RuntimeWorkflowDebugService {
             definition = captureDefinition(new DebugRunRequest(actual.workflowId(), actual.workflowKeySlug(),
                     actual.workflowName(), actual.workflowKind(), actual.projectCode(), actual.executionEngine(),
                     actual.modelInstanceId(), actual.graphSpecJson(), actual.canvasJson(), actual.message(),
-                    actual.state(), Map.of()));
+                    actual.state(), Map.of(), actual.graphSpec()));
         } catch (MissingDebugWorkflow missing) {
             return new NodeDebugResult(actual.nodeId(), null, false, elapsed(started), Map.of(), Map.of(),
                     null, null, "WORKFLOW_NOT_FOUND", missing.getMessage(), traceId);
         }
         Map<String, Object> context = stateContext(actual.message(), definition.modelInstanceId(), actual.state());
+        if (StringUtils.hasText(definition.workflowId())) {
+            context.put("workflowId", definition.workflowId());
+        }
         WorkflowTraceHandle trace = beginWorkflowTrace(traceId, definition, context);
         if (!StringUtils.hasText(actual.nodeId())) {
             finishWorkflowTrace(trace, failure("WORKFLOW_DEBUG_NODE_REQUIRED", "debug nodeId is required", null, null));
@@ -234,7 +267,7 @@ public class RuntimeWorkflowDebugService {
                     null,
                     false,
                     elapsed(started),
-                    Map.copyOf(context),
+                    safeUnmodifiableCopy(context),
                     outputState(context, null, resolved.code(), resolved.message()),
                     null,
                     null,
@@ -248,13 +281,21 @@ public class RuntimeWorkflowDebugService {
         finishWorkflowTrace(trace, execution);
         GraphSpec.Node node = nodeById(resolved.graph(), firstText(execution.nodeId(), actual.nodeId()));
         String nodeType = firstText(execution.nodeType(), normalizeNodeType(node));
+        Map<String, Object> executedState = execution.resumeCheckpoint() != null && !execution.resumeCheckpoint().isEmpty()
+                ? execution.resumeCheckpoint()
+                : context;
+        Map<String, Object> finalOutputState = outputState(
+                executedState, execution.answer(), execution.code(), execution.success() ? null : execution.answer());
+        if (execution.metadata() != null && execution.metadata().get("logs") instanceof List<?> logs && !logs.isEmpty()) {
+            finalOutputState.put("nodeLogs", logs);
+        }
         return new NodeDebugResult(
                 firstText(execution.nodeId(), actual.nodeId()),
                 nodeType,
                 execution.success(),
                 elapsed(started),
-                Map.copyOf(context),
-                outputState(context, execution.answer(), execution.code(), execution.success() ? null : execution.answer()),
+                safeUnmodifiableCopy(context),
+                finalOutputState,
                 execution.success() ? execution.answer() : null,
                 executionRoute(execution),
                 execution.success() ? null : execution.code(),
@@ -395,24 +436,39 @@ public class RuntimeWorkflowDebugService {
                 }
             }
         }
+        int lastTerminalIdx = -1;
+        if (execution.nodeId() != null && (!execution.success() || execution.isWaitingUser())) {
+            for (int i = rawSteps.size() - 1; i >= 0; i--) {
+                Map<String, Object> rawStep = rawSteps.get(i);
+                String id = firstText(text(rawStep.get("detail")), text(rawStep.get("nodeId")));
+                if (execution.nodeId().equals(id)) {
+                    lastTerminalIdx = i;
+                    break;
+                }
+            }
+        }
         for (int i = 0; i < rawSteps.size(); i++) {
             Map<String, Object> rawStep = rawSteps.get(i);
             String nodeId = firstText(text(rawStep.get("detail")), text(rawStep.get("nodeId")));
             java.util.ArrayDeque<Long> nodeLatencies = nodeId == null ? null : latencies.get(nodeId);
             Long elapsed = nodeLatencies == null || nodeLatencies.isEmpty() ? 0L : nodeLatencies.poll();
             GraphSpec.Node node = nodeById(graph, nodeId);
-            boolean waitingStep = execution.isWaitingUser()
-                    && nodeId != null
-                    && nodeId.equals(execution.nodeId());
-            boolean failedStep = !execution.success() && !execution.isWaitingUser()
-                    && nodeId != null && nodeId.equals(execution.nodeId());
+            String explicitStatus = text(rawStep.get("status"));
+            boolean waitingStep = execution.isWaitingUser() && i == lastTerminalIdx;
+            boolean failedStep = "ERROR".equalsIgnoreCase(explicitStatus)
+                    || (!execution.success() && !execution.isWaitingUser() && i == lastTerminalIdx);
             Map<String, Object> output = new LinkedHashMap<>();
-            if (nodeId != null && nodeId.equals(execution.nodeId()) && StringUtils.hasText(execution.answer())) {
+            if (nodeId != null && nodeId.equals(execution.nodeId())
+                    && (!failedStep || i == lastTerminalIdx)
+                    && StringUtils.hasText(execution.answer())) {
                 output.put("answer", execution.answer());
             }
             Object recordedOutput = waitingStep || failedStep ? null : stepNodeOutput(stateSnapshot, nodeId);
             if (recordedOutput != null) {
                 output.put("nodeOutput", recordedOutput);
+            }
+            if (rawStep.get("logs") instanceof List<?> stepLogs && !stepLogs.isEmpty()) {
+                output.put("logs", stepLogs);
             }
             if (waitingStep && execution.uiRequest() != null) {
                 output.put("uiRequest", execution.uiRequest());
@@ -421,6 +477,10 @@ public class RuntimeWorkflowDebugService {
                 output.put("interactionId", execution.interactionId());
             }
             String stepStatus = waitingStep ? "WAITING" : (failedStep ? "ERROR" : "SUCCESS");
+            String stepErrorCode = failedStep
+                    ? firstText(text(rawStep.get("errorCode")), execution.code()) : null;
+            String stepErrorMessage = failedStep
+                    ? firstText(text(rawStep.get("errorMessage")), execution.answer()) : null;
             steps.add(new DebugStepResult(
                     i,
                     nodeId,
@@ -443,8 +503,8 @@ public class RuntimeWorkflowDebugService {
                     text(rawStep.get("route")),
                     null,
                     null,
-                    failedStep ? execution.code() : null,
-                    failedStep ? execution.answer() : null));
+                    stepErrorCode,
+                    stepErrorMessage));
         }
         String failedNodeId = execution.nodeId();
         if (!execution.success() && !execution.isWaitingUser() && StringUtils.hasText(failedNodeId)
@@ -754,6 +814,13 @@ public class RuntimeWorkflowDebugService {
         return context;
     }
 
+    private static Map<String, Object> safeUnmodifiableCopy(Map<String, Object> source) {
+        if (source == null || source.isEmpty()) {
+            return Map.of();
+        }
+        return java.util.Collections.unmodifiableMap(new LinkedHashMap<>(source));
+    }
+
     private Map<String, Object> outputState(Map<String, Object> inputContext,
                                             String answer,
                                             String code,
@@ -827,6 +894,21 @@ public class RuntimeWorkflowDebugService {
         return StringUtils.hasText(text) ? text.trim() : null;
     }
 
+    private String serializeOptionalGraphSpec(Object rawGraphSpec) {
+        if (rawGraphSpec == null) {
+            return null;
+        }
+        if (rawGraphSpec instanceof CharSequence cs) {
+            String text = cs.toString().trim();
+            return text.isEmpty() ? null : text;
+        }
+        try {
+            return objectMapper.writeValueAsString(rawGraphSpec);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private String firstText(String... values) {
         for (String value : values) {
             if (StringUtils.hasText(value)) {
@@ -885,9 +967,26 @@ public class RuntimeWorkflowDebugService {
                                   String canvasJson,
                                   String message,
                                   Map<String, Object> inputParams,
-                                  Map<String, Object> debugOptions) {
+                                  Map<String, Object> debugOptions,
+                                  Object graphSpec) {
+        public DebugRunRequest(String workflowId,
+                               String workflowKeySlug,
+                               String workflowName,
+                               String workflowKind,
+                               String projectCode,
+                               String executionEngine,
+                               String modelInstanceId,
+                               String graphSpecJson,
+                               String canvasJson,
+                               String message,
+                               Map<String, Object> inputParams,
+                               Map<String, Object> debugOptions) {
+            this(workflowId, workflowKeySlug, workflowName, workflowKind, projectCode, executionEngine,
+                    modelInstanceId, graphSpecJson, canvasJson, message, inputParams, debugOptions, null);
+        }
+
         private static DebugRunRequest empty() {
-            return new DebugRunRequest(null, null, null, null, null, null, null, null, null, null, Map.of(), Map.of());
+            return new DebugRunRequest(null, null, null, null, null, null, null, null, null, null, Map.of(), Map.of(), null);
         }
     }
 
@@ -902,9 +1001,26 @@ public class RuntimeWorkflowDebugService {
                                    String canvasJson,
                                    String nodeId,
                                    String message,
-                                   Map<String, Object> state) {
+                                   Map<String, Object> state,
+                                   Object graphSpec) {
+        public NodeDebugRequest(String workflowId,
+                                String workflowKeySlug,
+                                String workflowName,
+                                String workflowKind,
+                                String projectCode,
+                                String executionEngine,
+                                String modelInstanceId,
+                                String graphSpecJson,
+                                String canvasJson,
+                                String nodeId,
+                                String message,
+                                Map<String, Object> state) {
+            this(workflowId, workflowKeySlug, workflowName, workflowKind, projectCode, executionEngine,
+                    modelInstanceId, graphSpecJson, canvasJson, nodeId, message, state, null);
+        }
+
         private static NodeDebugRequest empty() {
-            return new NodeDebugRequest(null, null, null, null, null, null, null, null, null, null, null, Map.of());
+            return new NodeDebugRequest(null, null, null, null, null, null, null, null, null, null, null, Map.of(), null);
         }
     }
 

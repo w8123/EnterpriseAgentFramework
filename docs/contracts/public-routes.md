@@ -25,9 +25,15 @@ Model 服务除健康探针外均验证服务间 HMAC，管理入口仅接受 Co
 | Agent 执行 | `/api/runtime/agents/execute/**` | Runtime | 当前入口的可信执行身份 |
 | Workflow 与 Studio | `/api/workflows/**` | Runtime | 平台会话；AI Coding 子资源使用项目 Key |
 | 运行与交互 | `/api/runops/**`、`/api/traces/**`、`/api/runtime/interactions/**` | Runtime；对话由 Control 聚合 | 平台会话与资源授权 |
-| 评测与自动化 | `/api/runtime/evals/**`、`/api/automations/**` | Runtime | 目标版本、平台权限与项目范围 |
+| 评测与自动化 | `/api/runtime/evals/**`（支持 `AGENT` 与 `WORKFLOW` 目标及 `LLM_JUDGE` 裁判套件）、`/api/automations/**`（含 `:rotate-webhook-secret`） | Runtime | 目标版本、平台权限与项目范围 |
+| 自动化入站 Webhook | `POST /api/v1/webhooks/automations/{automationKey}` | Control → Runtime | 独立协议入口；由自动化固定版本校验 Bearer Token（`Authorization: Bearer` / `X-Webhook-Secret`）或 HMAC-SHA256（`X-ReachAI-Signature` + `X-ReachAI-Timestamp` ±300s 防重放），支持 `X-Delivery-Id`/`X-Idempotency-Key` 幂等去重与 JSON Payload 映射 |
+| 外部 IM 审批回调 Webhook | `POST /api/v1/webhooks/approvals/{interactionId}` | Control → Runtime | 独立协议入口；由 Runtime 按该审批会话加密存储的回调密钥校验时间戳 HMAC-SHA256 签名（`X-ReachAI-Timestamp` ±300s + `X-ReachAI-Signature: sha256=...`），兼容飞书交互卡片/钉钉/企业微信/标准 JSON 审批载荷并幂等记录批准或拒绝决定 |
 | 知识与模型 | 受保护 `/ai/**`、`/model/**`，`/api/knowledge/**` | Knowledge / Model | Control 平台会话或受签名内部调用 |
-| Java 项目资源调用 | `POST /api/project-resources/{projectCode}/model/generate`、`POST /api/project-resources/{projectCode}/knowledge/search` | Control → Model / Knowledge | 项目精确正文签名、项目 ID 与资源别名授权；所有者复核资源归属。[Java 用法](../developer/java-resources.md) |
+| Java 项目资源调用 | `POST /api/project-resources/{projectCode}/model/generate`、`POST /api/project-resources/{projectCode}/knowledge/search` | Control → Model / Knowledge | 项目精确正文签名、项目 ID 与资源别名授权（支持 Control 动态库配置叠加 YAML 基线）；所有者复核资源归属。[Java 用法](../developer/java-resources.md) |
+| 项目资源动态授权 | `GET/PUT/DELETE /api/platform/project-resource-grants/{projectCode}` | Control | 平台会话与对应项目的平台读/写权限；写入记录审计日志并叠加在 YAML 基线之上 |
+| 项目工作流执行与驱动 | `POST /api/project-workflows/{projectCode}/run`、`POST /api/project-workflows/{projectCode}/stream`、`POST /api/project-workflows/{projectCode}/start`、`GET /api/project-workflows/{projectCode}/executions/{executionId}`、`GET /api/project-workflows/{projectCode}/executions/{executionId}/trace`、`POST /api/project-workflows/{projectCode}/executions/query`、`POST /api/project-workflows/{projectCode}/executions/{executionId}/signal`、`POST /api/project-workflows/{projectCode}/executions/{executionId}/cancel` | Control → Runtime | 项目精确正文签名；仅执行本项目已发布 Workflow 版本，支持实时 Token SSE、跨实例幂等去重、业务单号查询、OTLP Trace 读取、签名回调 Webhook（Standard/飞书/钉钉/企微）、人工审批/交互挂起恢复（`signal`）与硬中断取消 |
+| Workflow 对外 API 配置 | `GET/PUT /api/workflows/{workflowId}/external-api`、`POST /api/workflows/{workflowId}/external-api/rotate-secret`、`GET/POST /api/workflows/{workflowId}/external-api/keys`、`DELETE /api/workflows/{workflowId}/external-api/keys/{keyId}` | Control | 平台会话；读取与列举 Key 需项目范围 `workflow:read`，启停、轮换、签发与吊销 Key 需 `workflow:publish`；秘钥仅存 SHA-256 摘要，生成或重置时明文仅展示一次 |
+| Workflow 对外 API 执行 | `POST /api/v1/workflows/{workflowId}/files/upload`、`GET /api/v1/workflows/{workflowId}/parameters`、`POST /api/v1/workflows/{workflowId}/run`、`POST /api/v1/workflows/{workflowId}/stream`、`POST /api/v1/workflows/{workflowId}/start`、`GET /api/v1/workflows/{workflowId}/executions/{executionId}`、`GET /api/v1/workflows/{workflowId}/executions/{executionId}/trace`、`POST /api/v1/workflows/{workflowId}/executions/{executionId}/cancel` | Control → Runtime / Knowledge | 路径 `workflowId` + 请求头 `Authorization: Bearer <secret>` 或 `X-Workflow-Secret`（支持命名多 API Key 与默认单秘钥，禁止 URL 查询参数）；支持 ≤12MB 临时文件对象存储上传（返回 `reachai-file://` 引用，24h TTL）、参数/Schema 发现、可选 `conversationId` 多轮对话态持久化、OTLP 链路查询、按 Key 隔离的滑动窗口限流（`429` + `Retry-After`）、可选 `versionId`、幂等键与 Webhook 回调，不支持人工交互/审批挂起 |
 | 业务索引写入 | `/api/knowledge-ingress/**` | Knowledge | 项目精确 body 签名 |
 | 主动感知上报 | `/api/activity-ingress/**` | Control | 项目精确 body 签名 |
 | 嵌入对话与页面 | `/api/embed/**`、`/embed/**` | Control，执行经 Runtime | 项目换令牌；业务接口使用 Embed 身份 |
@@ -51,5 +57,7 @@ Model 服务除健康探针外均验证服务间 HMAC，管理入口仅接受 Co
 普通手动页面切换可用 `POST /api/embed/chat/sessions/{sessionId}/page-transfers` 在空闲的当前页面签发一次性短期迁移票据；目标页面使用新的 Embed Token 调用同路径下 `POST /claim`，提交 `transferTicket`、`bridgeActions` 和 `sdkVersion`。服务端校验业务身份、同源、目标页面目录和路径，并在事务内消费票据及更新页面绑定；同一目标实例重试是幂等的。会话正在执行、等待或结果不确定，以及签发后有新对话或清空时，迁移将被拒绝。旧会话没有可验证的运行跟踪时，须重新创建会话或成功清空上下文后才能使用该能力。票据是短期敏感值，宿主不应记录或跨标签共享。
 
 员工个人记忆关联由 `/api/employee-portal/memory-identities` 下的一次性码签发、确认及解除接口处理；确认需要两个独立的有效员工会话。管理员可通过 `/api/platform/personal-memory-identity-links` 代办关联或解除，须拥有全局业务用户管理权限并记录核验依据。关联只共享个人层记忆。
+
+员工个人页工作流应用由 `/api/employee-portal/workflows`（列表）及 `/api/employee-portal/workflows/{workflowId}/{parameters,run,files/upload}` 提供；服务端校验当前员工会话，并仅放行员工有权接入的业务系统中已开启对外应用且存在已发布 `ACTIVE` 版本的工作流，单员工限流并记录审计，执行经 Control 签名转发至 Runtime，文件上传经 Knowledge 对象存储返回 `reachai-file://` 引用。
 
 精确路径、方法、代理与授权由 `check-physical-service-route-contracts.mjs`、`check-frontend-public-api-routes.mjs`、`check-internal-api-contracts.mjs` 以及 Control 路由策略验证。详细服务间清单见[内部 API](internal-apis.md)，凭证语义见[安全](../security.md)。

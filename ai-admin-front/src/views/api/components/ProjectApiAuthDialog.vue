@@ -50,7 +50,7 @@
     <CredentialCreateDialog v-if="current" v-model="credentialDialog" project-only :project-id="projectId" :project-code="projectCode"
       :allowed-types="['API_KEY_HEADER', 'BEARER']" :initial-type="authMode === 'API_KEY_HEADER' ? 'API_KEY_HEADER' : 'BEARER'"
       :editing="editingCredential" @created="credentialCreated" @updated="credentialUpdated" />
-    <HttpEgressHostDialog v-if="isPlatformAdmin" v-model="egressDialog" :suggested-host="originHost" />
+    <HttpEgressHostDialog v-if="isPlatformAdmin" v-model="egressDialog" :suggested-host="originHost" :suggested-port="originPort" :project-code="projectCode" />
     <template #footer>
       <el-button @click="emit('update:modelValue', false)">关闭</el-button>
       <el-button v-if="current" type="primary" :loading="saving" :disabled="!canWrite || !current.configurationAllowed" @click="save">保存</el-button>
@@ -101,6 +101,13 @@ const egressDialog = ref(false)
 const refreshNote = ref('')
 const isPlatformAdmin = computed(() => hasPlatformPermission(platformSessionUser.value?.permissions, PLATFORM_PERMISSION_ADMIN))
 const originHost = computed(() => { try { return new URL(origin.value.trim()).hostname } catch { return '' } })
+const originPort = computed(() => {
+  try {
+    const parsed = new URL(origin.value.trim())
+    if (parsed.port) return Number(parsed.port)
+    return parsed.protocol === 'https:' ? 443 : parsed.protocol === 'http:' ? 80 : null
+  } catch { return null }
+})
 let sequence = 0
 
 const eligibleCredentials = computed(() => credentials.value.filter(item => item.scope === 'PROJECT'

@@ -23,6 +23,13 @@ public class DocumentImportPublicationGuard {
         executions.lockForPublication(context, knowledgeBaseId);
     }
 
+    public void retireWorkflowUpsertTarget(PipelineContext context, Long knowledgeBaseId) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("工作流覆盖退场必须处于元数据事务中");
+        }
+        executions.retireWorkflowUpsertPrevious(context, knowledgeBaseId);
+    }
+
     private PipelineException denied(PipelineContext context) {
         return new PipelineException("METADATA_PERSIST", context.getFileId(), "索引执行租约已失效，拒绝发布元数据");
     }

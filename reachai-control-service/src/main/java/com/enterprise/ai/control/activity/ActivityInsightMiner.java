@@ -83,6 +83,9 @@ public final class ActivityInsightMiner {
         }
         List<List<String>> frequent = supportSessions.entrySet().stream()
                 .filter(entry -> entry.getValue().size() >= minSupport)
+                .sorted(Comparator.comparingInt((Map.Entry<List<String>, Set<Integer>> e) -> e.getValue().size())
+                        .reversed())
+                .limit(200)
                 .map(Map.Entry::getKey)
                 .collect(Collectors.toList());
         // Drop a sequence when a longer one containing it happens almost as often: the longer one says more.
@@ -115,31 +118,32 @@ public final class ActivityInsightMiner {
         Map<String, Map<String, Integer>> errors = new HashMap<>();
         Map<String, Map<String, Integer>> pages = new HashMap<>();
         for (List<ActivityEventEntity> session : sessions) {
+            Set<String> activeFailureStreak = new HashSet<>();
             for (int i = 0; i < session.size(); i++) {
                 ActivityEventEntity event = session.get(i);
-                int[] c = counts.computeIfAbsent(event.getOperationKey(), key -> new int[4]);
+                String op = event.getOperationKey();
+                int[] c = counts.computeIfAbsent(op, key -> new int[4]);
                 c[0]++;
-                if (!"FAILED".equals(event.getOutcome())) continue;
+                if (!"FAILED".equals(event.getOutcome())) {
+                    if (activeFailureStreak.remove(op)) {
+                        c[2]++;
+                    }
+                    continue;
+                }
                 c[1]++;
-                failedUsers.computeIfAbsent(event.getOperationKey(), key -> new HashSet<>()).add(who(event));
+                failedUsers.computeIfAbsent(op, key -> new HashSet<>()).add(who(event));
                 if (event.getErrorMessage() != null) {
-                    errors.computeIfAbsent(event.getOperationKey(), key -> new HashMap<>())
+                    errors.computeIfAbsent(op, key -> new HashMap<>())
                             .merge(event.getErrorMessage(), 1, Integer::sum);
                 }
                 if (event.getPagePath() != null) {
-                    pages.computeIfAbsent(event.getOperationKey(), key -> new HashMap<>())
+                    pages.computeIfAbsent(op, key -> new HashMap<>())
                             .merge(event.getPagePath(), 1, Integer::sum);
                 }
-                boolean recovered = false;
-                for (int j = i + 1; j < session.size(); j++) {
-                    ActivityEventEntity later = session.get(j);
-                    if (later.getOperationKey().equals(event.getOperationKey())) {
-                        if (!"FAILED".equals(later.getOutcome())) recovered = true;
-                        break;
-                    }
-                }
-                if (recovered) c[2]++;
-                else c[3]++;
+                activeFailureStreak.add(op);
+            }
+            for (String unresolvedOp : activeFailureStreak) {
+                counts.computeIfAbsent(unresolvedOp, key -> new int[4])[3]++;
             }
         }
         List<Candidate> result = new ArrayList<>();

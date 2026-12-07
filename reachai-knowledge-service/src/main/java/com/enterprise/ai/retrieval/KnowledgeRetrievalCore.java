@@ -91,6 +91,8 @@ public class KnowledgeRetrievalCore {
         internal.setUserId(request.getAuditUserId() == null ? request.getUserId() : request.getAuditUserId());
         internal.setAccessibleFileIds(request.getAccessibleFileIds());
         internal.setFileIdFilterExpression(request.getFileIdFilterExpression());
+        internal.setMetadataFilters(request.getMetadataFilters());
+        internal.setMetadataFilterLogic(request.getMetadataFilterLogic());
         return internal;
     }
 
@@ -110,7 +112,11 @@ public class KnowledgeRetrievalCore {
                         .keywordScore(item.getKeywordScore())
                         .rerankScore(item.getRerankScore())
                         .fileName(item.getFileName())
+                        .fileType(item.getFileType())
                         .fileId(item.getFileId())
+                        .title(item.getTitle())
+                        .elementType(item.getElementType())
+                        .sectionPath(item.getSectionPath())
                         .knowledgeBaseCode(item.getKnowledgeBaseCode())
                         .chunkIndex(item.getChunkIndex())
                         .hitCount(item.getHitCount())

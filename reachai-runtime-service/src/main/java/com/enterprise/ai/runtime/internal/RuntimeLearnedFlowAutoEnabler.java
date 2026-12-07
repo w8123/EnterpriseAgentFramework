@@ -28,6 +28,7 @@ public class RuntimeLearnedFlowAutoEnabler {
     private final RuntimeLearnedFlowService flows;
     private final RuntimeProjectEvalSettingLookup settings;
     private final boolean enabled;
+    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     public RuntimeLearnedFlowAutoEnabler(RuntimeLearnedFlowService flows, RuntimeProjectEvalSettingLookup settings,
                                          @Value("${reachai.learned-flow.auto-enable:true}") boolean enabled) {
@@ -36,18 +37,30 @@ public class RuntimeLearnedFlowAutoEnabler {
         this.enabled = enabled;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setJdbcTemplate(org.springframework.jdbc.core.JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
     @Scheduled(cron = "${reachai.learned-flow.auto-enable-cron:0 37 * * * *}")
     public void run() {
         if (!enabled) return;
-        List<String> projects;
-        try {
-            projects = settings.autoEnableProjects();
-        } catch (RuntimeException unavailable) {
-            log.debug("learned flow auto-enable skipped: {}", unavailable.getMessage());
-            return;
-        }
-        for (String project : projects) {
-            enableFor(project);
+        javax.sql.DataSource dataSource = jdbcTemplate == null ? null : jdbcTemplate.getDataSource();
+        boolean ran = com.enterprise.ai.common.lock.MySqlAdvisoryLock.runIfAcquired(
+                dataSource, "reachai_learned_flow_auto_enabler", () -> {
+                    List<String> projects;
+                    try {
+                        projects = settings.autoEnableProjects();
+                    } catch (RuntimeException unavailable) {
+                        log.debug("learned flow auto-enable skipped: {}", unavailable.getMessage());
+                        return;
+                    }
+                    for (String project : projects) {
+                        enableFor(project);
+                    }
+                });
+        if (!ran) {
+            log.debug("learned flow auto-enable skipped: another replica holds the lock");
         }
     }
 

@@ -27,6 +27,8 @@ const handlers = [
   ['PARALLEL', 'parallelNodeHandler', 'executeParallel', 'RuntimeParallelNodeHandler.java'],
   ['CODE', 'computeNodeHandlers', 'executeCode', 'RuntimeComputeNodeHandlers.java'],
   ['LIST_OPERATOR', 'computeNodeHandlers', 'executeListOperator', 'RuntimeComputeNodeHandlers.java'],
+  ['DOCUMENT_EXTRACT', 'computeNodeHandlers', 'executeDocumentExtract', 'RuntimeComputeNodeHandlers.java'],
+  ['MCP_CALL', 'mcpNodeHandler', 'executeMcpCall', 'RuntimeMcpClientNodeHandler.java'],
   ['SUB_WORKFLOW', 'integrationNodeHandlers', 'executeSubWorkflow', 'RuntimeIntegrationNodeHandlers.java'],
   ['KNOWLEDGE_WRITE', 'integrationNodeHandlers', 'executeKnowledgeWrite', 'RuntimeIntegrationNodeHandlers.java'],
   ['HUMAN_APPROVAL', 'actionNodeHandlers', 'executeHumanApproval', 'RuntimeActionNodeHandlers.java']

@@ -193,12 +193,21 @@ public class McpEmployeeProtocolService {
                 .orElseGet(() -> {
                     String userName = businessUserSyncService.activeAccount(tenant, businessUserId.get(), system)
                             .map(BusinessSystemAccount::userName).orElse(null);
-                    // The hash is of a secret nobody ever receives, so this connection cannot be used as a key.
+                    // Deterministic hash per (tenant, businessUser, system, account) prevents concurrent duplicate rows
+                    // while remaining unusable as an external bearer credential.
                     String unusableKeyHash = AiToolConnectionService.sha256Hex(
-                            "assistant:" + UUID.randomUUID() + ":" + UUID.randomUUID());
-                    return connectionRepository.create(new AiToolConnection(null, tenant, businessUserId.get(),
-                            system, account, userName, AiToolKind.ASSISTANT, "assistant",
-                            AiToolConnectionStatus.ACTIVE, null, null, now, List.of(connected)), unusableKeyHash);
+                            "assistant-singleton:" + tenant + "\n" + businessUserId.get() + "\n" + system + "\n" + account);
+                    try {
+                        return connectionRepository.create(new AiToolConnection(null, tenant, businessUserId.get(),
+                                system, account, userName, AiToolKind.ASSISTANT, "assistant",
+                                AiToolConnectionStatus.ACTIVE, null, null, now, List.of(connected)), unusableKeyHash);
+                    } catch (org.springframework.dao.DataIntegrityViolationException race) {
+                        return connectionRepository.findByOwner(tenant, businessUserId.get()).stream()
+                                .filter(found -> found.toolKind() == AiToolKind.ASSISTANT && found.usable(now)
+                                        && system.equals(found.appId()) && account.equals(found.externalUserId()))
+                                .findFirst()
+                                .orElseThrow(() -> race);
+                    }
                 });
         Optional<SystemSession> session = usableSystem(connection, connected);
         if (session.isEmpty()) {

@@ -1,6 +1,6 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { defineComponent, h, nextTick } from 'vue'
+import { computed, defineComponent, h, inject, nextTick, provide } from 'vue'
 import {
   createMemoryHistory,
   createRouter,
@@ -8,7 +8,7 @@ import {
   type RouteRecordRaw,
 } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import WorkflowList from './WorkflowList.vue'
 import AppSidebar from '@/components/common/AppSidebar.vue'
 import {
@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   getScanProjects: vi.fn(),
   listWorkflows: vi.fn(),
   createWorkflow: vi.fn(),
+  deleteWorkflow: vi.fn(),
 }))
 
 vi.mock('@/api/scanProject', () => ({
@@ -41,6 +42,7 @@ vi.mock('@/api/scanProject', () => ({
 vi.mock('@/api/workflow', () => ({
   listWorkflows: (...args: unknown[]) => mocks.listWorkflows(...args),
   createWorkflow: (...args: unknown[]) => mocks.createWorkflow(...args),
+  deleteWorkflow: (...args: unknown[]) => mocks.deleteWorkflow(...args),
 }))
 
 vi.mock('element-plus', async (importOriginal) => ({
@@ -49,6 +51,9 @@ vi.mock('element-plus', async (importOriginal) => ({
     error: vi.fn(),
     success: vi.fn(),
     warning: vi.fn(),
+  },
+  ElMessageBox: {
+    confirm: vi.fn(),
   },
 }))
 
@@ -118,9 +123,13 @@ const ElButtonStub = defineComponent({
   props: { loading: Boolean, disabled: Boolean },
   inheritAttrs: false,
   emits: ['click'],
-  setup: (_props, { attrs, slots, emit }) => () => h(
+  setup: (props, { attrs, slots, emit }) => () => h(
     'button',
-    { ...attrs, onClick: () => emit('click') },
+    {
+      ...attrs,
+      disabled: props.disabled || props.loading,
+      onClick: (event: MouseEvent) => emit('click', event),
+    },
     slots.default?.(),
   ),
 })
@@ -176,14 +185,42 @@ const ElInputStub = defineComponent({
   setup: (props) => () => h('input', { value: props.modelValue, placeholder: props.placeholder }),
 })
 
+const TABLE_ROWS_KEY = Symbol('el-table-rows')
+const TABLE_ROW_CLICK_KEY = Symbol('el-table-row-click')
+
 const ElTableStub = defineComponent({
   name: 'ElTable',
   props: { data: { type: Array, default: () => [] } },
-  setup: (props, { slots, expose }) => {
+  emits: ['row-click'],
+  setup: (props, { slots, expose, emit }) => {
+    provide(TABLE_ROWS_KEY, computed(() => props.data as Record<string, unknown>[]))
+    provide(TABLE_ROW_CLICK_KEY, (row: Record<string, unknown>) => emit('row-click', row))
     expose({ doLayout: () => {} })
     return () => h('div', { class: 'el-table-stub' }, props.data.length
       ? slots.default?.()
       : slots.empty?.())
+  },
+})
+
+const ElTableColumnStub = defineComponent({
+  name: 'ElTableColumn',
+  props: { label: { type: String, default: '' } },
+  setup: (props, { slots }) => {
+    const rows = inject<{ value: Record<string, unknown>[] }>(TABLE_ROWS_KEY, { value: [] })
+    const onRowClick = inject<(row: Record<string, unknown>) => void>(TABLE_ROW_CLICK_KEY, () => {})
+    return () => h(
+      'div',
+      { class: 'el-table-column-stub', 'data-column-label': props.label },
+      rows.value.map((row) => h(
+        'div',
+        {
+          class: 'el-table-cell-stub',
+          'data-row-id': String(row.id ?? ''),
+          onClick: () => onRowClick(row),
+        },
+        slots.default?.({ row }),
+      )),
+    )
   },
 })
 
@@ -297,10 +334,7 @@ async function mountWorkflowList(path: string, includeSidebar = false, sidebarCo
         ElSelect: ElSelectStub,
         ElOption: ElOptionStub,
         ElTable: ElTableStub,
-        ElTableColumn: defineComponent({
-          name: 'ElTableColumn',
-          setup: () => () => null,
-        }),
+        ElTableColumn: ElTableColumnStub,
         ElTag: passthroughStub('ElTag'),
         ElPagination: passthroughStub('ElPagination'),
         ElIcon: passthroughStub('ElIcon'),
@@ -333,6 +367,8 @@ describe('WorkflowList project scope integration', () => {
     mocks.getScanProjects.mockResolvedValue({ data: [createProject(1, 'project-a'), createProject(2, 'project-b')] })
     mocks.listWorkflows.mockResolvedValue({ data: [] })
     mocks.createWorkflow.mockResolvedValue({ data: createWorkflow('created', null, null) })
+    mocks.deleteWorkflow.mockResolvedValue({ data: undefined })
+    vi.mocked(ElMessageBox.confirm).mockResolvedValue('confirm' as never)
   })
 
   afterEach(() => {
@@ -811,6 +847,117 @@ describe('WorkflowList project scope integration', () => {
     await settle()
     await workflowVm.submitCreateWorkflow()
     expect(mocks.createWorkflow).not.toHaveBeenCalled()
+  })
+
+  it('shows draft delete entry only for deletable drafts with write permission across project and platform rows', async () => {
+    authenticate(['project-a', 'project-b'], ['project-a'], true, false)
+    const deletableDraft = createWorkflow('draft-a', 1, 'project-a')
+    const activeWorkflow: WorkflowWorkingCopy = {
+      ...createWorkflow('active-a', 1, 'project-a'),
+      status: 'ACTIVE',
+      deletable: false,
+    }
+    const readonlyProjectDraft = createWorkflow('draft-b', 2, 'project-b')
+    const platformDraft = createWorkflow('draft-platform', null, null)
+    mocks.listWorkflows.mockResolvedValue({
+      data: [deletableDraft, activeWorkflow, readonlyProjectDraft, platformDraft],
+    })
+
+    const mounted = await mountWorkflowList('/workflows?scope=all')
+    const actionColumn = mounted.workflowWrapper.find('[data-column-label="操作"]')
+    expect(actionColumn.exists()).toBe(true)
+
+    const cellText = (id: string) => actionColumn.find(`[data-row-id="${id}"]`).text()
+    expect(cellText('draft-a')).toContain('编排')
+    expect(cellText('draft-a')).toContain('删除')
+    expect(cellText('active-a')).toContain('编排')
+    expect(cellText('active-a')).not.toContain('删除')
+    expect(cellText('draft-b')).not.toContain('删除')
+    expect(cellText('draft-b')).not.toContain('编排')
+    expect(cellText('draft-platform')).not.toContain('删除')
+
+    authenticate([], [], true, true)
+    await settle()
+    const refreshedPlatformCell = mounted.workflowWrapper
+      .find('[data-column-label="操作"] [data-row-id="draft-platform"]')
+    expect(refreshedPlatformCell.text()).toContain('编排')
+    expect(refreshedPlatformCell.text()).toContain('删除')
+  })
+
+  it('confirms and deletes a draft without navigating to studio, then refreshes the list', async () => {
+    authenticate(['project-a'], ['project-a'])
+    const draftA = createWorkflow('draft-del', 1, 'project-a')
+    mocks.listWorkflows
+      .mockResolvedValueOnce({ data: [draftA] })
+      .mockResolvedValueOnce({ data: [] })
+
+    const mounted = await mountWorkflowList('/workflows?projectId=1&projectCode=project-a')
+    const deleteButton = mounted.workflowWrapper
+      .find('[data-column-label="操作"] [data-row-id="draft-del"]')
+      .findAll('button')
+      .find((button) => button.text().trim() === '删除')
+    expect(deleteButton).toBeDefined()
+
+    await deleteButton!.trigger('click')
+    await settle()
+
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+    expect(mocks.deleteWorkflow).toHaveBeenCalledWith('draft-del')
+    expect(ElMessage.success).toHaveBeenCalledWith('Workflow 草稿已删除')
+    expect(mocks.listWorkflows).toHaveBeenCalledTimes(2)
+    expect(mounted.router.currentRoute.value.name).toBe('WorkflowList')
+  })
+
+  it('does not delete when confirmation is cancelled and surfaces API errors when deletion fails', async () => {
+    authenticate(['project-a'], ['project-a'])
+    const draftA = createWorkflow('draft-cancel', 1, 'project-a')
+    mocks.listWorkflows.mockResolvedValue({ data: [draftA] })
+    vi.mocked(ElMessageBox.confirm).mockRejectedValueOnce('cancel')
+
+    const mounted = await mountWorkflowList('/workflows?projectId=1&projectCode=project-a')
+    const deleteButton = mounted.workflowWrapper
+      .find('[data-column-label="操作"] [data-row-id="draft-cancel"]')
+      .findAll('button')
+      .find((button) => button.text().trim() === '删除')
+
+    await deleteButton!.trigger('click')
+    await settle()
+    expect(mocks.deleteWorkflow).not.toHaveBeenCalled()
+    expect(ElMessage.error).not.toHaveBeenCalled()
+
+    vi.mocked(ElMessageBox.confirm).mockResolvedValueOnce('confirm' as never)
+    mocks.deleteWorkflow.mockRejectedValueOnce({
+      response: { data: { message: '该 Workflow 仍被 Agent 配置为 Workflow-as-Tool' } },
+    })
+    await deleteButton!.trigger('click')
+    await settle()
+
+    expect(mocks.deleteWorkflow).toHaveBeenCalledWith('draft-cancel')
+    expect(ElMessage.error).toHaveBeenCalledWith('该 Workflow 仍被 Agent 配置为 Workflow-as-Tool')
+  })
+
+  it('aborts a pending delete if the route scope changes before confirmation resolves', async () => {
+    authenticate(['project-a', 'project-b'], ['project-a', 'project-b'])
+    const draftA = createWorkflow('draft-race', 1, 'project-a')
+    mocks.listWorkflows.mockResolvedValue({ data: [draftA] })
+    let resolveConfirm!: () => void
+    vi.mocked(ElMessageBox.confirm).mockReturnValueOnce(new Promise((resolve) => {
+      resolveConfirm = () => resolve('confirm' as never)
+    }))
+
+    const mounted = await mountWorkflowList('/workflows?projectId=1&projectCode=project-a')
+    const deleteButton = mounted.workflowWrapper
+      .find('[data-column-label="操作"] [data-row-id="draft-race"]')
+      .findAll('button')
+      .find((button) => button.text().trim() === '删除')
+
+    await deleteButton!.trigger('click')
+    await mounted.router.push('/workflows?projectId=2&projectCode=project-b')
+    await settle()
+    resolveConfirm()
+    await settle()
+
+    expect(mocks.deleteWorkflow).not.toHaveBeenCalled()
   })
 
 })

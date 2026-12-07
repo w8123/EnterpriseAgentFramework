@@ -35,12 +35,27 @@ public interface RuntimeKnowledgeRetrievalClient {
         private List<String> knowledgeBaseCodes;
         private List<com.enterprise.ai.common.knowledge.ProjectKnowledgeBinding> sdkKnowledgeBindings;
         private String userId;
+        /** Verified caller identity domain (e.g. "PLATFORM" or "PROJECT:<code>"). */
+        private String identityDomain;
         private Integer topK;
         private Float similarityThreshold;
         private String searchMode;
         private Boolean rerankEnabled;
         /** Conversation trace the hit log links back to. */
         private String traceId;
+        private List<MetadataFilter> metadataFilters;
+        private String metadataFilterLogic;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    class MetadataFilter {
+        private String field;
+        private String operator;
+        private String value;
     }
 
     @Data

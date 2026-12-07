@@ -23,7 +23,9 @@ reachai:
 
 `workspace-id` 绑定项目可访问的工作区。读取工作区共享库时此项必填，并须与知识库现有工作区相同。读取项目库时可省略，知识服务始终核对项目归属。
 
-例如，保存为 `project-resources.yml` 后，可在原 Control 启动命令末尾追加 `--spring.config.additional-location=file:./project-resources.yml`。保留部署现有的附加配置位置。按部署方式重启全部 Control 实例。撤销授权时删除对应别名并重新加载部署配置。相同项目编码关联的数字 ID 发生变化时，既有授权自动失效。
+例如，保存为 `project-resources.yml` 后，可在原 Control 启动命令末尾追加 `--spring.config.additional-location=file:./project-resources.yml`。保留部署现有的附加配置位置。按部署方式重启全部 Control 实例。也可在不重启 Control 的情况下，由具备对应项目平台写权限的管理员通过 `GET/PUT/DELETE /api/platform/project-resource-grants/{projectCode}` 动态维护数据库授权覆盖（表 `control_project_resource_grant`，叠加在 YAML 基线之上并记审计）。撤销授权时删除对应别名或动态覆盖。相同项目编码关联的数字 ID 发生变化时，既有授权自动失效。
+
+此外，业务代码可直接注入或创建 Java 8 客户端 `ReachWorkflowClient`，通过项目精确正文签名调用本项目已发布 Workflow（`run`、`stream`、`start`、`getExecution`、`signal`/`approve`/`reject`、`cancel`），无需先把 Workflow 发布到 MCP。
 
 代码定义的 Agent、Workflow 会固定发布时使用的模型、知识库或托管执行器绑定。运行需要这些资源时，Runtime 向 Control 复核项目、原别名与实际目标。撤销别名、将别名改指其他资源，或者 Control 暂时不可达，都会阻止后续受该授权保护的调用。更换资源应重新同步并发布。已经发出的供应商请求按原调用完成。
 

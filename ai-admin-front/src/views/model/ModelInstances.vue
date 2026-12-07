@@ -14,6 +14,7 @@ import {
 } from '@element-plus/icons-vue'
 import CollapsibleHeaderRegion from '@/components/common/CollapsibleHeaderRegion.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
+import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import {
   LiquidGlassButton,
   LiquidGlassEmptyState,
@@ -257,6 +258,7 @@ onMounted(loadInstances)
         <template #actions>
           <LiquidGlassButton source="wallpaper" :icon="Refresh" :loading="loading" @click="loadInstances">刷新</LiquidGlassButton>
           <LiquidGlassButton v-if="canManageModels" source="wallpaper" :icon="Setting" @click="catalogSettingsVisible = true">目录设置</LiquidGlassButton>
+          <AiHandoffButton v-if="canManageModels" scenario="model-manage" />
           <LiquidGlassButton v-if="canManageModels" source="wallpaper" type="primary" :icon="Plus" @click="openOnboarding()">接入模型</LiquidGlassButton>
         </template>
       </PageHeader>

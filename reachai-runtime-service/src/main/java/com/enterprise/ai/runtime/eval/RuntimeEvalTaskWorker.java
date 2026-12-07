@@ -1,9 +1,15 @@
 package com.enterprise.ai.runtime.eval;
 
+import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionCancellation;
+import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionEventSink;
+import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
+import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutor;
 import com.enterprise.ai.runtime.execution.policy.RuntimeEvalExecutionContext;
+import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.enterprise.ai.runtime.supervisor.RuntimeAgentExecutionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -43,6 +49,12 @@ public class RuntimeEvalTaskWorker {
     private final RuntimeEvalResultPersistenceService persistence;
     private final RuntimeEvalExperimentService experimentService;
     private final RuntimeEvalJsonSupport json;
+    private RuntimeGraphSpecExecutor graphSpecExecutor;
+
+    @Autowired(required = false)
+    public void setGraphSpecExecutor(RuntimeGraphSpecExecutor graphSpecExecutor) {
+        this.graphSpecExecutor = graphSpecExecutor;
+    }
 
     private final String workerId = "eval-" + ProcessHandle.current().pid() + "-"
             + UUID.randomUUID().toString().substring(0, 8);
@@ -54,6 +66,8 @@ public class RuntimeEvalTaskWorker {
     private int concurrency = 1;
 
     private volatile java.util.concurrent.ExecutorService pool;
+    private volatile java.util.concurrent.Semaphore permits;
+    private volatile int permitsCapacity;
 
     private java.util.concurrent.ExecutorService pool() {
         java.util.concurrent.ExecutorService current = pool;
@@ -73,6 +87,20 @@ public class RuntimeEvalTaskWorker {
         return current;
     }
 
+    private java.util.concurrent.Semaphore permits(int parallel) {
+        java.util.concurrent.Semaphore current = permits;
+        if (current == null || permitsCapacity != parallel) {
+            synchronized (this) {
+                if (permits == null || permitsCapacity != parallel) {
+                    permits = new java.util.concurrent.Semaphore(parallel);
+                    permitsCapacity = parallel;
+                }
+                current = permits;
+            }
+        }
+        return current;
+    }
+
     @jakarta.annotation.PreDestroy
     void shutdown() {
         if (pool != null) pool.shutdownNow();
@@ -85,37 +113,42 @@ public class RuntimeEvalTaskWorker {
             initialDelayString = "${reachai.runtime.eval.worker-initial-delay-ms:5000}",
             fixedDelayString = "${reachai.runtime.eval.worker-poll-delay-ms:1000}")
     public void processAvailableTasks() {
-        int processed = 0;
+        int dispatched = 0;
         try {
-            // Questions wait on the model, not on this machine, so a few run side by side: a dozen
-            // questions take a few minutes instead of ten or more.
+            // Dispatch asynchronously up to concurrency permits so the shared @Scheduled thread pool is never blocked
+            // waiting on long LLM evaluation turns.
             int parallel = Math.max(1, Math.min(8, concurrency));
-            for (; processed < Math.max(1, Math.min(20, Math.max(batchSize, parallel))); ) {
-                List<ClaimedTask> round = new ArrayList<>();
-                while (round.size() < parallel) {
-                    ClaimedTask claimed = claimNext();
-                    if (claimed == null) break;
-                    round.add(claimed);
+            int maxDispatch = Math.max(1, Math.min(20, Math.max(batchSize, parallel)));
+            java.util.concurrent.Semaphore semaphore = permits(parallel);
+            while (dispatched < maxDispatch && semaphore.tryAcquire()) {
+                ClaimedTask claimed;
+                try {
+                    claimed = claimNext();
+                } catch (RuntimeException claimFailure) {
+                    semaphore.release();
+                    throw claimFailure;
                 }
-                if (round.isEmpty()) break;
-                processed += round.size();
-                if (round.size() == 1) {
-                    process(round.get(0));
-                    continue;
+                if (claimed == null) {
+                    semaphore.release();
+                    break;
                 }
-                List<java.util.concurrent.Future<?>> running = new ArrayList<>();
-                for (ClaimedTask claimed : round) running.add(pool().submit(() -> process(claimed)));
-                for (java.util.concurrent.Future<?> one : running) {
-                    try {
-                        one.get();
-                    } catch (java.util.concurrent.ExecutionException failed) {
-                        log.error("Eval task failed outside its own handling: {}", safeMessage(failed.getCause() instanceof Exception cause ? cause : failed));
-                    }
+                dispatched++;
+                try {
+                    pool().submit(() -> {
+                        try {
+                            process(claimed);
+                        } finally {
+                            semaphore.release();
+                        }
+                    });
+                } catch (RuntimeException rejected) {
+                    semaphore.release();
+                    throw rejected;
                 }
             }
             experimentService.refreshOpenExperiments(20);
         } catch (Exception ex) {
-            log.error("Eval worker poll failed after {} task(s): {}", processed, safeMessage(ex));
+            log.error("Eval worker poll failed after {} dispatched task(s): {}", dispatched, safeMessage(ex));
         }
     }
 
@@ -183,17 +216,7 @@ public class RuntimeEvalTaskWorker {
             if (!json.sha256(suite.getConfigJson()).equalsIgnoreCase(suite.getFingerprintSha256())) {
                 throw new IllegalStateException("Eval evaluator suite fingerprint verification failed: " + suite.getId());
             }
-            RuntimeEvalTargetSnapshotService.CapturedTarget target =
-                    targetSnapshotService.loadAgentSnapshot(variant.getTargetSnapshotId());
-            if (!Objects.equals(target.snapshot().getId(), variant.getTargetSnapshotId())
-                    || !Objects.equals(target.snapshot().getFingerprintSha256(), variant.getTargetFingerprint())) {
-                throw new IllegalStateException("Eval variant target snapshot identity verification failed: " + variant.getId());
-            }
-
-            experimentService.markRunning(experiment.getId());
-            persistence.markRunning(item, variant);
             Map<String, Object> input = new LinkedHashMap<>(json.readMap(datasetItem.getInputJson()));
-            input.put("agentId", experiment.getTargetId());
             input.put("tenantId", experiment.getTenantId());
             if (StringUtils.hasText(experiment.getProjectCode())) input.put("projectCode", experiment.getProjectCode());
             input.put("message", firstText(datasetItem.getMessage(), text(input.get("message")), ""));
@@ -207,21 +230,76 @@ public class RuntimeEvalTaskWorker {
             input.put("evalDatasetItemId", datasetItem.getId());
             input.put("evalVariantId", variant.getId());
 
-            RuntimeEvalExecutionContext evalContext = RuntimeEvalExecutionContext.readOnly(
-                    "experiment:" + experiment.getId(),
-                    "item:" + item.getId(),
-                    target.snapshot().getFingerprintSha256());
-            long startedNanos = System.nanoTime();
-            Map<String, Object> response = executionService.executeEvaluation(
-                    target.executionContext(), input, true, evalContext);
+            String targetFingerprint;
+            long startedNanos;
+            Map<String, Object> response;
+            if ("WORKFLOW".equalsIgnoreCase(experiment.getTargetType())) {
+                RuntimeEvalTargetSnapshotService.CapturedWorkflowTarget workflowTarget =
+                        targetSnapshotService.loadWorkflowSnapshot(variant.getTargetSnapshotId());
+                if (!Objects.equals(workflowTarget.snapshot().getId(), variant.getTargetSnapshotId())
+                        || !Objects.equals(workflowTarget.snapshot().getFingerprintSha256(), variant.getTargetFingerprint())) {
+                    throw new IllegalStateException("Eval variant target snapshot identity verification failed: " + variant.getId());
+                }
+                if (graphSpecExecutor == null) {
+                    throw new IllegalStateException("GraphSpec executor is not configured for Workflow evaluation");
+                }
+                targetFingerprint = workflowTarget.snapshot().getFingerprintSha256();
+                experimentService.markRunning(experiment.getId());
+                persistence.markRunning(item, variant);
+                input.put("workflowId", workflowTarget.workflowId());
+                if (workflowTarget.projectId() != null) input.put("projectId", workflowTarget.projectId());
+                if (StringUtils.hasText(workflowTarget.projectCode())) input.put("projectCode", workflowTarget.projectCode());
+                if (StringUtils.hasText(workflowTarget.defaultModelInstanceId())) {
+                    input.putIfAbsent("defaultModelInstanceId", workflowTarget.defaultModelInstanceId());
+                }
+                if (!input.containsKey("query") && StringUtils.hasText(text(input.get("message")))) {
+                    input.put("query", text(input.get("message")));
+                }
+                RuntimeEvalExecutionContext evalContext = RuntimeEvalExecutionContext.readOnly(
+                        "experiment:" + experiment.getId(),
+                        "item:" + item.getId(),
+                        targetFingerprint);
+                WorkflowExecutionIdentity identity = (workflowTarget.projectId() != null
+                        || StringUtils.hasText(workflowTarget.projectCode()))
+                        ? WorkflowExecutionIdentity.fromAgent(
+                                experiment.getTenantId(), workflowTarget.projectId(), workflowTarget.projectCode(), null)
+                        : WorkflowExecutionIdentity.untrustedDebug();
+                startedNanos = System.nanoTime();
+                RuntimeGraphSpecExecutionResult wfResult = graphSpecExecutor.execute(
+                        workflowTarget.graphSpecJson(),
+                        input,
+                        RuntimeGraphSpecExecutionEventSink.NOOP,
+                        RuntimeGraphSpecExecutionCancellation.none(),
+                        identity,
+                        evalContext);
+                response = toWorkflowEvalResponse(wfResult);
+            } else {
+                RuntimeEvalTargetSnapshotService.CapturedTarget target =
+                        targetSnapshotService.loadAgentSnapshot(variant.getTargetSnapshotId());
+                if (!Objects.equals(target.snapshot().getId(), variant.getTargetSnapshotId())
+                        || !Objects.equals(target.snapshot().getFingerprintSha256(), variant.getTargetFingerprint())) {
+                    throw new IllegalStateException("Eval variant target snapshot identity verification failed: " + variant.getId());
+                }
+                targetFingerprint = target.snapshot().getFingerprintSha256();
+                experimentService.markRunning(experiment.getId());
+                persistence.markRunning(item, variant);
+                input.put("agentId", experiment.getTargetId());
+                RuntimeEvalExecutionContext evalContext = RuntimeEvalExecutionContext.readOnly(
+                        "experiment:" + experiment.getId(),
+                        "item:" + item.getId(),
+                        targetFingerprint);
+                startedNanos = System.nanoTime();
+                response = executionService.executeEvaluation(
+                        target.executionContext(), input, true, evalContext);
+            }
             int elapsedMs = elapsedMillis(startedNanos);
             Map<String, Object> expected = json.readMap(datasetItem.getExpectedJson());
             Map<String, Object> suiteConfig = json.readMap(suite.getConfigJson());
             RuntimeEvalDeterministicJudge.Judgement judgement =
-                    judge.evaluate(response, expected, suiteConfig, elapsedMs);
+                    judge.evaluate(response, expected, suiteConfig, elapsedMs, input);
             Map<String, Object> metadata = json.map(response.get("metadata"));
             Map<String, Object> evidence = new LinkedHashMap<>(metadata);
-            evidence.put("targetFingerprint", target.snapshot().getFingerprintSha256());
+            evidence.put("targetFingerprint", targetFingerprint);
             evidence.put("datasetItemFingerprint", datasetItem.getContentSha256());
             evidence.put("evaluatorSuiteFingerprint", suite.getFingerprintSha256());
             evidence.put("variantKey", variant.getVariantKey());
@@ -234,7 +312,10 @@ public class RuntimeEvalTaskWorker {
                             elapsedMs,
                             new LinkedHashMap<>(evidence),
                             text(metadata.get("code")),
-                            runtimeSuccess ? null : firstText(text(response.get("answer")), "Agent runtime execution failed"),
+                            runtimeSuccess ? null : firstText(text(response.get("answer")),
+                                    "WORKFLOW".equalsIgnoreCase(experiment.getTargetType())
+                                            ? "Workflow runtime execution failed"
+                                            : "Agent runtime execution failed"),
                             judgement);
             renewOrThrow(claimed, 120);
             persistence.complete(task, claimed.token(), item, outcome);
@@ -322,6 +403,28 @@ public class RuntimeEvalTaskWorker {
 
     private String text(Object value) {
         return value == null ? null : String.valueOf(value).trim();
+    }
+
+    private Map<String, Object> toWorkflowEvalResponse(RuntimeGraphSpecExecutionResult result) {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        if (result != null && result.metadata() != null) {
+            metadata.putAll(result.metadata());
+        }
+        boolean success = result != null && result.success() && !result.isWaitingUser();
+        metadata.put("code", result == null ? "RUNTIME_WORKFLOW_EVAL_NULL" : result.code());
+        if (result != null && StringUtils.hasText(result.nodeId())) metadata.put("nodeId", result.nodeId());
+        if (result != null && StringUtils.hasText(result.nodeType())) metadata.put("nodeType", result.nodeType());
+        metadata.put("interactionPending", result != null && result.isWaitingUser());
+        metadata.put("workflowCallCount", 1);
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("success", success);
+        response.put("answer", result == null ? "" : firstText(result.answer(), ""));
+        if (metadata.get("structuredOutput") != null) {
+            response.put("structuredOutput", metadata.get("structuredOutput"));
+        }
+        response.put("steps", result == null ? List.of() : result.steps());
+        response.put("metadata", metadata);
+        return response;
     }
 
     record ClaimedTask(RuntimeEvalTaskEntity task,

@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.execution.interaction;
 
+import com.enterprise.ai.runtime.execution.context.WorkflowOutputAliasWriter;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
@@ -48,15 +49,19 @@ public record WorkflowApprovalAssignment(List<Approver> users, List<String> role
     }
 
     /**
-     * Reads {@code approverMode/approverUsers/approverRoles/allowRunnerApprove} from node config.
+     * Reads canonical ({@code approverMode/approverUsers/approverRoles/allowRunnerApprove}) and SDK alias
+     * ({@code assigneeMode/approverUserIds/approverRoleCodes}) fields from node config.
      * Returns null for the default "runner confirms" mode.
      */
     public static WorkflowApprovalAssignment fromNodeConfig(Map<String, Object> config) {
         if (config == null) return null;
         String mode = text(config.get("approverMode"));
+        if (mode == null) mode = text(config.get("assigneeMode"));
         if (mode == null || !"ASSIGNED".equalsIgnoreCase(mode)) return null;
-        return new WorkflowApprovalAssignment(approvers(config.get("approverUsers")),
-                roleCodes(config.get("approverRoles")), Boolean.TRUE.equals(config.get("allowRunnerApprove")));
+        Object rawUsers = config.get("approverUsers") != null ? config.get("approverUsers") : config.get("approverUserIds");
+        Object rawRoles = config.get("approverRoles") != null ? config.get("approverRoles") : config.get("approverRoleCodes");
+        return new WorkflowApprovalAssignment(approvers(rawUsers),
+                roleCodes(rawRoles), Boolean.TRUE.equals(config.get("allowRunnerApprove")));
     }
 
     /** Restores an assignment that Runtime itself persisted on the interaction session. */
@@ -117,14 +122,18 @@ public record WorkflowApprovalAssignment(List<Approver> users, List<String> role
         }
     }
 
-    /** Makes {@code approved/decision/comment} readable as {@code {{ alias.xxx }}} by later nodes. */
+    /** Makes {@code approved/decision/comment} readable as {@code {{ var.alias.xxx }}} and {@code {{ alias.xxx }}}. */
     public static void mergeOutput(Map<String, Object> context, String alias, Map<String, Object> structured) {
         Map<String, Object> merged = new LinkedHashMap<>();
-        if (context.get(alias) instanceof Map<?, ?> existing) {
+        Object existingRaw = context.get("var." + alias);
+        if (!(existingRaw instanceof Map<?, ?>)) {
+            existingRaw = context.get(alias);
+        }
+        if (existingRaw instanceof Map<?, ?> existing) {
             existing.forEach((key, value) -> merged.put(String.valueOf(key), value));
         }
         merged.putAll(structured);
-        context.put(alias, merged);
+        WorkflowOutputAliasWriter.writeAlias(context, alias, merged);
     }
 
     private static List<Approver> approvers(Object raw) {

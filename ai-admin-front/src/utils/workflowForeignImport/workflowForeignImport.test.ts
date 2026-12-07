@@ -28,7 +28,7 @@ describe('Dify DSL import', () => {
     const { spec } = graph(result)
     expect(spec.schemaVersion).toBe(2)
     expect(spec.nodes.map((node) => node.type)).toEqual(expect.arrayContaining([
-      'USER_INPUT', 'INTENT_CLASSIFIER', 'KNOWLEDGE_RETRIEVAL', 'LLM', 'PARAMETER_EXTRACT', 'IF_ELSE', 'HTTP_REQUEST', 'CODE', 'TOOL', 'ANSWER',
+      'USER_INPUT', 'INTENT_CLASSIFIER', 'KNOWLEDGE_RETRIEVAL', 'LLM', 'PARAMETER_EXTRACT', 'IF_ELSE', 'HTTP_REQUEST', 'CODE', 'VARIABLE_AGGREGATOR', 'TOOL', 'ANSWER',
     ]))
     expect(spec.nodes.some((node) => node.name === '')).toBe(false)
   })
@@ -40,7 +40,9 @@ describe('Dify DSL import', () => {
     expect(llm).toContain('{{ params.level }}')
     expect(llm).toContain('{{ input.message }}')
     expect(JSON.stringify(byName('查订单').config)).toContain('{{ nodeOutput.parameter_extractor_1711528919501.order_no }}')
-    expect(JSON.stringify(byName('回复订单').config)).toContain('nodeOutput.agg1.output')
+    expect(byName('汇总').type).toBe('VARIABLE_AGGREGATOR')
+    expect(byName('汇总').config).toMatchObject({ aggregateMode: 'first_non_empty' })
+    expect(JSON.stringify(byName('回复订单').config)).toContain('{{ nodeOutput.agg1 }}')
   })
 
   it('binds each imported start field to its own named input', () => {
@@ -127,6 +129,274 @@ describe('Dify DSL import', () => {
   it('explains apps without a workflow graph', () => {
     expect(() => convertForeignWorkflow('app:\n  mode: agent-chat\n  name: x\nkind: app\nversion: 0.1.5\n', 'a.yml')).toThrow(/Agent/)
   })
+
+  it('imports structured LLM schema, contextVariables, assigner operations, intermediate answers, and native template filters', () => {
+    const input = {
+      app: { name: '高级审批流', mode: 'advanced-chat' },
+      workflow: {
+        graph: {
+          nodes: [
+            { id: 's', data: { type: 'start', title: '开始', variables: [{ variable: 'items', label: '列表', type: 'array[string]', required: true }] } },
+            {
+              id: 'l1',
+              data: {
+                type: 'llm',
+                title: '结构化分析',
+                context: { enabled: true, variable_selector: ['s', 'items'] },
+                structured_output_enabled: true,
+                structured_output: {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      risk: { type: 'string', description: '风险等级' },
+                      score: { type: 'integer', description: '风险分数' },
+                    },
+                    required: ['risk'],
+                  },
+                },
+                prompt_template: [{ role: 'user', text: '分析 {{#context#}}' }],
+              },
+            },
+            {
+              id: 'a1',
+              data: {
+                type: 'assigner',
+                title: '更新状态',
+                items: [
+                  { variable_selector: ['conversation', 'tags'], operation: 'append', input_type: 'constant', value: 'reviewed' },
+                  { variable_selector: ['conversation', 'retries'], operation: '+=', input_type: 'constant', value: '2' },
+                  { variable_selector: ['conversation', 'scratch'], operation: 'clear', input_type: 'constant', value: '' },
+                ],
+              },
+            },
+            {
+              id: 't1',
+              data: {
+                type: 'template-transform',
+                title: '格式化模板',
+                variables: [{ variable: 'list', value_selector: ['s', 'items'] }],
+                template: '{% if list %}{{ list | join(\', \') }}{% else %}空{% endif %}',
+              },
+            },
+            { id: 'mid', data: { type: 'answer', title: '中间提示', answer: '风险：{{#l1.structured_output.risk#}}' } },
+            { id: 'fin', data: { type: 'answer', title: '最终回复', answer: '{{#t1.output#}}' } },
+          ],
+          edges: [
+            { source: 's', target: 'l1' },
+            { source: 'l1', target: 'a1' },
+            { source: 'a1', target: 't1' },
+            { source: 't1', target: 'mid' },
+            { source: 'mid', target: 'fin' },
+          ],
+        },
+      },
+    }
+    const converted = convertDifyDsl(input)
+    const { byName } = graph(converted)
+
+    const llm = byName('结构化分析')
+    expect(llm.config.outputFormat).toBe('json')
+    expect(llm.config.structuredOutput).toBe(true)
+    expect(llm.config.strictJsonSchema).toBe(true)
+    expect(llm.config.contextVariables).toEqual(['params.items'])
+    expect(llm.config.outputSchema).toEqual([
+      { name: 'risk', type: 'string', required: true, description: '风险等级' },
+      { name: 'score', type: 'number', required: false, description: '风险分数' },
+    ])
+
+    const assign = byName('更新状态')
+    expect(assign.config.operations).toEqual([
+      { target: 'conversation.tags', operator: 'append', value: 'reviewed' },
+      { target: 'conversation.retries', operator: 'increment', value: 2 },
+      { target: 'conversation.scratch', operator: 'clear' },
+    ])
+
+    const tpl = byName('格式化模板')
+    expect(tpl.config.template).toBe("{% if params.items %}{{ params.items | join:', ' }}{% else %}空{% endif %}")
+    expect(converted.report.notes.find((n) => n.node === '格式化模板')?.level).toBe('ok')
+
+    const mid = byName('中间提示')
+    expect(mid.config.continueAfterAnswer).toBe(true)
+    expect(mid.config.template).toBe('风险：{{ nodeOutput.l1.risk }}')
+
+    const fin = byName('最终回复')
+    expect(fin.config.continueAfterAnswer).toBeUndefined()
+  })
+
+  it('imports Dify document-extractor and LLM vision natively', () => {
+    const input = {
+      app: { name: '票据多模态审核', mode: 'workflow' },
+      workflow: {
+        graph: {
+          nodes: [
+            { id: 's', data: { type: 'start', title: '开始', variables: [{ variable: 'doc', label: '文档', type: 'file', required: true }, { variable: 'img', label: '图片', type: 'file', required: true }] } },
+            { id: 'de', data: { type: 'document-extractor', title: '解析单据', variable_selector: ['s', 'doc'] } },
+            {
+              id: 'vl',
+              data: {
+                type: 'llm',
+                title: '视觉核验',
+                vision: { enabled: true, configs: { variable_selector: ['s', 'img'] } },
+                prompt_template: [{ role: 'user', text: '对照文档 {{#de.text#}} 审核图片' }],
+              },
+            },
+            { id: 'e', data: { type: 'end', title: '结束', outputs: [{ variable: 'result', value_selector: ['vl', 'text'] }] } },
+          ],
+          edges: [
+            { source: 's', target: 'de' },
+            { source: 'de', target: 'vl' },
+            { source: 'vl', target: 'e' },
+          ],
+        },
+      },
+    }
+    const converted = convertDifyDsl(input)
+    const { byName } = graph(converted)
+    const doc = byName('解析单据')
+    expect(doc.type).toBe('DOCUMENT_EXTRACT')
+    expect(doc.config).toMatchObject({ sourceExpression: 'params.doc', format: 'text' })
+
+    const vlm = byName('视觉核验')
+    expect(vlm.config.visionEnabled).toBe(true)
+    expect(vlm.config.visionInputs).toEqual(['params.img'])
+    expect(converted.report.placeholders).toBe(0)
+  })
+
+  it('imports Dify HTTP form-data and x-www-form-urlencoded bodies natively', () => {
+    const input = {
+      app: { name: '表单上传测试', mode: 'workflow' },
+      workflow: {
+        graph: {
+          nodes: [
+            { id: 's', data: { type: 'start', title: '开始', variables: [{ variable: 'doc', label: '文件', type: 'file', required: true }] } },
+            {
+              id: 'h1',
+              data: {
+                type: 'http-request',
+                title: '表单登录',
+                method: 'post',
+                url: 'https://auth.example.com/token',
+                body: { type: 'x-www-form-urlencoded', data: [{ key: 'grant_type', value: 'client_credentials' }] },
+              },
+            },
+            {
+              id: 'h2',
+              data: {
+                type: 'http-request',
+                title: '上传附件',
+                method: 'post',
+                url: 'https://api.example.com/files',
+                body: { type: 'form-data', data: [{ key: 'file', value: '{{#s.doc#}}' }] },
+              },
+            },
+            { id: 'e', data: { type: 'end', title: '结束', outputs: [] } },
+          ],
+          edges: [
+            { source: 's', target: 'h1' },
+            { source: 'h1', target: 'h2' },
+            { source: 'h2', target: 'e' },
+          ],
+        },
+      },
+    }
+    const converted = convertDifyDsl(input)
+    const { byName } = graph(converted)
+    expect(byName('表单登录').config.bodyType).toBe('form-urlencoded')
+    expect(byName('上传附件').config.bodyType).toBe('form-data')
+  })
+
+  it('imports Dify python3 code nodes natively as Python CODE without placeholder stub', () => {
+    const input = {
+      app: { name: 'Python 处理流', mode: 'workflow' },
+      workflow: {
+        graph: {
+          nodes: [
+            { id: 's', data: { type: 'start', title: '开始', variables: [{ variable: 'text', label: '文本', type: 'string', required: true }] } },
+            {
+              id: 'py1',
+              data: {
+                type: 'code',
+                title: 'Python 清洗',
+                code_language: 'python3',
+                variables: [{ variable: 'raw_text', value_selector: ['s', 'text'] }],
+                code: 'def main(raw_text: str) -> dict:\n    return {"cleaned": raw_text.strip().upper()}',
+              },
+            },
+            { id: 'e', data: { type: 'end', title: '结束', outputs: [{ variable: 'out', value_selector: ['py1', 'cleaned'] }] } },
+          ],
+          edges: [
+            { source: 's', target: 'py1' },
+            { source: 'py1', target: 'e' },
+          ],
+        },
+      },
+    }
+    const converted = convertDifyDsl(input)
+    const { byName } = graph(converted)
+    const py = byName('Python 清洗')
+    expect(py.type).toBe('CODE')
+    expect(py.config.language).toBe('python')
+    expect(String(py.config.code)).toContain('def main(raw_text: str)')
+    expect(py.config.inputs).toEqual({ raw_text: 'params.text' })
+    expect(converted.report.placeholders).toBe(0)
+  })
+
+  it('imports Dify conversation_variables natively into GraphSpec and clamps HTTP timeoutMs to 120000', () => {
+    const input = {
+      app: { name: '多轮对话状态流', mode: 'advanced-chat' },
+      workflow: {
+        conversation_variables: [
+          { name: 'turn_count', value_type: 'integer', value: 0, description: '对话轮数' },
+          { name: 'customer_tier', value_type: 'string', value: 'standard' },
+          { name: 'hidden_token', value_type: 'secret', value: 'do-not-import' },
+        ],
+        graph: {
+          nodes: [
+            { id: 's', data: { type: 'start', title: '开始', variables: [] } },
+            {
+              id: 'h_slow',
+              data: {
+                type: 'http-request',
+                title: '慢接口',
+                method: 'get',
+                url: 'https://api.example.com/check?tier={{#conversation.customer_tier#}}',
+                timeout: { max_read_timeout: 360 },
+              },
+            },
+            {
+              id: 'a_conv',
+              data: {
+                type: 'assigner',
+                title: '累加轮数',
+                items: [
+                  { variable_selector: ['conversation', 'turn_count'], operation: '+=', input_type: 'constant', value: '1' },
+                ],
+              },
+            },
+            { id: 'ans', data: { type: 'answer', title: '回复', answer: '第 {{#conversation.turn_count#}} 轮' } },
+          ],
+          edges: [
+            { source: 's', target: 'h_slow' },
+            { source: 'h_slow', target: 'a_conv' },
+            { source: 'a_conv', target: 'ans' },
+          ],
+        },
+      },
+    }
+    const converted = convertDifyDsl(input)
+    const { spec, byName } = graph(converted)
+    expect((spec as unknown as { conversationVariables?: unknown }).conversationVariables).toEqual([
+      { name: 'turn_count', type: 'integer', defaultValue: 0, description: '对话轮数' },
+      { name: 'customer_tier', type: 'string', defaultValue: 'standard' },
+    ])
+    expect(JSON.stringify(spec)).not.toContain('do-not-import')
+    expect(byName('慢接口').config.timeoutMs).toBe(120000)
+    expect(byName('慢接口').config.url).toBe('https://api.example.com/check?tier={{ conversation.customer_tier }}')
+    expect(byName('累加轮数').config.operations).toEqual([
+      { target: 'conversation.turn_count', operator: 'increment', value: 1 },
+    ])
+    expect(byName('回复').config.template).toBe('第 {{ conversation.turn_count }} 轮')
+  })
 })
 
 describe('n8n import', () => {
@@ -169,7 +439,40 @@ describe('n8n import', () => {
     expect(slack.level).toBe('todo')
   })
 
+  it('preserves n8n stickyNote and Dify custom-note as canvas sticky notes outside GraphSpec', () => {
+    const n8nNotes = (result.canvas?.notes || []) as Array<{ text?: string }>
+    expect(n8nNotes.some((n) => n.text?.includes('说明'))).toBe(true)
+
+    const difyResult = convertForeignWorkflow(fixture('dify-chatflow.yml'), 'chatflow.yml')!
+    const difyNotes = (difyResult.canvas?.notes || []) as Array<{ id?: string; text?: string }>
+    expect(difyNotes.length).toBeGreaterThan(0)
+    expect(difyNotes.some((n) => n.id === 'note1')).toBe(true)
+  })
+
   it('returns null for ReachAI files', () => {
     expect(convertForeignWorkflow(JSON.stringify({ format: 'reachai-workflow', version: 1 }), 'a.json')).toBeNull()
+  })
+
+  it('clamps n8n httpRequest timeoutMs to 120000', () => {
+    const n8nInput = JSON.stringify({
+      name: 'Timeout Clamp Flow',
+      nodes: [
+        { id: '1', name: 'Start', type: 'n8n-nodes-base.manualTrigger', typeVersion: 1, position: [0, 0], parameters: {} },
+        {
+          id: '2',
+          name: 'Slow HTTP',
+          type: 'n8n-nodes-base.httpRequest',
+          typeVersion: 4,
+          position: [200, 0],
+          parameters: { method: 'GET', url: 'https://api.example.com/slow', options: { timeout: 300000 } },
+        },
+      ],
+      connections: {
+        Start: { main: [[{ node: 'Slow HTTP', type: 'main', index: 0 }]] },
+      },
+    })
+    const imported = convertForeignWorkflow(n8nInput, 'slow.json')!
+    const { byName } = graph(imported)
+    expect(byName('Slow HTTP').config.timeoutMs).toBe(120000)
   })
 })

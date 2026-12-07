@@ -133,6 +133,14 @@
           </ul>
         </LiquidGlassCard>
 
+        <LiquidGlassCard v-if="tab === 'workflows'" class="employee-portal__card" data-testid="portal-workflows">
+          <EmployeeWorkflowApps
+            :get-token="getToken"
+            :initial-workflow-id="initialWorkflowId"
+            @expired="signedOut"
+          />
+        </LiquidGlassCard>
+
         <LiquidGlassCard v-if="tab === 'assistant'" class="employee-portal__card" data-testid="portal-assistant">
           <EmployeeAssistant :get-token="getToken" />
         </LiquidGlassCard>
@@ -156,6 +164,7 @@ import SharedMemoryPanel from '@/components/memory/SharedMemoryPanel.vue'
 import MemoryIdentityBinding from '@/components/memory/MemoryIdentityBinding.vue'
 import { portalMemoryApi, portalSharedMemoryApi, portalMemoryIdentityApi } from '@/api/memory'
 import EmployeeAssistant from './portal/EmployeeAssistant.vue'
+import EmployeeWorkflowApps from './portal/EmployeeWorkflowApps.vue'
 import AiAccessStatusBar from '@/components/ai-access/AiAccessStatusBar.vue'
 import AiAccessSetup from '@/components/ai-access/AiAccessSetup.vue'
 import AiCapabilityList from '@/components/ai-access/AiCapabilityList.vue'
@@ -220,6 +229,7 @@ const tabs = [
   { key: 'credentials', label: '访问凭据' },
   { key: 'records', label: '任务记录' },
   { key: 'approvals', label: '我的审批' },
+  { key: 'workflows', label: '工作流应用' },
   { key: 'assistant', label: '我的助手' },
   { key: 'memories', label: '我的记忆' },
 ] as const
@@ -230,6 +240,7 @@ const approvalStates: Record<string, string> = {
 }
 
 const tab = ref<PortalTab>('setup')
+const initialWorkflowId = ref('')
 const state = ref<'loading' | 'signedIn' | 'signedOut'>('loading')
 const signedOutReason = ref('')
 const me = ref<Me | null>(null)
@@ -544,7 +555,24 @@ function approvalTone(status: string) {
     : status === 'FAILED' || status === 'REJECTED' ? 'danger' : 'muted'
 }
 
-onMounted(signIn)
+function applyInitialRouteQuery() {
+  const params = new URLSearchParams(window.location.search)
+  const requestedWorkflow = params.get('workflowId')?.trim() || ''
+  if (requestedWorkflow) {
+    initialWorkflowId.value = requestedWorkflow
+  }
+  const requestedTab = params.get('tab')?.trim() as PortalTab | undefined
+  if (requestedTab && tabs.some((item) => item.key === requestedTab)) {
+    tab.value = requestedTab
+  } else if (requestedWorkflow) {
+    tab.value = 'workflows'
+  }
+}
+
+onMounted(() => {
+  applyInitialRouteQuery()
+  void signIn()
+})
 </script>
 
 <style scoped lang="scss">

@@ -28,6 +28,8 @@ public class RuntimeAgentStreamProxy {
     public static final String AGENT_EXECUTE_TRUSTED_STREAM =
             RuntimeAgentExecutionInternalClient.EXECUTE_STREAM_PATH;
     public static final String DEBUG_SESSION_STREAM = "/api/runtime/debug-sessions/stream";
+    public static final String PROJECT_WORKFLOW_STREAM = "/internal/runtime/project-workflows/stream";
+    private static final Pattern EXTERNAL_WORKFLOW_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._:-]{1,96}$");
 
     private static final Duration REQUEST_TIMEOUT = Duration.ofMinutes(10);
     private static final Pattern DEBUG_SUBMIT_STREAM =
@@ -82,6 +84,25 @@ public class RuntimeAgentStreamProxy {
         if (!DEBUG_SESSION_STREAM.equals(path) && (path == null || !DEBUG_SUBMIT_STREAM.matcher(path).matches()))
             throw new IllegalArgumentException("debug stream path is not allowlisted");
         streamSigned(path, signedBodyBytes, signedHeaders, outputStream, SseStreamRelay.passthrough());
+    }
+
+    public void streamSignedProjectWorkflow(byte[] signedBodyBytes, Map<String, String> signedHeaders,
+                                            OutputStream outputStream) throws IOException {
+        streamSigned(PROJECT_WORKFLOW_STREAM, signedBodyBytes, signedHeaders, outputStream, SseStreamRelay.passthrough());
+    }
+
+    public static String externalWorkflowStreamPath(String workflowId) {
+        if (workflowId == null || !EXTERNAL_WORKFLOW_ID_PATTERN.matcher(workflowId).matches()) {
+            throw new IllegalArgumentException("workflowId is not allowlisted for stream relay");
+        }
+        return "/internal/runtime/external-workflows/" + workflowId + "/stream";
+    }
+
+    public void streamSignedExternalWorkflow(String workflowId, byte[] signedBodyBytes,
+                                             Map<String, String> signedHeaders,
+                                             OutputStream outputStream) throws IOException {
+        streamSigned(externalWorkflowStreamPath(workflowId), signedBodyBytes, signedHeaders,
+                outputStream, SseStreamRelay.passthrough());
     }
 
     private void streamSigned(String path, byte[] signedBodyBytes, Map<String, String> signedHeaders,

@@ -61,4 +61,36 @@ class RuntimeHttpEgressHostServiceTest {
         assertThrows(WorkflowHttpEgressPolicy.WorkflowHttpEgressException.class, () -> policy.validateUri("http://sneaky/latest"));
         assertThrows(WorkflowHttpEgressPolicy.WorkflowHttpEgressException.class, () -> policy.validateUri("http://other/api"));
     }
+
+    @Test
+    void supportsOptionalPortAndProjectScopingAndRejectsReachAiInternalPorts() throws Exception {
+        var parsed = RuntimeHttpEgressHostService.parseHostAndPort("http://127.0.0.1:48080/admin-api", null);
+        assertEquals("127.0.0.1", parsed.host());
+        assertEquals(48080, parsed.port());
+
+        RuntimeHttpEgressHostMapper mapper = mock(RuntimeHttpEgressHostMapper.class);
+        RuntimeHttpEgressHostService service = new RuntimeHttpEgressHostService(mapper);
+        assertThrows(IllegalArgumentException.class,
+                () -> service.add("127.0.0.1:18604", null, "orders", "bad", "admin"));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.add("localhost", 18601, null, "bad", "admin"));
+
+        RuntimeHttpEgressHostEntity saved = service.add("127.0.0.1:48080", null, "yudao-erp", "ERP", "admin");
+        assertEquals("127.0.0.1", saved.getHost());
+        assertEquals(48080, saved.getPort());
+        assertEquals("yudao-erp", saved.getProjectCode());
+
+        WorkflowDnsResolver resolver = host -> new InetAddress[]{InetAddress.getByName("127.0.0.1")};
+        WorkflowHttpEgressPolicy policy = new WorkflowHttpEgressPolicy(false, "", 3, resolver);
+        policy.setConsoleAllowlist(() -> Set.of("127.0.0.1:48080@yudao-erp"));
+
+        assertEquals("127.0.0.1",
+                policy.validateUri("http://127.0.0.1:48080/api", "yudao-erp").primaryAddress().getHostAddress());
+        assertThrows(WorkflowHttpEgressPolicy.WorkflowHttpEgressException.class,
+                () -> policy.validateUri("http://127.0.0.1:48080/api", "other-project"));
+        assertThrows(WorkflowHttpEgressPolicy.WorkflowHttpEgressException.class,
+                () -> policy.validateUri("http://127.0.0.1:48080/api", null));
+        assertThrows(WorkflowHttpEgressPolicy.WorkflowHttpEgressException.class,
+                () -> policy.validateUri("http://127.0.0.1:8080/api", "yudao-erp"));
+    }
 }

@@ -31,10 +31,35 @@ public class ActivityService {
 
     private final ActivityEventMapper events;
     private final ActivitySettingMapper settings;
+    private final String anonymizeSecret;
+    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     public ActivityService(ActivityEventMapper events, ActivitySettingMapper settings) {
+        this(events, settings, "", "");
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ActivityService(
+            ActivityEventMapper events,
+            ActivitySettingMapper settings,
+            @org.springframework.beans.factory.annotation.Value("${reachai.activity.anonymize-secret:}") String anonymizeSecret,
+            @org.springframework.beans.factory.annotation.Value("${reachai.internal.service-secret:${REACHAI_INTERNAL_SERVICE_SECRET:}}") String fallbackSecret) {
         this.events = events;
         this.settings = settings;
+        String chosen = StringUtils.hasText(anonymizeSecret) ? anonymizeSecret.trim()
+                : StringUtils.hasText(fallbackSecret) ? fallbackSecret.trim() : randomEphemeralSecret();
+        this.anonymizeSecret = chosen;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setJdbcTemplate(org.springframework.jdbc.core.JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    private static String randomEphemeralSecret() {
+        byte[] bytes = new byte[32];
+        new java.security.SecureRandom().nextBytes(bytes);
+        return HexFormat.of().formatHex(bytes);
     }
 
     // ------------------------------------------------------------------ ingest
@@ -89,8 +114,8 @@ public class ActivityService {
         event.setProjectCode(projectCode);
         event.setTenantId(tenant);
         if (setting.hideUserNames()) {
-            event.setUserId("员工-" + sha256(projectCode + "\n" + (tenant == null ? "" : tenant) + "\n" + rawUser)
-                    .substring(0, 10));
+            event.setUserId("员工-" + hmacSha256(anonymizeSecret,
+                    projectCode + "\n" + (tenant == null ? "" : tenant) + "\n" + rawUser).substring(0, 10));
         } else {
             event.setUserId(rawUser);
             event.setUserName(ActivitySanitizer.plain(item.path("userName").asText(null), 128));
@@ -152,7 +177,11 @@ public class ActivityService {
         if (current.saved()) {
             settings.updateById(row);
         } else {
-            settings.insert(row);
+            try {
+                settings.insert(row);
+            } catch (org.springframework.dao.DataIntegrityViolationException race) {
+                settings.updateById(row);
+            }
         }
         return setting(projectCode);
     }
@@ -166,7 +195,8 @@ public class ActivityService {
 
     public Report report(Integer requestedDays, String projectCode) {
         int days = requestedDays == null ? 7 : Math.max(1, Math.min(90, requestedDays));
-        String project = StringUtils.hasText(projectCode) ? projectCode.trim() : null;
+        String project = StringUtils.hasText(projectCode)
+                ? ActivityIngressController.normalizeProjectCode(projectCode) : null;
         LocalDateTime since = LocalDate.now().minusDays(days - 1L).atStartOfDay();
         Map<String, Object> summary = normalize(events.summary(project, since));
         return new Report(days, project, summary,
@@ -209,19 +239,39 @@ public class ActivityService {
 
     @Scheduled(cron = "${reachai.activity.retention-cron:0 40 3 * * *}")
     public void purgeExpired() {
+        javax.sql.DataSource dataSource = jdbcTemplate == null ? null : jdbcTemplate.getDataSource();
+        boolean ran = com.enterprise.ai.common.lock.MySqlAdvisoryLock.runIfAcquired(
+                dataSource, "reachai_activity_retention_purge", () -> {
+                    long deadline = System.currentTimeMillis() + 60_000L;
+                    try {
+                        for (ActivitySettingEntity row : settings.selectList(null)) {
+                            LocalDateTime before = LocalDateTime.now().minusDays(retention(row.getRetentionDays()));
+                            while (System.currentTimeMillis() < deadline
+                                    && events.deleteProjectBefore(row.getProjectCode(), before, 5000) > 0) {
+                                // keep deleting in small chunks within the time budget
+                            }
+                        }
+                        LocalDateTime before = LocalDateTime.now().minusDays(DEFAULT_RETENTION_DAYS);
+                        while (System.currentTimeMillis() < deadline
+                                && events.deleteUnconfiguredBefore(before, 5000) > 0) {
+                            // same as above for systems that kept the default retention
+                        }
+                    } catch (Exception failure) {
+                        log.warn("[Activity] retention purge failed: {}", failure.toString());
+                    }
+                });
+        if (!ran) {
+            log.debug("[Activity] retention purge skipped: another replica holds the lock");
+        }
+    }
+
+    static String hmacSha256(String secret, String value) {
         try {
-            for (ActivitySettingEntity row : settings.selectList(null)) {
-                LocalDateTime before = LocalDateTime.now().minusDays(retention(row.getRetentionDays()));
-                for (int round = 0; round < 100 && events.deleteProjectBefore(row.getProjectCode(), before, 5000) > 0; round++) {
-                    // keep deleting in small chunks so the table is never locked for long
-                }
-            }
-            LocalDateTime before = LocalDateTime.now().minusDays(DEFAULT_RETENTION_DAYS);
-            for (int round = 0; round < 100 && events.deleteUnconfiguredBefore(before, 5000) > 0; round++) {
-                // same as above for systems that kept the default retention
-            }
-        } catch (Exception failure) {
-            log.warn("[Activity] retention purge failed: {}", failure.toString());
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            return HexFormat.of().formatHex(mac.doFinal(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception impossible) {
+            throw new IllegalStateException("HmacSHA256 unavailable", impossible);
         }
     }
 

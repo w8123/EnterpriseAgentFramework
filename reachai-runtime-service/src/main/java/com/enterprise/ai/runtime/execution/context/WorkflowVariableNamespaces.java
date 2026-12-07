@@ -21,6 +21,7 @@ import java.util.regex.Pattern;
 public final class WorkflowVariableNamespaces {
 
     public static final String VAR_ROOT = "var";
+    public static final String CONVERSATION_ROOT = "conversation";
     public static final String NODE_OUTPUT_ROOT = "nodeOutput";
     public static final String PARAMS_ROOT = "params";
     public static final String SYS_ROOT = "sys";
@@ -33,6 +34,7 @@ public final class WorkflowVariableNamespaces {
             "params",
             "sys",
             "env",
+            "conversation",
             "nodeOutput",
             "lastOutput",
             "previousOutput",
@@ -84,9 +86,13 @@ public final class WorkflowVariableNamespaces {
         if (target.startsWith("__")) {
             throw new IllegalArgumentException("Assignment target must not use internal reserved prefix __*");
         }
+        String rootNamespace = VAR_ROOT;
         String path = target;
         if (path.startsWith(VAR_ROOT + ".")) {
             path = path.substring(VAR_ROOT.length() + 1);
+        } else if (path.startsWith(CONVERSATION_ROOT + ".")) {
+            rootNamespace = CONVERSATION_ROOT;
+            path = path.substring(CONVERSATION_ROOT.length() + 1);
         } else if (path.contains(".")) {
             String root = path.substring(0, path.indexOf('.'));
             if (isReservedRoot(root)) {
@@ -115,7 +121,7 @@ public final class WorkflowVariableNamespaces {
                 throw new IllegalArgumentException("Assignment target must not use reserved namespace segment: " + segment);
             }
         }
-        return VAR_ROOT + "." + path;
+        return rootNamespace + "." + path;
     }
 
     public static String varPath(String alias) {

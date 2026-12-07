@@ -24,6 +24,7 @@ import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
 import com.enterprise.ai.runtime.execution.RuntimeHttpApiToolExecutionPort;
 import com.enterprise.ai.runtime.execution.RuntimeSubWorkflowPort;
 import com.enterprise.ai.runtime.execution.event.RuntimeExecutionEventBridgeSink;
+import com.enterprise.ai.runtime.execution.kernel.RuntimeGraphEdgeRouter.NextNodeResolution;
 import com.enterprise.ai.runtime.execution.policy.RuntimeEvalExecutionContext;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.util.StringUtils;
@@ -53,7 +54,8 @@ import java.util.Set;
  */
 public final class RuntimeGraphSpecExecutionEngine {
 
-    private static final int MAX_LINEAR_STEPS = 64;
+    private static final int DEFAULT_MAX_STEPS = 256;
+    private static final int MAX_CONFIGURABLE_STEPS = 512;
     private static final int MAX_RETRY_ATTEMPTS = 5;
     private static final long MAX_RETRY_BACKOFF_MS = 10_000L;
     private static final Set<String> EXECUTABLE_NODE_TYPES = Set.of(
@@ -75,6 +77,8 @@ public final class RuntimeGraphSpecExecutionEngine {
             "PARALLEL",
             "CODE",
             "LIST_OPERATOR",
+            "DOCUMENT_EXTRACT",
+            "MCP_CALL",
             "SUB_WORKFLOW",
             "KNOWLEDGE_WRITE",
             "HUMAN_APPROVAL");
@@ -86,11 +90,14 @@ public final class RuntimeGraphSpecExecutionEngine {
     private final RuntimeNodeValueResolver nodeValueResolver;
     private final RuntimeDeterministicNodeHandlers deterministicNodeHandlers;
     private final RuntimeIoNodeHandlers ioNodeHandlers;
+    private final RuntimeMcpClientNodeHandler mcpNodeHandler;
     private final RuntimeModelNodeHandlers modelNodeHandlers;
     private final RuntimeModelUsageTap modelUsage;
     private final RuntimeActionNodeHandlers actionNodeHandlers;
     private final RuntimeLoopNodeHandler loopNodeHandler;
     private final RuntimeParallelNodeHandler parallelNodeHandler;
+    private final RuntimeDagFanOutCoordinator dagFanOutCoordinator;
+    private final RuntimeSubgraphRunner subgraphRunner;
     private final RuntimeConcurrentNodeRunner concurrentRunner;
     private final RuntimeComputeNodeHandlers computeNodeHandlers;
     private final RuntimeIntegrationNodeHandlers integrationNodeHandlers;
@@ -139,13 +146,46 @@ public final class RuntimeGraphSpecExecutionEngine {
         this.nodeValueResolver = new RuntimeNodeValueResolver();
         this.deterministicNodeHandlers = new RuntimeDeterministicNodeHandlers(objectMapper, nodeValueResolver);
         this.ioNodeHandlers = new RuntimeIoNodeHandlers(objectMapper, knowledgeClient, httpClient, nodeValueResolver);
+        this.mcpNodeHandler = new RuntimeMcpClientNodeHandler(objectMapper, httpClient, nodeValueResolver);
         this.modelUsage = new RuntimeModelUsageTap(modelServiceClient);
         this.modelNodeHandlers = new RuntimeModelNodeHandlers(objectMapper, modelUsage, nodeValueResolver);
         this.actionNodeHandlers = new RuntimeActionNodeHandlers(capabilityClient, controlClient, nodeValueResolver, httpApis);
+        this.modelNodeHandlers.setToolExecutor(actionNodeHandlers::executeTool);
         this.concurrentRunner = new RuntimeConcurrentNodeRunner(scopeCarriers(capabilityClient, httpApis));
+        this.subgraphRunner = new RuntimeSubgraphRunner(new RuntimeSubgraphRunner.StepDelegate() {
+            @Override
+            public RuntimeGraphSpecExecutionResult executeNodeWithPolicies(GraphSpec.Node node,
+                                                                           Map<String, Object> context,
+                                                                           GraphSpec graph,
+                                                                           RuntimeGraphSpecExecutionEventSink eventSink,
+                                                                           RuntimeGraphSpecExecutionCancellation cancel,
+                                                                           Map<String, GraphSpec.Node> nodesById) {
+                return RuntimeGraphSpecExecutionEngine.this.executeNodeWithPolicies(
+                        node, context, graph, eventSink, cancel, nodesById);
+            }
+
+            @Override
+            public void rememberNodeOutput(Map<String, Object> context,
+                                           GraphSpec.Node node,
+                                           RuntimeGraphSpecExecutionResult result) {
+                RuntimeGraphSpecExecutionEngine.this.rememberNodeOutput(context, node, result);
+            }
+
+            @Override
+            public String forcedNextNodeId(RuntimeGraphSpecExecutionResult result) {
+                return RuntimeGraphSpecExecutionEngine.this.forcedNextNodeId(result);
+            }
+
+            @Override
+            public String resolveNextNodeId(GraphSpec graph, String nodeId, RuntimeGraphSpecExecutionResult result) {
+                NextNodeResolution next = RuntimeGraphSpecExecutionEngine.this.resolveNextNode(graph, nodeId, result);
+                return next == null ? null : next.nodeId();
+            }
+        });
         this.loopNodeHandler = new RuntimeLoopNodeHandler(
-                nodeValueResolver, this::executeLoopBody, concurrentRunner, deterministicNodeHandlers);
-        this.parallelNodeHandler = new RuntimeParallelNodeHandler(this::executeParallelBranch, concurrentRunner);
+                nodeValueResolver, subgraphRunner::executeLoopBody, concurrentRunner, deterministicNodeHandlers);
+        this.parallelNodeHandler = new RuntimeParallelNodeHandler(subgraphRunner::executeParallelBranch, concurrentRunner);
+        this.dagFanOutCoordinator = new RuntimeDagFanOutCoordinator(subgraphRunner, concurrentRunner);
         this.computeNodeHandlers = new RuntimeComputeNodeHandlers(objectMapper, nodeValueResolver, deterministicNodeHandlers);
         this.retryPolicy = new RuntimeNodeRetryPolicy(ioNodeHandlers);
         this.integrationNodeHandlers = new RuntimeIntegrationNodeHandlers(nodeValueResolver, objectMapper,
@@ -175,6 +215,8 @@ public final class RuntimeGraphSpecExecutionEngine {
                 .register("PARALLEL", parallelNodeHandler::executeParallel)
                 .register("CODE", computeNodeHandlers::executeCode)
                 .register("LIST_OPERATOR", computeNodeHandlers::executeListOperator)
+                .register("DOCUMENT_EXTRACT", computeNodeHandlers::executeDocumentExtract)
+                .register("MCP_CALL", mcpNodeHandler::executeMcpCall)
                 .register("SUB_WORKFLOW", integrationNodeHandlers::executeSubWorkflow)
                 .register("KNOWLEDGE_WRITE", integrationNodeHandlers::executeKnowledgeWrite)
                 .register("HUMAN_APPROVAL", actionNodeHandlers::executeHumanApproval)
@@ -408,6 +450,8 @@ public final class RuntimeGraphSpecExecutionEngine {
         context.remove(TRUSTED_EVAL_CONTEXT_KEY);
         context.put(TRUSTED_EVAL_CONTEXT_KEY,
                 evalContext == null ? RuntimeEvalExecutionContext.none() : evalContext);
+        RuntimeDebugPinSupport.sanitizeContextForIdentity(context,
+                identity == null ? WorkflowExecutionIdentity.untrustedDebug() : identity);
         RuntimeInitialContext.applyWorkflowEnvAndSystemValues(context, graph, identity);
         if (eventSink instanceof RuntimeExecutionEventBridgeSink bridge) {
             bridge.bindExecutionContext(context);
@@ -416,7 +460,8 @@ public final class RuntimeGraphSpecExecutionEngine {
         List<Map<String, Object>> nodeTraces = new ArrayList<>();
         String currentNodeId = entry;
         RuntimeGraphSpecExecutionResult lastResult = null;
-        for (int index = 0; index < MAX_LINEAR_STEPS && StringUtils.hasText(currentNodeId); index++) {
+        int maxSteps = resolveMaxSteps(graph);
+        for (int index = 0; index < maxSteps && StringUtils.hasText(currentNodeId); index++) {
             if (cancel.isCancelled()) {
                 eventSink.onExecutionCancelled(Map.of("currentNodeId", currentNodeId));
                 return withLiveContext(withSteps(failure("RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled",
@@ -434,13 +479,13 @@ public final class RuntimeGraphSpecExecutionEngine {
             long nodeStartedAt = System.currentTimeMillis();
             eventSink.onNodeInputSnapshot(node.getId(), context);
             eventSink.onNodeStarted(node.getId(), nodeType, nodeName, safeNodePayload(node, nodeType, null));
-            RuntimeGraphSpecExecutionResult nodeResult = executeNodeWithPolicies(
-                    node, context, graph, eventSink, cancel, nodesById);
+            RuntimeGraphSpecExecutionResult nodeResult =
+                    executeNodeWithPolicies(node, context, graph, eventSink, cancel, nodesById);
             long nodeEndedAt = System.currentTimeMillis();
             long elapsedMs = Math.max(0L, nodeEndedAt - nodeStartedAt);
             steps.addAll(nodeResult.steps());
             nodeTraces.add(RuntimeNodeObservability.buildInternalNodeTrace(node, nodeType, nodeResult, nodeStartedAt, nodeEndedAt, elapsedMs));
-            appendParallelBranchTraces(nodeTraces, nodeResult);
+            appendNestedNodeTraces(nodeTraces, nodeResult);
             // Cooperative cancellation：停止后续节点与可取消资源；不回滚当前节点已发生的外部副作用。
             // 节点内同步调用返回后也会把取消映射为 RUNTIME_GRAPH_CANCELLED，禁止落入 onNodeFailed。
             if (cancel.isCancelled() || "RUNTIME_GRAPH_CANCELLED".equals(nodeResult.code())) {
@@ -489,6 +534,9 @@ public final class RuntimeGraphSpecExecutionEngine {
             if (nodeResult.uiRequest() != null) {
                 completedPayload.put("uiRequest", nodeResult.uiRequest());
             }
+            if (nodeResult.metadata() != null && Boolean.TRUE.equals(nodeResult.metadata().get("pinned"))) {
+                completedPayload.put("pinned", true);
+            }
             String forcedNext = forcedNextNodeId(nodeResult);
             String nextPreview = null;
             NextNodeResolution next = null;
@@ -496,7 +544,7 @@ public final class RuntimeGraphSpecExecutionEngine {
             if (StringUtils.hasText(forcedNext)) {
                 next = NextNodeResolution.node(forcedNext);
                 nextPreview = forcedNext;
-            } else if (!"ANSWER".equals(nodeResult.nodeType())) {
+            } else if (!"ANSWER".equals(nodeResult.nodeType()) || isContinuingAnswer(nodeResult)) {
                 next = resolveNextNode(graph, node.getId(), nodeResult);
                 // Strict business routes must never fall through an unconditional edge.
                 boolean strictInteractionRoute = ("INTERACTION".equals(nodeResult.nodeType())
@@ -529,7 +577,9 @@ public final class RuntimeGraphSpecExecutionEngine {
                     && Boolean.TRUE.equals(nodeResult.metadata().get("displayOnly"))) {
                 context.put("__lastDisplayUiRequest", nodeResult.uiRequest());
             }
-            if ("ANSWER".equals(nodeResult.nodeType()) && !StringUtils.hasText(forcedNext)) {
+            if ("ANSWER".equals(nodeResult.nodeType())
+                    && !isContinuingAnswer(nodeResult)
+                    && !StringUtils.hasText(forcedNext)) {
                 return withLiveContext(withDisplayUiRequest(lastResult, context), context);
             }
             if (!StringUtils.hasText(forcedNext) && exitNodeIds.contains(node.getId())) {
@@ -556,17 +606,47 @@ public final class RuntimeGraphSpecExecutionEngine {
                         node.getId(),
                         nodeResult.nodeType()), steps, nodeTraces), context);
             }
+            if (!StringUtils.hasText(forcedNext) && !StringUtils.hasText(route)
+                    && (!"ANSWER".equals(nodeResult.nodeType()) || isContinuingAnswer(nodeResult))) {
+                RuntimeDagFanOutCoordinator.FanOutOutcome fanOut = dagFanOutCoordinator.tryExecuteFanOut(
+                        graph, nodesById, node, context, eventSink, cancel);
+                if (fanOut.handled()) {
+                    steps.addAll(fanOut.steps());
+                    nodeTraces.addAll(fanOut.nestedTraces());
+                    if (fanOut.failed()) {
+                        return withLiveContext(withSteps(fanOut.result(), steps, nodeTraces), context);
+                    }
+                    lastResult = withSteps(fanOut.result(), steps, nodeTraces);
+                    if (StringUtils.hasText(fanOut.nextJoinNodeId())) {
+                        currentNodeId = fanOut.nextJoinNodeId();
+                        continue;
+                    }
+                    return withLiveContext(withDisplayUiRequest(lastResult, context), context);
+                }
+            }
             currentNodeId = next == null ? null : next.nodeId();
         }
         if (StringUtils.hasText(currentNodeId)) {
             return withLiveContext(withSteps(failure("RUNTIME_GRAPH_STEP_LIMIT_EXCEEDED",
-                    "Runtime GraphSpec linear execution exceeded step limit: " + MAX_LINEAR_STEPS,
+                    "Runtime GraphSpec execution exceeded step limit: " + maxSteps,
                     currentNodeId,
                     null), steps, nodeTraces), context);
         }
         return lastResult == null
                 ? withLiveContext(withSteps(failure("RUNTIME_GRAPH_ENTRY_MISSING", "GraphSpec entry is required", null, null), steps, nodeTraces), context)
                 : withLiveContext(withDisplayUiRequest(lastResult, context), context);
+    }
+
+    private static int resolveMaxSteps(GraphSpec graph) {
+        if (graph == null || graph.getEnv() == null) return DEFAULT_MAX_STEPS;
+        Object raw = graph.getEnv().get("maxSteps");
+        if (raw == null) return DEFAULT_MAX_STEPS;
+        try {
+            int parsed = raw instanceof Number num ? num.intValue() : Integer.parseInt(String.valueOf(raw).trim());
+            return Math.max(1, Math.min(MAX_CONFIGURABLE_STEPS, parsed));
+        } catch (Exception ignored) {
+            return DEFAULT_MAX_STEPS;
+        }
     }
 
     private RuntimeGraphSpecExecutionResult withDisplayUiRequest(RuntimeGraphSpecExecutionResult result,
@@ -611,6 +691,7 @@ public final class RuntimeGraphSpecExecutionEngine {
         checkpoint.remove(TRUSTED_IDENTITY_CONTEXT_KEY);
         // Eval runs are intentionally not resumable through an untrusted serialized checkpoint.
         checkpoint.remove(TRUSTED_EVAL_CONTEXT_KEY);
+        checkpoint.remove(RuntimeDebugPinSupport.CONTEXT_KEY);
         // Correlation markers are only valid in this live Supervisor invocation.
         // A serialized Workflow checkpoint must never restore one from input.
         checkpoint.remove(com.enterprise.ai.runtime.execution.context.TrustedSupervisorTrace.CONTEXT_KEY);
@@ -655,6 +736,10 @@ public final class RuntimeGraphSpecExecutionEngine {
                                                                     RuntimeGraphSpecExecutionEventSink eventSink,
                                                                     RuntimeGraphSpecExecutionCancellation cancel,
                                                                     Map<String, GraphSpec.Node> nodesById) {
+        RuntimeGraphSpecExecutionResult pinnedResult = RuntimeDebugPinSupport.resolvePinnedResult(node, context, objectMapper);
+        if (pinnedResult != null) {
+            return pinnedResult;
+        }
         String nodeType = node.getType();
         GraphSpec.RetryPolicy retry = node.getRetry();
         boolean retryEnabled = retry != null && Boolean.TRUE.equals(retry.getEnabled());
@@ -675,13 +760,10 @@ public final class RuntimeGraphSpecExecutionEngine {
                 if (!retryPolicy.allowsRetry(node, nodeType, last)) {
                     break;
                 }
-                if (backoffMs > 0) {
-                    try {
-                        Thread.sleep(backoffMs);
-                    } catch (InterruptedException ex) {
-                        Thread.currentThread().interrupt();
-                        return cancelled(node.getId(), nodeType);
-                    }
+                long delayMs = computeRetryBackoffMs(backoffMs, attempt - 1,
+                        java.util.concurrent.ThreadLocalRandom.current().nextDouble());
+                if (!sleepRetryBackoff(delayMs, cancel)) {
+                    return cancelled(node.getId(), nodeType);
                 }
                 if (cancel.isCancelled()) {
                     return cancelled(node.getId(), nodeType);
@@ -703,6 +785,51 @@ public final class RuntimeGraphSpecExecutionEngine {
             }
         }
         return applyErrorPolicy(node, nodeType, last, graph, nodesById, context);
+    }
+
+    /**
+     * Bounded exponential backoff with +/-20% jitter: {@code base * 2^(retryNumber - 1)} clamped to
+     * {@link #MAX_RETRY_BACKOFF_MS}. Returns {@code 0} when {@code baseBackoffMs <= 0}.
+     */
+    static long computeRetryBackoffMs(long baseBackoffMs, int retryNumber, double randomUnit) {
+        if (baseBackoffMs <= 0L) {
+            return 0L;
+        }
+        int shift = Math.max(0, Math.min(10, retryNumber - 1));
+        long exp;
+        try {
+            exp = Math.multiplyExact(baseBackoffMs, 1L << shift);
+        } catch (ArithmeticException overflow) {
+            exp = MAX_RETRY_BACKOFF_MS;
+        }
+        long capped = Math.min(MAX_RETRY_BACKOFF_MS, exp);
+        double clampedUnit = Math.max(0.0D, Math.min(1.0D, randomUnit));
+        double jitterFactor = 0.8D + (0.4D * clampedUnit);
+        long jittered = Math.round(capped * jitterFactor);
+        return Math.max(1L, Math.min(MAX_RETRY_BACKOFF_MS, jittered));
+    }
+
+    private static boolean sleepRetryBackoff(long delayMs, RuntimeGraphSpecExecutionCancellation cancel) {
+        if (delayMs <= 0L) {
+            return !cancel.isCancelled();
+        }
+        Thread current = Thread.currentThread();
+        try (AutoCloseable ignored = cancel.onCancel(current::interrupt)) {
+            if (cancel.isCancelled()) {
+                return false;
+            }
+            Thread.sleep(delayMs);
+            return !cancel.isCancelled();
+        } catch (InterruptedException ex) {
+            if (cancel.isCancelled()) {
+                Thread.interrupted();
+                return false;
+            }
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (Exception ex) {
+            return !cancel.isCancelled();
+        }
     }
 
     private RuntimeGraphSpecExecutionResult resolveBusinessIndexReferences(
@@ -1033,17 +1160,21 @@ public final class RuntimeGraphSpecExecutionEngine {
         return result;
     }
 
-    private void appendParallelBranchTraces(List<Map<String, Object>> nodeTraces,
-                                            RuntimeGraphSpecExecutionResult nodeResult) {
-        if (nodeResult == null || nodeResult.metadata() == null
-                || !(nodeResult.metadata().get("parallelBranchTraces") instanceof List<?> traces)) {
+    private void appendNestedNodeTraces(List<Map<String, Object>> nodeTraces,
+                                        RuntimeGraphSpecExecutionResult nodeResult) {
+        if (nodeResult == null || nodeResult.metadata() == null) {
             return;
         }
-        for (Object trace : traces) {
-            if (trace instanceof Map<?, ?> map) {
-                Map<String, Object> copy = new LinkedHashMap<>();
-                map.forEach((key, value) -> copy.put(String.valueOf(key), value));
-                nodeTraces.add(copy);
+        for (String key : List.of("parallelBranchTraces", "loopBodyTraces", "subWorkflowTraces")) {
+            if (!(nodeResult.metadata().get(key) instanceof List<?> traces)) {
+                continue;
+            }
+            for (Object trace : traces) {
+                if (trace instanceof Map<?, ?> map) {
+                    Map<String, Object> copy = new LinkedHashMap<>();
+                    map.forEach((k, value) -> copy.put(String.valueOf(k), value));
+                    nodeTraces.add(copy);
+                }
             }
         }
     }
@@ -1061,154 +1192,112 @@ public final class RuntimeGraphSpecExecutionEngine {
         modelUsage.setRecorder(recorder);
     }
 
+    public void setModelStreamClient(
+            com.enterprise.ai.runtime.client.model.RuntimeModelStreamHttpClient streamClient) {
+        modelUsage.setStreamClient(streamClient);
+    }
+
+    private static boolean isContinuingAnswer(RuntimeGraphSpecExecutionResult result) {
+        return result != null
+                && "ANSWER".equals(result.nodeType())
+                && result.metadata() != null
+                && Boolean.TRUE.equals(result.metadata().get("continueAfterAnswer"));
+    }
+
     public void setKnowledgeWriteClient(RuntimeKnowledgeWriteClient knowledgeWriteClient) {
         integrationNodeHandlers.setKnowledgeWriteClient(knowledgeWriteClient);
     }
 
-    /**
-     * Drives one PARALLEL branch on its own variables until it reaches the join node. Every branch node emits the
-     * normal node events (tagged with the branch) so Debug and RunOps show what ran.
-     */
-    private RuntimeGraphSpecExecutionResult executeParallelBranch(GraphSpec graph,
-                                                                  Map<String, GraphSpec.Node> nodesById,
-                                                                  Set<String> branchNodeIds,
-                                                                  String branchEntry,
-                                                                  String joinNodeId,
-                                                                  Map<String, Object> context,
-                                                                  RuntimeGraphSpecExecutionEventSink eventSink,
-                                                                  RuntimeGraphSpecExecutionCancellation cancel) {
-        List<Map<String, Object>> steps = new ArrayList<>();
-        List<Map<String, Object>> traces = new ArrayList<>();
-        String current = branchEntry;
-        RuntimeGraphSpecExecutionResult last = null;
-        for (int guard = 0; guard < MAX_LINEAR_STEPS; guard++) {
-            if (!StringUtils.hasText(current) || current.equals(joinNodeId)) {
-                RuntimeGraphSpecExecutionResult done = last == null
-                        ? new RuntimeGraphSpecExecutionResult(true, "RUNTIME_GRAPH_EXECUTED", "",
-                                null, "PARALLEL", List.of(), new LinkedHashMap<>())
-                        : last;
-                return withSteps(done, steps, traces);
-            }
-            if (cancel.isCancelled()) {
-                return withSteps(cancelled(current, null), steps, traces);
-            }
-            if (!branchNodeIds.contains(current)) {
-                return withSteps(failure("RUNTIME_GRAPH_PARALLEL_BRANCH_ESCAPE",
-                        "PARALLEL branch left its nodes at " + current, current, null), steps, traces);
-            }
-            GraphSpec.Node branchNode = nodesById.get(current);
-            if (branchNode == null) {
-                return withSteps(failure("RUNTIME_GRAPH_NEXT_NODE_INVALID",
-                        "PARALLEL branch node missing: " + current, current, null), steps, traces);
-            }
-            String nodeType = AgentGraphNodeType.normalize(branchNode.getType());
-            String nodeName = firstText(branchNode.getName(), branchNode.getId());
-            long startedAt = System.currentTimeMillis();
-            eventSink.onNodeStarted(branchNode.getId(), nodeType, nodeName, safeNodePayload(branchNode, nodeType, null));
-            RuntimeGraphSpecExecutionResult nodeResult = executeNodeWithPolicies(
-                    branchNode, context, graph, eventSink, cancel, nodesById);
-            long endedAt = System.currentTimeMillis();
-            long elapsed = Math.max(0L, endedAt - startedAt);
-            steps.addAll(nodeResult.steps());
-            Map<String, Object> trace = RuntimeNodeObservability.buildInternalNodeTrace(branchNode, nodeType, nodeResult, startedAt, endedAt, elapsed);
-            trace.put("parallelBranch", true);
-            traces.add(trace);
-            if (cancel.isCancelled() || "RUNTIME_GRAPH_CANCELLED".equals(nodeResult.code())) {
-                return withSteps(cancelled(branchNode.getId(), nodeType), steps, traces);
-            }
-            if (!nodeResult.success()) {
-                Map<String, Object> failedPayload = safeNodePayload(branchNode, nodeType, elapsed);
-                failedPayload.put("status", "FAILED");
-                failedPayload.put("code", nodeResult.code());
-                failedPayload.put("summary", safeSummary(nodeResult.answer()));
-                RuntimeNodeObservability.putAttemptObservability(failedPayload, nodeResult);
-                eventSink.onNodeFailed(branchNode.getId(), nodeType, nodeName, failedPayload);
-                return withSteps(nodeResult, steps, traces);
-            }
-            rememberNodeOutput(context, branchNode, nodeResult);
-            String forced = forcedNextNodeId(nodeResult);
-            NextNodeResolution next = StringUtils.hasText(forced)
-                    ? NextNodeResolution.node(forced)
-                    : resolveNextNode(graph, branchNode.getId(), nodeResult);
-            Map<String, Object> completedPayload = safeNodePayload(branchNode, nodeType, elapsed);
-            completedPayload.put("status", "SUCCESS");
-            completedPayload.put("summary", safeSummary(nodeResult.answer()));
-            RuntimeNodeObservability.putAttemptObservability(completedPayload, nodeResult);
-            if (next != null && StringUtils.hasText(next.nodeId())) {
-                completedPayload.put("nextNodeId", next.nodeId());
-            }
-            eventSink.onNodeCompleted(branchNode.getId(), nodeType, nodeName, completedPayload);
-            last = nodeResult;
-            if (next == null || !StringUtils.hasText(next.nodeId())) {
-                return withSteps(failure("RUNTIME_GRAPH_PARALLEL_BRANCH_DEAD_END",
-                        "PARALLEL branch ended before reaching the join: " + branchNode.getId(),
-                        branchNode.getId(), nodeType), steps, traces);
-            }
-            current = next.nodeId();
+    public void setKnowledgeDocumentParseClient(
+            com.enterprise.ai.runtime.client.knowledge.RuntimeKnowledgeDocumentParseClient parseClient) {
+        if (parseClient == null) {
+            computeNodeHandlers.setBinaryDocumentParser(null);
+            return;
         }
-        return withSteps(failure("RUNTIME_GRAPH_STEP_LIMIT_EXCEEDED",
-                "PARALLEL branch exceeded step limit: " + MAX_LINEAR_STEPS, current, null), steps, traces);
+        computeNodeHandlers.setBinaryDocumentParser((fileName, mimeType, base64) -> {
+            com.enterprise.ai.runtime.client.knowledge.RuntimeKnowledgeDocumentParseClient.EphemeralParseResult response;
+            try {
+                response = parseClient.parseEphemeral(
+                        com.enterprise.ai.runtime.client.knowledge.RuntimeKnowledgeDocumentParseClient.EphemeralParseRequest.builder()
+                                .fileName(fileName)
+                                .contentType(mimeType)
+                                .base64(base64)
+                                .build());
+            } catch (RuntimeDocumentExtractSupport.DocumentExtractException ex) {
+                throw ex;
+            } catch (Exception ex) {
+                throw new RuntimeDocumentExtractSupport.DocumentExtractException(
+                        "RUNTIME_GRAPH_DOCUMENT_EXTRACT_UPSTREAM_FAILED",
+                        "调用知识库文档解析服务失败：" + ex.getMessage(),
+                        true);
+            }
+            if (response == null) {
+                throw new RuntimeDocumentExtractSupport.DocumentExtractException(
+                        "RUNTIME_GRAPH_DOCUMENT_EXTRACT_UPSTREAM_FAILED",
+                        "知识库文档解析服务返回空响应",
+                        true);
+            }
+            int respCode = response.getCode();
+            if ((respCode != 200 && respCode != 0) || response.getData() == null) {
+                String msg = StringUtils.hasText(response.getMessage())
+                        ? response.getMessage()
+                        : "知识库文档解析服务返回异常";
+                if (respCode == 5031 || msg.contains("DOCLING_DISABLED")) {
+                    throw new RuntimeDocumentExtractSupport.DocumentExtractException(
+                            "RUNTIME_GRAPH_DOCUMENT_EXTRACT_PROVIDER_DISABLED",
+                            "文档解析服务未启用：" + msg,
+                            false);
+                }
+                if (respCode == 5032
+                        || msg.contains("DOCLING_TIMEOUT") || msg.contains("DOCLING_UNAVAILABLE")) {
+                    throw new RuntimeDocumentExtractSupport.DocumentExtractException(
+                            "RUNTIME_GRAPH_DOCUMENT_EXTRACT_UPSTREAM_FAILED",
+                            "文档解析上游服务异常：" + msg,
+                            true);
+                }
+                throw new RuntimeDocumentExtractSupport.DocumentExtractException(
+                        "RUNTIME_GRAPH_DOCUMENT_EXTRACT_INVALID",
+                        "文档解析失败：" + msg,
+                        false);
+            }
+            return new RuntimeDocumentExtractSupport.ParsedBinary(
+                    response.getData().getNormalizedText(),
+                    response.getData().getMarkdown());
+        });
     }
 
-    private RuntimeGraphSpecExecutionResult executeLoopBody(GraphSpec graph,
-                                                            Map<String, GraphSpec.Node> nodesById,
-                                                            Set<String> bodyNodeIds,
-                                                            String bodyEntry,
-                                                            String bodyExit,
-                                                            Map<String, Object> context,
-                                                            RuntimeGraphSpecExecutionEventSink eventSink,
-                                                            RuntimeGraphSpecExecutionCancellation cancel) {
-        List<Map<String, Object>> steps = new ArrayList<>();
-        String current = bodyEntry;
-        RuntimeGraphSpecExecutionResult last = null;
-        for (int guard = 0; guard < MAX_LINEAR_STEPS && StringUtils.hasText(current); guard++) {
-            if (cancel.isCancelled()) {
-                return cancelled(current, "LOOP");
-            }
-            if (!bodyNodeIds.contains(current)) {
-                return failure("RUNTIME_GRAPH_LOOP_BODY_ESCAPE",
-                        "LOOP body attempted to leave bodyNodeIds at " + current,
-                        current,
-                        null);
-            }
-            GraphSpec.Node bodyNode = nodesById.get(current);
-            if (bodyNode == null) {
-                return failure("RUNTIME_GRAPH_NEXT_NODE_INVALID",
-                        "LOOP body node missing: " + current, current, null);
-            }
-            String nodeType = AgentGraphNodeType.normalize(bodyNode.getType());
-            RuntimeGraphSpecExecutionResult nodeResult = executeNodeWithPolicies(
-                    bodyNode, context, graph, eventSink, cancel, nodesById);
-            steps.addAll(nodeResult.steps());
-            rememberNodeOutput(context, bodyNode, nodeResult);
-            if (cancel.isCancelled() || "RUNTIME_GRAPH_CANCELLED".equals(nodeResult.code())) {
-                return withSteps(cancelled(bodyNode.getId(), nodeType), steps, List.of());
-            }
-            if (!nodeResult.success()) {
-                return withSteps(nodeResult, steps, List.of());
-            }
-            last = nodeResult;
-            if (bodyExit.equals(bodyNode.getId())) {
-                return withSteps(nodeResult, steps, List.of());
-            }
-            NextNodeResolution next = resolveNextNode(graph, bodyNode.getId(), nodeResult);
-            if (next == null || !StringUtils.hasText(next.nodeId())) {
-                return withSteps(failure("RUNTIME_GRAPH_LOOP_BODY_EXIT",
-                        "LOOP body ended before bodyExit: " + bodyExit,
-                        bodyNode.getId(),
-                        nodeType), steps, List.of());
-            }
-            if (!bodyNodeIds.contains(next.nodeId())) {
-                return withSteps(failure("RUNTIME_GRAPH_LOOP_BODY_ESCAPE",
-                        "LOOP body edge escapes bodyNodeIds: " + next.nodeId(),
-                        bodyNode.getId(),
-                        nodeType), steps, List.of());
-            }
-            current = next.nodeId();
+    public void setKnowledgeWorkflowFileClient(
+            com.enterprise.ai.runtime.client.knowledge.RuntimeKnowledgeWorkflowFileClient fileClient) {
+        if (fileClient == null) {
+            computeNodeHandlers.setWorkflowFileResolver(null);
+            modelNodeHandlers.setWorkflowFileResolver(null);
+            ioNodeHandlers.setWorkflowFileResolver(null);
+            return;
         }
-        return last == null
-                ? failure("RUNTIME_GRAPH_LOOP_BODY_INVALID", "LOOP body did not execute", bodyEntry, null)
-                : withSteps(last, steps, List.of());
+        RuntimeWorkflowFileResolver resolver = (workflowId, fileRef) -> {
+            String fileId = fileRef == null ? "" : fileRef.trim();
+            if (fileId.startsWith(RuntimeWorkflowFileResolver.FILE_REF_PREFIX)) {
+                fileId = fileId.substring(RuntimeWorkflowFileResolver.FILE_REF_PREFIX.length());
+            }
+            com.enterprise.ai.runtime.client.knowledge.RuntimeKnowledgeWorkflowFileClient.ResolveResult response;
+            try {
+                response = fileClient.resolve(workflowId, fileId);
+            } catch (Exception ex) {
+                throw new IllegalArgumentException("读取临时文件服务失败：" + ex.getMessage());
+            }
+            if (response == null || response.getCode() != 200 || response.getData() == null) {
+                String msg = response != null && StringUtils.hasText(response.getMessage())
+                        ? response.getMessage()
+                        : "临时文件不可用或已过期";
+                throw new IllegalArgumentException("读取临时文件失败：" + msg);
+            }
+            var data = response.getData();
+            return new RuntimeWorkflowFileResolver.ResolvedWorkflowFile(
+                    data.getFileId(), data.getFileName(), data.getContentType(), data.getBase64(), data.getDataUri());
+        };
+        computeNodeHandlers.setWorkflowFileResolver(resolver);
+        modelNodeHandlers.setWorkflowFileResolver(resolver);
+        ioNodeHandlers.setWorkflowFileResolver(resolver);
     }
 
     private RuntimeGraphSpecExecutionResult cancelled(String nodeId, String nodeType) {
@@ -1281,134 +1370,33 @@ public final class RuntimeGraphSpecExecutionEngine {
         });
     }
 
-    private NextNodeResolution resolveNextNode(GraphSpec graph,
-                                               String nodeId,
-                                               RuntimeGraphSpecExecutionResult nodeResult) {
-        if (graph.getEdges() == null || graph.getEdges().isEmpty()) {
-            return NextNodeResolution.unmatched();
-        }
-        String route = resultRoute(nodeResult);
-        boolean outputEmpty = RuntimeOutputEmptiness.isEmpty(nodeResult);
-        String target = graph.getEdges().stream()
-                .filter(edge -> edge != null && nodeId.equals(text(edge.getFrom())))
-                .filter(edge -> edgeMatchRank(edge, route, outputEmpty) < Integer.MAX_VALUE)
-                .sorted(Comparator
-                        .comparingInt((GraphSpec.Edge edge) -> edgeMatchRank(edge, route, outputEmpty))
-                        .thenComparing(edge -> edge.getPriority() == null ? Integer.MAX_VALUE : edge.getPriority()))
-                .map(GraphSpec.Edge::getTo)
-                .filter(StringUtils::hasText)
-                .findFirst()
-                .orElse(null);
-        if (!StringUtils.hasText(target)) {
-            return NextNodeResolution.unmatched();
-        }
-        return NextNodeResolution.node(target);
+    private RuntimeGraphEdgeRouter.NextNodeResolution resolveNextNode(
+            GraphSpec graph, String nodeId, RuntimeGraphSpecExecutionResult nodeResult) {
+        return RuntimeGraphEdgeRouter.resolveNextNode(graph, nodeId, nodeResult);
     }
 
     private String resultRoute(RuntimeGraphSpecExecutionResult nodeResult) {
-        return nodeResult == null || nodeResult.metadata() == null
-                ? null
-                : text(firstPresent(nodeResult.metadata().get("route"), nodeResult.metadata().get("lastRoute")));
+        return RuntimeGraphEdgeRouter.resultRoute(nodeResult);
     }
 
     private static boolean isStrictInteractionRoute(String route) {
-        if (!StringUtils.hasText(route)) {
-            return false;
-        }
-        String normalized = route.trim().toLowerCase(Locale.ROOT);
-        return "confirm".equals(normalized)
-                || "reject".equals(normalized)
-                || "approved".equals(normalized)
-                || "rejected".equals(normalized)
-                || "cancel".equals(normalized)
-                || "approve".equals(normalized)
-                || "deny".equals(normalized);
+        return RuntimeGraphEdgeRouter.isStrictInteractionRoute(route);
     }
 
     private static boolean isStrictKnowledgeEvidenceRoute(RuntimeGraphSpecExecutionResult result) {
-        Object route = result == null || result.metadata() == null
-                ? null
-                : result.metadata().get("route");
-        return result != null
-                && "KNOWLEDGE_RETRIEVAL".equals(result.nodeType())
-                && result.metadata() != null
-                && "REQUIRED".equalsIgnoreCase(String.valueOf(result.metadata().get("evidencePolicy")))
-                && route instanceof String routeText
-                && StringUtils.hasText(routeText);
+        return RuntimeGraphEdgeRouter.isStrictKnowledgeEvidenceRoute(result);
     }
 
     private static boolean isStrictKnowledgeNoEvidenceRoute(RuntimeGraphSpecExecutionResult result) {
-        return isStrictKnowledgeEvidenceRoute(result)
-                && "no_evidence".equalsIgnoreCase(resultRouteValue(result));
+        return RuntimeGraphEdgeRouter.isStrictKnowledgeNoEvidenceRoute(result);
     }
 
     private static String resultRouteValue(RuntimeGraphSpecExecutionResult result) {
-        if (result == null || result.metadata() == null) {
-            return null;
-        }
-        Object route = result.metadata().get("route");
-        return route instanceof String routeText ? routeText : null;
+        return RuntimeGraphEdgeRouter.resultRouteValue(result);
     }
 
     private boolean hasExactRouteEdge(GraphSpec graph, String nodeId, String route) {
-        if (graph.getEdges() == null || !StringUtils.hasText(route)) {
-            return false;
-        }
-        for (GraphSpec.Edge edge : graph.getEdges()) {
-            if (edge == null || !nodeId.equals(text(edge.getFrom()))) {
-                continue;
-            }
-            String condition = text(edge.getCondition());
-            if (!StringUtils.hasText(condition)) {
-                continue;
-            }
-            String expectedRoute = condition.regionMatches(true, 0, "route:", 0, "route:".length())
-                    ? condition.substring("route:".length()).trim()
-                    : condition;
-            if (route.equalsIgnoreCase(expectedRoute)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private int edgeMatchRank(GraphSpec.Edge edge, String route, boolean outputEmpty) {
-        String condition = text(edge.getCondition());
-        boolean unconditional = !StringUtils.hasText(condition)
-                || "always".equalsIgnoreCase(condition)
-                || "success".equalsIgnoreCase(condition);
-        if (!StringUtils.hasText(route) || !route.equalsIgnoreCase(condition)) {
-            if (EdgeConditions.matches(condition, EdgeConditions.EMPTY)) {
-                return outputEmpty ? 0 : Integer.MAX_VALUE;
-            }
-            if (EdgeConditions.matches(condition, EdgeConditions.NOT_EMPTY)) {
-                return outputEmpty ? Integer.MAX_VALUE : 0;
-            }
-        }
-        if (StringUtils.hasText(route) && StringUtils.hasText(condition)) {
-            String expectedRoute = condition.regionMatches(true, 0, "route:", 0, "route:".length())
-                    ? condition.substring("route:".length()).trim()
-                    : condition;
-            if (route.equalsIgnoreCase(expectedRoute)) {
-                return 0;
-            }
-            if (("else".equalsIgnoreCase(condition) || "default".equalsIgnoreCase(condition))
-                    && ("else".equalsIgnoreCase(route) || "default".equalsIgnoreCase(route))) {
-                return 0;
-            }
-        }
-        // Unconditional edges always rank after a matching route or emptiness condition.
-        return unconditional ? 1 : Integer.MAX_VALUE;
-    }
-
-    private record NextNodeResolution(boolean matched, String nodeId) {
-        private static NextNodeResolution unmatched() {
-            return new NextNodeResolution(false, null);
-        }
-
-        private static NextNodeResolution node(String nodeId) {
-            return new NextNodeResolution(true, nodeId);
-        }
+        return RuntimeGraphEdgeRouter.hasExactRouteEdge(graph, nodeId, route);
     }
 
     private RuntimeGraphSpecExecutionResult withSteps(RuntimeGraphSpecExecutionResult result,

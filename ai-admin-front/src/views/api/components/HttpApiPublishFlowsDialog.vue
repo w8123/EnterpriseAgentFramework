@@ -63,7 +63,7 @@ import { useRouter } from 'vue-router'
 import AppDialog from '@/components/common/AppDialog.vue'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 import { generateHttpApiFlows, listHttpApis, suggestHttpApiFlowNames, type HttpApiFlowResult } from '@/api/httpApi'
-import { addMcpPublicationItem, getMcpEmployeeAccess, getMcpPublication, listMcpPublications } from '@/api/mcp'
+import { addMcpPublicationItem, getMcpEmployeeAccessByProject, getMcpPublication } from '@/api/mcp'
 import { platformSessionUser } from '@/auth/platformSession'
 import type { HttpApiSummary } from '@/types/httpApi'
 import type { McpPublication } from '@/types/mcp'
@@ -113,21 +113,18 @@ async function load() {
   }
 }
 
-/** 员工发布按项目区分：只列出员工使用设置指向本项目的发布。 */
+/** 员工发布按项目区分：一次按项目编码直查，避免逐个扫描全平台发布。 */
 async function projectPublications() {
   try {
-    const { data: page } = await listMcpPublications({ limit: 100 })
-    const matched: McpPublication[] = []
-    for (const publication of page.items || []) {
-      if (publication.state === 'ARCHIVED') continue
-      try {
-        const { data: access } = await getMcpEmployeeAccess(publication.id)
-        if (access.projectCode === props.projectCode) matched.push(publication)
-      } catch {
-        // 没有权限或没有配置员工使用的发布不列出
-      }
+    const { data: access } = await getMcpEmployeeAccessByProject(props.projectCode)
+    if (!access?.found || !access.publicationId || access.publicationState === 'ARCHIVED') {
+      return []
     }
-    return matched
+    return [{
+      id: access.publicationId,
+      name: access.publicationName || access.displayName || props.projectCode,
+      state: access.publicationState || 'DRAFT',
+    } as McpPublication]
   } catch {
     return []
   }

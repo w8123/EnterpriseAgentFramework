@@ -297,16 +297,16 @@ class RuntimeWorkflowVersionServiceTest {
     }
 
     @Test
-    void rollbackRejectsHistoricalCodeSnapshotBeforeAnyWrite() {
+    void rollbackRejectsHistoricalIncompleteMcpSnapshotBeforeAnyWrite() {
         RuntimeWorkflowVersionService actualService = realValidationService();
         RuntimeWorkflowVersionEntity historical = historicalVersion("""
-                {"nodes":[{"id":"code","type":"DOCUMENT_EXTRACT"}],"entryNodeId":"code","exitNodeIds":["code"]}
+                {"nodes":[{"id":"code","type":"MCP_CALL"}],"entryNodeId":"code","exitNodeIds":["code"]}
                 """);
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> actualService.rollback("wf-1", historical.getId(), "carol", REVISION));
 
-        assertTrue(error.getMessage().contains("workflow rollback validation failed: GRAPH_NODE_RUNTIME_UNSUPPORTED"));
+        assertTrue(error.getMessage().contains("workflow rollback validation failed: GRAPH_MCP_SERVER_URL_REQUIRED"));
         verify(versionMapper, never()).updateById(any(RuntimeWorkflowVersionEntity.class));
         verify(workflowService, never()).update(eq("wf-1"), any(RuntimeWorkflowDefinitionEntity.class), anyString());
     }

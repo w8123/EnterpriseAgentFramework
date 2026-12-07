@@ -49,6 +49,40 @@ public class DocumentArtifactLifecycleStore {
         independent.executeWithoutResult(status -> artifacts.acknowledge(id));
     }
 
+    public void registerEphemeral(String storage, String key) {
+        String id = DocumentArtifactIdentity.artifact(storage, key);
+        independent.executeWithoutResult(status -> {
+            if (artifacts.registerEphemeral(id, storage, key) != 1) {
+                throw new IllegalStateException("无法登记工作流临时文件生命周期");
+            }
+        });
+    }
+
+    public void acknowledgeEphemeral(String storage, String key) {
+        String id = DocumentArtifactIdentity.artifact(storage, key);
+        independent.executeWithoutResult(status -> {
+            if (artifacts.acknowledgeEphemeral(id) != 1) {
+                throw new IllegalStateException("无法确认工作流临时文件写入完成");
+            }
+        });
+    }
+
+    public void markReclaimed(String storage, String key) {
+        if (key == null || key.isBlank()) {
+            return;
+        }
+        String id = DocumentArtifactIdentity.artifact(storage, key);
+        independent.executeWithoutResult(status -> artifacts.markReclaimed(id));
+    }
+
+    public void scheduleImmediateCleanup(String storage, String key) {
+        if (key == null || key.isBlank()) {
+            return;
+        }
+        String id = DocumentArtifactIdentity.artifact(storage, key);
+        independent.executeWithoutResult(status -> artifacts.scheduleImmediateCleanup(id));
+    }
+
     public void retain(String storage, String key) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("工件保留必须与引用发布在同一事务中提交");

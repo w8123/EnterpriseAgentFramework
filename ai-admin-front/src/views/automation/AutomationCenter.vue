@@ -22,6 +22,11 @@
         </template>
         <template #actions>
           <LiquidGlassButton source="wallpaper" :icon="Refresh" :loading="loading" @click="refreshAll">刷新</LiquidGlassButton>
+          <AiHandoffButton
+            v-if="canCreateAutomation || projectOptions.length > 0"
+            scenario="automation-manage"
+            :context="{ projectCode: filters.projectCode }"
+          />
           <LiquidGlassButton v-if="canCreateAutomation" source="wallpaper" type="primary" :icon="Plus" @click="openCreate">
             新建自动化
           </LiquidGlassButton>
@@ -104,10 +109,14 @@
           <el-table-column label="计划" min-width="220">
             <template #default="{ row }">
               <div class="schedule-cell">
-                <el-tag size="small" effect="plain">{{ row.triggerType === 'ONCE' ? '单次' : '周期' }}</el-tag>
-                <code>{{ scheduleLabel(row) }}</code>
+                <el-tag size="small" effect="plain" :type="row.triggerType === 'WEBHOOK' ? 'warning' : undefined">
+                  {{ triggerTypeLabel(row.triggerType) }}
+                </el-tag>
+                <code class="schedule-code" :title="scheduleLabel(row)">{{ scheduleLabel(row) }}</code>
               </div>
-              <div class="cell-meta">{{ row.timeZone || 'Asia/Shanghai' }}</div>
+              <div class="cell-meta">
+                {{ row.triggerType === 'WEBHOOK' ? '入站 HTTP Webhook 事件触发' : (row.timeZone || 'Asia/Shanghai') }}
+              </div>
             </template>
           </el-table-column>
           <el-table-column label="状态" width="104">
@@ -319,6 +328,7 @@
             <el-radio-group v-model="form.triggerType">
               <el-radio-button value="CRON">周期执行</el-radio-button>
               <el-radio-button value="ONCE">单次执行</el-radio-button>
+              <el-radio-button value="WEBHOOK">Webhook 事件</el-radio-button>
             </el-radio-group>
           </el-form-item>
           <template v-if="form.triggerType === 'CRON'">
@@ -340,7 +350,7 @@
               </el-form-item>
             </div>
           </template>
-          <template v-else>
+          <template v-else-if="form.triggerType === 'ONCE'">
             <el-form-item label="执行时刻（按浏览器本地时间选择，提交为 UTC）" required>
               <el-date-picker
                 v-model="form.fireAt"
@@ -350,6 +360,36 @@
                 style="width: 100%"
               />
             </el-form-item>
+          </template>
+          <template v-else>
+            <div class="form-grid form-grid--2">
+              <el-form-item label="鉴权方式" required>
+                <el-select v-model="form.webhookAuthMode">
+                  <el-option label="Bearer Token（Authorization / X-Webhook-Secret）" value="BEARER" />
+                  <el-option label="HMAC-SHA256 签名（防重放 ±300s）" value="HMAC_SHA256" />
+                </el-select>
+              </el-form-item>
+              <el-form-item v-if="editorMode === 'edit'" label="Webhook 秘钥">
+                <el-checkbox v-model="form.webhookRotateSecret">保存新版本时同步轮换秘钥</el-checkbox>
+              </el-form-item>
+            </div>
+            <el-form-item label="Payload 字段映射（可选，每行 targetKey = body.path 或 headers.name）" :error="webhookMappingError">
+              <el-input
+                v-model="form.webhookMappingText"
+                type="textarea"
+                :rows="4"
+                resize="vertical"
+                class="json-input"
+                spellcheck="false"
+                placeholder="orderId = body.order.id&#10;eventSource = headers.x-source"
+                @blur="parseWebhookMapping"
+              />
+            </el-form-item>
+            <LiquidGlassNotice
+              type="info"
+              source="backdrop"
+              title="保存后生成专属 Webhook 地址与一次性明文秘钥（whsec_...），可在运行历史抽屉中复制调用地址、查看 cURL 示例或重置秘钥。入站 JSON 负载也会自动附带在 _webhook.payload 中。"
+            />
           </template>
         </section>
 
@@ -496,11 +536,58 @@
         </div>
 
         <div class="policy-strip">
-          <span><b>时区</b>{{ selectedDetail.currentVersion?.timeZone }}</span>
-          <span><b>错过计划</b>{{ misfireLabel(selectedDetail.currentVersion?.misfirePolicy) }}</span>
+          <span><b>触发</b>{{ triggerTypeLabel(selectedDetail.currentVersion?.triggerType) }}</span>
+          <span v-if="selectedDetail.currentVersion?.triggerType !== 'WEBHOOK'">
+            <b>时区</b>{{ selectedDetail.currentVersion?.timeZone }}
+          </span>
+          <span v-if="selectedDetail.currentVersion?.triggerType !== 'WEBHOOK'">
+            <b>错过计划</b>{{ misfireLabel(selectedDetail.currentVersion?.misfirePolicy) }}
+          </span>
+          <span v-if="selectedDetail.currentVersion?.webhook">
+            <b>鉴权</b>{{ selectedDetail.currentVersion.webhook.authMode }}
+          </span>
           <span><b>并发</b>{{ concurrencyLabel(selectedDetail.currentVersion?.concurrencyPolicy) }}</span>
           <span><b>重试</b>{{ selectedDetail.currentVersion?.maxAttempts || 0 }} 次</span>
           <span><b>主体</b>Automation Service Account</span>
+        </div>
+
+        <div v-if="selectedDetail.currentVersion?.webhook" class="webhook-detail-panel">
+          <div class="webhook-detail-head">
+            <div>
+              <strong>入站 Webhook 接入地址</strong>
+              <span class="webhook-hint-meta">
+                摘要：<code>{{ selectedDetail.currentVersion.webhook.secretHint || 'whsec_***' }}</code>
+              </span>
+            </div>
+            <div class="webhook-detail-actions">
+              <LiquidGlassButton
+                size="small"
+                @click="copyText(fullWebhookUrl(selectedDetail.currentVersion.webhook.endpointPath), 'Webhook 地址')"
+              >
+                复制地址
+              </LiquidGlassButton>
+              <LiquidGlassButton
+                v-if="canWriteAutomation(selectedDetail.automation.projectCode) && selectedDetail.automation.status !== 'ARCHIVED'"
+                size="small"
+                type="warning"
+                :loading="rotatingWebhook"
+                @click="handleRotateWebhookSecret"
+              >
+                重置秘钥
+              </LiquidGlassButton>
+            </div>
+          </div>
+          <code class="webhook-url-line">POST {{ fullWebhookUrl(selectedDetail.currentVersion.webhook.endpointPath) }}</code>
+          <div v-if="revealedWebhookSecret" class="webhook-secret-reveal" role="alert">
+            <strong>请立即保存本次生成的明文 Webhook 秘钥（关闭抽屉后不再显示）：</strong>
+            <div class="webhook-secret-row">
+              <el-input :model-value="revealedWebhookSecret" readonly size="small" class="json-input" />
+              <LiquidGlassButton size="small" type="primary" @click="copyText(revealedWebhookSecret, 'Webhook 秘钥')">
+                复制秘钥
+              </LiquidGlassButton>
+              <LiquidGlassButton size="small" @click="revealedWebhookSecret = null">我已保存</LiquidGlassButton>
+            </div>
+          </div>
         </div>
 
         <el-table v-loading="historyLoading" :data="history" class="history-table" stripe>
@@ -586,6 +673,7 @@ import CollapsibleHeaderRegion from '@/components/common/CollapsibleHeaderRegion
 import MetricStrip from '@/components/common/MetricStrip.vue'
 import type { MetricStripItem } from '@/components/common/glassWorkbench'
 import PageHeader from '@/components/common/PageHeader.vue'
+import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import {
   LiquidGlassButton,
   LiquidGlassFilterBar,
@@ -607,6 +695,7 @@ import {
   pauseAutomation,
   resumeAutomation,
   retryAutomationOccurrence,
+  rotateAutomationWebhookSecret,
   runAutomationNow,
   updateAutomation,
 } from '@/api/automation'
@@ -624,6 +713,7 @@ import type {
   AutomationTargetType,
   AutomationTriggerType,
   AutomationUpsertCommand,
+  AutomationWebhookAuthMode,
 } from '@/types/automation'
 import type { Agent, WorkflowVersion, WorkflowWorkingCopy } from '@/types/workflow'
 import type { ScanProject } from '@/types/scanProject'
@@ -668,6 +758,9 @@ const detailTimeZone = computed(() => selectedDetail.value?.currentVersion?.time
 const history = ref<AutomationOccurrence[]>([])
 const historyStatus = ref('')
 const inputError = ref('')
+const webhookMappingError = ref('')
+const revealedWebhookSecret = ref<string | null>(null)
+const rotatingWebhook = ref(false)
 
 const {
   collapsed: isAutomationHeaderCollapsed,
@@ -708,6 +801,9 @@ const form = reactive({
   maxBackoffSeconds: 300,
   inputText: '{}',
   agentMessage: '',
+  webhookAuthMode: 'BEARER' as AutomationWebhookAuthMode,
+  webhookMappingText: '',
+  webhookRotateSecret: false,
   activate: true,
   expectedRevision: undefined as number | undefined,
 })
@@ -859,10 +955,14 @@ function resetForm() {
     maxBackoffSeconds: 300,
     inputText: '{}',
     agentMessage: '',
+    webhookAuthMode: 'BEARER',
+    webhookMappingText: '',
+    webhookRotateSecret: false,
     activate: true,
     expectedRevision: undefined,
   })
   inputError.value = ''
+  webhookMappingError.value = ''
   targetOptions.value = []
   versionOptions.value = []
   advancedOpen.value = false
@@ -917,6 +1017,9 @@ async function openEdit(row: AutomationSummary) {
       initialBackoffSeconds: version.initialBackoffSeconds,
       maxBackoffSeconds: version.maxBackoffSeconds,
       ...splitAgentMessage(version.targetType, version.input),
+      webhookAuthMode: version.webhook?.authMode || 'BEARER',
+      webhookMappingText: formatWebhookMapping(version.webhook?.payloadMapping),
+      webhookRotateSecret: false,
       activate: data.automation.status === 'ACTIVE',
       expectedRevision: data.automation.revision,
     })
@@ -1040,6 +1143,81 @@ function validateInputJson() {
   parseInputJson()
 }
 
+function formatWebhookMapping(mapping?: Record<string, string>) {
+  if (!mapping || Object.keys(mapping).length === 0) return ''
+  return Object.entries(mapping).map(([k, v]) => `${k} = ${v}`).join('\n')
+}
+
+function parseWebhookMapping(): Record<string, string> | null {
+  webhookMappingError.value = ''
+  const raw = form.webhookMappingText.trim()
+  if (!raw) return {}
+  const result: Record<string, string> = {}
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#')) continue
+    const idx = line.indexOf('=')
+    if (idx <= 0) {
+      webhookMappingError.value = `映射行格式应为 targetKey = body.path：${line}`
+      return null
+    }
+    const key = line.slice(0, idx).trim()
+    const path = line.slice(idx + 1).trim()
+    if (!/^[A-Za-z0-9_.-]{1,64}$/.test(key)) {
+      webhookMappingError.value = `目标字段名不合法：${key}`
+      return null
+    }
+    if (path !== 'body' && !path.startsWith('body.') && !path.startsWith('headers.')) {
+      webhookMappingError.value = `源路径必须以 body、body. 或 headers. 开头：${path}`
+      return null
+    }
+    result[key] = path
+  }
+  return result
+}
+
+function fullWebhookUrl(endpointPath: string) {
+  const origin = typeof window !== 'undefined' && window.location?.origin
+    ? window.location.origin
+    : 'http://localhost:18603'
+  return `${origin}${endpointPath}`
+}
+
+async function copyText(text: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(`已复制${label}`)
+  } catch {
+    ElMessage.warning('当前浏览器环境不支持自动复制，请手动复制')
+  }
+}
+
+async function handleRotateWebhookSecret() {
+  if (!selectedDetail.value || rotatingWebhook.value) return
+  try {
+    await ElMessageBox.confirm(
+      '重置后旧 Webhook 秘钥将立即失效，所有使用旧秘钥的入站事件会返回 401。确认重置吗？',
+      '重置 Webhook 秘钥',
+      { type: 'warning', confirmButtonText: '确认重置', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  rotatingWebhook.value = true
+  try {
+    const { data } = await rotateAutomationWebhookSecret(
+      selectedDetail.value.automation.automationKey,
+      selectedDetail.value.automation.revision,
+    )
+    selectedDetail.value = data
+    revealedWebhookSecret.value = data.issuedWebhookSecret || null
+    ElMessage.success('已生成新 Webhook 秘钥，请立即复制保存')
+    await loadAutomations()
+  } finally {
+    rotatingWebhook.value = false
+  }
+}
+
 async function saveAutomation() {
   if (!form.name.trim()) return ElMessage.warning('请填写名称')
   if (!form.projectCode) return ElMessage.warning('请选择项目')
@@ -1056,6 +1234,8 @@ async function saveAutomation() {
   }
   const extraInput = parseInputJson()
   if (!extraInput) return
+  const webhookMapping = form.triggerType === 'WEBHOOK' ? parseWebhookMapping() : {}
+  if (form.triggerType === 'WEBHOOK' && !webhookMapping) return
   if (form.targetType === 'AGENT' && !form.agentMessage.trim()) {
     return ElMessage.warning('请填写每次执行时发给 Agent 的问题')
   }
@@ -1087,18 +1267,34 @@ async function saveAutomation() {
       maxBackoffSeconds: form.maxBackoffSeconds,
     },
     input,
+    webhook: form.triggerType === 'WEBHOOK'
+      ? {
+          authMode: form.webhookAuthMode,
+          payloadMapping: webhookMapping || {},
+          rotateSecret: editorMode.value === 'edit' ? form.webhookRotateSecret : false,
+        }
+      : undefined,
   }
   saving.value = true
   try {
+    let savedDetail: AutomationDetail
     if (editorMode.value === 'create') {
-      await createAutomation(payload)
+      const { data } = await createAutomation(payload)
+      savedDetail = data
       ElMessage.success(form.activate ? '自动化已创建并启用' : '自动化草稿已创建')
     } else {
-      await updateAutomation(editingKey.value, payload)
+      const { data } = await updateAutomation(editingKey.value, payload)
+      savedDetail = data
       ElMessage.success('新版本已保存')
     }
     editorVisible.value = false
     await loadAutomations()
+    if (savedDetail.issuedWebhookSecret) {
+      selectedDetail.value = savedDetail
+      revealedWebhookSecret.value = savedDetail.issuedWebhookSecret
+      history.value = savedDetail.recentOccurrences || []
+      historyVisible.value = true
+    }
   } finally {
     saving.value = false
   }
@@ -1149,6 +1345,7 @@ function handleMore(command: string, row: AutomationSummary) {
 
 async function openHistory(row: AutomationSummary) {
   historyVisible.value = true
+  revealedWebhookSecret.value = null
   historyStatus.value = ''
   historyLoading.value = true
   try {
@@ -1273,8 +1470,14 @@ function occurrenceTone(value?: string): 'success' | 'warning' | 'info' | 'dange
   return 'info'
 }
 
+function triggerTypeLabel(value?: string) {
+  if (value === 'ONCE') return '单次'
+  if (value === 'WEBHOOK') return 'Webhook'
+  return '周期'
+}
+
 function sourceLabel(value: string) {
-  return ({ SCHEDULE: '计划触发', MANUAL: '手工触发', RETRY: '操作员重试' } as Record<string, string>)[value] || value
+  return ({ SCHEDULE: '计划触发', MANUAL: '手工触发', RETRY: '操作员重试', WEBHOOK: 'Webhook 触发' } as Record<string, string>)[value] || value
 }
 
 function misfireLabel(value?: string) {
@@ -1406,6 +1609,19 @@ function messageOf(error: unknown, fallback: string) {
 .schedule-cell code {
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 11px;
+}
+
+.schedule-cell {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.schedule-cell .schedule-code {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .target-cell,
@@ -1542,6 +1758,79 @@ function messageOf(error: unknown, fallback: string) {
 }
 
 .policy-strip b { margin-right: 6px; color: var(--text-muted); font-weight: 500; }
+
+.webhook-detail-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  border: 1px solid var(--border-divider);
+  border-radius: 10px;
+  background: var(--surface-solid-control);
+}
+
+.webhook-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.webhook-detail-head strong {
+  color: var(--text-primary);
+  font-size: 13px;
+  margin-right: 10px;
+}
+
+.webhook-hint-meta {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.webhook-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.webhook-url-line {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-glass-inset);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.webhook-secret-reveal {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--status-warning) 40%, var(--border-subtle));
+  background: color-mix(in srgb, var(--status-warning) 8%, var(--surface-solid-overlay));
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.webhook-secret-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.webhook-secret-row .json-input {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
 .history-table { --el-table-header-bg-color: var(--surface-solid-control); }
 .attempt-panel { padding: 10px 20px 16px 48px; background: var(--surface-glass-inset); }
 .attempt-list { display: flex; flex-direction: column; gap: 8px; }

@@ -30,6 +30,8 @@ const SHORTCUTS = [
   { keys: 'Ctrl + F', label: '搜索节点' },
   { keys: 'Ctrl + O', label: '自动整理画布' },
   { keys: 'Ctrl + 1', label: '聚焦画布' },
+  { keys: 'Shift + 拖拽 / 点击', label: '多选节点（显示对齐与批量删除工具条）' },
+  { keys: '/ 或 {{', label: '在提示词 / 模板编辑器内快捷补全变量' },
   { keys: 'Delete / Backspace', label: '删除选中的节点或连线' },
 ]
 </script>

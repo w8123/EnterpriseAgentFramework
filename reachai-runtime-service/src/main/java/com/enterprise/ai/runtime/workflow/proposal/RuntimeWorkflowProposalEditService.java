@@ -168,6 +168,7 @@ public class RuntimeWorkflowProposalEditService {
         resources.put("tools", request.tools() == null ? List.of() : request.tools());
         resources.put("capabilities", request.capabilities() == null ? List.of() : request.capabilities());
         resources.put("knowledgeBases", request.knowledgeBases() == null ? List.of() : request.knowledgeBases());
+        resources.put("pageActions", request.pageActions() == null ? List.of() : request.pageActions());
         return resources;
     }
 

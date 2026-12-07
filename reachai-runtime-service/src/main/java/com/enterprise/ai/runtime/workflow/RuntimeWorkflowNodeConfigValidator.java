@@ -13,15 +13,17 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.doubleValue;
 import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.firstPresent;
 import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.firstText;
 import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.hasRouteEdge;
 import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.hasUnconditionalEdge;
 import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.intValue;
+import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.isUnsetNumeric;
 import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.mapValue;
 import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.routeCondition;
 import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.routesEquivalent;
+import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.strictDoubleValue;
+import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.strictIntValue;
 import static com.enterprise.ai.runtime.workflow.RuntimeWorkflowValidationSupport.text;
 
 /** Validates node parameters and execution policies without resolving catalog resources. */
@@ -118,28 +120,39 @@ final class RuntimeWorkflowNodeConfigValidator {
                     "RetryPolicy.backoffMs must be between 0 and 10000");
         }
         if ("HTTP_REQUEST".equals(nodeType)) {
-            Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
-            Map<String, Object> nested = mapValue(config.get("httpConfig"));
-            Map<String, Object> effective = nested.isEmpty() ? config : nested;
-            String method = firstText(text(effective.get("method")), text(config.get("method")), "GET")
-                    .toUpperCase(Locale.ROOT);
+            Map<String, Object> effective = mergedConfig(node, "httpConfig");
+            String method = firstText(text(effective.get("method")), "GET").toUpperCase(Locale.ROOT);
             boolean idempotent = "GET".equals(method) || "HEAD".equals(method) || "OPTIONS".equals(method);
             boolean allowNonIdempotent = Boolean.TRUE.equals(effective.get("retryAllowNonIdempotent"))
-                    || Boolean.TRUE.equals(config.get("retryAllowNonIdempotent"));
+                    || "true".equalsIgnoreCase(text(effective.get("retryAllowNonIdempotent")));
             if (!idempotent && !allowNonIdempotent) {
                 report.error("GRAPH_HTTP_RETRY_NON_IDEMPOTENT", node.getId(),
                         "HTTP_REQUEST retry for non-idempotent method requires retryAllowNonIdempotent=true");
             }
         }
+        if ("MCP_CALL".equals(nodeType) && maxAttempts != null && maxAttempts > 1) {
+            Map<String, Object> effective = mergedConfig(node, "mcpConfig");
+            boolean allowNonIdempotent = Boolean.TRUE.equals(effective.get("retryAllowNonIdempotent"))
+                    || "true".equalsIgnoreCase(text(effective.get("retryAllowNonIdempotent")));
+            if (!allowNonIdempotent) {
+                report.error("GRAPH_MCP_RETRY_NON_IDEMPOTENT", node.getId(),
+                        "MCP_CALL retry with maxAttempts > 1 requires retryAllowNonIdempotent=true");
+            }
+        }
     }
+
+    private static final Set<String> VARIABLE_ASSIGN_OPERATORS = Set.of(
+            "set", "overwrite", "append", "extend", "clear",
+            "increment", "add", "decrement", "subtract", "multiply", "divide");
 
     void validateVariableAssign(GraphSpec.Node node,
                                 RuntimeWorkflowReleaseValidationResult.Builder report) {
         Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
         Map<String, Object> assignments = mapValue(config.get("assignments"));
-        if (assignments.isEmpty()) {
+        List<?> operations = config.get("operations") instanceof List<?> list ? list : List.of();
+        if (assignments.isEmpty() && operations.isEmpty()) {
             report.error("GRAPH_ASSIGNMENTS_REQUIRED", node.getId(),
-                    "VARIABLE_ASSIGN requires non-empty assignments");
+                    "VARIABLE_ASSIGN requires non-empty assignments or operations");
             return;
         }
         for (String target : assignments.keySet()) {
@@ -150,10 +163,36 @@ final class RuntimeWorkflowNodeConfigValidator {
                         "Invalid assignment target '" + target + "': " + ex.getMessage());
             }
         }
+        for (Object rawOp : operations) {
+            Map<String, Object> op = mapValue(rawOp);
+            String target = text(op.get("target"));
+            if (!StringUtils.hasText(target)) {
+                report.error("GRAPH_ASSIGNMENT_TARGET_INVALID", node.getId(),
+                        "VARIABLE_ASSIGN operation target is required");
+            } else {
+                try {
+                    WorkflowVariableNamespaces.normalizeBusinessWriteTarget(target);
+                } catch (IllegalArgumentException ex) {
+                    report.error("GRAPH_ASSIGNMENT_TARGET_INVALID", node.getId(),
+                            "Invalid assignment target '" + target + "': " + ex.getMessage());
+                }
+            }
+            String operator = firstText(text(op.get("operator")), "set").toLowerCase(Locale.ROOT);
+            if (!VARIABLE_ASSIGN_OPERATORS.contains(operator)) {
+                report.error("GRAPH_ASSIGNMENT_OPERATOR_INVALID", node.getId(),
+                        "Unsupported VARIABLE_ASSIGN operator: " + operator);
+            }
+        }
     }
 
     private static final Set<String> LIST_OPERATIONS = Set.of("filter", "sort", "unique", "limit", "offset", "pluck");
+    static final Set<String> CONDITION_OPERATORS = Set.of(
+            "exists", "not_empty", "empty", "equals", "eq", "not_equals", "neq", "contains", "not_contains",
+            "gt", "gte", "lt", "lte", "starts_with", "ends_with", "in", "not_in", "regex",
+            "is_number", "is_text", "is_list", "is_object", "is_boolean");
     private static final java.util.regex.Pattern CODE_INPUT_NAME = java.util.regex.Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,63}");
+    private static final java.util.regex.Pattern CODE_MAIN_DECLARATION = java.util.regex.Pattern.compile(
+            "(?s).*(?:function\\s+main\\s*\\(|(?:const|let|var)\\s+main\\s*=\\s*(?:function\\b|\\([^)]*\\)\\s*=>|[A-Za-z_$][A-Za-z0-9_$]*\\s*=>)).*");
 
     private static Map<String, Object> mergedConfig(GraphSpec.Node node, String nestedKey) {
         Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
@@ -164,10 +203,17 @@ final class RuntimeWorkflowNodeConfigValidator {
         return merged;
     }
 
+    private static final java.util.regex.Pattern CODE_PYTHON_MAIN_DECLARATION =
+            java.util.regex.Pattern.compile("(?s).*\\bdef\\s+main\\s*\\(.*");
+
     void validateCode(GraphSpec.Node node, RuntimeWorkflowReleaseValidationResult.Builder report) {
         Map<String, Object> config = mergedConfig(node, "codeConfig");
         String language = firstText(text(config.get("language")), "expression");
-        if ("javascript".equalsIgnoreCase(language)) {
+        boolean isJavascript = "javascript".equalsIgnoreCase(language) || "js".equalsIgnoreCase(language);
+        boolean isPython = "python".equalsIgnoreCase(language)
+                || "python3".equalsIgnoreCase(language)
+                || "py".equalsIgnoreCase(language);
+        if (isJavascript || isPython) {
             String code = text(config.get("code"));
             if (!StringUtils.hasText(code)) {
                 report.error("GRAPH_CODE_REQUIRED", node.getId(), "代码节点需要填写代码");
@@ -176,8 +222,11 @@ final class RuntimeWorkflowNodeConfigValidator {
             if (code.length() > 20_000) {
                 report.error("GRAPH_CODE_TOO_LONG", node.getId(), "代码超过 20000 个字符");
             }
-            if (!code.matches("(?s).*function\\s+main\\s*\\(.*")) {
+            if (isJavascript && !CODE_MAIN_DECLARATION.matcher(code).matches()) {
                 report.error("GRAPH_CODE_MAIN_MISSING", node.getId(), "代码里需要定义 function main(inputs) { ... }");
+            }
+            if (isPython && !CODE_PYTHON_MAIN_DECLARATION.matcher(code).matches()) {
+                report.error("GRAPH_CODE_MAIN_MISSING", node.getId(), "Python 代码里需要定义 def main(inputs): ...");
             }
             if (config.get("inputs") instanceof Map<?, ?> inputs) {
                 for (Object key : inputs.keySet()) {
@@ -186,14 +235,17 @@ final class RuntimeWorkflowNodeConfigValidator {
                     }
                 }
             }
-            int timeout = intValue(config.get("timeoutMs"), -1);
-            if (config.get("timeoutMs") != null && (timeout < 100 || timeout > 10_000)) {
-                report.error("GRAPH_CODE_TIMEOUT_INVALID", node.getId(), "代码运行时限需要在 0.1 到 10 秒之间");
+            Object rawTimeout = config.get("timeoutMs");
+            if (!isUnsetNumeric(rawTimeout)) {
+                Integer timeout = strictIntValue(rawTimeout);
+                if (timeout == null || timeout < 100 || timeout > 10_000) {
+                    report.error("GRAPH_CODE_TIMEOUT_INVALID", node.getId(), "代码运行时限需要在 0.1 到 10 秒之间");
+                }
             }
             return;
         }
         if (!"expression".equalsIgnoreCase(language)) {
-            report.error("GRAPH_CODE_LANGUAGE_INVALID", node.getId(), "代码节点只支持 javascript 或 expression");
+            report.error("GRAPH_CODE_LANGUAGE_INVALID", node.getId(), "代码节点只支持 javascript、python 或 expression");
             return;
         }
         if (!(config.get("outputs") instanceof Map<?, ?> outputs) || outputs.isEmpty()) {
@@ -201,12 +253,22 @@ final class RuntimeWorkflowNodeConfigValidator {
         }
     }
 
+    private static final Set<String> APPROVAL_ON_TIMEOUT_POLICIES = Set.of(
+            "", "fail", "expire", "reject", "route_timeout", "timeout");
+    private static final Set<String> APPROVAL_WEBHOOK_FORMATS = Set.of(
+            "standard", "feishu", "dingtalk", "wecom");
+
     void validateHumanApproval(GraphSpec.Node node, Map<String, Object> config,
+                               List<GraphSpec.Edge> edges,
                                RuntimeWorkflowReleaseValidationResult.Builder report) {
         com.enterprise.ai.runtime.execution.interaction.WorkflowApprovalAssignment assignment =
                 com.enterprise.ai.runtime.execution.interaction.WorkflowApprovalAssignment.fromNodeConfig(config);
         if (assignment != null && assignment.isEmpty()) {
             report.error("GRAPH_APPROVAL_ASSIGNEE_REQUIRED", node.getId(), "人工确认选择了「指定审批人」，请至少选一个人员或角色");
+        }
+        String mode = config == null ? null : firstText(text(config.get("approverMode")), text(config.get("assigneeMode")));
+        if (StringUtils.hasText(mode) && !"RUNNER".equalsIgnoreCase(mode) && !"ASSIGNED".equalsIgnoreCase(mode)) {
+            report.error("GRAPH_APPROVAL_MODE_INVALID", node.getId(), "人工确认审批人模式仅支持 RUNNER 或 ASSIGNED：" + mode);
         }
         Object timeout = config == null ? null : config.get("timeoutSeconds");
         if (timeout != null) {
@@ -219,6 +281,39 @@ final class RuntimeWorkflowNodeConfigValidator {
             if (seconds < 60 || seconds > com.enterprise.ai.runtime.execution.interaction.WorkflowApprovalAssignment.MAX_TTL_SECONDS) {
                 report.error("GRAPH_APPROVAL_TIMEOUT_INVALID", node.getId(), "人工确认的等待时间需要在 1 分钟到 30 天之间");
             }
+        }
+        String onTimeout = config == null ? null : firstText(text(config.get("onTimeout")), text(config.get("timeoutAction")));
+        String normalizedOnTimeout = onTimeout == null ? "" : onTimeout.trim().toLowerCase(Locale.ROOT);
+        if (!APPROVAL_ON_TIMEOUT_POLICIES.contains(normalizedOnTimeout)) {
+            report.error("GRAPH_APPROVAL_TIMEOUT_POLICY_INVALID", node.getId(),
+                    "人工确认超时策略不支持：" + onTimeout);
+        } else if (("route_timeout".equals(normalizedOnTimeout) || "timeout".equals(normalizedOnTimeout))
+                && !hasRouteEdge(edges, node.getId(), "timeout")) {
+            report.error("GRAPH_APPROVAL_TIMEOUT_ROUTE_MISSING", node.getId(),
+                    "人工确认开启了超时走超时分支，但缺少 route:timeout 出边");
+        }
+        String notifyUrl = config == null ? null : text(config.get("notifyWebhookUrl"));
+        if (StringUtils.hasText(notifyUrl)) {
+            boolean validUri = false;
+            try {
+                java.net.URI uri = java.net.URI.create(notifyUrl.trim());
+                String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+                validUri = ("http".equals(scheme) || "https".equals(scheme))
+                        && StringUtils.hasText(uri.getHost())
+                        && !StringUtils.hasText(uri.getUserInfo());
+            } catch (Exception ignored) {
+                validUri = false;
+            }
+            if (!validUri) {
+                report.error("GRAPH_APPROVAL_WEBHOOK_URL_INVALID", node.getId(),
+                        "人工确认通知 Webhook URL 必须为合法的 http/https 地址");
+            }
+        }
+        String notifyFormat = config == null ? null : text(config.get("notifyWebhookFormat"));
+        if (StringUtils.hasText(notifyFormat)
+                && !APPROVAL_WEBHOOK_FORMATS.contains(notifyFormat.trim().toLowerCase(Locale.ROOT))) {
+            report.error("GRAPH_APPROVAL_WEBHOOK_FORMAT_INVALID", node.getId(),
+                    "人工确认通知格式仅支持 standard、feishu、dingtalk、wecom");
         }
     }
 
@@ -235,6 +330,14 @@ final class RuntimeWorkflowNodeConfigValidator {
                     report.error("GRAPH_LIST_OPERATION_INVALID", node.getId(), "不支持的列表操作：" + type);
                 } else if ("pluck".equals(type) && !StringUtils.hasText(text(operation.get("field")))) {
                     report.error("GRAPH_LIST_FIELD_REQUIRED", node.getId(), "「提取字段」需要填写字段名");
+                } else if ("filter".equals(type) && operation.get("conditions") instanceof List<?> filterConditions) {
+                    for (Object rawCond : filterConditions) {
+                        String op = text(mapValue(rawCond).get("operator"));
+                        if (StringUtils.hasText(op) && !CONDITION_OPERATORS.contains(op.toLowerCase(Locale.ROOT))) {
+                            report.error("GRAPH_LIST_FILTER_OPERATOR_INVALID", node.getId(),
+                                    "列表筛选条件使用了不支持的运算符：" + op);
+                        }
+                    }
                 } else if (Set.of("limit", "offset").contains(type)) {
                     int count = intValue(operation.get("count"), -1);
                     if (count < 0) {
@@ -244,6 +347,53 @@ final class RuntimeWorkflowNodeConfigValidator {
             }
         } else if (config.get("operations") != null) {
             report.error("GRAPH_LIST_OPERATION_INVALID", node.getId(), "operations 需要是列表");
+        }
+    }
+
+    private static final Set<String> DOCUMENT_EXTRACT_FORMATS = Set.of("text", "markdown", "json");
+    private static final int DOCUMENT_EXTRACT_MAX_REGEX_LENGTH = 512;
+    private static final java.util.regex.Pattern DOCUMENT_PATH_EXPR = java.util.regex.Pattern.compile(
+            "^(?:[A-Za-z_][A-Za-z0-9_]*|\\d+|\\[\\d+\\])(\\.[A-Za-z0-9_]+|\\[\\d+\\])*$");
+
+    void validateDocumentExtract(GraphSpec.Node node, RuntimeWorkflowReleaseValidationResult.Builder report) {
+        Map<String, Object> config = mergedConfig(node, "documentExtractConfig");
+        String source = firstText(text(config.get("sourceExpression")), text(config.get("source")));
+        if (!StringUtils.hasText(source)) {
+            report.error("GRAPH_DOCUMENT_SOURCE_REQUIRED", node.getId(), "文档抽取需要配置 sourceExpression");
+        }
+        String format = firstText(text(config.get("format")), "text").toLowerCase(Locale.ROOT);
+        if (!DOCUMENT_EXTRACT_FORMATS.contains(format)) {
+            report.error("GRAPH_DOCUMENT_FORMAT_INVALID", node.getId(), "文档抽取格式必须为 text、markdown 或 json");
+        }
+        if (config.get("fields") instanceof List<?> fields) {
+            Set<String> names = new LinkedHashSet<>();
+            for (Object raw : fields) {
+                Map<String, Object> field = mapValue(raw);
+                String name = text(field.get("name"));
+                if (!StringUtils.hasText(name)) {
+                    report.error("GRAPH_DOCUMENT_FIELD_NAME_EMPTY", node.getId(), "文档抽取字段名不能为空");
+                } else if (!names.add(name.toLowerCase(Locale.ROOT))) {
+                    report.error("GRAPH_DOCUMENT_FIELD_NAME_DUPLICATE", node.getId(), "文档抽取字段名重复：" + name);
+                }
+                String fieldSource = text(field.get("source"));
+                if (StringUtils.hasText(fieldSource)) {
+                    String regex = fieldSource;
+                    if (regex.length() >= 2 && regex.startsWith("/") && regex.endsWith("/")) {
+                        regex = regex.substring(1, regex.length() - 1);
+                    }
+                    if (regex.length() > DOCUMENT_EXTRACT_MAX_REGEX_LENGTH) {
+                        report.error("GRAPH_DOCUMENT_FIELD_SOURCE_TOO_LONG", node.getId(),
+                                "文档抽取字段正则表达式或路径长度不能超过 512 个字符：" + firstText(name, "unnamed"));
+                    } else if (!DOCUMENT_PATH_EXPR.matcher(fieldSource).matches()) {
+                        try {
+                            java.util.regex.Pattern.compile(regex, java.util.regex.Pattern.MULTILINE);
+                        } catch (java.util.regex.PatternSyntaxException ex) {
+                            report.error("GRAPH_DOCUMENT_FIELD_REGEX_INVALID", node.getId(),
+                                    "文档抽取字段正则表达式不合法（" + firstText(name, "unnamed") + "）：" + ex.getDescription());
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -298,16 +448,14 @@ final class RuntimeWorkflowNodeConfigValidator {
 
     void validateVariableAggregator(GraphSpec.Node node,
                                     RuntimeWorkflowReleaseValidationResult.Builder report) {
-        Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
-        Map<String, Object> nested = mapValue(config.get("aggregateConfig"));
-        Map<String, Object> effective = nested.isEmpty() ? config : nested;
+        Map<String, Object> effective = mergedConfig(node, "aggregateConfig");
         String mode = firstText(text(effective.get("aggregateMode")), text(effective.get("mode")), "object")
                 .toLowerCase(Locale.ROOT);
-        if (!Set.of("object", "array", "text").contains(mode)) {
+        if (!Set.of("object", "array", "text", "first_non_empty").contains(mode)) {
             report.error("GRAPH_AGGREGATE_MODE_INVALID", node.getId(),
-                    "VARIABLE_AGGREGATOR mode must be object, array or text");
+                    "VARIABLE_AGGREGATOR mode must be object, array, text or first_non_empty");
         }
-        Object items = firstPresent(effective.get("items"), config.get("items"));
+        Object items = effective.get("items");
         if (!(items instanceof List<?> list) || list.isEmpty()) {
             report.error("GRAPH_AGGREGATE_ITEMS_REQUIRED", node.getId(),
                     "VARIABLE_AGGREGATOR requires items");
@@ -334,46 +482,87 @@ final class RuntimeWorkflowNodeConfigValidator {
         }
     }
 
+    private static final int KNOWLEDGE_MAX_METADATA_FILTERS = 20;
+    private static final Set<String> KNOWLEDGE_METADATA_FILTER_FIELDS = Set.of(
+            "fileName", "fileType", "fileId", "knowledgeBaseCode", "elementType", "sectionPath", "title");
+    private static final Set<String> KNOWLEDGE_METADATA_FILTER_OPERATORS = Set.of(
+            "equals", "eq", "=", "not_equals", "ne", "!=", "contains", "not_contains", "starts_with", "in");
+
     void validateKnowledgeRetrieval(GraphSpec.Node node,
                                     Map<String, GraphSpec.Node> byId,
                                     List<GraphSpec.Edge> edges,
                                     RuntimeWorkflowReleaseValidationResult.Builder report) {
-        Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
-        Map<String, Object> nested = mapValue(config.get("knowledgeConfig"));
-        Map<String, Object> effective = nested.isEmpty() ? config : nested;
-        Object codes = firstPresent(effective.get("knowledgeBaseCodes"), config.get("knowledgeBaseCodes"));
-        boolean hasCodes = codes instanceof List<?> list && list.stream().anyMatch(item -> StringUtils.hasText(text(item)));
+        Map<String, Object> effective = mergedConfig(node, "knowledgeConfig");
+        Object codes = effective.get("knowledgeBaseCodes");
+        boolean hasCodes = (codes instanceof List<?> list && list.stream().anyMatch(item -> StringUtils.hasText(text(item))))
+                || StringUtils.hasText(text(effective.get("knowledgeBaseCode")));
         if (!hasCodes) {
             report.error("GRAPH_KNOWLEDGE_BASE_REQUIRED", node.getId(),
                     "KNOWLEDGE_RETRIEVAL requires knowledgeBaseCodes");
         }
-        String query = firstText(text(effective.get("query")), text(config.get("query")));
+        String query = text(effective.get("query"));
         if (!StringUtils.hasText(query)) {
             report.error("GRAPH_KNOWLEDGE_QUERY_REQUIRED", node.getId(),
                     "KNOWLEDGE_RETRIEVAL requires query");
         }
-        int topK = intValue(firstPresent(effective.get("topK"), config.get("topK")), 5);
-        if (topK < 1 || topK > 20) {
-            report.error("GRAPH_KNOWLEDGE_TOPK_INVALID", node.getId(),
-                    "KNOWLEDGE_RETRIEVAL topK must be between 1 and 20");
+        Object rawTopK = effective.get("topK");
+        if (!isUnsetNumeric(rawTopK)) {
+            Integer topK = strictIntValue(rawTopK);
+            if (topK == null || topK < 1 || topK > 20) {
+                report.error("GRAPH_KNOWLEDGE_TOPK_INVALID", node.getId(),
+                        "KNOWLEDGE_RETRIEVAL topK must be between 1 and 20");
+            }
         }
-        Object threshold = firstPresent(effective.get("similarityThreshold"), config.get("similarityThreshold"));
-        if (threshold != null) {
-            double value = doubleValue(threshold, 0.5D);
-            if (value < 0D || value > 1D) {
+        Object rawThreshold = firstPresent(effective.get("similarityThreshold"), effective.get("minScore"));
+        if (!isUnsetNumeric(rawThreshold)) {
+            Double value = strictDoubleValue(rawThreshold);
+            if (value == null || value < 0D || value > 1D) {
                 report.error("GRAPH_KNOWLEDGE_THRESHOLD_INVALID", node.getId(),
                         "KNOWLEDGE_RETRIEVAL similarityThreshold must be between 0 and 1");
             }
         }
-        String searchMode = firstText(text(effective.get("searchMode")), text(config.get("searchMode")), "hybrid")
-                .toLowerCase(Locale.ROOT);
+        String searchMode = firstText(text(effective.get("searchMode")), "hybrid").toLowerCase(Locale.ROOT);
         if (!Set.of("vector", "keyword", "hybrid").contains(searchMode)) {
             report.error("GRAPH_KNOWLEDGE_SEARCH_MODE_INVALID", node.getId(),
                     "KNOWLEDGE_RETRIEVAL searchMode must be vector, keyword or hybrid");
         }
-        String rawEvidencePolicy = firstText(
-                text(effective.get("evidencePolicy")),
-                text(config.get("evidencePolicy")));
+        String rawFilterLogic = text(effective.get("metadataFilterLogic"));
+        if (StringUtils.hasText(rawFilterLogic)
+                && !"AND".equalsIgnoreCase(rawFilterLogic)
+                && !"OR".equalsIgnoreCase(rawFilterLogic)) {
+            report.error("GRAPH_KNOWLEDGE_METADATA_LOGIC_INVALID", node.getId(),
+                    "KNOWLEDGE_RETRIEVAL metadataFilterLogic must be AND or OR");
+        }
+        Object rawFilters = effective.get("metadataFilters");
+        if (rawFilters != null) {
+            if (!(rawFilters instanceof List<?> filterList)) {
+                report.error("GRAPH_KNOWLEDGE_METADATA_FILTER_INVALID", node.getId(),
+                        "KNOWLEDGE_RETRIEVAL metadataFilters must be a list");
+            } else {
+                if (filterList.size() > KNOWLEDGE_MAX_METADATA_FILTERS) {
+                    report.error("GRAPH_KNOWLEDGE_METADATA_FILTER_LIMIT_EXCEEDED", node.getId(),
+                            "KNOWLEDGE_RETRIEVAL metadataFilters cannot exceed " + KNOWLEDGE_MAX_METADATA_FILTERS + " items");
+                }
+                for (Object item : filterList) {
+                    if (!(item instanceof Map<?, ?> filterMap)) {
+                        report.error("GRAPH_KNOWLEDGE_METADATA_FILTER_INVALID", node.getId(),
+                                "KNOWLEDGE_RETRIEVAL metadataFilter item must be an object");
+                        continue;
+                    }
+                    String field = text(filterMap.get("field"));
+                    if (!StringUtils.hasText(field) || !KNOWLEDGE_METADATA_FILTER_FIELDS.contains(field)) {
+                        report.error("GRAPH_KNOWLEDGE_METADATA_FIELD_INVALID", node.getId(),
+                                "KNOWLEDGE_RETRIEVAL metadataFilter uses unsupported field: " + field);
+                    }
+                    String op = firstText(text(filterMap.get("operator")), "equals").toLowerCase(Locale.ROOT);
+                    if (!KNOWLEDGE_METADATA_FILTER_OPERATORS.contains(op)) {
+                        report.error("GRAPH_KNOWLEDGE_METADATA_OPERATOR_INVALID", node.getId(),
+                                "KNOWLEDGE_RETRIEVAL metadataFilter uses unsupported operator: " + op);
+                    }
+                }
+            }
+        }
+        String rawEvidencePolicy = text(effective.get("evidencePolicy"));
         String evidencePolicy = StringUtils.hasText(rawEvidencePolicy)
                 ? rawEvidencePolicy.toUpperCase(Locale.ROOT)
                 : "OPTIONAL";
@@ -420,29 +609,70 @@ final class RuntimeWorkflowNodeConfigValidator {
             report.error("GRAPH_HTTP_API_MARKET_BINDING_REQUIRED", node.getId(),
                     "旧市场 HTTP_REQUEST 引用不能作为受控 API 绑定；请从市场显式接入项目，在 API 详情验证后通过 API 节点重新选择并映射");
         }
-        Map<String, Object> effective = nested.isEmpty() ? config : nested;
-        String url = firstText(text(effective.get("url")), text(config.get("url")));
+        Map<String, Object> effective = mergedConfig(node, "httpConfig");
+        String url = text(effective.get("url"));
         if (!StringUtils.hasText(url)) {
             report.error("GRAPH_HTTP_URL_REQUIRED", node.getId(), "HTTP_REQUEST requires url");
         }
-        String method = firstText(text(effective.get("method")), text(config.get("method")), "GET")
-                .toUpperCase(Locale.ROOT);
+        String method = firstText(text(effective.get("method")), "GET").toUpperCase(Locale.ROOT);
         if (!Set.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS").contains(method)) {
             report.error("GRAPH_HTTP_METHOD_INVALID", node.getId(),
                     "HTTP_REQUEST method is unsupported: " + method);
         }
-        String bodyType = firstText(text(effective.get("bodyType")), text(config.get("bodyType")), "none")
-                .toLowerCase(Locale.ROOT);
-        if (!Set.of("none", "json", "text").contains(bodyType)) {
+        String bodyType = firstText(text(effective.get("bodyType")), "none").toLowerCase(Locale.ROOT);
+        if (!Set.of("none", "json", "text", "form-urlencoded", "x-www-form-urlencoded",
+                "form-data", "multipart", "multipart/form-data").contains(bodyType)) {
             report.error("GRAPH_HTTP_BODY_TYPE_INVALID", node.getId(),
-                    "HTTP_REQUEST bodyType must be none, json or text");
+                    "HTTP_REQUEST bodyType must be none, json, text, form-urlencoded, form-data, multipart or multipart/form-data");
         }
-        int timeoutMs = intValue(firstPresent(effective.get("timeoutMs"), config.get("timeoutMs")),
-                WorkflowHttpClient.DEFAULT_TIMEOUT_MS);
-        if (timeoutMs < WorkflowHttpClient.MIN_TIMEOUT_MS || timeoutMs > WorkflowHttpClient.MAX_TIMEOUT_MS) {
-            report.error("GRAPH_HTTP_TIMEOUT_INVALID", node.getId(),
-                    "HTTP_REQUEST timeoutMs must be between "
-                            + WorkflowHttpClient.MIN_TIMEOUT_MS + " and " + WorkflowHttpClient.MAX_TIMEOUT_MS);
+        Object rawTimeout = effective.get("timeoutMs");
+        if (!isUnsetNumeric(rawTimeout)) {
+            Integer timeoutMs = strictIntValue(rawTimeout);
+            if (timeoutMs == null || timeoutMs < WorkflowHttpClient.MIN_TIMEOUT_MS
+                    || timeoutMs > WorkflowHttpClient.MAX_TIMEOUT_MS) {
+                report.error("GRAPH_HTTP_TIMEOUT_INVALID", node.getId(),
+                        "HTTP_REQUEST timeoutMs must be between "
+                                + WorkflowHttpClient.MIN_TIMEOUT_MS + " and " + WorkflowHttpClient.MAX_TIMEOUT_MS);
+            }
+        }
+    }
+
+    void validateMcpCall(GraphSpec.Node node,
+                         RuntimeWorkflowReleaseValidationResult.Builder report) {
+        Map<String, Object> config = mergedConfig(node, "mcpConfig");
+        String serverUrl = text(config.get("serverUrl"));
+        if (!StringUtils.hasText(serverUrl)) {
+            String serverRef = text(config.get("serverRef"));
+            if (StringUtils.hasText(serverRef)
+                    && (serverRef.toLowerCase(Locale.ROOT).startsWith("http://")
+                    || serverRef.toLowerCase(Locale.ROOT).startsWith("https://")
+                    || serverRef.contains("{{"))) {
+                serverUrl = serverRef;
+            }
+        }
+        if (!StringUtils.hasText(serverUrl)) {
+            report.error("GRAPH_MCP_SERVER_URL_REQUIRED", node.getId(),
+                    "MCP_CALL requires serverUrl (http:// or https://)");
+        } else if (!serverUrl.contains("{{")
+                && !serverUrl.toLowerCase(Locale.ROOT).startsWith("http://")
+                && !serverUrl.toLowerCase(Locale.ROOT).startsWith("https://")) {
+            report.error("GRAPH_MCP_SERVER_URL_INVALID", node.getId(),
+                    "MCP_CALL serverUrl must start with http:// or https://");
+        }
+        String toolName = text(config.get("toolName"));
+        if (!StringUtils.hasText(toolName)) {
+            report.error("GRAPH_MCP_TOOL_NAME_REQUIRED", node.getId(),
+                    "MCP_CALL requires toolName");
+        }
+        Object rawTimeout = config.get("timeoutMs");
+        if (!isUnsetNumeric(rawTimeout)) {
+            Integer timeoutMs = strictIntValue(rawTimeout);
+            if (timeoutMs == null || timeoutMs < WorkflowHttpClient.MIN_TIMEOUT_MS
+                    || timeoutMs > WorkflowHttpClient.MAX_TIMEOUT_MS) {
+                report.error("GRAPH_MCP_TIMEOUT_INVALID", node.getId(),
+                        "MCP_CALL timeoutMs must be between "
+                                + WorkflowHttpClient.MIN_TIMEOUT_MS + " and " + WorkflowHttpClient.MAX_TIMEOUT_MS);
+            }
         }
     }
 
@@ -455,15 +685,33 @@ final class RuntimeWorkflowNodeConfigValidator {
                                  Map<String, Object> config,
                                  List<GraphSpec.Edge> edges,
                                  RuntimeWorkflowReleaseValidationResult.Builder report) {
-        Object rawGroups = config.get("conditionGroups") != null
-                ? config.get("conditionGroups")
-                : config.get("groups");
-        if (rawGroups instanceof List<?> groups) {
+        Object rawGroups = firstPresent(config.get("conditionGroups"),
+                firstPresent(config.get("groups"), config.get("cases")));
+        if (!(rawGroups instanceof List<?> groups) || groups.isEmpty()) {
+            report.warn("GRAPH_CONDITION_GROUPS_EMPTY", node.getId(),
+                    "IF_ELSE has no conditionGroups/cases configured and will always route to defaultRoute");
+        } else {
             for (Object rawGroup : groups) {
-                String groupId = text(mapValue(rawGroup).get("id"));
+                Map<String, Object> group = mapValue(rawGroup);
+                String groupId = text(group.get("id"));
                 if (StringUtils.hasText(groupId) && !hasRouteEdge(edges, node.getId(), groupId)) {
                     report.error("GRAPH_CONDITION_GROUP_ROUTE_MISSING", node.getId(),
                             "IF_ELSE condition group has no matching outgoing edge: " + groupId);
+                }
+                if (group.get("conditions") instanceof List<?> conditions) {
+                    for (Object rawCond : conditions) {
+                        Map<String, Object> cond = mapValue(rawCond);
+                        String left = firstText(text(cond.get("left")), text(cond.get("variable")));
+                        if (!StringUtils.hasText(left)) {
+                            report.error("GRAPH_CONDITION_LEFT_REQUIRED", node.getId(),
+                                    "IF_ELSE condition requires a non-empty left operand");
+                        }
+                        String op = text(cond.get("operator"));
+                        if (StringUtils.hasText(op) && !CONDITION_OPERATORS.contains(op.toLowerCase(Locale.ROOT))) {
+                            report.error("GRAPH_CONDITION_OPERATOR_INVALID", node.getId(),
+                                    "IF_ELSE condition uses unsupported operator: " + op);
+                        }
+                    }
                 }
             }
         }
@@ -517,10 +765,79 @@ final class RuntimeWorkflowNodeConfigValidator {
         return text(rawReference);
     }
 
+    private static final Set<String> LLM_SCHEMA_TYPES = Set.of("string", "number", "integer", "boolean", "object", "array");
+
+    void validateConversationVariables(List<Map<String, Object>> conversationVariables,
+                                       RuntimeWorkflowReleaseValidationResult.Builder report) {
+        if (conversationVariables == null || conversationVariables.isEmpty()) {
+            return;
+        }
+        Set<String> seenNames = new LinkedHashSet<>();
+        for (Map<String, Object> decl : conversationVariables) {
+            if (decl == null) {
+                report.error("GRAPH_CONVERSATION_VAR_NAME_INVALID", null,
+                        "Conversation variable declaration cannot be null");
+                continue;
+            }
+            String name = text(decl.get("name"));
+            if (!StringUtils.hasText(name) || !WorkflowVariableNamespaces.isValidAlias(name)) {
+                report.error("GRAPH_CONVERSATION_VAR_NAME_INVALID", null,
+                        "Conversation variable name must be a valid identifier: " + name);
+            } else if (WorkflowVariableNamespaces.isReservedAlias(name) || "item".equals(name)) {
+                report.error("GRAPH_CONVERSATION_VAR_NAME_RESERVED", null,
+                        "Conversation variable name must not use reserved namespace: " + name);
+            } else if (!seenNames.add(name)) {
+                report.error("GRAPH_CONVERSATION_VAR_DUPLICATE", null,
+                        "Duplicate conversation variable name: " + name);
+            }
+            Object rawType = decl.get("type");
+            if (rawType != null) {
+                String normalizedType = text(rawType).toLowerCase(Locale.ROOT);
+                if (!StringUtils.hasText(normalizedType) || !LLM_SCHEMA_TYPES.contains(normalizedType)) {
+                    report.error("GRAPH_CONVERSATION_VAR_TYPE_INVALID", null,
+                            "Unsupported conversation variable type: " + rawType);
+                }
+            }
+        }
+    }
+
+    void validateLlm(GraphSpec.Node node,
+                     RuntimeWorkflowReleaseValidationResult.Builder report) {
+        Map<String, Object> config = mergedConfig(node, "llmConfig");
+        String outputFormat = text(config.get("outputFormat"));
+        if (StringUtils.hasText(outputFormat) && !Set.of("text", "json").contains(outputFormat.toLowerCase(Locale.ROOT))) {
+            report.error("GRAPH_LLM_OUTPUT_FORMAT_INVALID", node.getId(),
+                    "LLM outputFormat must be text or json");
+        }
+        boolean structuredRequested = Boolean.TRUE.equals(config.get("structuredOutput"))
+                || "true".equalsIgnoreCase(text(config.get("structuredOutput")))
+                || "json".equalsIgnoreCase(outputFormat);
+        Object rawSchema = config.get("outputSchema");
+        if (structuredRequested && rawSchema instanceof List<?> fields && !fields.isEmpty()) {
+            Set<String> names = new LinkedHashSet<>();
+            for (Object item : fields) {
+                Map<String, Object> field = mapValue(item);
+                String name = text(field.get("name"));
+                if (!StringUtils.hasText(name)) {
+                    report.error("GRAPH_LLM_SCHEMA_FIELD_NAME_EMPTY", node.getId(),
+                            "LLM outputSchema field name is required");
+                } else if (!names.add(name.toLowerCase(Locale.ROOT))) {
+                    report.error("GRAPH_LLM_SCHEMA_FIELD_NAME_DUPLICATE", node.getId(),
+                            "Duplicate LLM outputSchema field name: " + name);
+                }
+                String type = text(field.get("type"));
+                if (StringUtils.hasText(type) && !LLM_SCHEMA_TYPES.contains(type.toLowerCase(Locale.ROOT))) {
+                    report.error("GRAPH_LLM_SCHEMA_FIELD_TYPE_INVALID", node.getId(),
+                            "Unsupported LLM outputSchema field type: " + type);
+                }
+            }
+        }
+    }
+
     void validateParameterExtract(GraphSpec.Node node,
                                   Map<String, Object> config,
                                   RuntimeWorkflowReleaseValidationResult.Builder report) {
-        Object rawFields = config.get("fields");
+        Object rawFields = firstPresent(config.get("fields"), config.get("parameters"));
         if (!(rawFields instanceof List<?> fields) || fields.isEmpty()) {
             report.error("GRAPH_PARAMETER_FIELDS_REQUIRED", node.getId(),
                     "PARAMETER_EXTRACT requires at least one target field");
@@ -537,8 +854,12 @@ final class RuntimeWorkflowNodeConfigValidator {
                         "Duplicate PARAMETER_EXTRACT field name: " + name);
             }
         }
-        String mode = firstText(text(config.get("extractMode")), text(config.get("mode")), "expression");
-        String inputExpression = firstText(text(config.get("inputExpression")), "input");
+        String explicitMode = firstText(text(config.get("extractMode")), text(config.get("mode")));
+        String mode = StringUtils.hasText(explicitMode)
+                ? explicitMode
+                : (StringUtils.hasText(text(config.get("modelInstanceId"))) || StringUtils.hasText(text(config.get("instruction")))
+                        ? "LLM" : "expression");
+        String inputExpression = firstText(text(config.get("inputExpression")), text(config.get("input")), "input");
         String userPrompt = text(config.get("userPrompt"));
         if ("LLM".equalsIgnoreCase(mode)
                 && inputExpression.startsWith("nodeOutput.")
@@ -558,7 +879,7 @@ final class RuntimeWorkflowNodeConfigValidator {
                                   Map<String, Object> config,
                                   List<GraphSpec.Edge> edges,
                                   RuntimeWorkflowReleaseValidationResult.Builder report) {
-        Object rawClasses = config.get("classes");
+        Object rawClasses = firstPresent(config.get("classes"), config.get("categories"));
         List<?> classes = rawClasses instanceof List<?> items ? items : List.of();
         if (classes.isEmpty()) {
             report.error("GRAPH_CLASSIFIER_CLASSES_REQUIRED", node.getId(),

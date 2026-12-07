@@ -361,3 +361,51 @@ export interface PageAssistantWorkflowAttachmentResult {
   configStatus: string
   published: boolean
 }
+
+export interface WorkflowExternalApiAccess {
+  workflowId: string
+  projectId: number | null
+  projectCode: string | null
+  workflowName: string | null
+  keySlug: string | null
+  enabled: boolean
+  hasSecret: boolean
+  secretHint: string | null
+  secretVersion: number
+  secretRotatedAt: string | null
+  lastUsedAt: string | null
+  hasPublishedVersion: boolean
+  activeVersionId: number | null
+  activeVersionNo: number | null
+  endpointBasePath: string
+}
+
+export interface WorkflowExternalApiMutationResult {
+  access: WorkflowExternalApiAccess
+  secret: string | null
+}
+
+export interface WorkflowExternalApiKey {
+  keyId: string
+  workflowId: string
+  name: string
+  secretHint: string
+  rateLimitPerMinute: number | null
+  expiresAt: string | null
+  revokedAt: string | null
+  lastUsedAt: string | null
+  createdAt: string | null
+  active: boolean
+}
+
+export interface WorkflowExternalApiKeyCreateRequest {
+  name: string
+  expiresInDays?: number | null
+  expiresAt?: string | null
+  rateLimitPerMinute?: number | null
+}
+
+export interface WorkflowExternalApiKeyCreationResult {
+  key: WorkflowExternalApiKey
+  secret: string
+}

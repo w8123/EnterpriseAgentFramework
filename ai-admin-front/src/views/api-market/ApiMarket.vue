@@ -23,6 +23,7 @@
               {{ tab.label }}
             </button>
           </LiquidGlassNav>
+          <AiHandoffButton scenario="api-market-integrate" :context="{ projectCode: currentIntegrationProjectCode }" />
           <el-tooltip content="来源可追溯" placement="bottom">
             <span class="market-source-status" role="img" aria-label="来源可追溯">
               <el-icon><CircleCheckFilled /></el-icon>
@@ -362,6 +363,7 @@ import {
 } from '@element-plus/icons-vue'
 import { LiquidGlassPage, LiquidGlassTable, LiquidGlassFilterBar, LiquidGlassInput, LiquidGlassSelect, LiquidGlassButton, LiquidGlassNav, LiquidGlassCard, LiquidGlassEmptyState, LiquidGlassNotice } from '@/components/common/liquid-glass'
 import PageHeader from '@/components/common/PageHeader.vue'
+import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
 import AppDialog from '@/components/common/AppDialog.vue'
 import ApiMarketEntryCard from './components/ApiMarketEntryCard.vue'
@@ -441,6 +443,9 @@ const filters = reactive({
 })
 const integrationFilters = reactive<{ status?: string }>({})
 const integrationProjectId = computed(() => scope.canLoadData.value ? scope.requestParams.value?.projectId : undefined)
+const currentIntegrationProjectCode = computed(() => (
+  scope.canLoadData.value ? scope.requestParams.value?.projectCode || '' : ''
+))
 watch([activeTab, () => scope.requestKey.value, () => integrationFilters.status], () => {
   if (activeTab.value === 'integrations') void loadIntegrations()
   if (activeTab.value === 'changes') void loadChanges()

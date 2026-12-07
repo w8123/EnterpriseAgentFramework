@@ -8,7 +8,12 @@ import type { AgentForm } from '@/types/agent'
 import type { CanvasNode, CanvasNodeData } from '@/types/studio'
 import ListOperatorConfigPanel from './ListOperatorConfigPanel.vue'
 import CodeConfigPanel from './CodeConfigPanel.vue'
+import PageActionConfigPanel from './PageActionConfigPanel.vue'
+import { defaultOutputAlias } from '@/utils/studio/defaults'
 import { CONDITION_OPERATORS, isUnaryOperator } from './conditionOperators'
+import { createPinia } from 'pinia'
+import { useProjectStore } from '@/store/project'
+import { flushPromises } from '@vue/test-utils'
 
 const base = {} as AgentForm
 
@@ -42,6 +47,20 @@ describe('batch 2 workflow nodes', () => {
     expect(String(graph.config?.code)).toContain('function main(inputs)')
     const legacy: CanvasNodeData = graphConfigToNodeData('code', 'x', { language: 'expression', outputs: { a: 'lastOutput' } }, {} as never)
     expect(legacy.codeConfig).toEqual({ language: 'expression', code: '', outputs: { a: 'lastOutput' } })
+
+    const py = node('code')
+    py.data.codeConfig = {
+      language: 'python',
+      inputs: { amount: 'params.amount' },
+      outputs: {},
+      code: 'def main(inputs):\n    return {"doubled": inputs["amount"] * 2}',
+      timeoutMs: 4000,
+    }
+    const graphPy = canvasNodeToGraphNode(py, base)
+    expect(graphPy.config).toMatchObject({ language: 'python', timeoutMs: 4000 })
+    const restoredPy: CanvasNodeData = graphConfigToNodeData('code', 'py', graphPy.config as Record<string, unknown>, {} as never)
+    expect(restoredPy.codeConfig?.language).toBe('python')
+    expect(restoredPy.codeConfig?.code).toContain('def main(inputs):')
   })
 
   it('opening the panels does not write into the node', () => {
@@ -61,5 +80,208 @@ describe('batch 2 workflow nodes', () => {
     expect(values).toEqual(expect.arrayContaining(['starts_with', 'ends_with', 'in', 'not_in', 'regex', 'is_number', 'is_list']))
     expect(isUnaryOperator('is_number')).toBe(true)
     expect(isUnaryOperator('regex')).toBe(false)
+  })
+
+  it('round-trips HTTP form types, Knowledge metadataFilters, and external MCP_CALL config', () => {
+    const http = node('http')
+    http.data.httpConfig = {
+      method: 'POST',
+      url: 'https://api.example.com/upload',
+      queryParams: {},
+      headers: {},
+      bodyType: 'form-data',
+      body: '{"file":"{{ params.contract }}","tag":"audit"}',
+      timeoutMs: 15000,
+      credentialRef: 'cred-1',
+    }
+    const graphHttp = canvasNodeToGraphNode(http, base)
+    const restoredHttp: CanvasNodeData = graphConfigToNodeData('http', 'x', graphHttp.config as Record<string, unknown>, {} as never)
+    expect(restoredHttp.httpConfig?.bodyType).toBe('form-data')
+
+    const kb = node('knowledge')
+    kb.data.knowledgeConfig = {
+      knowledgeBaseCodes: ['kb_legal'],
+      query: '{{ params.q }}',
+      topK: 5,
+      similarityThreshold: 0.6,
+      searchMode: 'hybrid',
+      rerankEnabled: true,
+      evidencePolicy: 'REQUIRED',
+      metadataFilterLogic: 'OR',
+      metadataFilters: [{ field: 'fileType', operator: 'in', value: 'pdf,docx' }],
+    }
+    const graphKb = canvasNodeToGraphNode(kb, base)
+    const restoredKb: CanvasNodeData = graphConfigToNodeData('knowledge', 'x', graphKb.config as Record<string, unknown>, {} as never)
+    expect(restoredKb.knowledgeConfig?.metadataFilterLogic).toBe('OR')
+    expect(restoredKb.knowledgeConfig?.metadataFilters).toEqual([
+      { field: 'fileType', operator: 'in', value: 'pdf,docx' },
+    ])
+
+    const mcp = node('mcp')
+    mcp.data.mcpConfig = {
+      serverUrl: 'https://mcp.example.com/v1',
+      serverRef: 'erp-mcp',
+      toolName: 'inventory.query',
+      credentialRef: 'cred-mcp',
+      timeoutMs: 12000,
+      headers: { 'X-Tenant': 't1' },
+      inputMapping: { sku: '{{ params.sku }}' },
+    }
+    const graphMcp = canvasNodeToGraphNode(mcp, base)
+    expect(graphMcp.type).toBe('MCP_CALL')
+    const restoredMcp: CanvasNodeData = graphConfigToNodeData('mcp', 'x', graphMcp.config as Record<string, unknown>, {} as never)
+    expect(restoredMcp.mcpConfig).toMatchObject({
+      serverUrl: 'https://mcp.example.com/v1',
+      serverRef: 'erp-mcp',
+      toolName: 'inventory.query',
+      credentialRef: 'cred-mcp',
+      timeoutMs: 12000,
+      headers: { 'X-Tenant': 't1' },
+      inputMapping: { sku: '{{ params.sku }}' },
+    })
+  })
+
+  it('round-trips interaction message/options/actions/protectedAction, nested pageAction/documentExtract, top-level subWorkflow labels, and approval_result default alias', () => {
+    expect(defaultOutputAlias('approval')).toBe('approval_result')
+    const approvalNode = node('approval')
+    expect(approvalNode.data.outputAlias).toBe('approval_result')
+    const graphApproval = canvasNodeToGraphNode(approvalNode, base)
+    expect(graphApproval.config?.outputAlias).toBe('approval_result')
+    const restoredApproval: CanvasNodeData = graphConfigToNodeData('approval', '审批', {}, {} as never)
+    expect(restoredApproval.outputAlias).toBe('approval_result')
+
+    const interactionNode = node('interaction')
+    interactionNode.data.interactionConfig = {
+      ...interactionNode.data.interactionConfig!,
+      interactionType: 'USER_CHOICE',
+      title: '选择操作',
+      message: '请选择下一步处理方案',
+      options: [
+        { value: 'expedite', label: '加急处理', description: '2 小时内响应', route: 'fast' },
+      ],
+      actions: [{ id: 'confirm', label: '确定', style: 'primary' }],
+      protectedAction: 'orders.forceApprove',
+    }
+    const graphInteraction = canvasNodeToGraphNode(interactionNode, base)
+    expect(graphInteraction.config).toMatchObject({
+      message: '请选择下一步处理方案',
+      options: [{ value: 'expedite', label: '加急处理', description: '2 小时内响应', route: 'fast' }],
+      actions: [{ id: 'confirm', label: '确定', style: 'primary' }],
+      protectedAction: 'orders.forceApprove',
+    })
+    expect((graphInteraction.config?.interactionConfig as Record<string, unknown>)).toMatchObject({
+      message: '请选择下一步处理方案',
+      protectedAction: 'orders.forceApprove',
+    })
+
+    // Also normalizes string options and nested-only interactionConfig
+    const restoredInteraction: CanvasNodeData = graphConfigToNodeData('interaction', '选择', {
+      interactionConfig: {
+        interactionType: 'USER_CHOICE',
+        title: '嵌套选择',
+        message: '来自 interactionConfig',
+        options: ['approve', { value: 'reject', label: '驳回', route: 'rej' }],
+        actions: [{ id: 'submit', label: '提交' }],
+        protectedAction: 'orders.delete',
+      },
+    }, {} as never)
+    expect(restoredInteraction.interactionConfig).toMatchObject({
+      title: '嵌套选择',
+      message: '来自 interactionConfig',
+      options: [
+        { value: 'approve', label: 'approve' },
+        { value: 'reject', label: '驳回', route: 'rej' },
+      ],
+      actions: [{ id: 'submit', label: '提交' }],
+      protectedAction: 'orders.delete',
+    })
+
+    const restoredPageAction: CanvasNodeData = graphConfigToNodeData('pageAction', '动作', {
+      pageActionConfig: {
+        projectCode: 'crm',
+        pageKey: 'customers.detail',
+        actionKey: 'customers.openDrawer',
+        confirm: true,
+        args: { id: 'params.customerId' },
+      },
+    }, {} as never)
+    expect(restoredPageAction.pageActionConfig).toMatchObject({
+      projectCode: 'crm',
+      pageKey: 'customers.detail',
+      actionKey: 'customers.openDrawer',
+      confirm: true,
+      args: { id: 'params.customerId' },
+    })
+
+    const restoredDocExtract: CanvasNodeData = graphConfigToNodeData('documentExtract', '抽取', {
+      documentExtractConfig: {
+        sourceExpression: 'params.pdf',
+        format: 'markdown',
+        fields: [{ name: 'amount', type: 'number' }],
+        maxChars: 20000,
+      },
+    }, {} as never)
+    expect(restoredDocExtract.documentExtractConfig).toMatchObject({
+      sourceExpression: 'params.pdf',
+      format: 'markdown',
+      maxChars: 20000,
+    })
+    expect(restoredDocExtract.documentExtractConfig?.fields[0]?.name).toBe('amount')
+
+    const restoredSubTopLevel: CanvasNodeData = graphConfigToNodeData('subWorkflow', '子流程', {
+      workflowId: 'wf-99',
+      workflowName: '顶层子流程名',
+      versionId: 3,
+      versionLabel: 'v3.0',
+      inputs: { q: 'input' },
+    }, {} as never)
+    expect(restoredSubTopLevel.subWorkflowConfig).toMatchObject({
+      workflowId: 'wf-99',
+      workflowName: '顶层子流程名',
+      versionId: 3,
+      versionLabel: 'v3.0',
+    })
+  })
+
+  it('supports variableOptions insertion and emits validation-change on invalid JSON in PageActionConfigPanel', async () => {
+    const pinia = createPinia()
+    const projectStore = useProjectStore(pinia)
+    projectStore.projects = [{ id: 1, projectCode: 'orders', name: '订单项目' } as never]
+    const pageActionData = createDefaultNodeData('pageAction', '打开详情')
+    pageActionData.pageActionConfig!.projectCode = ''
+    pageActionData.pageActionConfig!.args = { teamId: 'lastOutput.id' }
+    const wrapper = mount(PageActionConfigPanel, {
+      props: {
+        data: pageActionData,
+        nodeId: 'pa_1',
+        variableOptions: ['params.orderId', 'conversation.turnCount'],
+      },
+      global: { plugins: [ElementPlus, pinia] },
+    })
+    await flushPromises()
+
+    expect(wrapper.findComponent({ name: 'StudioVariableSelect' }).exists()).toBe(true)
+    expect(wrapper.findComponent({ name: 'StudioVariableInsertButton' }).exists()).toBe(true)
+
+    const textarea = wrapper.get('textarea')
+    await textarea.setValue('{broken json')
+    await textarea.trigger('change')
+    await flushPromises()
+    const emittedInvalid = wrapper.emitted('validation-change')
+    expect(emittedInvalid?.[emittedInvalid.length - 1]?.[0]).toMatchObject({
+      nodeId: 'pa_1',
+      valid: false,
+    })
+
+    await textarea.setValue('{"teamId": "params.orderId"}')
+    await textarea.trigger('change')
+    await flushPromises()
+    const emittedValid = wrapper.emitted('validation-change')
+    expect(emittedValid?.[emittedValid.length - 1]?.[0]).toEqual({
+      nodeId: 'pa_1',
+      valid: true,
+    })
+    expect(pageActionData.pageActionConfig?.args).toEqual({ teamId: 'params.orderId' })
+    wrapper.unmount()
   })
 })

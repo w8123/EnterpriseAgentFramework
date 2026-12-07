@@ -67,6 +67,10 @@
         >
           沉淀成 Skill
         </LiquidGlassButton>
+        <AiHandoffButton
+          scenario="run-diagnose"
+          :context="{ projectCode: summary?.projectCode, traceId: summary?.traceId }"
+        />
         <LiquidGlassButton
           v-if="canOperateRun && canReplayRunType(summary?.runType)"
           source="wallpaper"
@@ -329,16 +333,18 @@
       </template>
     </AppDialog>
 
-    <AppDialog
+    <AiHandoffDialog
       v-model="candidateHandoffVisible"
-      title="交给我的 AI"
-      width="860px"
+      scenario="ai-coding-task"
+      :context="{ taskId: candidateTaskId, claimCode: candidateClaimCode }"
     >
-      <LiquidGlassNotice
-        type="info"
-        title="使用平台 AI 连接领取候选任务"
-        description="领取码只能使用一次；重复点击同一轨迹会复用未终态任务。"
-      />
+      <template #notice>
+        <LiquidGlassNotice
+          type="info"
+          title="使用平台 AI 连接领取候选任务"
+          description="领取码只能使用一次；重复点击同一轨迹会复用未终态任务。"
+        />
+      </template>
       <template #footer>
         <LiquidGlassButton @click="candidateHandoffVisible = false">关闭</LiquidGlassButton>
         <LiquidGlassButton
@@ -347,10 +353,8 @@
         >
           查看任务闭环
         </LiquidGlassButton>
-        <AiHandoffButton scenario="ai-coding-task" type="primary"
-          :context="{ taskId: candidateTaskId, claimCode: candidateClaimCode }" />
       </template>
-    </AppDialog>
+    </AiHandoffDialog>
 
     <AppDrawer
       v-model="candidateTaskDrawerVisible"
@@ -413,6 +417,7 @@ import {
 } from '@/api/runops'
 import { issueAiCodingHandoff } from '@/api/aiCodingTasks'
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
+import AiHandoffDialog from '@/components/ai-access/AiHandoffDialog.vue'
 import { useAiCodingTask } from '@/composables/useAiCodingTask'
 import { formatRuntimeTypeLabel } from '@/utils/registryLabels'
 import type { AiCodingExecutorProvider } from '@/types/aiCodingTask'

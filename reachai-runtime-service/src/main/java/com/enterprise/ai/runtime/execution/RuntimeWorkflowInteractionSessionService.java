@@ -2,7 +2,10 @@ package com.enterprise.ai.runtime.execution;
 
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.enterprise.ai.runtime.credential.RuntimeWorkflowCredentialCipher;
 import com.enterprise.ai.runtime.execution.checkpoint.WorkflowCheckpointCodec;
+import com.enterprise.ai.runtime.execution.interaction.WorkflowApprovalAssignment;
+import com.enterprise.ai.runtime.execution.interaction.WorkflowApprovalWebhookPort;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
 import com.enterprise.ai.runtime.trace.RuntimeWorkflowInteractionTraceService;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -39,6 +42,18 @@ public class RuntimeWorkflowInteractionSessionService {
     private final WorkflowCheckpointCodec checkpointCodec;
     private final int resumeTimeoutSeconds;
     private final RuntimeWorkflowInteractionTraceService interactionTrace;
+    private volatile RuntimeWorkflowCredentialCipher credentialCipher;
+    private volatile WorkflowApprovalWebhookPort webhookDispatcher;
+
+    @Autowired(required = false)
+    public void setCredentialCipher(RuntimeWorkflowCredentialCipher credentialCipher) {
+        this.credentialCipher = credentialCipher;
+    }
+
+    @Autowired(required = false)
+    public void setWebhookDispatcher(WorkflowApprovalWebhookPort webhookDispatcher) {
+        this.webhookDispatcher = webhookDispatcher;
+    }
 
     public RuntimeWorkflowInteractionSessionService(RuntimeInteractionSessionMapper sessionMapper,
                                                      RuntimeInteractionEventMapper eventMapper,
@@ -94,6 +109,73 @@ public class RuntimeWorkflowInteractionSessionService {
     /** Only the persisted interaction identifier and UI cross the execution-module boundary. */
     public record WaitingSession(String interactionId, String uiRequestJson) { }
 
+    /** Non-entity read summary so workflow services can look up durable waits without persistence coupling. */
+    public record WaitingSessionSummary(
+            String interactionId,
+            String status,
+            String nodeId,
+            String interactionType,
+            String workflowId,
+            Long workflowVersionId,
+            String traceId,
+            Object uiRequest,
+            Map<String, Object> result) { }
+
+    public java.util.Optional<WaitingSessionSummary> findLatestByRunId(String runId, String tenantId) {
+        if (!StringUtils.hasText(runId) || !StringUtils.hasText(tenantId)) {
+            return java.util.Optional.empty();
+        }
+        RuntimeInteractionSessionEntity entity = sessionMapper.selectOne(
+                Wrappers.<RuntimeInteractionSessionEntity>lambdaQuery()
+                        .eq(RuntimeInteractionSessionEntity::getRunId, runId.trim())
+                        .eq(RuntimeInteractionSessionEntity::getTenantId, tenantId.trim())
+                        .orderByDesc(RuntimeInteractionSessionEntity::getCreateTime)
+                        .last("LIMIT 1"));
+        if (entity == null) {
+            return java.util.Optional.empty();
+        }
+        Object uiRequest = readAny(entity.getUiRequestJson());
+        Map<String, Object> result = readMap(entity.getResultJson());
+        return java.util.Optional.of(new WaitingSessionSummary(
+                entity.getId(),
+                entity.getStatus(),
+                entity.getNodeId(),
+                entity.getInteractionType(),
+                entity.getWorkflowId(),
+                entity.getWorkflowVersionId(),
+                entity.getTraceId(),
+                uiRequest,
+                result));
+    }
+
+    public boolean hasPendingExternalDecision(String interactionId) {
+        if (!StringUtils.hasText(interactionId)) {
+            return false;
+        }
+        RuntimeInteractionSessionEntity entity = sessionMapper.selectById(interactionId.trim());
+        if (entity == null || !"WAITING_USER".equals(entity.getStatus())) {
+            return false;
+        }
+        Map<String, Object> continuation = readMap(entity.getContinuationJson());
+        if (RuntimeWorkflowApprovalService.decisionForResume(continuation) != null) {
+            return true;
+        }
+        return entity.getExpiresAt() != null
+                && !entity.getExpiresAt().isAfter(LocalDateTime.now())
+                && RuntimeWorkflowApprovalService.isTimeoutRouteEnabled(continuation);
+    }
+
+    private Object readAny(String json) {
+        if (!StringUtils.hasText(json)) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, Object.class);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private RuntimeInteractionSessionEntity createWaitingSessionEntity(CreateRequest request) {
         String interactionId = firstText(request.interactionId(),
                 WorkflowInteractionCodes.ID_PREFIX + java.util.UUID.randomUUID().toString().replace("-", ""));
@@ -116,7 +198,10 @@ public class RuntimeWorkflowInteractionSessionService {
                 request.resumeCheckpoint(), request.graphSpecSnapshotJson(), request.nodeId());
         applyCheckpoint(entity, checkpoint);
         entity.setUiRequestJson(writeJson(request.uiRequest()));
-        entity.setContinuationJson(writeJson(request.continuation()));
+        Map<String, Object> persistedContinuation = request.continuation() == null
+                ? new LinkedHashMap<>() : new LinkedHashMap<>(request.continuation());
+        PendingApprovalDispatch pendingDispatch = prepareApprovalWebhook(persistedContinuation);
+        entity.setContinuationJson(writeJson(persistedContinuation));
         entity.setAppId(request.appId());
         entity.setTenantId(request.tenantId());
         entity.setSessionId(request.sessionId());
@@ -132,7 +217,72 @@ public class RuntimeWorkflowInteractionSessionService {
         writeEvent(interactionId, "REQUESTED", Map.of(
                 "interactionId", interactionId,
                 "component", uiComponent(request.uiRequest())), request.userId());
+        if (pendingDispatch != null && webhookDispatcher != null) {
+            dispatchApprovalWebhook(entity, persistedContinuation, request.uiRequest(), pendingDispatch);
+        }
         return entity;
+    }
+
+    private record PendingApprovalDispatch(String url, String format, String secret) { }
+
+    private PendingApprovalDispatch prepareApprovalWebhook(Map<String, Object> continuation) {
+        Object raw = continuation.remove(RuntimeWorkflowApprovalService.PENDING_NOTIFY_KEY);
+        if (!(raw instanceof Map<?, ?> notifyMap)) {
+            return null;
+        }
+        String url = notifyMap.get("url") == null ? null : String.valueOf(notifyMap.get("url")).trim();
+        if (!StringUtils.hasText(url)) {
+            return null;
+        }
+        String format = notifyMap.get("format") == null ? "standard" : String.valueOf(notifyMap.get("format")).trim();
+        String secret = notifyMap.get("secret") == null ? null : String.valueOf(notifyMap.get("secret")).trim();
+        Map<String, Object> persisted = new LinkedHashMap<>();
+        persisted.put("enabled", true);
+        persisted.put("format", format);
+        if (StringUtils.hasText(secret)) {
+            if (credentialCipher == null) {
+                throw new IllegalStateException(
+                        "HUMAN_APPROVAL notifyWebhookSecret requires RuntimeWorkflowCredentialCipher (AGENT_WORKFLOW_CREDENTIAL_SECRET)");
+            }
+            persisted.put("secretCipher", credentialCipher.encrypt(secret));
+        }
+        continuation.put(RuntimeWorkflowApprovalService.APPROVAL_WEBHOOK_KEY, persisted);
+        return new PendingApprovalDispatch(url, format, secret);
+    }
+
+    private void dispatchApprovalWebhook(RuntimeInteractionSessionEntity entity,
+                                         Map<String, Object> continuation,
+                                         Object uiRequest,
+                                         PendingApprovalDispatch dispatch) {
+        Map<?, ?> ui = uiRequest instanceof Map<?, ?> m ? m : Map.of();
+        String title = ui.get("title") == null ? "人工确认" : String.valueOf(ui.get("title"));
+        String message = ui.get("message") == null ? "" : String.valueOf(ui.get("message"));
+        String workflowName = continuation.get("workflowName") == null
+                ? entity.getWorkflowId() : String.valueOf(continuation.get("workflowName"));
+        String runnerName = entity.getUserId();
+        if (continuation.get(WorkflowApprovalAssignment.RUNNER_KEY) instanceof Map<?, ?> runnerMap
+                && runnerMap.get("displayName") != null) {
+            runnerName = String.valueOf(runnerMap.get("displayName"));
+        }
+        WorkflowApprovalAssignment assignment =
+                WorkflowApprovalAssignment.fromMap(continuation.get(WorkflowApprovalAssignment.METADATA_KEY));
+        String assignees = assignment == null ? null : assignment.assigneeLabel();
+        WorkflowApprovalWebhookPort.ApprovalNotification notification =
+                new WorkflowApprovalWebhookPort.ApprovalNotification(
+                        entity.getId(),
+                        title,
+                        message,
+                        entity.getWorkflowId(),
+                        workflowName,
+                        entity.getAppId(),
+                        runnerName,
+                        assignees,
+                        entity.getExpiresAt() == null ? null : entity.getExpiresAt().toString(),
+                        "/api/v1/webhooks/approvals/" + entity.getId());
+        webhookDispatcher.dispatchApprovalNotificationAsync(
+                new WorkflowApprovalWebhookPort.CallbackConfig(
+                        dispatch.url(), dispatch.secret(), dispatch.format(), entity.getAppId()),
+                notification);
     }
 
     /**

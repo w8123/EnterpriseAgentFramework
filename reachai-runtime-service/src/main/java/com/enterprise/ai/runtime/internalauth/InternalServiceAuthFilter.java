@@ -62,9 +62,17 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
                 && !isAgentConfigDraftPath(path)
                 && !isProjectAgentDraftPath(path)
                 && !isProjectAttachmentPath(path)
+                && !isProjectWorkflowExecutionPath(path)
+                && !isExternalWorkflowExecutionPath(path)
                 && !isRunOpsReplayPath(path)
                 && !isWorkflowApprovalPath(path)
                 && !isPageAssistantAttachmentPath(path)
+                && !isPlatformEgressHostPath(path)
+                && !isInternalEgressHostPath(path)
+                && !isLearnedFlowPath(path)
+                && !isHttpApiFlowPath(path)
+                && !isProjectEvalPath(path)
+                && !isWorkflowCredentialPath(path)
                 && sdkDefinitionSyncProjectCode(path) == null
                 && !("DELETE".equalsIgnoreCase(request.getMethod())
                 && path.startsWith("/internal/runtime/agents/sessions/"));
@@ -96,12 +104,18 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
                 cached.getHeader(InternalServiceAuthHeaders.SIGNATURE),
                 bodyBytes,
                 System.currentTimeMillis());
-        if (verified.isEmpty() || (("/internal/runtime/capability-references".equals(path)
+        boolean capabilityCaller = InternalServiceAuthHeaders.CALLER_CAPABILITY.equals(
+                verified.map(VerifiedInternalServiceAuth::caller).orElse(null));
+        if (verified.isEmpty()
+                || (capabilityCaller && !isInternalEgressHostPath(path))
+                || (("/internal/runtime/capability-references".equals(path)
                 || "/internal/runtime/workflows/studio/read-only-trials".equals(path)
                 || isWorkflowReleasePath(path)
                 || isDebugSessionPath(path) || isConsoleCapabilityInvocationPath(path)
                 || isHttpApiConsolePath(path) || isAgentConfigDraftPath(path) || isRunOpsReplayPath(path)
-                || isWorkflowApprovalPath(path) || isPageAssistantAttachmentPath(path))
+                || isWorkflowApprovalPath(path) || isPageAssistantAttachmentPath(path)
+                || isPlatformEgressHostPath(path) || isLearnedFlowPath(path)
+                || isHttpApiFlowPath(path) || isProjectEvalPath(path) || isWorkflowCredentialPath(path))
                 && !InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION.equals(verified.get().identitySource()))) {
             writeUnauthorized(response);
             return;
@@ -109,11 +123,22 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
         String definitionSyncProject = sdkDefinitionSyncProjectCode(path);
         boolean projectCredential =
                 InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL.equals(verified.get().identitySource());
-        boolean projectDraftPath = isProjectAgentDraftPath(path) || isProjectAttachmentPath(path);
+        boolean projectDraftPath = isProjectAgentDraftPath(path)
+                || isProjectAttachmentPath(path)
+                || isProjectWorkflowExecutionPath(path);
         // Project draft commands bind the signed tenant to the body in their controller; all other project identities stay rejected.
         if ((definitionSyncProject != null || projectDraftPath || projectCredential)
                 && (!projectCredential || !projectDraftPath && definitionSyncProject == null
                 || definitionSyncProject != null && !definitionSyncProject.equals(verified.get().identityTenantId()))) {
+            writeUnauthorized(response);
+            return;
+        }
+        boolean workflowApiKey =
+                InternalServiceAuthHeaders.IDENTITY_SOURCE_WORKFLOW_API_KEY.equals(verified.get().identitySource());
+        boolean externalWorkflowPath = isExternalWorkflowExecutionPath(path)
+                || isAutomationWebhookPath(path)
+                || isApprovalWebhookPath(path);
+        if ((workflowApiKey || externalWorkflowPath) && !(workflowApiKey && externalWorkflowPath)) {
             writeUnauthorized(response);
             return;
         }
@@ -130,9 +155,11 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
                         + "\"answer\":\"internal service authentication failed\"}");
     }
 
-    /** Approver list and decisions carry the signed platform operator; runner status is session-scoped. */
+    /** Approver list and decisions carry the signed platform operator; runner status and IM webhook use their own contracts. */
     private static boolean isWorkflowApprovalPath(String path) {
-        return path.startsWith("/internal/runtime/workflow-approvals/") && !path.endsWith("/runner-status");
+        return path.startsWith("/internal/runtime/workflow-approvals/")
+                && !path.endsWith("/runner-status")
+                && !isApprovalWebhookPath(path);
     }
 
     private static boolean isRunOpsReplayPath(String path) {
@@ -191,6 +218,52 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
 
     private static boolean isProjectAttachmentPath(String path) {
         return path.matches("/internal/runtime/projects/[0-9]+/agent-supervisor/workflow-tools/attach");
+    }
+
+    private static boolean isProjectWorkflowExecutionPath(String path) {
+        return path.startsWith("/internal/runtime/project-workflows/");
+    }
+
+    private static boolean isExternalWorkflowExecutionPath(String path) {
+        return path.startsWith("/internal/runtime/external-workflows/");
+    }
+
+    private static boolean isAutomationWebhookPath(String path) {
+        return path != null && path.matches("^/internal/runtime/automations/aut_[a-f0-9]{32}:webhook$");
+    }
+
+    private static boolean isApprovalWebhookPath(String path) {
+        return path != null && path.matches("^/internal/runtime/workflow-approvals/[A-Za-z0-9._:-]{4,96}/webhook-decision$");
+    }
+
+    private static boolean isPlatformEgressHostPath(String path) {
+        return "/api/platform/http-egress-hosts".equals(path)
+                || path.startsWith("/api/platform/http-egress-hosts/");
+    }
+
+    private static boolean isInternalEgressHostPath(String path) {
+        return "/internal/runtime/http-egress-hosts".equals(path);
+    }
+
+    private static boolean isLearnedFlowPath(String path) {
+        return "/api/learned-flows/pending".equals(path)
+                || path.matches("/api/agents/[^/]+/learned-flows(?:/(?:draft|enable))?");
+    }
+
+    private static boolean isHttpApiFlowPath(String path) {
+        return "/api/workflows/http-api-flows".equals(path)
+                || path.startsWith("/api/workflows/http-api-flows/");
+    }
+
+    private static boolean isProjectEvalPath(String path) {
+        return "/api/runtime/project-evals".equals(path)
+                || path.startsWith("/api/runtime/project-evals/");
+    }
+
+    private static boolean isWorkflowCredentialPath(String path) {
+        return "/api/workflows/credentials".equals(path)
+                || path.startsWith("/api/workflows/credentials/")
+                || path.startsWith("/internal/runtime/workflows/credentials/");
     }
 
     private static String normalizePath(HttpServletRequest request) {

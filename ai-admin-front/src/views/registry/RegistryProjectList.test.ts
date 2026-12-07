@@ -1,6 +1,7 @@
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import RegistryProjectList from './RegistryProjectList.vue'
+import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import type { ScanProject } from '@/types/scanProject'
 import type { RegistryEnrollmentToken, RegistryProjectRegisterRequest, RegistrySdkLanguage } from '@/types/registry'
 
@@ -80,9 +81,9 @@ function mountProjectList() {
           emits: ['close', 'update:modelValue'],
           template: '<section v-if="modelValue"><slot /><slot name="footer" /></section>',
         },
-        CollapsibleHeaderRegion: true,
+        CollapsibleHeaderRegion: { template: '<div><slot /></div>' },
         MetricIconBg: true,
-        PageHeader: true,
+        PageHeader: { template: '<header><slot name="actions" /></header>' },
         LiquidGlassNotice: true,
         LiquidGlassButton: true,
         LiquidGlassTabs: true,
@@ -90,7 +91,7 @@ function mountProjectList() {
         ElButton: true,
         ElCard: true,
         ElCol: true,
-        ElForm: true,
+        ElForm: { template: '<form><slot /></form>' },
         ElFormItem: true,
         ElInput: true,
         ElLink: true,
@@ -192,7 +193,6 @@ interface EnrollmentState {
   regenerateEnrollment: () => Promise<void>
   copyEnrollmentSnippet: () => Promise<void>
   copyEnrollmentToken: () => Promise<void>
-  copyEnrollmentAiInstructions: () => Promise<void>
   statusLabel: (project: ScanProject) => string
   loadProjects: (query: { sdkRegistrationStatus: 'PENDING' }) => Promise<boolean>
 }
@@ -353,9 +353,14 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
     expect(mocks.issueRegistryEnrollment).toHaveBeenCalledWith({ projectCode: pendingProject.projectCode, projectId: pendingProject.id })
     expect(state.issuedEnrollment).toEqual(enrollment)
     expect(state.enrollmentTokenVisible).toBe(false)
-    await state.copyEnrollmentAiInstructions()
-    expect(mocks.copy).toHaveBeenCalledWith(expect.stringContaining('projectCode="bzjs21"'))
-    expect(mocks.copy.mock.calls[0][0]).not.toContain(enrollment.enrollmentToken)
+    const enrollmentDialog = wrapper.findAllComponents({ name: 'AppDialog' })[1]
+    const handoffButton = enrollmentDialog.findComponent(AiHandoffButton)
+    expect(handoffButton.exists()).toBe(true)
+    expect(handoffButton.props('scenario')).toBe('project-workbench-onboarding')
+    expect(handoffButton.props('size')).toBe('small')
+    expect(handoffButton.props('source')).toBe('backdrop')
+    expect(handoffButton.props('context')).toEqual({ projectCode: 'bzjs21' })
+    expect(JSON.stringify(handoffButton.props('context'))).not.toContain(enrollment.enrollmentToken)
     wrapper.unmount()
   })
 
@@ -426,12 +431,20 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
     state.goDetail(pendingProject)
     await flushPromises()
 
+    const headerHandoff = wrapper.find('header').findComponent(AiHandoffButton)
+    expect(headerHandoff.exists()).toBe(true)
+    expect(headerHandoff.props('scenario')).toBe('project-onboarding')
+
     const accessDialog = wrapper.findAllComponents({ name: 'AppDialog' })[0]
     expect(accessDialog.findComponent({ name: 'LiquidGlassTabs' }).exists()).toBe(true)
     const accessButtons = accessDialog.findAllComponents({ name: 'LiquidGlassButton' })
     expect(accessButtons.length).toBeGreaterThanOrEqual(2)
 
     const enrollmentDialog = wrapper.findAllComponents({ name: 'AppDialog' })[1]
+    const enrollmentHandoff = enrollmentDialog.findComponent(AiHandoffButton)
+    expect(enrollmentHandoff.exists()).toBe(true)
+    expect(enrollmentHandoff.props('scenario')).toBe('project-workbench-onboarding')
+    expect(enrollmentHandoff.props('context')).toEqual({ projectCode: 'bzjs21' })
     const enrollmentButtons = enrollmentDialog.findAllComponents({ name: 'LiquidGlassButton' })
     expect(enrollmentButtons.length).toBe(3)
     wrapper.unmount()

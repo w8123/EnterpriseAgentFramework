@@ -155,6 +155,7 @@
                 allow-create
                 :disabled="!!httpApiSelectedReason"
                 placeholder="选择 Workflow 输入或前序节点输出"
+                popper-class="studio-variable-select"
                 @change="(value: string) => updateHttpApiMapping(target.key, value)"
               >
                 <el-option-group v-for="group in httpApiVariableGroups" :key="group.group" :label="group.group">
@@ -163,7 +164,13 @@
                     :key="option.value"
                     :label="option.label"
                     :value="option.value"
-                  />
+                  >
+                    <div class="variable-option">
+                      <strong>{{ option.label }}</strong>
+                      <span>{{ option.value }}</span>
+                      <em v-if="option.description && option.description !== option.value">{{ option.description }}</em>
+                    </div>
+                  </el-option>
                 </el-option-group>
               </el-select>
               <p
@@ -185,7 +192,7 @@
         <template v-else-if="selectedBusinessMethod">
           <div class="business-method-mappings">
             <div class="field-table-head">
-              <div>
+              <div class="mapping-head-title">
                 <strong>逐参数来源</strong>
                 <span>只映射顶层参数；DTO、Map 和数组整体传入。</span>
               </div>
@@ -207,6 +214,7 @@
                   filterable
                   allow-create
                   placeholder="选择 params、nodeOutput、var、sys 或高级表达式"
+                  popper-class="studio-variable-select"
                   @change="(value: string) => updateBusinessMethodMapping(target.name, value)"
                 >
                   <el-option-group
@@ -250,11 +258,12 @@
         </template>
         <el-input
           v-else
-          :model-value="formatMap(config.inputMapping)"
+          v-model="genericInputMappingText"
           type="textarea"
           :rows="6"
           placeholder="customerId = params.customerId"
-          @update:model-value="updateGenericInputMapping($event)"
+          @blur="commitGenericInputMapping"
+          @change="commitGenericInputMapping"
         />
       </el-form-item>
       <ConfigSection
@@ -638,7 +647,7 @@ const httpApiVariableGroups = computed(() => {
   for (const target of httpApiInputTargets.value) add({ value: `params.${target.name}`,
     label: `用户输入 · ${target.name}`, group: '用户输入' })
   for (const item of props.variableOptions || []) add(normalizeVariableOption(item))
-  const groups = ['用户输入', '节点输出', '业务变量', '系统变量', '高级表达式']
+  const groups = ['用户输入', 'Workflow 输入', '环境变量', '交互变量', '节点输出', '业务变量', '系统变量', '高级表达式']
   return groups.map((group) => ({ group, options: [...values.values()].filter((item) => item.group === group) }))
     .filter((group) => group.options.length)
 })
@@ -673,12 +682,23 @@ const businessMethodVariableOptions = computed<StudioVariableOption[]>(() => {
   return [...options.values()]
 })
 const businessMethodVariableGroups = computed(() => {
-  const groups = ['用户输入', '系统变量', '节点输出', '业务变量', '运行态变量', '高级表达式']
+  const groups = ['用户输入', 'Workflow 输入', '环境变量', '交互变量', '系统变量', '节点输出', '业务变量', '运行态变量', '高级表达式']
   return groups.map((group) => ({
     group,
     options: businessMethodVariableOptions.value.filter((option) => option.group === group),
   })).filter((group) => group.options.length)
 })
+
+const genericInputMappingText = ref('')
+watch(
+  () => [props.data, config.value.inputMapping],
+  () => {
+    if (!config.value.httpApiAssetId && !selectedBusinessMethod.value) {
+      genericInputMappingText.value = formatMap(config.value.inputMapping)
+    }
+  },
+  { immediate: true },
+)
 watch(
   () => [
     config.value.ref || '',
@@ -815,8 +835,8 @@ async function selectHttpApi(candidate: HttpApiCandidate) {
   ElMessage.success('已写入 API 配置；保存并发布后可通过授权入口执行')
 }
 
-function updateGenericInputMapping(value: string) {
-  config.value.inputMapping = parseMap(value)
+function commitGenericInputMapping() {
+  config.value.inputMapping = parseMap(genericInputMappingText.value)
   config.value.argumentSource ||= 'inputMapping'
 }
 
@@ -927,6 +947,7 @@ function studioPortType(type: string): StudioPort['type'] {
 
 function normalizeVariableOption(item: string | StudioVariableOption): StudioVariableOption {
   if (typeof item !== 'string') return item
+  if (item.startsWith('env.')) return { value: item, label: `环境变量 · ${item.slice('env.'.length)}`, group: '环境变量', description: item }
   if (item.startsWith('params')) {
     return { value: item, label: item === 'params' ? '用户输入 · 全部参数' : `用户输入 · ${item.slice('params.'.length)}`, group: '用户输入', description: item }
   }
@@ -1064,6 +1085,18 @@ function normalizeVariableOption(item: string | StudioVariableOption): StudioVar
 .business-method-mapping-rows {
   display: grid;
   gap: 8px;
+}
+
+.mapping-head-title {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.mapping-head-title span {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .business-method-mapping-row {

@@ -147,6 +147,24 @@ class RuntimeEvalDeterministicJudgeTest {
         assertTrue(result.passed());
     }
 
+    @Test
+    void ambiguousEmptyPhraseInsideDetailedDataAnswerDoesNotFalseFail() {
+        Map<String, Object> expected = Map.of(
+                "success", true,
+                "answerContainsAny", List.of("SO-1001", "王小明"),
+                "answerNotEmptyOnly", List.of("暂无"));
+        var richAnswer = judge.evaluate(Map.of("success", true,
+                        "answer", "订单 SO-1001 买家为王小明，订单金额 320 元，物流备注：暂无。",
+                        "metadata", Map.of("capabilityCallCount", 1), "steps", List.of()),
+                expected, defaultSuite(), 20);
+        var emptyReply = judge.evaluate(Map.of("success", true,
+                        "answer", "暂无相关数据",
+                        "metadata", Map.of("capabilityCallCount", 1), "steps", List.of()),
+                expected, defaultSuite(), 20);
+        assertTrue(richAnswer.passed());
+        assertFalse(emptyReply.passed());
+    }
+
     private Map<String, Object> response(List<Map<String, Object>> steps) {
         return Map.of("success", true, "answer", "共有2个子项", "metadata", Map.of("workflowCallCount", 1), "steps", steps);
     }

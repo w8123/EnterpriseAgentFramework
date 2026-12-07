@@ -11,6 +11,7 @@
         :collapsed="isProjectHeaderCollapsed"
       >
         <template #actions>
+          <AiHandoffButton v-if="canCreateProject" scenario="project-onboarding" />
           <LiquidGlassButton v-if="canCreateProject" type="primary" :icon="Plus" source="wallpaper" @click="openAccessDialog('sdk')">接入项目</LiquidGlassButton>
         </template>
       </PageHeader>
@@ -291,9 +292,14 @@
         <p v-if="!issuedEnrollment && !enrollmentRegistered">
           已保存且仍有效的令牌可以继续使用。{{ canCreateProject ? '重新生成会使此前尚未使用的令牌失效。' : '需要新令牌时，请联系有项目写权限的管理员。' }}
         </p>
-        <p v-if="!enrollmentRegistered">
-          可按下方步骤手动接入，也可在业务代码仓库中把接入说明交给已连接 ReachAI 的 AI 工具。
-          <LiquidGlassButton link type="primary" @click="copyEnrollmentAiInstructions">复制 AI 接入说明</LiquidGlassButton>
+        <p v-if="!enrollmentRegistered" class="enrollment-ai-handoff">
+          <span>可按下方步骤手动接入，也可在业务代码仓库中把接入说明交给已连接 ReachAI 的 AI 工具。</span>
+          <AiHandoffButton
+            scenario="project-workbench-onboarding"
+            size="small"
+            source="backdrop"
+            :context="{ projectCode: enrollmentProject?.projectCode }"
+          />
         </p>
         <h3>1. 安装业务 SDK</h3>
         <el-form-item label="业务技术栈">
@@ -370,7 +376,7 @@ import MetricStrip from '@/components/common/MetricStrip.vue'
 import type { MetricStripItem } from '@/components/common/glassWorkbench'
 import { LiquidGlassButton, LiquidGlassInput, LiquidGlassSelect, LiquidGlassTable, LiquidGlassNotice, LiquidGlassTabs } from '@/components/common/liquid-glass'
 import PageHeader from '@/components/common/PageHeader.vue'
-import { findAiPromptScenario, renderAiPrompt } from '@/components/ai-access/aiPromptScenarios'
+import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import { projectCapabilityWorkspaceLocation } from '@/views/capability/businessCapabilityRoutes'
 import SdkArtifactInstall from '@/views/registry/components/SdkArtifactInstall.vue'
 import { sdkGuideUrls } from '@/views/registry/sdkAccessWizardViewModel'
@@ -565,12 +571,6 @@ async function copyEnrollmentToken() {
 async function copyEnrollmentSnippet() {
   if (!enrollmentSnippet.value) return
   await copyText(enrollmentSnippet.value)
-}
-
-async function copyEnrollmentAiInstructions() {
-  const scenario = findAiPromptScenario('project-workbench-onboarding')
-  if (!scenario || !enrollmentProject.value) return
-  await copyText(renderAiPrompt(scenario, { projectCode: enrollmentProject.value.projectCode }))
 }
 
 const pagedProjects = computed(() => {
@@ -1283,6 +1283,13 @@ function goDetail(project: ScanProject) {
 
 .project-access-form :deep(.el-radio-group) {
   flex-wrap: wrap;
+}
+
+.enrollment-ai-handoff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .enrollment-config-textarea :deep(.el-textarea__inner) {

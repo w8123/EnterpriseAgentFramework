@@ -1931,9 +1931,13 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             discoverWriteApi(); acceptWriteApiCandidate();
         }
         void restoreWriteWorkflowCredential() throws Exception {
-            assertEquals(200, runtimeRequest("PUT", "/api/workflows/credentials/" + writeApiCredentialId, json.writeValueAsBytes(Map.of(
+            byte[] body = json.writeValueAsBytes(Map.of(
                     "name", "Orders explicitly restored API key", "type", "API_KEY_HEADER", "scope", "PROJECT", "status", "ACTIVE", "projectId", 41L,
-                    "projectCode", "orders", "secret", Map.of("headerName", "X-API-Key", "apiKey", StatefulWriteApiFixtureController.PROJECT_SECRET))), Map.of()).statusCode());
+                    "projectCode", "orders", "secret", Map.of("headerName", "X-API-Key", "apiKey", StatefulWriteApiFixtureController.PROJECT_SECRET)));
+            String path = "/api/workflows/credentials/" + writeApiCredentialId;
+            Map<String, String> headers = new InternalServiceAuthSigner(INTERNAL_SECRET).sign("PUT", path,
+                    InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, String.valueOf(platformUserId), body);
+            assertEquals(200, runtimeRequest("PUT", path, body, headers).statusCode());
         }
         void writeWorkflowMcpClientScope(String project) {
             database.jdbc().update("UPDATE control_mcp_client SET project_id=?,project_code=? WHERE id=?", 999L, project, changeClientId);
@@ -1981,10 +1985,13 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
         }
         void changeWriteApiCredential() throws Exception {
             // Simulate a privileged concurrent edit through Runtime's actual credential API.
-            // Control currently reserves credential update for global managers; do not broaden that policy for this batch.
-            assertEquals(200, runtimeRequest("PUT", "/api/workflows/credentials/" + writeApiCredentialId, json.writeValueAsBytes(Map.of(
+            byte[] body = json.writeValueAsBytes(Map.of(
                     "name", "Orders revised API key", "type", "API_KEY_HEADER", "scope", "PROJECT", "status", "ACTIVE", "projectId", 41L,
-                    "projectCode", "orders", "secret", Map.of("headerName", "X-API-Key", "apiKey", "synthetic-3b4-revised-key"))), Map.of()).statusCode());
+                    "projectCode", "orders", "secret", Map.of("headerName", "X-API-Key", "apiKey", "synthetic-3b4-revised-key")));
+            String path = "/api/workflows/credentials/" + writeApiCredentialId;
+            Map<String, String> headers = new InternalServiceAuthSigner(INTERNAL_SECRET).sign("PUT", path,
+                    InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, String.valueOf(platformUserId), body);
+            assertEquals(200, runtimeRequest("PUT", path, body, headers).statusCode());
         }
         void assertPublishedWriteApiStillRejectsStudioDebug() throws Exception {
             var detail = httpApiCatalog.detail(1L);
@@ -3633,11 +3640,34 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                                 (byte[]) arguments[2], castHeaders(arguments[1]));
                         case "listWorkflowCredentials" -> runtimeProxyResponse("GET", queryPath(
                                 "/api/workflows/credentials", queryParameters(
-                                        "projectId", arguments[0], "projectCode", arguments[1])), null, Map.of());
-                        case "createWorkflowCredential" -> runtimeProxyResponse("POST", "/api/workflows/credentials",
-                                json.writeValueAsBytes(arguments[0]), Map.of());
-                        case "updateWorkflowCredential" -> runtimeProxyResponse("PUT", "/api/workflows/credentials/" + arguments[0],
-                                json.writeValueAsBytes(arguments[1]), Map.of());
+                                        "projectId", arguments[0], "projectCode", arguments[1])), null,
+                                new InternalServiceAuthSigner(INTERNAL_SECRET).sign("GET", "/api/workflows/credentials",
+                                        InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, String.valueOf(platformUserId), new byte[0]));
+                        case "getWorkflowCredentialInternal" -> {
+                            String credPath = "/internal/runtime/workflows/credentials/" + arguments[0];
+                            yield runtimeProxyResponse("GET", credPath, null,
+                                    new InternalServiceAuthSigner(INTERNAL_SECRET).sign("GET", credPath,
+                                            InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, String.valueOf(platformUserId), new byte[0]));
+                        }
+                        case "createWorkflowCredential" -> {
+                            byte[] credBody = json.writeValueAsBytes(arguments[0]);
+                            yield runtimeProxyResponse("POST", "/api/workflows/credentials", credBody,
+                                    new InternalServiceAuthSigner(INTERNAL_SECRET).sign("POST", "/api/workflows/credentials",
+                                            InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, String.valueOf(platformUserId), credBody));
+                        }
+                        case "updateWorkflowCredential" -> {
+                            String credPath = "/api/workflows/credentials/" + arguments[0];
+                            byte[] credBody = json.writeValueAsBytes(arguments[1]);
+                            yield runtimeProxyResponse("PUT", credPath, credBody,
+                                    new InternalServiceAuthSigner(INTERNAL_SECRET).sign("PUT", credPath,
+                                            InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, String.valueOf(platformUserId), credBody));
+                        }
+                        case "deleteWorkflowCredential" -> {
+                            String credPath = "/api/workflows/credentials/" + arguments[0];
+                            yield runtimeProxyResponse("DELETE", credPath, null,
+                                    new InternalServiceAuthSigner(INTERNAL_SECRET).sign("DELETE", credPath,
+                                            InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, String.valueOf(platformUserId), new byte[0]));
+                        }
                         case "debugWorkflowNode" -> runtimeProxyResponse("POST", "/api/workflows/studio/debug-node",
                                 json.writeValueAsBytes(arguments[0]), Map.of());
                         case "debugWorkflowRun" -> runtimeProxyResponse("POST", "/api/workflows/studio/debug-run",

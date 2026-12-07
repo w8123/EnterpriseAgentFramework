@@ -1,9 +1,12 @@
 package com.enterprise.ai.runtime.workflow;
 
 import com.enterprise.ai.agent.graph.GraphSpec;
+import com.enterprise.ai.runtime.execution.context.WorkflowVariableNamespaces;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCustomRenderers;
+import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionNodeHandler;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionPresentationPolicy;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionType;
+import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionUiRequestFactory;
 import org.springframework.util.StringUtils;
 
 import java.util.LinkedHashMap;
@@ -26,6 +29,13 @@ final class RuntimeWorkflowInteractionValidator {
 
     void validateInteractionNode(GraphSpec.Node node,
                                  List<GraphSpec.Edge> edges,
+                                 RuntimeWorkflowReleaseValidationResult.Builder report) {
+        validateInteractionNode(node, edges, List.of(), report);
+    }
+
+    void validateInteractionNode(GraphSpec.Node node,
+                                 List<GraphSpec.Edge> edges,
+                                 List<String> exitNodeIds,
                                  RuntimeWorkflowReleaseValidationResult.Builder report) {
         Map<String, Object> config = interactionConfig(node);
         Object rawType = firstPresent(config.get("interactionType"), config.get("mode"), config.get("type"));
@@ -60,7 +70,7 @@ final class RuntimeWorkflowInteractionValidator {
         validateInteractionPresentation(node, type, config, report);
         switch (type) {
             case COLLECT_INPUT -> validateCollectInputInteraction(node, config, report);
-            case USER_CHOICE -> validateUserChoiceInteraction(node, config, edges, report);
+            case USER_CHOICE -> validateUserChoiceInteraction(node, config, edges, exitNodeIds, report);
             case CONFIRM_ACTION -> validateConfirmActionInteraction(node, config, edges, report);
             case PRESENT_OUTPUT -> validatePresentOutputInteraction(node, config, report);
             case CUSTOM -> validateCustomInteraction(node, config, report);
@@ -107,6 +117,21 @@ final class RuntimeWorkflowInteractionValidator {
                 report.error("GRAPH_INTERACTION_FIELD_KEY_DUPLICATE", node.getId(),
                         "Duplicate COLLECT_INPUT field key: " + key);
             }
+            try {
+                WorkflowInteractionNodeHandler.normalizeInteractionWriteTarget(key);
+            } catch (IllegalArgumentException ex) {
+                report.error("GRAPH_INTERACTION_FIELD_KEY_RESERVED", node.getId(),
+                        "COLLECT_INPUT field key is invalid or uses reserved root '" + key + "': " + ex.getMessage());
+            }
+            String targetPath = text(field.get("targetPath"));
+            if (StringUtils.hasText(targetPath)) {
+                try {
+                    WorkflowInteractionNodeHandler.normalizeInteractionWriteTarget(targetPath);
+                } catch (IllegalArgumentException ex) {
+                    report.error("GRAPH_INTERACTION_TARGET_PATH_INVALID", node.getId(),
+                            "COLLECT_INPUT field targetPath is invalid or uses reserved root '" + targetPath + "': " + ex.getMessage());
+                }
+            }
             String fieldType = firstText(text(field.get("type")), "string").toLowerCase(Locale.ROOT);
             if (!Set.of("string", "text", "number", "integer", "boolean", "bool", "enum", "select", "multi_select",
                     "object", "array", "date", "datetime").contains(fieldType)) {
@@ -120,15 +145,18 @@ final class RuntimeWorkflowInteractionValidator {
             }
         }
         String outputAlias = text(config.get("outputAlias"));
-        if (StringUtils.hasText(outputAlias) && !outputAlias.matches("[A-Za-z_][A-Za-z0-9_]*")) {
+        if (StringUtils.hasText(outputAlias)
+                && (!WorkflowVariableNamespaces.isValidAlias(outputAlias)
+                || WorkflowVariableNamespaces.isReservedAlias(outputAlias))) {
             report.error("GRAPH_INTERACTION_OUTPUT_ALIAS_INVALID", node.getId(),
-                    "COLLECT_INPUT outputAlias must be a simple identifier");
+                    "COLLECT_INPUT outputAlias must be a valid non-reserved identifier: " + outputAlias);
         }
     }
 
     private void validateUserChoiceInteraction(GraphSpec.Node node,
                                                Map<String, Object> config,
                                                List<GraphSpec.Edge> edges,
+                                               List<String> exitNodeIds,
                                                RuntimeWorkflowReleaseValidationResult.Builder report) {
         List<?> options = config.get("options") instanceof List<?> list ? list : List.of();
         if (options.isEmpty()) {
@@ -136,6 +164,10 @@ final class RuntimeWorkflowInteractionValidator {
                     "USER_CHOICE requires at least one option");
             return;
         }
+        boolean multiple = "multi_select".equals(
+                WorkflowInteractionUiRequestFactory.resolveComponent(WorkflowInteractionType.USER_CHOICE, config))
+                || Boolean.TRUE.equals(config.get("multiple"))
+                || "true".equalsIgnoreCase(text(config.get("multiple")));
         Set<String> values = new LinkedHashSet<>();
         for (Object item : options) {
             Map<String, Object> option = mapValue(item);
@@ -149,13 +181,31 @@ final class RuntimeWorkflowInteractionValidator {
                 report.error("GRAPH_INTERACTION_OPTION_VALUE_DUPLICATE", node.getId(),
                         "Duplicate USER_CHOICE option value: " + value);
             }
-            String route = firstText(text(option.get("route")), value);
-            if (!hasRouteEdge(edges, node.getId(), route)
-                    && !hasUnconditionalEdge(edges, node.getId())) {
-                report.error("GRAPH_INTERACTION_OPTION_ROUTE_MISSING", node.getId(),
-                        "USER_CHOICE option has no matching outgoing edge: " + route);
+            if (!multiple) {
+                String route = firstText(text(option.get("route")), value);
+                if (!hasRouteEdge(edges, node.getId(), route)
+                        && !hasUnconditionalEdge(edges, node.getId())) {
+                    report.error("GRAPH_INTERACTION_OPTION_ROUTE_MISSING", node.getId(),
+                            "USER_CHOICE option has no matching outgoing edge: " + route);
+                }
             }
         }
+        if (multiple && !isExitNode(node.getId(), exitNodeIds) && !hasUnconditionalEdge(edges, node.getId())) {
+            report.error("GRAPH_INTERACTION_MULTI_CHOICE_EDGE_MISSING", node.getId(),
+                    "USER_CHOICE multi_select requires an unconditional (always) outgoing edge");
+        }
+    }
+
+    private static boolean isExitNode(String nodeId, List<String> exitNodeIds) {
+        if (!StringUtils.hasText(nodeId) || exitNodeIds == null) {
+            return false;
+        }
+        for (String exitId : exitNodeIds) {
+            if (nodeId.equals(text(exitId))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void validateConfirmActionInteraction(GraphSpec.Node node,

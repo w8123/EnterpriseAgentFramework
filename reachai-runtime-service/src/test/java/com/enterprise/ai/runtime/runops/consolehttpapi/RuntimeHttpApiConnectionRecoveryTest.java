@@ -20,7 +20,7 @@ class RuntimeHttpApiConnectionRecoveryTest {
 
     @Test void deniedSavedOriginCanBeCorrectedWithoutGrantingAnInvocation() throws Exception {
         var fixture = fixture("ready", true);
-        when(fixture.egress.validateUri("http://old.invalid/")).thenThrow(new IllegalArgumentException("denied"));
+        when(fixture.egress.validateUri(eq("http://old.invalid/"), any())).thenThrow(new IllegalArgumentException("denied"));
         var blocked = fixture.service.read(command(null));
         assertEquals("BLOCKED", blocked.status());
         assertTrue(json.valueToTree(blocked).path("configurationAllowed").asBoolean(false));

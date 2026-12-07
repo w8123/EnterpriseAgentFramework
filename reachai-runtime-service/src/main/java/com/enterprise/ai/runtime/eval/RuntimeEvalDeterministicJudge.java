@@ -1,6 +1,7 @@
 package com.enterprise.ai.runtime.eval;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -18,11 +19,25 @@ import static com.enterprise.ai.common.util.Texts.firstText;
 class RuntimeEvalDeterministicJudge {
 
     private final RuntimeEvalJsonSupport json;
+    private RuntimeEvalLlmJudge llmJudge;
+
+    @Autowired(required = false)
+    void setLlmJudge(RuntimeEvalLlmJudge llmJudge) {
+        this.llmJudge = llmJudge;
+    }
 
     Judgement evaluate(Map<String, Object> response,
                        Map<String, Object> expected,
                        Map<String, Object> suiteConfig,
                        int elapsedMs) {
+        return evaluate(response, expected, suiteConfig, elapsedMs, Map.of());
+    }
+
+    Judgement evaluate(Map<String, Object> response,
+                       Map<String, Object> expected,
+                       Map<String, Object> suiteConfig,
+                       int elapsedMs,
+                       Map<String, Object> inputContext) {
         boolean runtimeSuccess = Boolean.TRUE.equals(response.get("success"));
         List<ScoreResult> scores = new ArrayList<>();
         List<Map<String, Object>> evaluators = json.mapList(suiteConfig.get("evaluators"));
@@ -44,6 +59,7 @@ class RuntimeEvalDeterministicJudge {
                 case "DETERMINISTIC_ASSERTIONS" -> assertionScore(
                         key, type, weight, required, response, expected, runtimeSuccess);
                 case "LATENCY_BUDGET" -> latencyScore(key, type, weight, required, evaluator, expected, elapsedMs);
+                case "LLM_JUDGE" -> llmJudgeScore(key, weight, required, evaluator, response, expected, inputContext);
                 default -> throw new IllegalArgumentException("Unsupported Eval evaluator type: " + type);
             };
             scores.add(score);
@@ -78,8 +94,13 @@ class RuntimeEvalDeterministicJudge {
             check(checks, "answerNotContains:" + fragment, true, !answer.contains(fragment));
         }
         List<String> anyOf = stringList(expected.get("answerContainsAny"));
+        boolean matchedAnyExpected = !anyOf.isEmpty() && anyOf.stream().anyMatch(answer::contains);
         if (!anyOf.isEmpty()) {
-            check(checks, "answerContainsAny", true, anyOf.stream().anyMatch(answer::contains));
+            check(checks, "answerContainsAny", true, matchedAnyExpected);
+        }
+        for (String phrase : stringList(expected.get("answerNotEmptyOnly"))) {
+            boolean emptyRefusal = isWholeAnswerEmptyRefusal(answer, phrase, matchedAnyExpected);
+            check(checks, "answerNotEmptyOnly:" + phrase, true, !emptyRefusal);
         }
 
         Map<String, Object> metadata = json.map(response.get("metadata"));
@@ -143,6 +164,19 @@ class RuntimeEvalDeterministicJudge {
                 Map.of("checks", List.copyOf(checks), "passedCount", passed, "checkCount", checks.size()));
     }
 
+    private static boolean isWholeAnswerEmptyRefusal(String answer, String phrase, boolean matchedAnyExpected) {
+        if (!StringUtils.hasText(phrase) || !answer.contains(phrase)) {
+            return false;
+        }
+        // If an answer already returned grounded real data, field-level values like "备注：暂无" are not failures.
+        if (matchedAnyExpected) {
+            return answer.matches("(?s).*" + java.util.regex.Pattern.quote(phrase)
+                    + "(?:相关|任何|可用)?(?:数据|记录|结果|信息).*") && answer.length() <= 80;
+        }
+        return answer.length() <= 40 || answer.matches("(?s).*" + java.util.regex.Pattern.quote(phrase)
+                + "(?:相关|任何|可用)?(?:数据|记录|订单|客户|商品|结果|信息|内容).*");
+    }
+
     private static long number(Object value) {
         return value instanceof Number number ? number.longValue() : 0L;
     }
@@ -167,6 +201,20 @@ class RuntimeEvalDeterministicJudge {
         return new ScoreResult(key, type, score, passed, weight, required,
                 passed ? "Latency budget met" : "Latency exceeded " + maximum + " ms",
                 Map.of("elapsedMs", elapsedMs, "maxLatencyMs", maximum));
+    }
+
+    private ScoreResult llmJudgeScore(String key,
+                                      double weight,
+                                      boolean required,
+                                      Map<String, Object> evaluator,
+                                      Map<String, Object> response,
+                                      Map<String, Object> expected,
+                                      Map<String, Object> inputContext) {
+        if (llmJudge == null) {
+            return new ScoreResult(key, "LLM_JUDGE", 0.0, false, weight, required,
+                    "LLM judge is not configured in this runtime instance", Map.of("error", true));
+        }
+        return llmJudge.evaluate(key, weight, required, evaluator, response, expected, inputContext);
     }
 
     private void minimum(List<Map<String, Object>> checks,

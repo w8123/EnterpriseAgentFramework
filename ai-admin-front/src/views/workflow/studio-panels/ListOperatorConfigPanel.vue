@@ -2,10 +2,12 @@
   <div class="node-specific-panel">
     <ConfigSection title="列表处理" description="按顺序执行下面的步骤，输出 items、count、first、last">
       <el-form-item label="要处理的列表">
-        <el-input
+        <StudioVariableSelect
           :model-value="config.source"
+          :variable-options="variableOptions"
+          :preferred-types="['array']"
           placeholder="例如：var.orders / nodeOutput.tool_1.data"
-          @update:model-value="write({ source: String($event || '') })"
+          @update:model-value="write({ source: $event })"
         />
       </el-form-item>
       <div class="field-table-head">
@@ -24,13 +26,31 @@
       <div v-for="(operation, index) in config.operations" :key="index" class="condition-group">
         <div class="condition-group-head">
           <strong>{{ index + 1 }}. {{ labelOf(operation.type) }}</strong>
-          <el-button text type="danger" @click="removeOperation(index)">删除</el-button>
+          <div class="step-head-actions">
+            <el-button
+              text
+              size="small"
+              :disabled="index === 0"
+              aria-label="上移步骤"
+              title="上移"
+              @click="moveOperation(index, -1)"
+            >↑</el-button>
+            <el-button
+              text
+              size="small"
+              :disabled="index === config.operations.length - 1"
+              aria-label="下移步骤"
+              title="下移"
+              @click="moveOperation(index, 1)"
+            >↓</el-button>
+            <el-button text type="danger" @click="removeOperation(index)">删除</el-button>
+          </div>
         </div>
         <template v-if="operation.type === 'filter'">
           <div v-for="(condition, conditionIndex) in operation.conditions || []" :key="conditionIndex" class="condition-row">
             <el-input
               :model-value="condition.left"
-              placeholder="item.status"
+              placeholder="item 或 item.status"
               @update:model-value="patchCondition(index, conditionIndex, { left: String($event || '') })"
             />
             <el-select
@@ -40,12 +60,14 @@
             >
               <el-option v-for="op in CONDITION_OPERATORS" :key="op.value" :label="op.label" :value="op.value" />
             </el-select>
-            <el-input
+            <StudioVariableSelect
+              v-if="!isUnaryOperator(condition.operator)"
               :model-value="condition.right == null ? '' : String(condition.right)"
-              :disabled="isUnaryOperator(condition.operator)"
-              :placeholder="isUnaryOperator(condition.operator) ? '无需右值' : operatorPlaceholder(condition.operator)"
-              @update:model-value="patchCondition(index, conditionIndex, { right: String($event ?? '') })"
+              :variable-options="variableOptions"
+              :placeholder="operatorPlaceholder(condition.operator)"
+              @update:model-value="patchCondition(index, conditionIndex, { right: $event })"
             />
+            <el-input v-else model-value="" disabled placeholder="无需右值" />
             <el-button text type="danger" @click="removeCondition(index, conditionIndex)">删除</el-button>
           </div>
           <div class="condition-group-head">
@@ -59,7 +81,7 @@
             </el-select>
             <el-button size="small" text type="primary" @click="addCondition(index)">添加条件</el-button>
           </div>
-          <div class="hint">用 item 表示列表里的每一项，例如 item.amount。</div>
+          <div class="hint">用 <code>item</code> 表示当前项，对象字段写 <code>item.amount</code>，基本类型数组直接写 <code>item</code>。</div>
         </template>
         <template v-else-if="operation.type === 'sort'">
           <div class="condition-row">
@@ -86,13 +108,15 @@
           />
         </template>
         <template v-else>
-          <el-input-number
-            :model-value="operation.count ?? 10"
-            :min="0"
-            :max="10000"
-            @update:model-value="patchOperation(index, { count: Number($event ?? 0) })"
-          />
-          <span class="hint-inline">项</span>
+          <div class="count-row">
+            <el-input-number
+              :model-value="operation.count ?? 10"
+              :min="0"
+              :max="10000"
+              @update:model-value="patchOperation(index, { count: Number($event ?? 0) })"
+            />
+            <span class="hint-inline">项</span>
+          </div>
         </template>
       </div>
       <div v-if="!config.operations.length" class="panel-empty-row">还没有步骤，原样输出列表。</div>
@@ -102,11 +126,15 @@
 
 <script setup lang="ts">
 import ConfigSection from './ConfigSection.vue'
+import StudioVariableSelect from './StudioVariableSelect.vue'
 import { computed } from 'vue'
-import type { CanvasNodeData, ListOperation, ListOperationType, ListOperatorNodeConfig, StudioCondition } from '@/types/studio'
+import type { CanvasNodeData, ListOperation, ListOperationType, ListOperatorNodeConfig, StudioCondition, StudioVariableOption } from '@/types/studio'
 import { CONDITION_OPERATORS, isUnaryOperator, operatorPlaceholder } from './conditionOperators'
 
-const props = defineProps<{ data: CanvasNodeData }>()
+const props = defineProps<{
+  data: CanvasNodeData
+  variableOptions?: Array<string | StudioVariableOption>
+}>()
 
 const OPERATION_TYPES: { label: string; value: ListOperationType }[] = [
   { label: '筛选', value: 'filter' },
@@ -138,6 +166,15 @@ function addOperation(type: ListOperationType) {
   write({ operations: [...config.value.operations, operation] })
 }
 
+function moveOperation(index: number, delta: -1 | 1) {
+  const target = index + delta
+  const list = [...config.value.operations]
+  if (target < 0 || target >= list.length) return
+  const [moved] = list.splice(index, 1)
+  list.splice(target, 0, moved)
+  write({ operations: list })
+}
+
 function removeOperation(index: number) {
   write({ operations: config.value.operations.filter((_, i) => i !== index) })
 }
@@ -163,3 +200,23 @@ function patchCondition(index: number, conditionIndex: number, patch: Partial<St
   })
 }
 </script>
+
+<style scoped lang="scss">
+.step-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.count-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hint-inline {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+</style>

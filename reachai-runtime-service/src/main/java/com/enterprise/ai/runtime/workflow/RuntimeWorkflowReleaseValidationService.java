@@ -89,8 +89,15 @@ public class RuntimeWorkflowReleaseValidationService {
             GraphSpec child = objectMapper.readValue(snapshot.graphSpecJson(), GraphSpec.class);
             for (GraphSpec.Node childNode : child.getNodes() == null ? java.util.List.<GraphSpec.Node>of() : child.getNodes()) {
                 String childType = AgentGraphNodeType.normalize(childNode.getType());
-                boolean blockingInteraction = "INTERACTION".equals(childType)
-                        && !nodeCapabilityRegistry.isPublishable(childType, childNode.getConfig());
+                boolean blockingInteraction = false;
+                if ("INTERACTION".equals(childType)) {
+                    Map<String, Object> cfg = effectiveNodeConfig(childNode, "interactionConfig");
+                    Object rawVariant = cfg.get("interactionType");
+                    if (rawVariant == null) rawVariant = cfg.get("mode");
+                    if (rawVariant == null) rawVariant = cfg.get("type");
+                    blockingInteraction = com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionType
+                            .from(rawVariant).blocking();
+                }
                 if (SUB_WORKFLOW_FORBIDDEN_CHILD_TYPES.contains(childType) || blockingInteraction) {
                     report.error("GRAPH_SUB_WORKFLOW_CHILD_UNSUPPORTED", node.getId(),
                             "子流程里不能有人工审批、页面动作、交互暂停或再嵌套子流程：" + childNode.getId());
@@ -210,6 +217,7 @@ public class RuntimeWorkflowReleaseValidationService {
         if (!Integer.valueOf(2).equals(graph.getSchemaVersion())) {
             report.error("GRAPH_SCHEMA_VERSION_INVALID", null, "GraphSpec schemaVersion must be 2");
         }
+        nodeConfigValidator.validateConversationVariables(graph.getConversationVariables(), report);
         List<GraphSpec.Node> nodes = graph.getNodes() == null ? List.of() : graph.getNodes();
         if (nodes.isEmpty()) {
             report.error("GRAPH_NODE_EMPTY", null, "GraphSpec requires at least one node");
@@ -271,11 +279,13 @@ public class RuntimeWorkflowReleaseValidationService {
                         case "PAGE_ACTION" -> " depends on a valid project/page/action catalog and Page Bridge context";
                         case "KNOWLEDGE_RETRIEVAL" -> " depends on Knowledge service availability and ACL";
                         case "HTTP_REQUEST" -> " depends on egress policy, credentials and remote endpoint availability";
-                        case "LOOP" -> " FOREACH/WHILE are bounded; Browser/Live LOOP E2E is still PENDING";
+                        case "LOOP" -> " FOREACH/WHILE are bounded";
                         case "PARALLEL" -> " branches run on isolated variables and must meet at one join node";
-                        case "CODE" -> " JavaScript runs in a sandbox without Java, network or files (3s default limit)";
+                        case "CODE" -> " JavaScript/Python runs in a sandbox without network or files (3s default limit)";
+                        case "DOCUMENT_EXTRACT" -> " parses in-memory text, HTML, Markdown, CSV, JSON and binary documents via Knowledge Docling";
+                        case "MCP_CALL" -> " calls an external MCP server over Streamable HTTP (JSON-RPC 2.0) subject to egress policy and credentials";
                         case "SUB_WORKFLOW" -> " runs the pinned published version; the child cannot pause";
-                        case "INTERACTION" -> " PRESENT_OUTPUT is display-only; blocking interaction variants remain closed";
+                        case "INTERACTION" -> " supports PRESENT_OUTPUT display cards and interactive pause/resume flows";
                         default -> "";
                     };
                     report.warn("GRAPH_NODE_BETA", nodeId, "Node type " + type + " is BETA" + betaHint);
@@ -289,6 +299,7 @@ public class RuntimeWorkflowReleaseValidationService {
                 } else if ("IF_ELSE".equals(type)) {
                     nodeConfigValidator.validateConditionRoutes(node, effectiveNodeConfig(node, "conditionConfig"), edges, report);
                 } else if ("LLM".equals(type)) {
+                    nodeConfigValidator.validateLlm(node, report);
                     resourceValidator.validateModelInstance(workflow, node, report);
                 } else if ("PARAMETER_EXTRACT".equals(type)) {
                     Map<String, Object> config = effectiveNodeConfig(node, "parameterConfig");
@@ -300,7 +311,7 @@ public class RuntimeWorkflowReleaseValidationService {
                 } else if ("TOOL".equals(type)) {
                     nodeConfigValidator.validateToolReference(node, type, report);
                 } else if ("INTERACTION".equals(type)) {
-                    interactionValidator.validateInteractionNode(node, edges, report);
+                    interactionValidator.validateInteractionNode(node, edges, graph.getExitNodeIds(), report);
                 } else if ("HUMAN_APPROVAL".equals(type)) {
                     if ((graph.getExitNodeIds() == null || !graph.getExitNodeIds().contains(nodeId))
                             && !RuntimeWorkflowValidationSupport.hasRouteEdge(edges, nodeId, "approved")) {
@@ -309,6 +320,7 @@ public class RuntimeWorkflowReleaseValidationService {
                     if (!RuntimeWorkflowValidationSupport.hasRouteEdge(edges, nodeId, "rejected")) {
                         report.warn("GRAPH_APPROVAL_REJECTED_ROUTE_MISSING", nodeId, "拒绝时流程将在此安全结束");
                     }
+                    nodeConfigValidator.validateHumanApproval(node, effectiveNodeConfig(node, "approvalConfig"), edges, report);
                 } else if ("VARIABLE_ASSIGN".equals(type)) {
                     nodeConfigValidator.validateVariableAssign(node, report);
                 } else if ("TEMPLATE".equals(type)) {
@@ -327,11 +339,13 @@ public class RuntimeWorkflowReleaseValidationService {
                     nodeConfigValidator.validateCode(node, report);
                 } else if ("LIST_OPERATOR".equals(type)) {
                     nodeConfigValidator.validateListOperator(node, report);
+                } else if ("DOCUMENT_EXTRACT".equals(type)) {
+                    nodeConfigValidator.validateDocumentExtract(node, report);
+                } else if ("MCP_CALL".equals(type)) {
+                    nodeConfigValidator.validateMcpCall(node, report);
                 } else if ("KNOWLEDGE_WRITE".equals(type)) {
                     nodeConfigValidator.validateKnowledgeWrite(node, report);
                     report.warn("GRAPH_KNOWLEDGE_WRITE", nodeId, "该节点会写入知识库；发布到员工 MCP 时按写操作处理");
-                } else if ("HUMAN_APPROVAL".equals(type)) {
-                    nodeConfigValidator.validateHumanApproval(node, effectiveNodeConfig(node, "approvalConfig"), report);
                 } else if ("SUB_WORKFLOW".equals(type)) {
                     String[] pin = nodeConfigValidator.validateSubWorkflowReference(node, workflow.getId(), report);
                     if (pin != null) validatePinnedSubWorkflow(workflow, node, pin[0], Long.parseLong(pin[1]), report);
@@ -354,6 +368,7 @@ public class RuntimeWorkflowReleaseValidationService {
         resourceValidator.validatePageActionOutputReferences(byId, pageActionsByNodeId, report);
         graphValidator.validateUserInputFieldReferences(byId, report);
         graphValidator.validateLoopBodyDualOwnership(byId, report);
+        graphValidator.validateImplicitDagFanOut(byId, edges, graph.getExitNodeIds(), report);
 
         graphValidator.validateBoundariesAndEdges(graph, byId, edges, report);
     }

@@ -50,6 +50,12 @@ public class RetrievalTestRequest {
     /** Optional Milvus filter expression built from accessibleFileIds. */
     private String fileIdFilterExpression;
 
+    /** Optional metadata filter predicates applied to candidates prior to topK truncation. */
+    private List<com.enterprise.ai.retrieval.KnowledgeMetadataFilter> metadataFilters;
+
+    /** AND (default) or OR combination logic for metadataFilters. */
+    private String metadataFilterLogic;
+
     /** Set only by the production retrieval core, never accepted from an HTTP request. */
     @com.fasterxml.jackson.annotation.JsonIgnore
     private com.enterprise.ai.security.FileAccessSnapshot accessSnapshot;

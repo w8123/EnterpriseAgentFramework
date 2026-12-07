@@ -12,7 +12,9 @@ import java.util.Set;
 @Component
 public class InternalServiceAuthVerifier {
 
-    private static final Set<String> ALLOWED_CALLERS = Set.of(InternalServiceAuthHeaders.CALLER_CONTROL);
+    private static final Set<String> ALLOWED_CALLERS = Set.of(
+            InternalServiceAuthHeaders.CALLER_CONTROL,
+            InternalServiceAuthHeaders.CALLER_CAPABILITY);
     private static final Set<String> ALLOWED_SOURCES = Set.of(
             "AGENT",
             "EMBED_SESSION",
@@ -20,7 +22,9 @@ public class InternalServiceAuthVerifier {
             InternalServiceAuthHeaders.IDENTITY_SOURCE_MCP_REMOTE_CLIENT,
             InternalServiceAuthHeaders.IDENTITY_SOURCE_MCP_EMPLOYEE,
             InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION,
-            InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL);
+            InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL,
+            InternalServiceAuthHeaders.IDENTITY_SOURCE_WORKFLOW_API_KEY,
+            InternalServiceAuthHeaders.IDENTITY_SOURCE_RUNTIME_TENANT_TRUSTED);
 
     private final InternalServiceAuthProperties properties;
     private final InternalAuthNonceStore nonceStore;
@@ -79,7 +83,8 @@ public class InternalServiceAuthVerifier {
             return Optional.empty();
         }
         if ((InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION.equals(source)
-                || InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL.equals(source))
+                || InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL.equals(source)
+                || InternalServiceAuthHeaders.IDENTITY_SOURCE_WORKFLOW_API_KEY.equals(source))
                 && !StringUtils.hasText(userId)) {
             return Optional.empty();
         }

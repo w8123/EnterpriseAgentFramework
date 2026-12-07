@@ -120,6 +120,8 @@
       </template>
     </el-form>
 
+    <PlatformAiAccessDialog v-model="agentAccessVisible" />
+
     <template #footer>
       <div class="add-api-footer">
         <span v-if="submitError" class="add-api-error" role="alert">{{ submitError }}</span>
@@ -133,9 +135,9 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import AppDialog from '@/components/common/AppDialog.vue'
+import PlatformAiAccessDialog from '@/components/ai-access/PlatformAiAccessDialog.vue'
 import { LiquidGlassTabs } from '@/components/common/liquid-glass'
 import { saveManualHttpApi } from '@/api/httpApi'
 import type { ScanProject } from '@/types/scanProject'
@@ -157,7 +159,7 @@ const emit = defineEmits<{
   'configure-auth': [projectId: number]
 }>()
 
-const router = useRouter()
+const agentAccessVisible = ref(false)
 const tab = ref<'agent' | 'batch' | 'curl' | 'form'>('agent')
 const batchRef = ref<InstanceType<typeof HttpApiBatchImport> | null>(null)
 const platformRef = ref<InstanceType<typeof HttpApiBatchImport> | null>(null)
@@ -173,6 +175,7 @@ const prompt = computed(() => agentScanPrompt(props.project))
 const pathPlaceholder = computed(() => '/erp/stock/page')
 
 watch(() => props.modelValue, open => {
+  agentAccessVisible.value = false
   if (!open) return
   Object.assign(draft, emptyManualDraft())
   tab.value = 'agent'; submitError.value = ''; curlText.value = ''; curlError.value = ''; curlNote.value = ''
@@ -186,8 +189,7 @@ watch(tab, value => {
 })
 
 function openAgentAccess() {
-  emit('update:modelValue', false)
-  void router.push('/me/ai-connections')
+  agentAccessVisible.value = true
 }
 async function copyPrompt() {
   try { await navigator.clipboard.writeText(prompt.value); ElMessage.success('已复制，发给你的智能体就行') }

@@ -2,6 +2,7 @@ package com.enterprise.ai.runtime.workflow.node;
 
 import com.enterprise.ai.agent.graph.AgentGraphNodeType;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutor;
+import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionType;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -157,33 +158,27 @@ public class RuntimeWorkflowNodeCapabilityRegistry {
                 AgentGraphNodeType.ANSWER,
                 AgentGraphNodeType.VARIABLE_ASSIGN,
                 AgentGraphNodeType.TEMPLATE,
-                AgentGraphNodeType.VARIABLE_AGGREGATOR)) {
+                AgentGraphNodeType.VARIABLE_AGGREGATOR,
+                AgentGraphNodeType.PAGE_ACTION,
+                AgentGraphNodeType.KNOWLEDGE_RETRIEVAL,
+                AgentGraphNodeType.HTTP_REQUEST,
+                AgentGraphNodeType.LOOP,
+                AgentGraphNodeType.PARALLEL,
+                AgentGraphNodeType.CODE,
+                AgentGraphNodeType.LIST_OPERATOR,
+                AgentGraphNodeType.DOCUMENT_EXTRACT,
+                AgentGraphNodeType.MCP_CALL,
+                AgentGraphNodeType.SUB_WORKFLOW,
+                AgentGraphNodeType.KNOWLEDGE_WRITE,
+                AgentGraphNodeType.HUMAN_APPROVAL)) {
             policies.put(type, stable);
         }
-        policies.put(AgentGraphNodeType.PAGE_ACTION, Policy.betaOpen());
-        // Fifth-round security scope closed; keep BETA with Browser/Live E2E still PENDING.
-        policies.put(AgentGraphNodeType.KNOWLEDGE_RETRIEVAL, Policy.betaOpen());
-        policies.put(AgentGraphNodeType.HTTP_REQUEST, Policy.betaOpen());
-        // Temporarily open for Browser/Live LOOP E2E; will close again if E2E fails.
-        policies.put(AgentGraphNodeType.LOOP, Policy.betaOpen());
-        // Fork/join with isolated branch contexts; branches cannot pause, answer or call page actions.
-        policies.put(AgentGraphNodeType.PARALLEL, Policy.betaOpen());
-        // Interpreted JavaScript sandbox (no Java, no I/O, time and step limits) or safe expressions.
-        policies.put(AgentGraphNodeType.CODE, Policy.betaOpen());
-        policies.put(AgentGraphNodeType.LIST_OPERATOR, Policy.betaOpen());
-        // Calls one pinned published workflow; the child cannot pause.
-        policies.put(AgentGraphNodeType.SUB_WORKFLOW, Policy.betaOpen());
-        // Project-scoped, signed write; MCP publication classifies it as WRITE.
-        policies.put(AgentGraphNodeType.KNOWLEDGE_WRITE, Policy.betaOpen());
-        // PRESENT_OUTPUT never pauses a run and is independently open. Blocking interaction
-        // variants stay closed until Agent/Embed + RunOps pause/resume Production Live E2E passes.
-        // Blocking variants pause and resume in Studio debug, Agent chat and embedded chat. Automation, MCP and
-        // evaluation runs fail closed before pausing. CUSTOM and REVIEW_EDIT stay closed.
-        policies.put(AgentGraphNodeType.INTERACTION, Policy.betaVariantOpen(
-                List.of("PRESENT_OUTPUT", "COLLECT_INPUT", "USER_CHOICE", "CONFIRM_ACTION"),
+        // Variant-gated STABLE node: PRESENT_OUTPUT (display-only) and blocking COLLECT_INPUT /
+        // USER_CHOICE / CONFIRM_ACTION variants are open; Automation, MCP, External API and Eval
+        // fail closed before pausing on blocking variants. CUSTOM and REVIEW_EDIT stay closed.
+        policies.put(AgentGraphNodeType.INTERACTION, Policy.stableVariantOpen(
+                WorkflowInteractionType.ENABLED_VARIANT_NAMES,
                 "Only PRESENT_OUTPUT, COLLECT_INPUT, USER_CHOICE and CONFIRM_ACTION interactions are enabled"));
-        // Run-owner confirmation that reuses the INTERACTION pause/resume state; routes approved / rejected.
-        policies.put(AgentGraphNodeType.HUMAN_APPROVAL, Policy.betaOpen());
         for (AgentGraphNodeType type : AgentGraphNodeType.values()) {
             policies.putIfAbsent(type, Policy.planned(PLANNED_REASON));
         }
@@ -290,6 +285,15 @@ public class RuntimeWorkflowNodeCapabilityRegistry {
     ) {
         static Policy stable() {
             return new Policy(WorkflowNodeMaturity.STABLE, true, true, true, List.of(), null);
+        }
+
+        static Policy stableVariantOpen(List<String> variants, String reason) {
+            List<String> normalized = variants == null ? List.of() : variants.stream()
+                    .filter(StringUtils::hasText)
+                    .map(RuntimeWorkflowNodeCapabilityRegistry::lookupKey)
+                    .distinct()
+                    .toList();
+            return new Policy(WorkflowNodeMaturity.STABLE, false, true, true, normalized, reason);
         }
 
         static Policy betaOpen() {

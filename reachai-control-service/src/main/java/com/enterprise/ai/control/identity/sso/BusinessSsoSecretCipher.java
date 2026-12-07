@@ -38,13 +38,17 @@ public class BusinessSsoSecretCipher {
     }
 
     public String encrypt(String plaintext) {
+        return encryptWithAad(plaintext, AAD);
+    }
+
+    public String encryptWithAad(String plaintext, String aad) {
         if (key == null) throw new IllegalStateException("没有配置加密密钥，无法保存登录密钥");
         byte[] nonce = new byte[NONCE_BYTES];
         random.nextBytes(nonce);
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
-            cipher.updateAAD(AAD.getBytes(StandardCharsets.UTF_8));
+            cipher.updateAAD((aad == null ? AAD : aad).getBytes(StandardCharsets.UTF_8));
             byte[] sealed = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
             return PREFIX + Base64.getEncoder().encodeToString(nonce) + ":" + Base64.getEncoder().encodeToString(sealed);
         } catch (GeneralSecurityException failure) {
@@ -53,6 +57,10 @@ public class BusinessSsoSecretCipher {
     }
 
     public String decrypt(String stored) {
+        return decryptWithAad(stored, AAD);
+    }
+
+    public String decryptWithAad(String stored, String aad) {
         if (key == null || stored == null || !stored.startsWith(PREFIX)) {
             throw new IllegalStateException("登录密钥不可用，请到认证源重新填写");
         }
@@ -61,7 +69,7 @@ public class BusinessSsoSecretCipher {
             byte[] nonce = Base64.getDecoder().decode(parts[0]);
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
-            cipher.updateAAD(AAD.getBytes(StandardCharsets.UTF_8));
+            cipher.updateAAD((aad == null ? AAD : aad).getBytes(StandardCharsets.UTF_8));
             return new String(cipher.doFinal(Base64.getDecoder().decode(parts[1])), StandardCharsets.UTF_8);
         } catch (GeneralSecurityException | IllegalArgumentException | ArrayIndexOutOfBoundsException failure) {
             throw new IllegalStateException("登录密钥不可用，请到认证源重新填写");

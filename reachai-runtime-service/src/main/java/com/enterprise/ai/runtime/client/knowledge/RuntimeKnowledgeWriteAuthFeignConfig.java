@@ -31,14 +31,15 @@ public class RuntimeKnowledgeWriteAuthFeignConfig {
             if (query >= 0) path = path.substring(0, query);
             // Knowledge verifies the path without its servlet context.
             if (path.startsWith("/ai/")) path = path.substring(3);
+            String actorId = "runtime-workflow-write";
             String canonical = InternalServiceHmac.canonical(template.method(), path,
-                    InternalServiceAuthHeaders.CALLER_RUNTIME, SOURCE, "default", "", timestamp, nonce, bodySha256);
+                    InternalServiceAuthHeaders.CALLER_RUNTIME, SOURCE, "default", actorId, timestamp, nonce, bodySha256);
             template.header(InternalServiceAuthHeaders.CALLER, InternalServiceAuthHeaders.CALLER_RUNTIME);
             template.header(InternalServiceAuthHeaders.TIMESTAMP, timestamp);
             template.header(InternalServiceAuthHeaders.NONCE, nonce);
             template.header(InternalServiceAuthHeaders.IDENTITY_SOURCE, SOURCE);
             template.header(InternalServiceAuthHeaders.IDENTITY_TENANT_ID, "default");
-            template.header(InternalServiceAuthHeaders.IDENTITY_USER_ID, "");
+            template.header(InternalServiceAuthHeaders.IDENTITY_USER_ID, actorId);
             template.header(InternalServiceAuthHeaders.BODY_SHA256, bodySha256);
             template.header(InternalServiceAuthHeaders.SIGNATURE, InternalServiceHmac.sign(secret, canonical));
         };

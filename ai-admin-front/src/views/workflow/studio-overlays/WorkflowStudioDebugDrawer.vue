@@ -12,17 +12,27 @@
     <template #header>
       <div class="debug-drawer-head">
         <strong>工作流调试台（当前工作副本）</strong>
-        <el-popover
-          placement="bottom-end"
-          trigger="click"
-          width="560"
-          popper-class="debug-advanced-popover app-frosted-overlay"
-        >
-          <template #reference>
-            <el-button class="debug-advanced-trigger" plain :icon="Operation">
-              高级调试
-            </el-button>
-          </template>
+        <div class="debug-drawer-head-actions">
+          <el-button
+            v-if="canReadOnlyTrial"
+            size="small"
+            plain
+            :disabled="debugLoading || conversationBusy"
+            @click="$emit('switch-trial')"
+          >
+            切换只读试运行
+          </el-button>
+          <el-popover
+            placement="bottom-end"
+            trigger="click"
+            width="560"
+            popper-class="debug-advanced-popover app-frosted-overlay"
+          >
+            <template #reference>
+              <el-button class="debug-advanced-trigger" plain :icon="Operation">
+                高级调试{{ activeMockCount ? ` · ${activeMockCount}` : '' }}
+              </el-button>
+            </template>
           <el-collapse class="debug-advanced-collapse debug-advanced-popover-collapse">
             <el-collapse-item name="variables">
               <template #title>
@@ -122,8 +132,107 @@
               </div>
               <el-empty v-else description="需要排查生产调用时，再输入 traceId 回放" />
             </el-collapse-item>
+
+            <el-collapse-item name="pinning">
+              <template #title>
+                <span class="debug-collapse-title">
+                  节点输出 Pin / Mock 与变量覆盖{{ activeMockCount ? `（已启用 ${activeMockCount}）` : '' }}
+                </span>
+              </template>
+              <div class="debug-pin-panel">
+                <p class="debug-pin-hint">在沙箱调试运行中跳过指定节点并返回固定 Mock 输出，或注入变量覆盖（不影响生产/只读试运行）。</p>
+                <div class="debug-pin-form">
+                  <el-select
+                    v-if="pinnableNodes?.length"
+                    v-model="pinNodeIdInput"
+                    size="small"
+                    filterable
+                    allow-create
+                    default-first-option
+                    clearable
+                    placeholder="选择或输入节点 ID（如 llm_1）"
+                    style="width: 100%"
+                  >
+                    <el-option
+                      v-for="node in pinnableNodes"
+                      :key="node.id"
+                      :label="node.label ? `${node.label} (${node.id})` : node.id"
+                      :value="node.id"
+                    />
+                  </el-select>
+                  <el-input v-else v-model="pinNodeIdInput" size="small" placeholder="节点 ID（如 llm_1）" />
+                  <el-input
+                    v-model="pinOutputInput"
+                    size="small"
+                    type="textarea"
+                    :rows="2"
+                    placeholder='固定输出（纯文本或 JSON，如 {"priority":1}）'
+                  />
+                  <div class="debug-pin-actions">
+                    <el-button size="small" type="primary" plain @click="handleAddPin">固定输出</el-button>
+                    <el-button size="small" :disabled="!pinnedNodeCount" @click="$emit('clear-pinned-outputs')">清空全部</el-button>
+                  </div>
+                </div>
+                <div v-if="pinnedNodeCount" class="debug-pin-list">
+                  <div v-for="(val, key) in pinnedOutputs || {}" :key="key" class="debug-pin-item">
+                    <code>{{ key }}</code>
+                    <span class="debug-pin-preview">{{ stringifyDebugPayload(val) }}</span>
+                    <el-button link type="danger" size="small" @click="$emit('unpin-node-output', String(key))">移除</el-button>
+                  </div>
+                </div>
+                <div class="debug-override-section">
+                  <div class="debug-override-head">
+                    <strong>变量覆盖（JSON）</strong>
+                    <span v-if="variableOverrideCount" class="debug-override-count">已生效 {{ variableOverrideCount }} 项</span>
+                  </div>
+                  <el-input
+                    v-model="variableOverridesInput"
+                    size="small"
+                    type="textarea"
+                    :rows="2"
+                    placeholder='例如 {"params.user":"alice","var.flag":true}'
+                  />
+                  <div class="debug-pin-actions">
+                    <el-button size="small" type="primary" plain @click="handleApplyVariableOverrides">应用变量覆盖</el-button>
+                    <el-button size="small" :disabled="!variableOverrideCount" @click="handleClearVariableOverrides">清空覆盖</el-button>
+                  </div>
+                </div>
+              </div>
+            </el-collapse-item>
+
+            <el-collapse-item name="batch">
+              <template #title>
+                <span class="debug-collapse-title">批量试跑（CSV / JSON 数据集）</span>
+              </template>
+              <div class="debug-batch-panel">
+                <el-input
+                  v-model="batchDatasetText"
+                  type="textarea"
+                  :rows="4"
+                  placeholder='粘贴 CSV（含表头）或 JSON 数组，如 [{"orderId":"ORD-1"},{"orderId":"ORD-2"}]'
+                />
+                <div class="debug-pin-actions">
+                  <el-button size="small" type="primary" :loading="batchRunning" @click="handleRunBatch">
+                    {{ batchRunning ? `运行中 (${batchProgress.done}/${batchProgress.total})` : '批量试跑' }}
+                  </el-button>
+                  <el-button size="small" :disabled="!batchResults.length" @click="downloadBatchCsv">
+                    导出 CSV
+                  </el-button>
+                </div>
+                <div v-if="batchResults.length" class="debug-batch-results">
+                  <div class="debug-batch-summary">
+                    通过 {{ batchResults.filter((r) => r.success).length }} / {{ batchResults.length }}
+                  </div>
+                  <div v-for="row in batchResults" :key="row.index" class="debug-pin-item">
+                    <span>#{{ row.index + 1 }} {{ row.success ? '✓' : '✗' }} ({{ row.elapsedMs }}ms)</span>
+                    <span class="debug-pin-preview">{{ row.success ? row.answer : row.error }}</span>
+                  </div>
+                </div>
+              </div>
+            </el-collapse-item>
           </el-collapse>
-        </el-popover>
+          </el-popover>
+        </div>
       </div>
     </template>
     <div class="debug-body" :class="debugSessionVisualClass(session?.status)">
@@ -155,8 +264,10 @@
                     type="textarea"
                     :rows="3"
                     resize="none"
-                    :placeholder="initialChatField.description || '输入测试消息...'"
+                    :placeholder="`${initialChatField.description || '输入测试消息...'}（Ctrl+Enter 运行）`"
                     :disabled="conversationBusy"
+                    @keydown.ctrl.enter.prevent="triggerRunFromShortcut"
+                    @keydown.meta.enter.prevent="triggerRunFromShortcut"
                   />
                   <div class="debug-actions">
                     <el-tooltip content="运行当前工作副本" placement="top" :trigger-keys="[]">
@@ -183,8 +294,10 @@
                     type="textarea"
                     :rows="3"
                     resize="none"
-                    placeholder="输入测试消息..."
+                    placeholder="输入测试消息...（Ctrl+Enter 运行）"
                     :disabled="conversationBusy"
+                    @keydown.ctrl.enter.prevent="triggerRunFromShortcut"
+                    @keydown.meta.enter.prevent="triggerRunFromShortcut"
                   />
                   <div class="debug-actions">
                     <el-tooltip content="运行当前工作副本" placement="top" :trigger-keys="[]">
@@ -225,6 +338,42 @@
             </el-button>
           </div>
           <div v-if="panelTab === 'steps'" class="workflow-debug-steps">
+            <div v-if="runSummaryMeta" class="debug-run-summary-bar" :class="runSummaryMeta.statusClass">
+              <span class="summary-pill">{{ runSummaryMeta.statusText }}</span>
+              <span class="summary-stat">{{ runSummaryMeta.stepCount }} 步</span>
+              <span class="summary-stat">{{ formatElapsed(runSummaryMeta.totalElapsedMs) }}</span>
+              <span v-if="runSummaryMeta.totalTokens > 0" class="summary-stat">
+                <template v-if="runSummaryMeta.promptTokens > 0 || runSummaryMeta.completionTokens > 0">
+                  输入 {{ runSummaryMeta.promptTokens }} / 输出 {{ runSummaryMeta.completionTokens }} · 共 {{ runSummaryMeta.totalTokens }} tok
+                </template>
+                <template v-else>{{ runSummaryMeta.totalTokens }} tokens</template>
+              </span>
+              <button
+                v-if="steps.length"
+                type="button"
+                class="summary-waterfall-toggle"
+                :aria-expanded="showWaterfall"
+                @click="showWaterfall = !showWaterfall"
+              >
+                {{ showWaterfall ? '收起瀑布流' : '展开瀑布流' }}
+              </button>
+              <button
+                v-if="runSummaryMeta.traceId"
+                type="button"
+                class="summary-trace-copy"
+                :title="`复制 Trace ID: ${runSummaryMeta.traceId}`"
+                @click="copyText(runSummaryMeta.traceId, 'Trace ID')"
+              >
+                Trace {{ runSummaryMeta.traceId.slice(0, 12) }}…
+              </button>
+            </div>
+            <WorkflowTraceWaterfall
+              v-if="showWaterfall && steps.length"
+              :steps="steps"
+              :selected-index="selectedStepIndex"
+              compact
+              @select-step="handleSelectWaterfallStep"
+            />
             <el-empty v-if="!steps.length" :image-size="72" description="运行一次后，这里按顺序列出每个节点的结果" />
             <article
               v-for="(step, index) in steps"
@@ -236,7 +385,7 @@
                 class="workflow-debug-step"
                 :class="debugStepStatusClass(step.status)"
                 type="button"
-                @click="$emit('select-step', index)"
+                @click="handleSelectStep(index, step)"
               >
                 <span class="step-marker">
                   <span
@@ -247,33 +396,124 @@
                   <span class="step-index">{{ index + 1 }}</span>
                 </span>
                 <span class="step-main">
-                  <strong>{{ step.nodeName || step.nodeId }}<small v-if="stepOccurrence[index] > 1" class="step-repeat">第 {{ stepOccurrence[index] }} 次</small></strong>
-                  <em>{{ step.nodeType || step.eventType || '-' }}</em>
+                  <strong>
+                    {{ step.nodeName || step.nodeId }}
+                    <small v-if="stepOccurrence[index] > 1" class="step-repeat">第 {{ stepOccurrence[index] }} 次</small>
+                    <small v-if="extractStructuredOutput(step)" class="step-json-badge">JSON</small>
+                    <small v-if="isStepPinned(step.nodeId)" class="step-pin-badge">Mock</small>
+                  </strong>
+                  <em>{{ formatDebugNodeType(step.nodeType) || step.eventType || '-' }}</em>
                 </span>
                 <span class="step-route">
                   <template v-if="step.route">路由 {{ step.route }}</template>
                   <template v-else>{{ step.eventType || '节点' }}</template>
                   <small v-if="step.nextNodeId">→ {{ step.nextNodeId }}</small>
                 </span>
-                <span class="step-time">{{ formatElapsed(step.elapsedMs) }}</span>
+                <span class="step-time">
+                  <span>{{ formatElapsed(step.elapsedMs) }}</span>
+                  <small v-if="formatStepTokens(step)" class="step-tokens">{{ formatStepTokens(step) }}</small>
+                </span>
               </button>
               <div v-if="selectedStepIndex === index" class="debug-step-inline">
-                <LiquidGlassTabs>
-                  <el-tab-pane label="输出">
+                <div
+                  v-if="stepMetricsInfo(step)"
+                  class="debug-step-metrics-strip"
+                >
+                  <span v-if="stepMetricsInfo(step)!.model" class="step-metric-chip">
+                    模型 {{ stepMetricsInfo(step)!.model }}
+                  </span>
+                  <span v-if="stepMetricsInfo(step)!.tokens.total > 0" class="step-metric-chip is-prompt">
+                    Prompt {{ stepMetricsInfo(step)!.tokens.prompt }}
+                  </span>
+                  <span v-if="stepMetricsInfo(step)!.tokens.total > 0" class="step-metric-chip is-completion">
+                    Completion {{ stepMetricsInfo(step)!.tokens.completion }}
+                  </span>
+                  <span v-if="stepMetricsInfo(step)!.tokens.total > 0" class="step-metric-chip">
+                    合计 {{ stepMetricsInfo(step)!.tokens.total }} tok
+                  </span>
+                  <span v-if="stepMetricsInfo(step)!.sharePct > 0" class="step-metric-chip">
+                    耗时占比 {{ stepMetricsInfo(step)!.sharePct }}%
+                  </span>
+                </div>
+                <LiquidGlassTabs v-model="activeInlineStepTab">
+                  <el-tab-pane label="输出" name="output">
                     <div v-if="step.uiRequest || waitingOutput(step)" class="debug-waiting-card">
                       <strong>{{ step.status === 'WAITING' ? '等待用户补充' : '输出卡片' }}</strong>
                       <span>{{ step.uiRequest?.message || waitingOutput(step)?.message || step.uiRequest?.title || '已生成交互 UI' }}</span>
                     </div>
-                    <pre>{{ stringifyDebugPayload(step.output ?? step.statePatch) }}</pre>
+                    <div v-if="extractStructuredOutput(step)" class="debug-structured-block">
+                      <div class="debug-structured-head">
+                        <strong>结构化输出（JSON）</strong>
+                        <el-button
+                          size="small"
+                          text
+                          @click="copyPayload(extractStructuredOutput(step), '结构化输出')"
+                        >复制 JSON</el-button>
+                      </div>
+                      <StudioJsonTree :value="extractStructuredOutput(step)" :root-path="`nodeOutput.${step.nodeId}`" compact />
+                    </div>
+                    <div class="debug-payload-wrap">
+                      <el-button
+                        class="debug-copy-btn"
+                        size="small"
+                        text
+                        @click="copyPayload(step.output ?? step.statePatch, '输出')"
+                      >复制</el-button>
+                      <StudioJsonTree
+                        v-if="isStructuredPayload(step.output ?? step.statePatch)"
+                        :value="step.output ?? step.statePatch"
+                        :root-path="`nodeOutput.${step.nodeId}`"
+                        compact
+                      />
+                      <pre v-else>{{ stringifyDebugPayload(step.output ?? step.statePatch) }}</pre>
+                    </div>
+                    <div v-if="extractStepLogs(step).length" class="debug-console-logs">
+                      <strong>控制台日志（console.log）</strong>
+                      <pre>{{ extractStepLogs(step).join('\n') }}</pre>
+                    </div>
                   </el-tab-pane>
-                  <el-tab-pane v-if="hasContent(step.input)" label="输入">
-                    <pre>{{ stringifyDebugPayload(step.input) }}</pre>
+                  <el-tab-pane v-if="hasContent(step.input)" label="输入" name="input">
+                    <div class="debug-payload-wrap">
+                      <el-button
+                        class="debug-copy-btn"
+                        size="small"
+                        text
+                        @click="copyPayload(step.input, '输入')"
+                      >复制</el-button>
+                      <StudioJsonTree
+                        v-if="isStructuredPayload(step.input)"
+                        :value="step.input"
+                        compact
+                      />
+                      <pre v-else>{{ stringifyDebugPayload(step.input) }}</pre>
+                    </div>
                   </el-tab-pane>
-                  <el-tab-pane v-if="hasContent(step.statePatch)" label="状态变化">
-                    <pre>{{ stringifyDebugPayload(step.statePatch) }}</pre>
+                  <el-tab-pane v-if="hasContent(step.statePatch)" label="状态变化" name="statePatch">
+                    <div class="debug-payload-wrap">
+                      <el-button
+                        class="debug-copy-btn"
+                        size="small"
+                        text
+                        @click="copyPayload(step.statePatch, '状态变化')"
+                      >复制</el-button>
+                      <StudioJsonTree
+                        v-if="isStructuredPayload(step.statePatch)"
+                        :value="step.statePatch"
+                        compact
+                      />
+                      <pre v-else>{{ stringifyDebugPayload(step.statePatch) }}</pre>
+                    </div>
                   </el-tab-pane>
-                  <el-tab-pane v-if="step.errorMessage" label="错误">
-                    <pre>{{ step.errorCode }} {{ step.errorMessage }}</pre>
+                  <el-tab-pane v-if="step.errorMessage" label="错误" name="error">
+                    <div class="debug-payload-wrap">
+                      <el-button
+                        class="debug-copy-btn"
+                        size="small"
+                        text
+                        @click="copyText(`${step.errorCode || ''} ${step.errorMessage || ''}`.trim(), '错误信息')"
+                      >复制</el-button>
+                      <pre class="debug-error-pre">{{ step.errorCode }} {{ step.errorMessage }}</pre>
+                    </div>
                   </el-tab-pane>
                 </LiquidGlassTabs>
                 <div class="debug-step-actions">
@@ -282,7 +522,21 @@
                     :disabled="!step.input || !Object.keys(step.input).length || conversationBusy"
                     @click="$emit('rerun-from', step.nodeId)"
                   >从这里重新运行</el-button>
-                  <span>沿用这次的数据，从这个节点跑到结束，前面的节点不再执行。</span>
+                  <el-button
+                    v-if="!isStepPinned(step.nodeId)"
+                    size="small"
+                    plain
+                    :disabled="step.output === undefined && step.rawOutput === undefined && step.statePatch === undefined"
+                    @click="pinStepOutput(step)"
+                  >Pin 此步输出</el-button>
+                  <el-button
+                    v-else
+                    size="small"
+                    type="warning"
+                    plain
+                    @click="unpinStepOutput(step.nodeId)"
+                  >取消 Pin</el-button>
+                  <span>沿用这次的数据重跑，或将此步输出固定为 Mock。</span>
                 </div>
               </div>
             </article>
@@ -295,8 +549,18 @@
                 <span>{{ group.hint }}</span>
               </summary>
               <div v-for="item in group.items" :key="group.key + '.' + item.name" class="debug-variable-row">
-                <code>{{ item.path }}</code>
-                <pre>{{ stringifyDebugPayload(item.value) }}</pre>
+                <div class="debug-variable-row-head">
+                  <code>{{ item.path }}</code>
+                  <el-button size="small" text @click="copyPayload(item.value, item.path)">复制</el-button>
+                </div>
+                <StudioJsonTree
+                  v-if="isStructuredPayload(item.value)"
+                  :value="item.value"
+                  :root-path="item.path"
+                  :initial-expand-depth="1"
+                  compact
+                />
+                <pre v-else>{{ stringifyDebugPayload(item.value) }}</pre>
               </div>
             </details>
           </div>
@@ -357,6 +621,7 @@
 <script setup lang="ts">
 import AppDrawer from '@/components/common/AppDrawer.vue'
 import { computed, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import { Operation } from '@element-plus/icons-vue'
 import type { ChatResponse } from '@/types/chat'
 import type { RunSummary } from '@/types/runops'
@@ -368,6 +633,12 @@ import type {
   WorkflowDebugStepResult,
 } from '@/types/workflow'
 import TraceTimeline from '@/components/TraceTimeline.vue'
+import StudioJsonTree from '@/views/workflow/studio-canvas/StudioJsonTree.vue'
+import WorkflowTraceWaterfall from '@/views/workflow/studio-canvas/WorkflowTraceWaterfall.vue'
+import {
+  extractStepTokenBreakdown,
+  formatTokenPair,
+} from '@/views/workflow/studio-canvas/workflowTraceMetrics'
 import { LiquidGlassTabs } from '@/components/common/liquid-glass'
 import SendIcon from '@/components/icons/SendIcon.vue'
 import {
@@ -384,6 +655,12 @@ import {
   formatElapsed,
   stringifyDebugPayload,
 } from '@/views/workflow/composables/workflowStudioTrace'
+import {
+  exportBatchResultsCsv,
+  parseBatchDataset,
+  runBatchRows,
+  type BatchRunRowResult,
+} from '@/utils/workflowBatchRunner'
 
 interface DebugMetricItem {
   label: string
@@ -415,6 +692,11 @@ const props = defineProps<{
   recentRunLabel: (run: RunSummary) => string
   isStepRunning: (step: WorkflowDebugStepResult) => boolean
   waitingOutput: (step: WorkflowDebugStepResult) => Record<string, unknown> | null
+  pinnedOutputs?: Record<string, unknown>
+  variableOverrides?: Record<string, unknown>
+  pinnableNodes?: Array<{ id: string; label: string }>
+  canReadOnlyTrial?: boolean
+  runBatchRow?: (rowInput: Record<string, unknown>) => Promise<{ success: boolean; status?: string; answer?: string; error?: string }>
 }>()
 
 const emit = defineEmits<{
@@ -433,6 +715,12 @@ const emit = defineEmits<{
   (event: 'clear-session-view'): void
   (event: 'select-step', index: number): void
   (event: 'rerun-from', nodeId: string): void
+  (event: 'pin-node-output', nodeId: string, output: unknown): void
+  (event: 'unpin-node-output', nodeId: string): void
+  (event: 'clear-pinned-outputs'): void
+  (event: 'update-variable-overrides', overrides: Record<string, unknown>): void
+  (event: 'clear-variable-overrides'): void
+  (event: 'switch-trial'): void
 }>()
 
 const open = defineModel<boolean>('open', { required: true })
@@ -448,6 +736,125 @@ function handleInteractionSubmit(
   emit('interaction-submit', interactionId, action, values)
 }
 
+const pinNodeIdInput = ref('')
+const pinOutputInput = ref('')
+const pinnedNodeCount = computed(() => Object.keys(props.pinnedOutputs || {}).length)
+const variableOverridesInput = ref('')
+const variableOverrideCount = computed(() => Object.keys(props.variableOverrides || {}).length)
+const activeMockCount = computed(() => pinnedNodeCount.value + variableOverrideCount.value)
+
+function handleApplyVariableOverrides() {
+  const raw = variableOverridesInput.value.trim()
+  if (!raw) {
+    emit('clear-variable-overrides')
+    ElMessage.success('已清空变量覆盖')
+    return
+  }
+  try {
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      ElMessage.warning('变量覆盖必须是 JSON 对象，例如 {"params.user":"alice"}')
+      return
+    }
+    emit('update-variable-overrides', parsed as Record<string, unknown>)
+    ElMessage.success(`已应用 ${Object.keys(parsed).length} 项变量覆盖`)
+  } catch {
+    ElMessage.warning('变量覆盖 JSON 格式无效')
+  }
+}
+
+function handleClearVariableOverrides() {
+  variableOverridesInput.value = ''
+  emit('clear-variable-overrides')
+  ElMessage.success('已清空变量覆盖')
+}
+
+function handleAddPin() {
+  const id = pinNodeIdInput.value.trim()
+  if (!id) {
+    ElMessage.warning('请填写要固定输出的节点 ID')
+    return
+  }
+  const raw = pinOutputInput.value.trim()
+  let parsed: unknown = raw
+  if (raw) {
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      parsed = raw
+    }
+  }
+  emit('pin-node-output', id, parsed)
+  pinNodeIdInput.value = ''
+  pinOutputInput.value = ''
+  ElMessage.success(`已固定节点 ${id} 的调试输出`)
+}
+
+function isStepPinned(nodeId: string) {
+  return Boolean(nodeId && Object.prototype.hasOwnProperty.call(props.pinnedOutputs || {}, nodeId))
+}
+
+function pinStepOutput(step: WorkflowDebugStepResult) {
+  const payload = step.output ?? step.rawOutput ?? step.statePatch
+  if (payload === undefined) return
+  emit('pin-node-output', step.nodeId, payload)
+  ElMessage.success(`已固定节点「${step.nodeName || step.nodeId}」的输出作为 Mock`)
+}
+
+function unpinStepOutput(nodeId: string) {
+  emit('unpin-node-output', nodeId)
+  ElMessage.info(`已取消节点 ${nodeId} 的 Mock 固定`)
+}
+
+function isStructuredPayload(value: unknown): boolean {
+  return value !== null && typeof value === 'object'
+}
+
+const batchDatasetText = ref('')
+const batchRunning = ref(false)
+const batchProgress = ref({ done: 0, total: 0 })
+const batchResults = ref<BatchRunRowResult[]>([])
+
+async function handleRunBatch() {
+  if (!props.runBatchRow) {
+    ElMessage.warning('当前上下文未提供批量调试执行器')
+    return
+  }
+  let parsed
+  try {
+    parsed = parseBatchDataset(batchDatasetText.value)
+  } catch (err) {
+    ElMessage.warning(err instanceof Error ? err.message : '数据集格式无效')
+    return
+  }
+  batchRunning.value = true
+  batchProgress.value = { done: 0, total: parsed.rows.length }
+  batchResults.value = []
+  try {
+    batchResults.value = await runBatchRows(parsed.rows, (row) => props.runBatchRow!(row), {
+      maxConcurrency: 3,
+      onProgress: (done, total) => {
+        batchProgress.value = { done, total }
+      },
+    })
+  } finally {
+    batchRunning.value = false
+  }
+}
+
+function downloadBatchCsv() {
+  if (!batchResults.value.length) return
+  const blob = new Blob([exportBatchResultsCsv(batchResults.value)], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'workflow-batch-results.csv'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+}
+
 function handleInitialInteractionSubmit(action: string, values: Record<string, unknown>) {
   emit('interaction-submit', WORKFLOW_INITIAL_INPUT_ID, action, values)
 }
@@ -459,6 +866,129 @@ const PANEL_TABS: { label: string; value: DebugPanelTab }[] = [
   { label: '最近运行', value: 'runs' },
 ]
 const panelTab = ref<DebugPanelTab>('steps')
+const activeInlineStepTab = ref('output')
+const showWaterfall = ref(true)
+
+const DEBUG_NODE_TYPE_LABELS: Record<string, string> = {
+  USER_INPUT: '用户输入',
+  INTERACTION: '交互',
+  PAGE_ACTION: '页面动作',
+  LLM: '大模型',
+  TOOL: '业务方法 / API',
+  KNOWLEDGE_RETRIEVAL: '知识检索',
+  KNOWLEDGE_WRITE: '知识写入',
+  IF_ELSE: '条件分支',
+  INTENT_CLASSIFIER: '意图分类',
+  VARIABLE_ASSIGN: '变量赋值',
+  VARIABLE_AGGREGATOR: '变量聚合',
+  TEMPLATE: '文本模板',
+  PARAMETER_EXTRACT: '参数提取',
+  HTTP_REQUEST: 'HTTP 请求',
+  ANSWER: '回复',
+  CODE: '代码执行',
+  LIST_OPERATOR: '列表处理',
+  LOOP: '循环控制',
+  PARALLEL: '并行分支',
+  SUB_WORKFLOW: '子流程',
+  HUMAN_APPROVAL: '人工确认',
+  DOCUMENT_EXTRACT: '文档抽取',
+  MCP_CALL: 'MCP 调用',
+}
+
+function formatDebugNodeType(type?: string) {
+  if (!type) return ''
+  return DEBUG_NODE_TYPE_LABELS[type.toUpperCase()] || type
+}
+
+const runSummaryMeta = computed(() => {
+  if (!props.steps.length && !props.runResult && !props.session) return null
+  const rawStatus = props.session?.status || props.runResult?.status || (props.steps.some((s) => debugStepStatus(s.status) === 'error') ? 'FAILED' : 'COMPLETED')
+  const totalElapsedMs = props.steps.reduce((acc, s) => acc + (typeof s.elapsedMs === 'number' && Number.isFinite(s.elapsedMs) ? s.elapsedMs : 0), 0)
+  let promptTokens = 0
+  let completionTokens = 0
+  let totalTokens = 0
+  for (const s of props.steps) {
+    const usage = extractStepTokenBreakdown(s)
+    promptTokens += usage.prompt
+    completionTokens += usage.completion
+    totalTokens += usage.total
+  }
+  return {
+    statusClass: runStatusClass(rawStatus),
+    statusText: runStatusText(rawStatus),
+    stepCount: props.steps.length,
+    totalElapsedMs,
+    promptTokens,
+    completionTokens,
+    totalTokens,
+    traceId: props.currentTraceId || props.runResult?.traceId || props.session?.traceId || '',
+  }
+})
+
+function formatStepTokens(step: WorkflowDebugStepResult): string {
+  return formatTokenPair(extractStepTokenBreakdown(step))
+}
+
+function stepMetricsInfo(step: WorkflowDebugStepResult) {
+  const tokens = extractStepTokenBreakdown(step)
+  const totalElapsed = runSummaryMeta.value?.totalElapsedMs || 0
+  const elapsedMs = typeof step.elapsedMs === 'number' && Number.isFinite(step.elapsedMs) && step.elapsedMs > 0
+    ? step.elapsedMs
+    : 0
+  const sharePct = totalElapsed > 0 && elapsedMs > 0 ? Math.round((elapsedMs / totalElapsed) * 100) : 0
+  if (!tokens.model && tokens.total <= 0 && sharePct <= 0) return null
+  return { model: tokens.model, tokens, sharePct }
+}
+
+function handleSelectWaterfallStep(index: number) {
+  const step = props.steps[index]
+  if (step) {
+    handleSelectStep(index, step)
+  }
+}
+
+function extractStructuredOutput(step: WorkflowDebugStepResult): Record<string, unknown> | null {
+  const candidates = [step.rawOutput, step.artifact, step.output]
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue
+    const record = candidate as Record<string, unknown>
+    if (record.structuredOutput && typeof record.structuredOutput === 'object' && !Array.isArray(record.structuredOutput)) {
+      return record.structuredOutput as Record<string, unknown>
+    }
+  }
+  return null
+}
+
+function handleSelectStep(index: number, step: WorkflowDebugStepResult) {
+  activeInlineStepTab.value = step.errorMessage ? 'error' : 'output'
+  emit('select-step', index)
+}
+
+function triggerRunFromShortcut() {
+  if (!props.conversationBusy) emit('run-working-copy')
+}
+
+function extractStepLogs(step: WorkflowDebugStepResult): string[] {
+  const out = step.output as Record<string, unknown> | null | undefined
+  if (out && typeof out === 'object' && Array.isArray(out.logs)) {
+    return out.logs.map((line) => String(line))
+  }
+  return []
+}
+
+async function copyText(text: string, label: string) {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(`已复制${label}`)
+  } catch {
+    ElMessage.warning('当前浏览器环境不支持自动复制')
+  }
+}
+
+function copyPayload(value: unknown, label: string) {
+  void copyText(stringifyDebugPayload(value), label)
+}
 
 /** Loop bodies run the same node several times; number each repeat. */
 const stepOccurrence = computed(() => {
@@ -485,6 +1015,7 @@ interface VariableGroup {
 
 const VARIABLE_GROUPS: { key: string; label: string; hint: string }[] = [
   { key: 'params', label: '开始输入', hint: 'params.字段名' },
+  { key: 'conversation', label: '会话变量 (conversation)', hint: 'conversation.名称' },
   { key: 'var', label: '业务变量', hint: 'var.名称（节点设置的输出别名）' },
   { key: 'nodeOutput', label: '节点输出', hint: 'nodeOutput.节点ID' },
   { key: 'sys', label: '系统变量', hint: 'sys.名称' },
@@ -593,9 +1124,12 @@ function resolveWorkflowThinkingPresentation(message: ConversationMessage) {
   pointer-events: none;
 }
 
-:global(.studio-debug-drawer-overlay .studio-debug-drawer) {
+:global(.studio-debug-drawer-overlay .studio-debug-drawer),
+:global(.studio-debug-drawer-overlay .studio-debug-drawer.app-drawer.el-drawer) {
   pointer-events: auto;
   min-width: min(760px, 100vw);
+  --glass-tint: var(--surface-glass-overlay);
+  background: var(--surface-glass-overlay);
 }
 
 :global(.studio-debug-drawer-overlay .studio-debug-drawer.rtl.open),
@@ -655,9 +1189,8 @@ function resolveWorkflowThinkingPresentation(message: ConversationMessage) {
   padding: 14px;
   border: 1px solid var(--border-readable);
   border-radius: 16px;
-  background: var(--surface-glass-inset);
+  background: var(--surface-solid-panel);
   box-shadow: 0 22px 56px rgba(15, 23, 42, 0.1);
-  backdrop-filter: blur(18px) saturate(1.16);
 }
 
 .debug-steps-panel {
@@ -706,10 +1239,9 @@ function resolveWorkflowThinkingPresentation(message: ConversationMessage) {
     z-index: 1;
     border-radius: 15px;
     background:
-      radial-gradient(circle at 14% 0%, rgb(var(--brand-primary-rgb) / 0.12), transparent 34%),
-      radial-gradient(circle at 92% 12%, color-mix(in srgb, var(--status-info) 11%, transparent), transparent 28%),
-      var(--surface-glass-inset);
-    backdrop-filter: blur(18px) saturate(1.16);
+      radial-gradient(circle at 14% 0%, rgb(var(--brand-primary-rgb) / 0.08), transparent 34%),
+      radial-gradient(circle at 92% 12%, color-mix(in srgb, var(--status-info) 8%, transparent), transparent 28%),
+      var(--surface-solid-panel);
   }
 
   > * {
@@ -799,6 +1331,12 @@ function resolveWorkflowThinkingPresentation(message: ConversationMessage) {
     font-size: 16px;
     font-weight: 850;
   }
+}
+
+.debug-drawer-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .debug-section-head {
@@ -977,7 +1515,7 @@ function resolveWorkflowThinkingPresentation(message: ConversationMessage) {
 }
 
 .workflow-debug-step-card.is-success .step-index {
-  background: color-mix(in srgb, var(--status-success) 92%, transparent);
+  background: color-mix(in srgb, var(--status-success) 15%, transparent);
   color: var(--status-success);
 }
 
@@ -986,17 +1524,17 @@ function resolveWorkflowThinkingPresentation(message: ConversationMessage) {
 }
 
 .workflow-debug-step-card.is-running .step-index {
-  background: rgb(var(--brand-primary-rgb) / 0.95);
+  background: rgb(var(--brand-primary-rgb) / 0.16);
   color: var(--brand-on-surface);
 }
 
 .workflow-debug-step-card.is-waiting .step-index {
-  background: color-mix(in srgb, var(--status-warning) 95%, transparent);
+  background: color-mix(in srgb, var(--status-warning) 16%, transparent);
   color: var(--status-warning);
 }
 
 .workflow-debug-step-card.is-error .step-index {
-  background: color-mix(in srgb, var(--status-danger) 95%, transparent);
+  background: color-mix(in srgb, var(--status-danger) 15%, transparent);
   color: var(--status-danger);
 }
 
@@ -1382,5 +1920,269 @@ function resolveWorkflowThinkingPresentation(message: ConversationMessage) {
   &.is-success { background: rgba(34, 197, 94, 0.14); color: var(--status-success); }
   &.is-error { background: rgba(239, 68, 68, 0.14); color: var(--status-danger, #dc2626); }
   &.is-waiting { background: rgba(234, 179, 8, 0.16); color: var(--status-warning, #b45309); }
+}
+
+.debug-run-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--surface-solid-control);
+  font-size: 12px;
+
+  .summary-pill {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  &.is-success .summary-pill {
+    background: color-mix(in srgb, var(--status-success) 14%, transparent);
+    color: var(--status-success);
+  }
+
+  &.is-error .summary-pill {
+    background: color-mix(in srgb, var(--status-danger) 14%, transparent);
+    color: var(--status-danger);
+  }
+
+  &.is-waiting .summary-pill {
+    background: color-mix(in srgb, var(--status-warning) 16%, transparent);
+    color: var(--status-warning);
+  }
+
+  .summary-stat {
+    color: var(--text-secondary);
+  }
+
+  .summary-waterfall-toggle {
+    padding: 2px 7px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+
+    &:hover {
+      border-color: var(--border-focus);
+      color: var(--brand-on-surface);
+    }
+  }
+
+  .summary-trace-copy {
+    margin-left: auto;
+    padding: 2px 7px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-muted);
+    font: 11px/1.4 Consolas, monospace;
+    cursor: pointer;
+
+    &:hover {
+      border-color: var(--border-focus);
+      color: var(--brand-on-surface);
+    }
+  }
+}
+
+.debug-payload-wrap {
+  position: relative;
+
+  .debug-copy-btn {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    z-index: 1;
+    padding: 2px 6px;
+    font-size: 11px;
+  }
+}
+
+.debug-error-pre {
+  border: 1px solid color-mix(in srgb, var(--status-danger) 28%, transparent);
+  color: var(--status-danger) !important;
+}
+
+.debug-console-logs {
+  margin-top: 8px;
+  display: grid;
+  gap: 4px;
+
+  strong {
+    color: var(--text-secondary);
+    font-size: 11px;
+  }
+
+  pre {
+    background: var(--code-surface);
+    color: var(--code-text);
+  }
+}
+
+.debug-variable-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.step-json-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--brand-primary) 14%, transparent);
+  color: var(--brand-on-surface);
+  font-size: 10px;
+  font-weight: 700;
+  vertical-align: middle;
+}
+
+.step-pin-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--status-warning) 16%, transparent);
+  color: var(--status-warning);
+  font-size: 10px;
+  font-weight: 800;
+  vertical-align: middle;
+}
+
+.step-tokens {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.debug-structured-block {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--brand-primary) 24%, var(--border-subtle));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--brand-primary) 5%, var(--surface-solid-control));
+}
+
+.debug-structured-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+
+  strong {
+    color: var(--brand-on-surface);
+    font-size: 11px;
+  }
+}
+
+.debug-pin-panel,
+.debug-batch-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.debug-override-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.debug-override-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.debug-override-count {
+  color: var(--brand-primary);
+  font-weight: 600;
+}
+
+.debug-pin-hint,
+.debug-batch-summary {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.debug-pin-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.debug-pin-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.debug-pin-list,
+.debug-batch-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.debug-pin-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-solid-control);
+  font-size: 12px;
+}
+
+.debug-step-metrics-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 0 4px;
+}
+
+.step-metric-chip {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-solid-control);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+
+  &.is-prompt {
+    color: var(--brand-on-surface);
+    border-color: color-mix(in srgb, var(--brand-primary) 28%, var(--border-subtle));
+  }
+
+  &.is-completion {
+    color: var(--status-success);
+    border-color: color-mix(in srgb, var(--status-success) 28%, var(--border-subtle));
+  }
+}
+
+.debug-pin-preview {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
 }
 </style>

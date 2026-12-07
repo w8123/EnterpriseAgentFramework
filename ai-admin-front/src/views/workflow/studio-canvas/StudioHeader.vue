@@ -43,19 +43,40 @@
     </div>
     <div class="header-right">
       <div class="header-action-group" role="group" aria-label="检查与调试">
-        <el-button
-          v-if="!hideRun"
-          class="studio-run-button"
-          :icon="VideoPlay"
-          :loading="debugLoading"
-          :title="readOnlyTrial
-            ? '草稿调用了业务方法或 API：真实调用业务系统，只允许只读操作，先保存草稿再运行'
-            : '在沙箱里运行当前草稿，不调用业务系统'"
-          @click="emit('run')"
-        >
-          调试
-          <span class="run-mode" :class="{ 'is-trial': readOnlyTrial }">{{ readOnlyTrial ? '只读试运行' : '沙箱' }}</span>
-        </el-button>
+        <div v-if="!hideRun" class="studio-run-split" :class="{ 'has-mode-menu': readOnlyTrial }">
+          <el-button
+            class="studio-run-button"
+            :icon="VideoPlay"
+            :loading="debugLoading"
+            :title="readOnlyTrial
+              ? '草稿调用了业务方法或 API：默认真实只读试运行，可点击右侧下拉切换沙箱调试'
+              : '在沙箱里运行当前草稿，不调用业务系统'"
+            @click="emit('run')"
+          >
+            调试
+            <span class="run-mode" :class="{ 'is-trial': readOnlyTrial }">{{ readOnlyTrial ? '只读试运行' : '沙箱' }}</span>
+          </el-button>
+          <el-dropdown
+            v-if="readOnlyTrial"
+            trigger="click"
+            popper-class="studio-actions-menu"
+            @command="(mode: string | number | object) => emit('run-mode', mode === 'sandbox' ? 'sandbox' : 'trial')"
+          >
+            <el-button
+              class="studio-run-mode-trigger"
+              :icon="ArrowDown"
+              :disabled="debugLoading"
+              aria-label="切换调试模式"
+              title="切换只读试运行 / 沙箱调试"
+            />
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="trial">只读试运行（真实调用只读业务能力）</el-dropdown-item>
+                <el-dropdown-item command="sandbox">沙箱调试（支持 Pin/Mock、交互与批量）</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
         <el-button class="studio-validate-button" :icon="CircleCheck" :loading="validating" @click="emit('validate')">校验</el-button>
       </div>
       <span v-if="!viewOnly || canPublish" class="header-action-divider" aria-hidden="true"></span>
@@ -71,10 +92,19 @@
         </el-button>
         <el-button v-if="canPublish" class="studio-publish-button" type="primary" :icon="Promotion" :loading="releaseChecking" @click="emit('publish')">发布</el-button>
       </div>
+      <AiHandoffButton
+        v-if="!viewOnly && !codeDefined"
+        class="studio-ai-handoff-button"
+        scenario="workflow-edit"
+        source="backdrop"
+        :context="{ projectCode, workflowKey: keySlug }"
+      />
+      <el-button class="studio-external-api-button" :icon="Connection" @click="emit('external-api')">对外 API</el-button>
       <el-dropdown trigger="click" popper-class="studio-actions-menu" @command="(command: string | number | object) => emit('command', command)">
         <el-button class="studio-more-button" :icon="MoreFilled" aria-label="更多操作" title="更多操作" />
         <template #dropdown>
           <el-dropdown-menu>
+            <el-dropdown-item command="app-runner" :icon="VideoPlay">独立运行与批量页</el-dropdown-item>
             <el-dropdown-item command="eval" :icon="Finished">到运行中心评测</el-dropdown-item>
             <el-dropdown-item command="json" :icon="DocumentChecked">Workflow 源码</el-dropdown-item>
             <el-dropdown-item command="fit" :icon="Aim">聚焦画布</el-dropdown-item>
@@ -93,10 +123,13 @@
 </template>
 
 <script setup lang="ts">
+import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import {
   Aim,
+  ArrowDown,
   ArrowLeft,
   CircleCheck,
+  Connection,
   DocumentChecked,
   Finished,
   Help,
@@ -139,11 +172,13 @@ defineProps<{
 const emit = defineEmits<{
   back: []
   run: []
+  'run-mode': [mode: 'trial' | 'sandbox']
   validate: []
   command: [command: string | number | object]
   save: []
   'sync-page-assistant': []
   publish: []
+  'external-api': []
 }>()
 </script>
 
@@ -195,10 +230,55 @@ const emit = defineEmits<{
   font-size: 16px;
 }
 
+.header-right .studio-ai-handoff-button {
+  --control-height: 36px;
+  border-radius: 9px;
+}
+
+.header-right .studio-ai-handoff-button :deep(.el-button) {
+  min-height: 36px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.header-right .studio-ai-handoff-button :deep(.el-icon) {
+  font-size: 16px;
+}
+
 .header-action-divider {
   width: 1px;
   height: 22px;
   background: var(--border-divider);
+}
+
+.studio-run-split {
+  display: inline-flex;
+  align-items: center;
+}
+
+.studio-run-split.has-mode-menu .studio-run-button {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.header-right .studio-run-mode-trigger {
+  width: 28px;
+  padding: 0;
+  margin-left: -1px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-color: color-mix(in srgb, var(--brand-primary) 24%, var(--border-subtle));
+  background: color-mix(in srgb, var(--brand-primary) 5%, var(--surface-solid-overlay));
+  color: var(--text-secondary);
+}
+
+.header-right .studio-run-mode-trigger:not(.is-disabled):hover {
+  border-color: var(--border-focus);
+  background: color-mix(in srgb, var(--brand-primary) 10%, var(--surface-solid-overlay));
+  color: var(--brand-primary);
 }
 
 .header-right .studio-run-button {
@@ -217,6 +297,7 @@ const emit = defineEmits<{
 }
 
 .header-right .studio-validate-button,
+.header-right .studio-external-api-button,
 .header-right .studio-more-button {
   border-color: transparent;
   background: transparent;
@@ -225,6 +306,7 @@ const emit = defineEmits<{
 }
 
 .header-right .studio-validate-button:not(.is-disabled):hover,
+.header-right .studio-external-api-button:not(.is-disabled):hover,
 .header-right .studio-more-button:hover {
   background: var(--el-fill-color-light);
   color: var(--text-primary);
@@ -455,6 +537,10 @@ const emit = defineEmits<{
   }
 
   .header-right .el-button {
+    padding: 0 10px;
+  }
+
+  .header-right .studio-ai-handoff-button :deep(.el-button) {
     padding: 0 10px;
   }
 

@@ -1,6 +1,7 @@
 import type { CanvasNode, CanvasNodeKind } from '@/types/studio'
+import { interactionChoiceRouteItems, isMultiSelectUserChoice } from '@/utils/studio'
 import { useWorkflowStudioNodeMetadata } from '../composables/useWorkflowStudioNodeMetadata'
-import { resolveStudioLlmProvider, type StudioLlmModelContext } from './studioLlmModel'
+import { resolveStudioLlmDisplayName, resolveStudioLlmProvider, type StudioLlmModelContext } from './studioLlmModel'
 
 type NodeData = CanvasNode['data']
 
@@ -9,6 +10,8 @@ export interface StudioNodeRouteRow {
   handleId: string
   label: string
   meta: string
+  badge?: string
+  tone?: 'default' | 'warn' | 'info' | 'danger' | 'success'
   isDefault?: boolean
 }
 
@@ -28,13 +31,18 @@ export interface StudioNodeCardModel {
   showAlias: boolean
   hasTarget: boolean
   hasSource: boolean
+  hasErrorHandle: boolean
+  isBoundary: boolean
   routes: StudioNodeRouteRow[]
   needsConfig: boolean
+  /** Optional container badge, e.g. when a node belongs to a LOOP body. */
+  groupBadge?: string
 }
 
-/** Studio-level values some cards display (default model, project). */
+/** Studio-level values some cards display (default model, project, loop body ownership). */
 export interface StudioNodeCardContext extends StudioLlmModelContext {
   projectCode?: string | null
+  loopOwners?: Record<string, string>
 }
 
 const { assignmentCount, userInputFieldCount, interactionFieldCount, interactionTypeLabel } =
@@ -97,12 +105,42 @@ export function conditionRouteRows(data: NodeData): StudioNodeRouteRow[] {
   }]
 }
 
-export function approvalRouteRows(): StudioNodeRouteRow[] {
-  return [
+export function approvalRouteRows(onTimeout?: string): StudioNodeRouteRow[] {
+  const rows: StudioNodeRouteRow[] = [
     { id: 'approved', handleId: 'approved', label: '批准', meta: '审批通过' },
     { id: 'rejected', handleId: 'rejected', label: '拒绝', meta: '审批驳回' },
-    { id: 'timeout', handleId: 'timeout', label: '超时', meta: '等待超时' },
   ]
+  if (onTimeout === 'route_timeout') {
+    rows.push({
+      id: 'timeout',
+      handleId: 'timeout',
+      label: '超时',
+      meta: '超时自动路由',
+      badge: 'TIMEOUT',
+      tone: 'warn',
+    })
+  }
+  return rows
+}
+
+export function interactionRouteRows(data: NodeData): StudioNodeRouteRow[] {
+  const config = data.interactionConfig
+  if (!config) return []
+  if (config.interactionType === 'CONFIRM_ACTION') {
+    return [
+      { id: 'confirm', handleId: 'confirm', label: '确认', meta: '确认执行' },
+      { id: 'reject', handleId: 'reject', label: '拒绝', meta: '拒绝或取消' },
+    ]
+  }
+  if (config.interactionType === 'USER_CHOICE' && !isMultiSelectUserChoice(config)) {
+    return interactionChoiceRouteItems(config).map((item) => ({
+      id: item.routeId,
+      handleId: item.routeId,
+      label: item.label,
+      meta: item.description || `route:${item.routeId}`,
+    }))
+  }
+  return []
 }
 
 export function knowledgeEvidenceRouteRows(): StudioNodeRouteRow[] {
@@ -170,6 +208,19 @@ export function classifierRouteRows(data: NodeData): StudioNodeRouteRow[] {
   }]
 }
 
+const ERROR_HANDLE_UNSUPPORTED_KINDS = new Set<CanvasNodeKind>([
+  'start',
+  'end',
+  'userInput',
+  'interaction',
+  'approval',
+  'condition',
+  'classifier',
+  'answer',
+  'pageAction',
+  'loop',
+])
+
 const base = (kindClass: string, icon: string, data: NodeData, id: string) => ({
   kindClass,
   icon,
@@ -179,11 +230,35 @@ const base = (kindClass: string, icon: string, data: NodeData, id: string) => ({
   showAlias: true,
   hasTarget: true,
   hasSource: true,
+  hasErrorHandle: false,
+  isBoundary: false,
   routes: [] as StudioNodeRouteRow[],
   needsConfig: false,
 })
 
 export function studioNodeCardModel(
+  kind: CanvasNodeKind,
+  id: string,
+  data: NodeData,
+  context: StudioNodeCardContext = {},
+): StudioNodeCardModel {
+  const model = buildStudioNodeCardModel(kind, id, data, context)
+  const loopOwner = context.loopOwners?.[id]
+  const strategy = data.errorPolicy?.strategy
+  const hasErrorHandle = !ERROR_HANDLE_UNSUPPORTED_KINDS.has(kind)
+    && model.routes.length === 0
+    && strategy !== 'CONTINUE'
+    && strategy !== 'FALLBACK'
+  const isBoundary = kind === 'start' || kind === 'end'
+  return {
+    ...model,
+    hasErrorHandle,
+    isBoundary,
+    ...(loopOwner ? { groupBadge: `循环体 · ${loopOwner}` } : {}),
+  }
+}
+
+function buildStudioNodeCardModel(
   kind: CanvasNodeKind,
   id: string,
   data: NodeData,
@@ -228,15 +303,28 @@ export function studioNodeCardModel(
         description: `${userInputFieldCount(data)} 个输入字段，写入 params`,
         ports: portSummary(data.outputs, '变量'),
       }
-    case 'interaction':
+    case 'interaction': {
+      const routes = interactionRouteRows(data)
+      const alias = data.interactionConfig?.outputAlias || data.outputAlias || 'interaction_output'
+      const interactionType = data.interactionConfig?.interactionType
+      const description = interactionType === 'CONFIRM_ACTION'
+        ? (data.interactionConfig?.message?.trim() || `确认或拒绝，写入 ${alias}`)
+        : interactionType === 'USER_CHOICE'
+          ? `${(data.interactionConfig?.options || []).length} 个选项，写入 ${alias}`
+          : `${interactionFieldCount(data)} 个字段，写入 ${alias}`
       return {
         ...base('interaction-node', 'SetUp', data, id),
         kind: '交互',
-        state: interactionTypeLabel(data.interactionConfig?.interactionType),
+        state: interactionTypeLabel(interactionType),
         label: data.interactionConfig?.title || data.label || id,
-        description: `${interactionFieldCount(data)} 个字段，写入 ${data.interactionConfig?.outputAlias || data.outputAlias || 'interaction_output'}`,
-        ports: portSummary(data.outputs, '变量'),
+        description,
+        ports: routes.length
+          ? portSummary(routes.map((r) => ({ id: r.handleId, name: r.label })), '分支')
+          : portSummary(data.outputs, '变量'),
+        hasSource: routes.length === 0,
+        routes,
       }
+    }
     case 'pageAction':
       return {
         ...base('page-action-node', 'Link', data, id),
@@ -246,15 +334,27 @@ export function studioNodeCardModel(
         description: data.pageActionConfig?.actionKey || '未配置页面动作',
         ports: `${portSummary(data.inputs, '输入')} · ${portSummary(data.outputs, '输出')}`,
       }
-    case 'llm':
+    case 'llm': {
+      const llm = data.llmConfig
+      const isStructured = llm?.structuredOutput === true || llm?.outputFormat === 'json'
+      const schemaCount = llm?.outputSchema?.length || 0
+      const ctxCount = llm?.contextVariables?.length || 0
+      const visionBadge = llm?.visionEnabled ? ' · 视觉' : ''
+      const toolLoopCount = llm?.agentTools?.length || 0
+      const toolLoopBadge = toolLoopCount ? ` · 工具循环 ${toolLoopCount}` : ''
+      const state = isStructured
+        ? (schemaCount ? `JSON · ${schemaCount}字段` : 'JSON 输出')
+        : '推理'
+      const desc = `模型 · ${resolveStudioLlmDisplayName(data, context)}${ctxCount ? ` · 上下文 ${ctxCount}` : ''}${visionBadge}${toolLoopBadge}`
       return {
         ...base('llm-node', 'LlmModel', data, id),
         modelProvider: resolveStudioLlmProvider(data, context),
         kind: '大模型',
-        state: '推理',
-        description: `模型实例 · ${data.llmConfig?.modelInstanceId || context.defaultModelInstanceId || '未选择'}`,
+        state,
+        description: desc,
         showAlias: false,
       }
+    }
     case 'tool': {
       const isApi = !!data.toolConfig?.httpApiAssetId
       return {
@@ -290,13 +390,15 @@ export function studioNodeCardModel(
         hasSource: false,
         routes: conditionRouteRows(data),
       }
-    case 'variable':
+    case 'variable': {
+      const opCount = data.variableOperations?.length || 0
       return {
         ...base('variable-node', 'SetUp', data, id),
         kind: '变量',
-        state: '状态',
-        description: `${assignmentCount(data.assignments)} 个变量赋值`,
+        state: opCount ? '多操作' : '状态',
+        description: opCount ? `${opCount} 条变量操作` : `${assignmentCount(data.assignments)} 个变量赋值`,
       }
+    }
     case 'template':
       return {
         ...base('template-node', 'Document', data, id),
@@ -318,22 +420,30 @@ export function studioNodeCardModel(
         state: data.httpConfig?.method || 'GET',
         description: data.httpConfig?.url || '未配置 URL',
       }
-    case 'answer':
+    case 'answer': {
+      const isIntermediate = data.answerConfig?.continueAfterAnswer === true
+      const isDirect = data.answerConfig?.directAnswer === true
       return {
         ...base('answer-node', 'Finished', data, id),
         kind: '回复',
-        state: '输出',
+        state: isIntermediate ? '中间回复' : isDirect ? '直出' : '输出',
         description: data.answerConfig?.template || data.template || '未配置回复模板',
-        ports: `${portSummary(data.inputs, '入')} · 写入 answer`,
+        ports: `${portSummary(data.inputs, '入')} · ${isIntermediate ? '输出后继续' : '写入 answer'}`,
         showAlias: false,
       }
-    case 'code':
+    }
+    case 'code': {
+      const lang = (data.codeConfig?.language || '').toLowerCase()
+      const stateLabel = ['python', 'python3', 'py'].includes(lang)
+        ? 'Python'
+        : (['javascript', 'js'].includes(lang) ? 'JavaScript' : '表达式')
       return {
         ...base('code-node', 'Document', data, id),
         kind: '代码',
-        state: data.codeConfig?.language === 'javascript' ? 'JavaScript' : '表达式',
+        state: stateLabel,
         description: `${Object.keys(data.codeConfig?.outputs || {}).length} 个输出字段`,
       }
+    }
     case 'listOperator':
       return {
         ...base('list-operator-node', 'Filter', data, id),
@@ -348,13 +458,21 @@ export function studioNodeCardModel(
         state: data.subWorkflowConfig?.versionLabel || (data.subWorkflowConfig?.versionId ? `版本 ${data.subWorkflowConfig.versionId}` : '未选择'),
         description: data.subWorkflowConfig?.workflowName || data.subWorkflowConfig?.workflowId || '选择要调用的工作流',
       }
-    case 'aggregate':
+    case 'aggregate': {
+      const modeLabels: Record<string, string> = {
+        object: '对象',
+        array: '数组',
+        text: '文本',
+        first_non_empty: '首个非空',
+      }
+      const mode = data.aggregateConfig?.mode || 'object'
       return {
         ...base('aggregate-node', 'SetUp', data, id),
         kind: '聚合',
-        state: data.aggregateConfig?.mode || 'object',
+        state: modeLabels[mode] || mode,
         description: `${data.aggregateConfig?.items?.length || 0} 个变量聚合项`,
       }
+    }
     case 'approval':
       return {
         ...base('approval-node', 'Finished', data, id),
@@ -364,7 +482,7 @@ export function studioNodeCardModel(
         ports: portSummary(data.outputs, '分支'),
         showAlias: false,
         hasSource: false,
-        routes: approvalRouteRows(),
+        routes: approvalRouteRows(data.approvalConfig?.onTimeout),
       }
     case 'loop':
       return {

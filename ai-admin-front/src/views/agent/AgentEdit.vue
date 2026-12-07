@@ -32,12 +32,14 @@
           <el-button type="primary" :loading="saving" @click="handleSave">保存</el-button>
         </template>
         <template v-else-if="activeSection === 'config'">
+          <AiHandoffButton v-if="!isNew && canWriteAgent && !codeDefined" scenario="agent-config" :context="{ agentId }" />
           <el-button v-if="canDebugAgent && canWriteAgent" :icon="VideoPlay" :loading="saving" @click="handleSaveAndDebug">保存并调试</el-button>
           <el-button v-else-if="canDebugAgent" :icon="VideoPlay" @click="openDebug">调试</el-button>
           <el-button v-if="canWriteAgent" :loading="saving" @click="handleSave">保存草稿</el-button>
           <el-button v-if="canPublishAgent && (!codeDefined || draftConfig)" type="primary" :loading="publishing" @click="handlePublish">发布配置</el-button>
         </template>
         <template v-else>
+          <AiHandoffButton v-if="!isNew && canWriteAgent && !codeDefined" scenario="agent-config" :context="{ agentId }" />
           <el-button v-if="codeDefined && draftConfig && canPublishAgent" type="primary" :loading="publishing" @click="handlePublish">发布配置</el-button>
           <el-button v-if="canDebugAgent" :icon="VideoPlay" @click="openDebug">调试</el-button>
           <el-button v-if="canWriteAgent" type="primary" :icon="EditPen" @click="activeSection = 'config'">编辑配置</el-button>
@@ -185,6 +187,7 @@
 
 <script setup lang="ts">
 import { Cpu, EditPen, TopRight, VideoPlay } from '@element-plus/icons-vue'
+import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import AgentDetailOverview from '@/components/agent/AgentDetailOverview.vue'
 import AgentEmbedPanel from '@/components/agent/AgentEmbedPanel.vue'
 import PageHeader from '@/components/common/PageHeader.vue'

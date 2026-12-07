@@ -22,6 +22,11 @@ public class RuntimeAutomationVersionEntity {
     private String cronExpression;
     private LocalDateTime fireAt;
     private String timeZone;
+    private String webhookAuthMode;
+    private String webhookSecretHash;
+    private String webhookSecretCiphertext;
+    private String webhookSecretHint;
+    private String webhookPayloadMappingJson;
     private String misfirePolicy;
     private Integer misfireGraceSeconds;
     private Integer maxCatchUp;

@@ -3,6 +3,7 @@ import { h, nextTick, reactive } from 'vue'
 import ElementPlus, { ElForm } from 'element-plus'
 import { afterEach, describe, expect, it } from 'vitest'
 import LlmConfigPanel from './LlmConfigPanel.vue'
+import { buildJsonSchemaPreview, inferSchemaFromSampleJson } from './llmSchemaUtils'
 import type { CanvasNodeData, LlmNodeConfig } from '@/types/studio'
 
 const wrappers: Array<ReturnType<typeof mount>> = []
@@ -94,4 +95,43 @@ describe('LLM prompt editing', () => {
     expect(wrapper.findAll('button').find((button) => button.text() === '添加消息')!.attributes('disabled')).toBeDefined()
     expect(data.llmConfig!.messages).toHaveLength(2)
   })
+
+  it('infers nested object and array item schemas from sample JSON and builds JSON Schema preview', () => {
+    const inferred = inferSchemaFromSampleJson(
+      '{"customer":{"name":"Alice","vip":true},"items":[{"sku":"S1","qty":2}],"tags":["fast"]}',
+    )
+    expect(inferred).toHaveLength(3)
+    expect(inferred[0]).toMatchObject({ name: 'customer', type: 'object' })
+    expect(inferred[0].properties?.map((p) => p.name)).toEqual(['name', 'vip'])
+    expect(inferred[1]).toMatchObject({ name: 'items', type: 'array', itemType: 'object' })
+    expect(inferred[1].itemProperties?.map((p) => p.name)).toEqual(['sku', 'qty'])
+    expect(inferred[2]).toMatchObject({ name: 'tags', type: 'array', itemType: 'string' })
+
+    const preview = buildJsonSchemaPreview(inferred, true) as {
+      properties: Record<string, { type: string; properties?: Record<string, unknown>; items?: Record<string, unknown> }>
+    }
+    expect(preview.properties.customer.properties).toHaveProperty('name')
+    expect(preview.properties.items.items).toHaveProperty('properties')
+  })
+
+  it('renders nested JSON Schema tree and applies LLM sampling parameter presets', async () => {
+    const { wrapper, data } = render({
+      outputFormat: 'json',
+      structuredOutput: true,
+      outputSchema: [
+        { name: 'customer', type: 'object', properties: [{ name: 'name', type: 'string' }] },
+        { name: 'items', type: 'array', itemType: 'object', itemProperties: [{ name: 'sku', type: 'string' }] },
+      ],
+      modelParams: { temperature: 0.5 },
+    })
+    await nextTick()
+    expect(wrapper.text()).toContain('子属性（object）')
+    expect(wrapper.text()).toContain('数组元素类型')
+
+    const preciseBtn = wrapper.findAll('button').find((b) => b.text().trim() === '精确严谨')
+    expect(preciseBtn).toBeDefined()
+    await preciseBtn!.trigger('click')
+    await nextTick()
+    expect(data.llmConfig!.modelParams).toMatchObject({ temperature: 0.1, topP: 0.7 })
+  }, 15000)
 })

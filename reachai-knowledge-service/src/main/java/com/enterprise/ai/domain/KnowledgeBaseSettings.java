@@ -15,6 +15,11 @@ public final class KnowledgeBaseSettings {
         return kb != null && SOURCE_EXTERNAL.equalsIgnoreCase(kb.getSourceType());
     }
 
+    /** Local knowledge bases store chunks and vectors inside ReachAI. */
+    public static boolean isLocal(KnowledgeBase kb) {
+        return kb != null && !isExternal(kb);
+    }
+
     /** File upload, chunk import and re-embedding only exist for knowledge bases stored in ReachAI. */
     public static void requireLocal(KnowledgeBase kb) {
         if (isExternal(kb)) {

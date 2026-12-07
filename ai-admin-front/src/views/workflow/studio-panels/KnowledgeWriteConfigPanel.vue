@@ -17,15 +17,24 @@
           />
         </el-select>
       </el-form-item>
-      <el-form-item label="标题">
+      <div class="field-table-head">
+        <strong>标题</strong>
+        <StudioVariableInsertButton :variable-options="variableOptions" @insert="insertIntoTitle" />
+      </div>
+      <el-form-item>
         <el-input
           :model-value="config.titleExpression"
           placeholder="例如：客户 {{ params.name }} 的处理记录"
           @update:model-value="write({ titleExpression: String($event || '') })"
         />
       </el-form-item>
-      <el-form-item label="内容">
+      <div class="field-table-head">
+        <strong>内容</strong>
+        <StudioVariableInsertButton :variable-options="variableOptions" @insert="insertIntoContent" />
+      </div>
+      <el-form-item>
         <el-input
+          ref="contentRef"
           :model-value="config.contentExpression"
           type="textarea"
           :rows="3"
@@ -40,11 +49,18 @@
 
 <script setup lang="ts">
 import ConfigSection from './ConfigSection.vue'
-import { computed } from 'vue'
-import type { CanvasNodeData, KnowledgeWriteNodeConfig } from '@/types/studio'
+import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
+import { computed, nextTick, ref } from 'vue'
+import type { CanvasNodeData, KnowledgeWriteNodeConfig, StudioVariableOption } from '@/types/studio'
 import type { KnowledgeBase } from '@/types/knowledge'
 
-const props = defineProps<{ data: CanvasNodeData; knowledgeOptions: KnowledgeBase[] }>()
+const props = defineProps<{
+  data: CanvasNodeData
+  knowledgeOptions: KnowledgeBase[]
+  variableOptions?: Array<string | StudioVariableOption>
+}>()
+
+const contentRef = ref<{ textarea?: HTMLTextAreaElement } | null>(null)
 
 const config = computed<KnowledgeWriteNodeConfig>(() => props.data.knowledgeWriteConfig || {
   knowledgeBaseCode: '',
@@ -56,5 +72,21 @@ const config = computed<KnowledgeWriteNodeConfig>(() => props.data.knowledgeWrit
 
 function write(patch: Partial<KnowledgeWriteNodeConfig>) {
   props.data.knowledgeWriteConfig = { ...config.value, ...patch }
+}
+
+function insertIntoTitle(token: string) {
+  const current = config.value.titleExpression || ''
+  write({ titleExpression: current ? `${current}${token}` : token })
+}
+
+async function insertIntoContent(token: string) {
+  const current = config.value.contentExpression || ''
+  const el = contentRef.value?.textarea
+  const start = el?.selectionStart ?? current.length
+  const end = el?.selectionEnd ?? current.length
+  write({ contentExpression: current.slice(0, start) + token + current.slice(end) })
+  await nextTick()
+  el?.focus()
+  el?.setSelectionRange(start + token.length, start + token.length)
 }
 </script>

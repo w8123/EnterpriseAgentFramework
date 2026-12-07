@@ -17,6 +17,9 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.Locale;
 
 /**
@@ -51,29 +54,34 @@ public class ActivityIngressController {
             @RequestHeader(ProjectRequestAuthHeaders.TIMESTAMP) String timestamp,
             @RequestHeader(ProjectRequestAuthHeaders.NONCE) String nonce,
             @RequestHeader(ProjectRequestAuthHeaders.BODY_SHA256) String bodySha256,
-            @RequestHeader(ProjectRequestAuthHeaders.SIGNATURE) String signature,
-            @RequestBody byte[] body) {
+            @RequestHeader(ProjectRequestAuthHeaders.SIGNATURE) String signature) {
         String project = normalizeProjectCode(projectCode);
-        byte[] payload = body == null ? new byte[0] : body;
-        if (payload.length > maxBodyBytes) {
-            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "一次上报的内容太多，请分批上报");
-        }
         if (servletRequest == null || StringUtils.hasText(servletRequest.getQueryString())) {
             throw unauthorized();
         }
+        String checkedAppKey = required(appKey, 128);
+        String checkedTimestamp = required(timestamp, 20);
+        String checkedNonce = required(nonce, 128);
+        String checkedDigest = required(bodySha256, 64);
+        String checkedSignature = required(signature, 128);
+        long contentLength = servletRequest.getContentLengthLong();
+        if (contentLength > maxBodyBytes) {
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "一次上报的内容太多，请分批上报");
+        }
+        byte[] payload = readCapped(servletRequest, maxBodyBytes);
         String actualDigest = InternalServiceHmac.bodySha256Hex(payload);
-        if (!InternalServiceHmac.digestEqualsConstantTime(actualDigest, bodySha256)) {
+        if (!InternalServiceHmac.digestEqualsConstantTime(actualDigest, checkedDigest)) {
             throw unauthorized();
         }
         credentialGateway.verify(new CapabilityProjectRequestVerificationGateway.ProjectRequest(
                 project,
-                required(appKey, 128),
+                checkedAppKey,
                 "POST",
                 servletRequest.getRequestURI(),
-                required(timestamp, 20),
-                required(nonce, 128),
+                checkedTimestamp,
+                checkedNonce,
                 actualDigest,
-                required(signature, 128)));
+                checkedSignature));
         JsonNode json;
         try {
             json = objectMapper.readTree(payload);
@@ -81,6 +89,27 @@ public class ActivityIngressController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "上报内容不是有效的 JSON");
         }
         return service.ingest(project, json);
+    }
+
+    private static byte[] readCapped(HttpServletRequest request, int maxBytes) {
+        try (InputStream in = request.getInputStream()) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(maxBytes, 8192));
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                total += n;
+                if (total > maxBytes) {
+                    throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "一次上报的内容太多，请分批上报");
+                }
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        } catch (ResponseStatusException tooLarge) {
+            throw tooLarge;
+        } catch (IOException failed) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "读取上报内容失败");
+        }
     }
 
     static String normalizeProjectCode(String value) {

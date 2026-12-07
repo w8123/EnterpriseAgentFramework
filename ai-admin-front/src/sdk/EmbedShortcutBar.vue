@@ -1,7 +1,17 @@
 <template>
   <div v-if="visible" class="eaf-shortcuts" role="region" :aria-label="t.region">
-    <div v-for="tip in tips" :key="`tip-${tip.id}`" class="eaf-shortcuts__tip" role="note">
-      <strong>{{ t.tip }}</strong>{{ tip.title }}：{{ tip.advice }}
+    <div v-if="tips.length" class="eaf-shortcuts__tips">
+      <div v-for="tip in tips" :key="`tip-${tip.id}`" class="eaf-shortcuts__tip" role="note">
+        <strong>{{ t.tip }}</strong>{{ tip.title }}：{{ tip.advice }}
+      </div>
+      <button
+        v-if="!shortcuts.length"
+        type="button"
+        class="eaf-shortcuts__close eaf-shortcuts__close--tips"
+        :aria-label="t.close"
+        :title="t.close"
+        @click="hidden = true"
+      >×</button>
     </div>
     <div v-if="shortcuts.length" class="eaf-shortcuts__row">
       <span class="eaf-shortcuts__label">{{ t.label }}</span>
@@ -109,13 +119,24 @@ defineExpose({ reload: load })
   gap: 6px;
   padding: 6px 10px 0;
 }
+.eaf-shortcuts__tips {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
 .eaf-shortcuts__tip {
+  flex: 1;
   font-size: 12px;
   line-height: 1.5;
   padding: 6px 10px;
   border-radius: 10px;
   color: var(--eaf-chat-text, inherit);
   background: color-mix(in srgb, #f59e0b 12%, transparent);
+}
+.eaf-shortcuts__close--tips {
+  flex: 0 0 auto;
+  margin-left: 0;
+  padding: 4px;
 }
 .eaf-shortcuts__tip strong {
   font-weight: 600;

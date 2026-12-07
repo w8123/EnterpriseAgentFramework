@@ -29,7 +29,11 @@ export type ConversationTurnStatus =
 export interface UiFieldOptionPayload {
   value: string | number | boolean
   label: string
+  description?: string
+  route?: string
 }
+
+export type UiFieldOption = UiFieldOptionPayload
 
 export interface UiFieldPayload {
   key: string
@@ -70,6 +74,7 @@ export interface UiRequestV1 {
   ttlSeconds?: number
   expiresAt?: string
   fields?: UiFieldPayload[]
+  options?: UiFieldOptionPayload[]
   prefilled?: Record<string, unknown>
   missing?: string[]
   summary?: Record<string, unknown>
@@ -85,6 +90,8 @@ export interface UiRequestV1 {
     [key: string]: unknown
   }
 }
+
+export type NormalizedUiRequest = UiRequestV1
 
 export interface ConversationTextBlock {
   id: string

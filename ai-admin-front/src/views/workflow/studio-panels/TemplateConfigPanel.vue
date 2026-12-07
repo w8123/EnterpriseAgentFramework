@@ -7,35 +7,29 @@
         class="panel-alert"
         source="backdrop"
       />
-      <el-form-item label="模板">
-        <el-input
+      <div class="field-table-head">
+        <strong>模板内容</strong>
+        <StudioVariableInsertButton :variable-options="variableOptions" @insert="insertVariable" />
+      </div>
+      <el-form-item>
+        <StudioVariableEditor
+          ref="textareaRef"
           v-model="templateText"
-          type="textarea"
+          :variable-options="variableOptions"
           :rows="8"
+          fullscreen-title="编辑文本模板"
           placeholder="例如：订单 {{ var.orderId }} 状态为 {{ lastOutput }}"
         />
       </el-form-item>
-      <div class="field-table-head">
-        <strong>插入变量</strong>
-      </div>
-      <div class="variable-chips">
-        <el-button
-          v-for="option in normalizedVariableOptions.slice(0, 12)"
-          :key="option"
-          size="small"
-          plain
-          @click="insertVariable(option)"
-        >
-          {{ option }}
-        </el-button>
-      </div>
     </ConfigSection>
   </div>
 </template>
 
 <script setup lang="ts">
 import ConfigSection from './ConfigSection.vue'
-import { computed } from 'vue'
+import StudioVariableEditor from './StudioVariableEditor.vue'
+import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
+import { computed, nextTick, ref } from 'vue'
 import type { CanvasNodeData, StudioVariableOption } from '@/types/studio'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 
@@ -43,6 +37,8 @@ const props = defineProps<{
   data: CanvasNodeData
   variableOptions?: Array<string | StudioVariableOption>
 }>()
+
+const textareaRef = ref<{ textarea?: HTMLTextAreaElement } | null>(null)
 
 const templateText = computed({
   get: () => props.data.template || '',
@@ -52,26 +48,21 @@ const templateText = computed({
   },
 })
 
-const normalizedVariableOptions = computed(() => {
-  const options = props.variableOptions || []
-  return options.map((item) => (typeof item === 'string' ? item : item.value)).filter(Boolean)
-})
-
-function insertVariable(path: string) {
-  const token = `{{ ${path} }}`
+async function insertVariable(token: string) {
   const current = props.data.template || ''
-  props.data.template = current ? `${current}${current.endsWith(' ') ? '' : ' '}${token}` : token
+  const el = textareaRef.value?.textarea
+  const start = el?.selectionStart ?? current.length
+  const end = el?.selectionEnd ?? current.length
+  props.data.template = current.slice(0, start) + token + current.slice(end)
   props.data.writeToAnswer = false
+  await nextTick()
+  el?.focus()
+  el?.setSelectionRange(start + token.length, start + token.length)
 }
 </script>
 
 <style scoped>
 .panel-alert {
-  margin-bottom: 12px;
-}
-.variable-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  margin-bottom: 4px;
 }
 </style>

@@ -69,9 +69,13 @@ class ReachAiActivityTest {
     void recordsOperationsSearchesAndFailuresWithoutTouchingResponses() {
         runner("reachai.activity.enabled=true").run(context -> {
             MockMvc mvc = MockMvcBuilders.webAppContextSetup((WebApplicationContext) context).build();
-            mvc.perform(get("/erp/customer/page").param("name", "张三 13812345678")
+            mvc.perform(get("/erp/customer/page").param("keyword", "张三 13812345678")
                             .header("Referer", "https://erp.example.com/erp/customer?tab=1"))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0));
+            // Plain entity params like `name` or `code` must not be captured as search keywords by default.
+            mvc.perform(get("/erp/customer/page").param("name", "王五").param("code", "CUST-9988")
+                            .header("Referer", "https://erp.example.com/erp/customer"))
+                    .andExpect(status().isOk());
             mvc.perform(post("/erp/customer/create").header("Referer", "https://erp.example.com/erp/customer"))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.msg").value("客户名称不能为空"));
             mvc.perform(post("/erp/customer/42/delete").header("Referer", "https://erp.example.com/erp/customer"))
@@ -80,13 +84,13 @@ class ReachAiActivityTest {
             mvc.perform(get("/erp/customer/page")).andExpect(status().isOk());
 
             ReachAiActivityRecorder recorder = context.getBean(ReachAiActivityRecorder.class);
-            assertEquals(3, recorder.pending());
+            assertEquals(4, recorder.pending());
             recorder.flush();
             assertEquals(1, transport.calls.size());
             assertEquals("https://reachai.example.com/api/activity-ingress/projects/demo-erp/events", transport.urls.get(0));
             assertTrue(transport.headers.get(0).keySet().stream().anyMatch(h -> h.toLowerCase().contains("signature")));
             JsonNode events = new ObjectMapper().readTree((byte[]) transport.calls.get(0)).path("events");
-            assertEquals(3, events.size());
+            assertEquals(4, events.size());
 
             JsonNode search = events.get(0);
             assertEquals("SEARCH", search.path("type").asText());
@@ -99,12 +103,16 @@ class ReachAiActivityTest {
             assertEquals("芋艿", search.path("userName").asText());
             assertEquals("1", search.path("tenantId").asText());
 
-            JsonNode business = events.get(1);
+            JsonNode plainQuery = events.get(1);
+            assertEquals("OPERATION", plainQuery.path("type").asText());
+            assertTrue(plainQuery.path("keyword").isMissingNode());
+
+            JsonNode business = events.get(2);
             assertEquals("POST /erp/customer/create", business.path("operation").asText());
             assertEquals("FAILED", business.path("outcome").asText());
             assertEquals("客户名称不能为空", business.path("error").asText());
 
-            JsonNode handled = events.get(2);
+            JsonNode handled = events.get(3);
             assertEquals("POST /erp/customer/{id}/delete", handled.path("operation").asText());
             assertEquals("FAILED", handled.path("outcome").asText());
             assertEquals("客户还有未完成的订单", handled.path("error").asText());
@@ -119,18 +127,57 @@ class ReachAiActivityTest {
             mvc.perform(get("/erp/customer/page").header("Origin", "https://erp.example.com"));
             ReachAiActivityRecorder recorder = context.getBean(ReachAiActivityRecorder.class);
             recorder.flush();
+            assertTrue(recorder.isPaused());
             mvc.perform(get("/erp/customer/page").header("Origin", "https://erp.example.com"));
             assertEquals(0, recorder.pending());
         });
     }
 
     @Test
-    void businessFailureDetectionReadsCommonResultShapes() {
+    void businessFailureDetectionReadsCommonResultShapesAndIgnoresDomainDtos() {
         List<Integer> ok = java.util.Arrays.asList(0, 200);
         assertEquals(null, ReachAiActivityResponseAdvice.businessFailure(new Result(0, "ok"), ok));
         assertEquals("库存不足", ReachAiActivityResponseAdvice.businessFailure(new Result(1002, "库存不足"), ok));
         assertEquals("业务返回码 5", ReachAiActivityResponseAdvice.businessFailure(Collections.singletonMap("code", "5"), ok));
         assertEquals(null, ReachAiActivityResponseAdvice.businessFailure("plain text", ok));
+        // Domain DTO with numeric business code but no envelope fields (msg/data/success) must not be flagged.
+        assertEquals(null, ReachAiActivityResponseAdvice.businessFailure(new RegionDto(1L, "440300", "深圳"), ok));
+        Map<String, Object> domainMap = new java.util.LinkedHashMap<String, Object>();
+        domainMap.put("id", 1L);
+        domainMap.put("code", "440300");
+        domainMap.put("name", "深圳");
+        assertEquals(null, ReachAiActivityResponseAdvice.businessFailure(domainMap, ok));
+    }
+
+    @Test
+    void masksSecretsAndCountsFailedFlushesAsDropped() {
+        String fakeAuth = "Bearer " + "eyJhbGciOiJIUzI1NiJ9" + ".abcdefghijkl.mnopqrstuvwx";
+        assertEquals("***", ReachAiActivityInterceptor.mask(fakeAuth));
+        assertEquals("******", ReachAiActivityInterceptor.mask("6222021234567890"));
+        runner("reachai.activity.enabled=true").run(context -> {
+            transport.fail = true;
+            MockMvc mvc = MockMvcBuilders.webAppContextSetup((WebApplicationContext) context).build();
+            mvc.perform(get("/erp/customer/page").header("Origin", "https://erp.example.com"));
+            ReachAiActivityRecorder recorder = context.getBean(ReachAiActivityRecorder.class);
+            recorder.flush();
+            assertEquals(1L, recorder.dropped());
+        });
+    }
+
+    public static class RegionDto {
+        private final Long id;
+        private final String code;
+        private final String name;
+
+        public RegionDto(Long id, String code, String name) {
+            this.id = id;
+            this.code = code;
+            this.name = name;
+        }
+
+        public Long getId() { return id; }
+        public String getCode() { return code; }
+        public String getName() { return name; }
     }
 
     public static class Result {
@@ -181,9 +228,13 @@ class ReachAiActivityTest {
         final List<String> urls = new ArrayList<String>();
         final List<Map<String, String>> headers = new ArrayList<Map<String, String>>();
         String answer = "{\"accepted\":1,\"enabled\":true,\"captureSearch\":true}";
+        boolean fail = false;
 
         @Override
         public String exchange(String method, String url, Map<String, String> requestHeaders, Object body) throws IOException {
+            if (fail) {
+                throw new IOException("simulated failure");
+            }
             urls.add(url);
             headers.add(requestHeaders);
             calls.add(body);

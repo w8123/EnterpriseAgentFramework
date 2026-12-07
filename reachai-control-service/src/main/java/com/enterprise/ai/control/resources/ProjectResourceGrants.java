@@ -3,6 +3,7 @@ package com.enterprise.ai.control.resources;
 import com.enterprise.ai.control.knowledge.CapabilityProjectRequestVerificationGateway;
 import lombok.Getter;
 import lombok.Setter;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -10,14 +11,24 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 
-/** Administrator-provisioned service-principal grants. Resource IDs survive alias/label changes. */
+/**
+ * Administrator-provisioned service-principal grants. Resource IDs survive alias/label changes.
+ * Dynamic database grants managed by Control overlay the YAML baseline without requiring a restart.
+ */
 @Getter
 @Component
 @ConfigurationProperties("reachai.project-resources")
 public class ProjectResourceGrants {
 
     private final Map<String, Project> projects = new LinkedHashMap<>();
+    private volatile ProjectResourceGrantStore dynamicStore;
+
+    @Autowired(required = false)
+    public void setDynamicStore(ProjectResourceGrantStore dynamicStore) {
+        this.dynamicStore = dynamicStore;
+    }
 
     @Getter
     @Setter
@@ -34,9 +45,58 @@ public class ProjectResourceGrants {
     }
 
     Project require(Long projectId, String projectCode) {
-        Project grant = projects.get(projectCode);
-        if (grant == null || projectId == null || projectId <= 0 || !projectId.equals(grant.getProjectId())) throw denied();
-        return grant;
+        if (projectId == null || projectId <= 0 || projectCode == null || projectCode.isBlank()) {
+            throw denied();
+        }
+        Project yamlGrant = projects.get(projectCode);
+        boolean yamlMatches = yamlGrant != null && projectId.equals(yamlGrant.getProjectId());
+        Project dynamicGrant = dynamicStore == null
+                ? null
+                : dynamicStore.findByProject(projectId, projectCode).orElse(null);
+        if (!yamlMatches && dynamicGrant == null) {
+            throw denied();
+        }
+        return merge(yamlMatches ? yamlGrant : null, dynamicGrant);
+    }
+
+    public Optional<Project> findEffective(String projectCode) {
+        if (projectCode == null || projectCode.isBlank()) {
+            return Optional.empty();
+        }
+        Project yamlGrant = projects.get(projectCode);
+        Project dynamicGrant = dynamicStore == null
+                ? null
+                : dynamicStore.findByProjectCode(projectCode).orElse(null);
+        if (yamlGrant == null && dynamicGrant == null) {
+            return Optional.empty();
+        }
+        if (yamlGrant != null && dynamicGrant != null
+                && yamlGrant.getProjectId() != null
+                && !yamlGrant.getProjectId().equals(dynamicGrant.getProjectId())) {
+            return Optional.of(merge(null, dynamicGrant));
+        }
+        return Optional.of(merge(yamlGrant, dynamicGrant));
+    }
+
+    private static Project merge(Project baseline, Project overlay) {
+        Project merged = new Project();
+        if (baseline != null) {
+            merged.setProjectId(baseline.getProjectId());
+            merged.setWorkspaceId(baseline.getWorkspaceId());
+            if (baseline.getModels() != null) merged.getModels().putAll(baseline.getModels());
+            if (baseline.getExecutors() != null) merged.getExecutors().putAll(baseline.getExecutors());
+            if (baseline.getKnowledge() != null) merged.getKnowledge().putAll(baseline.getKnowledge());
+        }
+        if (overlay != null) {
+            merged.setProjectId(overlay.getProjectId());
+            if (overlay.getWorkspaceId() != null && !overlay.getWorkspaceId().isBlank()) {
+                merged.setWorkspaceId(overlay.getWorkspaceId());
+            }
+            if (overlay.getModels() != null) merged.getModels().putAll(overlay.getModels());
+            if (overlay.getExecutors() != null) merged.getExecutors().putAll(overlay.getExecutors());
+            if (overlay.getKnowledge() != null) merged.getKnowledge().putAll(overlay.getKnowledge());
+        }
+        return merged;
     }
 
     public String requireModel(CapabilityProjectRequestVerificationGateway.VerifiedProject identity, String alias) {

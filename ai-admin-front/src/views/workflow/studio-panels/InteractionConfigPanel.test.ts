@@ -39,4 +39,120 @@ describe('interaction business-method source identity', () => {
     expect(wrapper.emitted('createCallNode')).toBeUndefined()
     wrapper.unmount()
   })
+
+  it('switches across PRESENT_OUTPUT, COLLECT_INPUT, USER_CHOICE, and CONFIRM_ACTION with valid component, behavior, and seeded options', async () => {
+    const nodeData: CanvasNodeData = {
+      label: '交互节点',
+      kind: 'interaction',
+      configVersion: 2,
+      inputs: [],
+      outputs: [],
+      interactionConfig: {
+        interactionType: 'PRESENT_OUTPUT',
+        binding: { sourceKind: 'NONE' },
+        title: '交互节点',
+        component: 'DETAIL',
+        outputAlias: 'ix_out',
+        fields: [],
+        behavior: { blocking: false, readonly: true },
+        renderSchema: {},
+      },
+    }
+    const wrapper = mount(InteractionConfigPanel, {
+      props: {
+        data: nodeData,
+        nodeId: 'ix_1',
+        nodeTypeOptions: [{
+          type: 'INTERACTION',
+          label: '智能交互',
+          enabledVariants: ['PRESENT_OUTPUT', 'COLLECT_INPUT', 'USER_CHOICE', 'CONFIRM_ACTION'],
+        } as never],
+      },
+      global: { plugins: [ElementPlus] },
+    })
+
+    const state = (wrapper.vm as unknown as {
+      $: {
+        setupState: {
+          availableComponentOptions: Array<{ value: string }>
+          selectInteractionType: (value: string) => void
+          addField: () => void
+          handleFieldTypeChange: (field: unknown) => void
+          renderSchemaText: string
+          syncJson: (field: 'dataSources' | 'behavior' | 'renderSchema') => void
+        }
+      }
+    }).$.setupState
+
+    // PRESENT_OUTPUT must not allow FORM or REPORT
+    expect(state.availableComponentOptions.map((item) => item.value)).toEqual([
+      'DETAIL',
+      'CARD',
+      'TABLE',
+      'LIST_CARD',
+      'MARKDOWN',
+    ])
+
+    // Switch to USER_CHOICE -> seeds 2 default options, blocking=true, readonly=false, component=CHOICE
+    state.selectInteractionType('USER_CHOICE')
+    await wrapper.vm.$nextTick()
+    expect(nodeData.interactionConfig?.component).toBe('CHOICE')
+    expect(nodeData.interactionConfig?.behavior).toMatchObject({ blocking: true, readonly: false })
+    expect(nodeData.interactionConfig?.options).toEqual([
+      { value: 'option_1', label: '选项 1' },
+      { value: 'option_2', label: '选项 2' },
+    ])
+    expect(wrapper.text()).toContain('候选项配置')
+
+    // Switch to CONFIRM_ACTION -> component=CONFIRM, blocking=true, readonly=false
+    state.selectInteractionType('CONFIRM_ACTION')
+    await wrapper.vm.$nextTick()
+    expect(nodeData.interactionConfig?.component).toBe('CONFIRM')
+    expect(nodeData.interactionConfig?.behavior).toMatchObject({ blocking: true, readonly: false })
+    expect(wrapper.text()).toContain('受保护动作标识')
+
+    // Switch to COLLECT_INPUT -> component=FORM, blocking=true, readonly=false; select field seeds options editor
+    state.selectInteractionType('COLLECT_INPUT')
+    await wrapper.vm.$nextTick()
+    expect(nodeData.interactionConfig?.component).toBe('FORM')
+    expect(nodeData.interactionConfig?.behavior).toMatchObject({ blocking: true, readonly: false })
+    state.addField()
+    const firstField = nodeData.interactionConfig!.fields[0]!
+    firstField.type = 'select'
+    state.handleFieldTypeChange(firstField)
+    await wrapper.vm.$nextTick()
+    expect(firstField.options).toEqual([{ value: 'option_1', label: '选项 1' }])
+    expect(wrapper.text()).toContain('枚举候选项（options）')
+
+    // Switch back to PRESENT_OUTPUT -> resets disallowed FORM to DETAIL and sets blocking=false, readonly=true, skippable=false
+    state.selectInteractionType('PRESENT_OUTPUT')
+    await wrapper.vm.$nextTick()
+    expect(nodeData.interactionConfig?.component).toBe('DETAIL')
+    expect(nodeData.interactionConfig?.behavior).toMatchObject({
+      blocking: false,
+      readonly: true,
+      skippable: false,
+    })
+
+    // Invalid renderSchema JSON emits validation-change { valid: false }
+    state.renderSchemaText = '{bad json'
+    state.syncJson('renderSchema')
+    const invalidEvents = wrapper.emitted('validation-change')
+    expect(invalidEvents?.[invalidEvents.length - 1]?.[0]).toMatchObject({
+      nodeId: 'ix_1',
+      valid: false,
+    })
+
+    // Fixing renderSchema JSON emits validation-change { valid: true }
+    state.renderSchemaText = '{"titleField":"orderNo"}'
+    state.syncJson('renderSchema')
+    const validEvents = wrapper.emitted('validation-change')
+    expect(validEvents?.[validEvents.length - 1]?.[0]).toEqual({
+      nodeId: 'ix_1',
+      valid: true,
+    })
+    expect(nodeData.interactionConfig?.renderSchema).toEqual({ titleField: 'orderNo' })
+
+    wrapper.unmount()
+  })
 })

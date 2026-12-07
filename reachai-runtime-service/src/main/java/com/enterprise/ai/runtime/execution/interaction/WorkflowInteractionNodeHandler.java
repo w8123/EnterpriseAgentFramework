@@ -2,6 +2,8 @@ package com.enterprise.ai.runtime.execution.interaction;
 
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
+import com.enterprise.ai.runtime.execution.context.WorkflowOutputAliasWriter;
+import com.enterprise.ai.runtime.execution.context.WorkflowVariableNamespaces;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
@@ -23,8 +25,14 @@ public final class WorkflowInteractionNodeHandler {
     }
 
     public static RuntimeGraphSpecExecutionResult execute(GraphSpec.Node node, Map<String, Object> context) {
+        return execute(node, context, false);
+    }
+
+    public static RuntimeGraphSpecExecutionResult execute(GraphSpec.Node node,
+                                                          Map<String, Object> context,
+                                                          boolean hasExplicitContinueRoute) {
         Map<String, Object> config = WorkflowInteractionUiRequestFactory.configOf(node);
-        WorkflowInteractionType type = WorkflowInteractionType.from(config.get("interactionType"));
+        WorkflowInteractionType type = WorkflowInteractionType.resolve(config);
 
         if (type == WorkflowInteractionType.CUSTOM && !isSupportedCustom(config)) {
             return result(false, WorkflowInteractionCodes.UNSUPPORTED_CUSTOM,
@@ -33,7 +41,7 @@ public final class WorkflowInteractionNodeHandler {
         }
 
         if (type == WorkflowInteractionType.PRESENT_OUTPUT) {
-            return presentOutput(node, context, config, type);
+            return presentOutput(node, context, config, type, hasExplicitContinueRoute);
         }
 
         Map<String, Object> resume = matchingResume(context, node.getId());
@@ -79,8 +87,10 @@ public final class WorkflowInteractionNodeHandler {
         Map<String, Object> metadata = baseMetadata(node, type);
         metadata.put("submittedPayload", values);
         metadata.put("structuredOutput", values);
-        metadata.put("route", route);
-        metadata.put("lastRoute", route);
+        if (StringUtils.hasText(route)) {
+            metadata.put("route", route);
+            metadata.put("lastRoute", route);
+        }
         metadata.put("action", action);
         return result(true, "RUNTIME_GRAPH_EXECUTED", String.valueOf(values), node.getId(), metadata);
     }
@@ -88,7 +98,8 @@ public final class WorkflowInteractionNodeHandler {
     private static RuntimeGraphSpecExecutionResult presentOutput(GraphSpec.Node node,
                                                                  Map<String, Object> context,
                                                                  Map<String, Object> config,
-                                                                 WorkflowInteractionType type) {
+                                                                 WorkflowInteractionType type,
+                                                                 boolean hasExplicitContinueRoute) {
         String interactionId = WorkflowInteractionUiRequestFactory.newInteractionId();
         WorkflowInteractionUiRequest uiRequest =
                 WorkflowInteractionUiRequestFactory.build(node, context, interactionId, type);
@@ -97,15 +108,17 @@ public final class WorkflowInteractionNodeHandler {
         Map<String, Object> output = new LinkedHashMap<>();
         output.put("acknowledged", true);
         output.put("data", data);
-        context.put(outputAlias, output);
+        WorkflowOutputAliasWriter.writeAlias(context, outputAlias, output);
         context.put("lastOutput", data == null ? output : data);
         Map<String, Object> metadata = baseMetadata(node, type);
         metadata.put("uiRequest", uiRequest.toMap());
         metadata.put("interactionId", interactionId);
         metadata.put("displayOnly", true);
         metadata.put("structuredOutput", output);
-        metadata.put("route", "continue");
-        metadata.put("lastRoute", "continue");
+        if (hasExplicitContinueRoute) {
+            metadata.put("route", "continue");
+            metadata.put("lastRoute", "continue");
+        }
         return result(true, "RUNTIME_GRAPH_EXECUTED",
                 data == null ? "presented" : String.valueOf(data), node.getId(), metadata);
     }
@@ -262,25 +275,64 @@ public final class WorkflowInteractionNodeHandler {
         Map<String, Object> normalized = new LinkedHashMap<>(values);
         normalized.put("selected", selected);
         normalized.put("value", selected);
-        String route = String.valueOf(selected);
+        if (multiple) {
+            return ValidationOutcome.ok(normalized, null);
+        }
+        Map<String, Object> matchedOption = findMatchingOptionMap(config, selected);
+        String route = firstText(matchedOption == null ? null : text(matchedOption.get("route")),
+                String.valueOf(selected));
         return ValidationOutcome.ok(normalized, route);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> findMatchingOptionMap(Map<String, Object> config, Object selected) {
+        List<Object> candidateLists = new ArrayList<>();
+        if (config.get("options") instanceof List<?> topOpts) {
+            candidateLists.addAll(topOpts);
+        }
+        for (Map<String, Object> field : fieldsOf(config)) {
+            if (field.get("options") instanceof List<?> fieldOpts) {
+                candidateLists.addAll(fieldOpts);
+            }
+        }
+        for (Object item : candidateLists) {
+            if (!(item instanceof Map<?, ?> map)) {
+                continue;
+            }
+            Object optVal = firstPresent(map.get("value"), firstPresent(map.get("id"), map.get("key")));
+            if (optVal != null && (optVal.equals(selected) || String.valueOf(optVal).equals(String.valueOf(selected)))) {
+                return (Map<String, Object>) map;
+            }
+        }
+        return null;
     }
 
     private static ValidationOutcome validateConfirm(String action, Map<String, Object> values) {
         String normalized = firstText(action, "confirm").toLowerCase(Locale.ROOT);
-        Set<String> allowed = Set.of("confirm", "reject", "cancel", "approve", "deny");
+        Set<String> allowed = Set.of("confirm", "reject", "cancel", "approve", "approved", "deny", "rejected", "timeout");
         if (!allowed.contains(normalized)) {
-            return ValidationOutcome.fail(List.of("confirm action must be confirm/reject/cancel"));
+            return ValidationOutcome.fail(List.of("confirm action must be confirm/reject/cancel/timeout"));
         }
         String route = switch (normalized) {
-            case "approve" -> "confirm";
-            case "deny" -> "reject";
+            case "approve", "approved" -> "confirm";
+            case "deny", "rejected" -> "reject";
             default -> normalized;
         };
         Map<String, Object> normalizedValues = new LinkedHashMap<>(values);
         normalizedValues.put("action", route);
         normalizedValues.put("confirmed", "confirm".equals(route));
+        if ("timeout".equals(route)) {
+            normalizedValues.put("timedOut", true);
+        }
         return ValidationOutcome.ok(normalizedValues, route);
+    }
+
+    public static String normalizeInteractionWriteTarget(String rawTarget) {
+        String normalized = WorkflowVariableNamespaces.normalizeBusinessWriteTarget(rawTarget);
+        if (!normalized.startsWith(WorkflowVariableNamespaces.VAR_ROOT + ".")) {
+            throw new IllegalArgumentException("INTERACTION target must not write reserved namespace: " + rawTarget);
+        }
+        return normalized;
     }
 
     @SuppressWarnings("unchecked")
@@ -294,11 +346,15 @@ public final class WorkflowInteractionNodeHandler {
         String outputAlias = firstText(text(config.get("outputAlias")), "interaction_output");
         Map<String, Object> output = new LinkedHashMap<>(values);
         output.put("action", action);
-        output.put("route", route);
-        context.put(outputAlias, output);
+        if (StringUtils.hasText(route)) {
+            output.put("route", route);
+        }
+        WorkflowOutputAliasWriter.writeAlias(context, outputAlias, output);
         context.put("lastOutput", output);
-        context.put("route", route);
-        context.put("lastRoute", route);
+        if (StringUtils.hasText(route)) {
+            context.put("route", route);
+            context.put("lastRoute", route);
+        }
 
         for (Map<String, Object> field : fieldsOf(config)) {
             String key = firstText(text(field.get("key")), text(field.get("name")));
@@ -308,9 +364,19 @@ public final class WorkflowInteractionNodeHandler {
             Object value = values.get(key);
             String targetPath = text(field.get("targetPath"));
             if (StringUtils.hasText(targetPath)) {
-                context.put(targetPath, value);
+                try {
+                    WorkflowOutputAliasWriter.writeBusinessPath(
+                            context, normalizeInteractionWriteTarget(targetPath), value);
+                } catch (IllegalArgumentException ignored) {
+                    // Reject reserved/invalid paths rather than polluting execution context.
+                }
             }
-            context.put(key, value);
+            try {
+                WorkflowOutputAliasWriter.writeBusinessPath(
+                        context, normalizeInteractionWriteTarget(key), value);
+            } catch (IllegalArgumentException ignored) {
+                // Reject reserved/invalid keys rather than polluting execution context.
+            }
         }
 
         if (type == WorkflowInteractionType.CONFIRM_ACTION && "reject".equalsIgnoreCase(route)) {
@@ -366,7 +432,7 @@ public final class WorkflowInteractionNodeHandler {
         }
         for (Object item : list) {
             if (item instanceof Map<?, ?> map) {
-                Object value = firstPresent(map.get("value"), map.get("id"));
+                Object value = firstPresent(map.get("value"), firstPresent(map.get("id"), map.get("key")));
                 if (value != null) {
                     allowed.add(value);
                 }

@@ -1,8 +1,6 @@
 package com.enterprise.ai.runtime.execution.kernel;
 
-import com.enterprise.ai.agent.graph.AgentGraphNodeType;
 import com.enterprise.ai.agent.graph.GraphSpec;
-import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelChatData;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelChatRequest;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelChatRequest.ChatMessage;
@@ -31,6 +29,8 @@ final class RuntimeModelNodeHandlers {
     private final ObjectMapper objectMapper;
     private final RuntimeModelUsageTap models;
     private final RuntimeNodeValueResolver valueResolver;
+    private final RuntimeLlmPromptAndSchemaSupport llmSupport;
+    private RuntimeLlmToolLoopSupport toolLoopSupport;
 
     RuntimeModelNodeHandlers(ObjectMapper objectMapper,
                              RuntimeModelUsageTap models,
@@ -38,6 +38,15 @@ final class RuntimeModelNodeHandlers {
         this.objectMapper = objectMapper;
         this.models = models;
         this.valueResolver = valueResolver;
+        this.llmSupport = new RuntimeLlmPromptAndSchemaSupport(objectMapper, valueResolver);
+    }
+
+    void setToolExecutor(RuntimeLlmToolLoopSupport.ToolExecutor toolExecutor) {
+        this.toolLoopSupport = new RuntimeLlmToolLoopSupport(objectMapper, models, toolExecutor);
+    }
+
+    void setWorkflowFileResolver(RuntimeWorkflowFileResolver resolver) {
+        this.llmSupport.setWorkflowFileResolver(resolver);
     }
 
     RuntimeGraphSpecExecutionResult executeIntentClassifier(GraphSpec.Node node,
@@ -45,14 +54,15 @@ final class RuntimeModelNodeHandlers {
         Map<String, Object> context = execution.variables();
         RuntimeGraphSpecExecutionCancellation cancel = execution.cancellation();
         Map<String, Object> config = mergedConfig(node, "classifierConfig");
-        String strategy = normalizeClassifierStrategy(text(config.get("strategy")));
-        List<ClassifierClass> classes = classifierClasses(config.get("classes"));
+        String strategy = normalizeClassifierStrategy(text(config.get("strategy")), config);
+        List<ClassifierClass> classes = classifierClasses(
+                firstPresent(config.get("classes"), config.get("categories")));
         if (classes.isEmpty()) {
             return failure("RUNTIME_GRAPH_CLASSIFIER_CLASSES_REQUIRED",
                     "INTENT_CLASSIFIER requires at least one class", node.getId(), "INTENT_CLASSIFIER");
         }
 
-        String inputExpression = firstText(text(config.get("inputExpression")), "input");
+        String inputExpression = firstText(text(config.get("inputExpression")), text(config.get("input")), "input");
         String input = classifierInput(inputExpression, context);
         String defaultRoute = firstText(text(config.get("defaultRoute")), "else");
         ClassifierDecision decision = null;
@@ -115,10 +125,14 @@ final class RuntimeModelNodeHandlers {
         Map<String, Object> context = execution.variables();
         RuntimeGraphSpecExecutionCancellation cancel = execution.cancellation();
         Map<String, Object> config = mergedConfig(node, "parameterConfig");
-        String mode = "LLM".equalsIgnoreCase(firstText(
-                text(config.get("extractMode")), text(config.get("mode")), "expression"))
+        String explicitMode = firstText(text(config.get("extractMode")), text(config.get("mode")));
+        boolean inferredLlm = !StringUtils.hasText(explicitMode)
+                && (StringUtils.hasText(text(config.get("modelInstanceId")))
+                        || StringUtils.hasText(text(config.get("instruction"))));
+        String mode = ("LLM".equalsIgnoreCase(explicitMode) || inferredLlm)
                 ? "LLM" : "EXPRESSION";
-        List<Map<String, Object>> fields = parameterFields(config.get("fields"));
+        List<Map<String, Object>> fields = llmSupport.llmOutputSchemaFields(
+                firstPresent(config.get("fields"), config.get("parameters")));
         if (fields.isEmpty()) {
             return failure("RUNTIME_GRAPH_PARAMETER_FIELDS_REQUIRED",
                     "PARAMETER_EXTRACT requires at least one target field",
@@ -148,15 +162,18 @@ final class RuntimeModelNodeHandlers {
                 return cancelled(node.getId(), "PARAMETER_EXTRACT");
             }
             try {
-                String inputExpression = firstText(text(config.get("inputExpression")), "input");
+                String inputExpression = firstText(text(config.get("inputExpression")), text(config.get("input")), "input");
                 String input = classifierInput(inputExpression, context);
                 String fieldCatalog = objectMapper.writeValueAsString(fields);
+                String extraInstruction = text(config.get("instruction"));
+                String defaultSystemPrompt = "Extract parameters from the user input according to this field catalog: " + fieldCatalog
+                        + ". Return one JSON object only. Use only values the input states explicitly."
+                        + " Never substitute the closest or most similar value: when the input names"
+                        + " something that is not available, set that field to null."
+                        + (StringUtils.hasText(extraInstruction) ? " Additional instructions: " + extraInstruction : "");
                 String systemPrompt = firstText(
                         text(config.get("systemPrompt")),
-                        "Extract parameters from the user input according to this field catalog: " + fieldCatalog
-                                + ". Return one JSON object only. Use only values the input states explicitly."
-                                + " Never substitute the closest or most similar value: when the input names"
-                                + " something that is not available, set that field to null.")
+                        defaultSystemPrompt)
                         + parameterOptionsPrompt(fields, context);
                 String userPrompt = firstText(
                         valueResolver.renderTemplate(text(config.get("userPrompt")), context), input);
@@ -176,7 +193,7 @@ final class RuntimeModelNodeHandlers {
                     throw new IllegalStateException(
                             "model service returned empty parameter content for node " + node.getId());
                 }
-                extracted = normalizeExtractedFields(parseJsonObject(modelOutput), fields, context, false);
+                extracted = normalizeExtractedFields(llmSupport.parseJsonObject(modelOutput), fields, context, false);
             } catch (IllegalArgumentException ex) {
                 if (cancel.isCancelled()) {
                     return cancelled(node.getId(), "PARAMETER_EXTRACT");
@@ -222,7 +239,7 @@ final class RuntimeModelNodeHandlers {
     RuntimeGraphSpecExecutionResult executeLlm(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
         Map<String, Object> context = execution.variables();
         RuntimeGraphSpecExecutionCancellation cancel = execution.cancellation();
-        Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
+        Map<String, Object> config = mergedConfig(node, "llmConfig");
         String modelInstanceId = resolveModelInstanceId(config, context);
         if (!StringUtils.hasText(modelInstanceId)) {
             return failure("RUNTIME_GRAPH_MODEL_REQUIRED",
@@ -231,57 +248,120 @@ final class RuntimeModelNodeHandlers {
         if (cancel.isCancelled()) {
             return cancelled(node.getId(), "LLM");
         }
+        boolean jsonFormat = "json".equalsIgnoreCase(text(config.get("outputFormat")));
+        boolean structuredRequested = Boolean.TRUE.equals(config.get("structuredOutput"))
+                || "true".equalsIgnoreCase(text(config.get("structuredOutput")))
+                || jsonFormat;
+        List<Map<String, Object>> outputSchema = llmSupport.llmOutputSchemaFields(config.get("outputSchema"));
+        boolean strictJsonSchema = !Boolean.FALSE.equals(config.get("strictJsonSchema"))
+                && !"false".equalsIgnoreCase(text(config.get("strictJsonSchema")));
+
+        List<String> appliedContextVariables = new ArrayList<>();
+        List<ChatMessage> messages = llmSupport.buildLlmMessages(
+                config, context, structuredRequested, outputSchema, strictJsonSchema, appliedContextVariables);
+        int visionImageCount = llmSupport.attachVisionInputs(config, context, messages);
+        Map<String, Object> options = llmSupport.buildLlmOptions(
+                mapValue(firstPresent(config.get("modelParams"), config.get("options"))),
+                structuredRequested, outputSchema, strictJsonSchema);
+
         ModelChatRequest modelRequest = ModelChatRequest.builder()
                 .modelInstanceId(modelInstanceId)
-                .messages(buildLlmMessages(config, context))
-                .options(mapValue(firstPresent(config.get("modelParams"), config.get("options"))))
+                .messages(messages)
+                .options(options)
                 .build();
-        boolean publicUserOutput = isSafePublicUserOutputLlm(node, execution.graph(), config);
+        boolean publicUserOutput = llmSupport.isSafePublicUserOutputLlm(node, execution.graph(), config);
+        RuntimeGraphSpecExecutionEventSink eventSink = execution.eventSink();
+        boolean streamTokens = models.supportsStreaming();
+        boolean[] sawDelta = new boolean[]{false};
         try {
-            ModelChatResult result = models.chat(context, modelRequest);
-            if (cancel.isCancelled()) {
-                // Discard success after cancellation; never emit a public delta or success memory path.
-                return cancelled(node.getId(), "LLM");
+            ModelChatData data;
+            int streamedReasoningLength = 0;
+            boolean emittedIncrementalDeltas = false;
+            Map<String, Object> toolLoopTrace = null;
+            if (RuntimeLlmToolLoopSupport.hasAgentTools(config) && toolLoopSupport != null) {
+                var loopOutcome = toolLoopSupport.execute(node, config, context, execution, modelInstanceId, messages, options);
+                if (loopOutcome.cancelled()) return cancelled(node.getId(), "LLM");
+                if (loopOutcome.errorCode() != null) return failure(loopOutcome.errorCode(), loopOutcome.errorMessage(), node.getId(), "LLM");
+                data = loopOutcome.finalData();
+                toolLoopTrace = loopOutcome.toolLoopTrace();
+            } else if (streamTokens) {
+                boolean emitStreamingDeltas = publicUserOutput && !structuredRequested && eventSink != null;
+                RuntimeModelUsageTap.StreamedChatResult streamed = models.streamChat(
+                        context,
+                        modelRequest,
+                        cancel,
+                        chunk -> {
+                            if (emitStreamingDeltas && chunk != null && !chunk.isEmpty() && !cancel.isCancelled()) {
+                                Map<String, Object> deltaPayload = safeNodePayload(node, "LLM");
+                                deltaPayload.put("publicUserOutput", true);
+                                deltaPayload.put("streaming", true);
+                                eventSink.onNodeDelta(node.getId(), "LLM", chunk, deltaPayload);
+                                sawDelta[0] = true;
+                            }
+                        });
+                if (cancel.isCancelled() || streamed == null) {
+                    return cancelled(node.getId(), "LLM");
+                }
+                data = streamed.data();
+                streamedReasoningLength = streamed.reasoningLength();
+                emittedIncrementalDeltas = sawDelta[0];
+            } else {
+                ModelChatResult result = models.chat(context, modelRequest);
+                if (cancel.isCancelled()) {
+                    // Discard success after cancellation; never emit a public delta or success memory path.
+                    return cancelled(node.getId(), "LLM");
+                }
+                if (result != null && result.getCode() != 0 && result.getCode() != 200 && result.getData() == null) {
+                    return failure("RUNTIME_GRAPH_LLM_FAILED",
+                            firstText(result.getMessage(), "Model service returned status " + result.getCode()),
+                            node.getId(), "LLM",
+                            RuntimeTransientFailureClassifier.isRetryableHttpStatus(result.getCode()));
+                }
+                data = result == null ? null : result.getData();
             }
-            ModelChatData data = result == null ? null : result.getData();
             String answer = data == null ? null : text(data.getContent());
             if (!StringUtils.hasText(answer)) {
                 return failure("RUNTIME_GRAPH_LLM_EMPTY",
                         "Model service returned empty content for LLM node: " + node.getId(),
                         node.getId(), "LLM");
             }
-            RuntimeGraphSpecExecutionEventSink eventSink = execution.eventSink();
-            if (publicUserOutput && eventSink != null) {
+            Map<String, Object> metadata = llmSupport.modelMetadata(node, data);
+            if (streamTokens) {
+                metadata.put("streamed", true);
+                if (streamedReasoningLength > 0) metadata.putIfAbsent("reasoningLength", streamedReasoningLength);
+            }
+            if (!appliedContextVariables.isEmpty()) metadata.put("contextVariablesApplied", List.copyOf(appliedContextVariables));
+            if (visionImageCount > 0) metadata.put("visionImageCount", visionImageCount);
+            if (toolLoopTrace != null) metadata.put("toolLoopTrace", toolLoopTrace);
+            if (structuredRequested) {
+                Map<String, Object> structuredOutput;
+                try {
+                    structuredOutput = llmSupport.parseAndValidateStructuredOutput(answer, outputSchema, strictJsonSchema);
+                } catch (IllegalArgumentException invalid) {
+                    return failure("RUNTIME_GRAPH_LLM_STRUCTURED_OUTPUT_INVALID",
+                            "LLM structured output validation failed: " + invalid.getMessage(),
+                            node.getId(), "LLM");
+                }
+                answer = objectMapper.writeValueAsString(structuredOutput);
+                metadata.put("outputFormat", "json");
+                metadata.put("structuredOutput", structuredOutput);
+                metadata.put("strictJsonSchema", strictJsonSchema);
+            }
+            if (!emittedIncrementalDeltas && publicUserOutput && eventSink != null) {
                 Map<String, Object> deltaPayload = safeNodePayload(node, "LLM");
                 deltaPayload.put("publicUserOutput", true);
                 eventSink.onNodeDelta(node.getId(), "LLM", answer, deltaPayload);
             }
-            Map<String, Object> metadata = modelMetadata(node, data);
             metadata.put("publicUserOutput", publicUserOutput);
             return success(node, "LLM", answer, metadata);
         } catch (Exception ex) {
             if (cancel.isCancelled()) {
                 return cancelled(node.getId(), "LLM");
             }
+            boolean retryable = !sawDelta[0] && RuntimeTransientFailureClassifier.isTransient(ex);
             return failure("RUNTIME_GRAPH_LLM_FAILED",
-                    "LLM node execution failed: " + ex.getMessage(), node.getId(), "LLM");
+                    "LLM node execution failed: " + ex.getMessage(), node.getId(), "LLM", retryable);
         }
-    }
-
-    private List<Map<String, Object>> parameterFields(Object value) {
-        if (!(value instanceof List<?> items)) {
-            return List.of();
-        }
-        List<Map<String, Object>> fields = new ArrayList<>();
-        for (Object item : items) {
-            if (!(item instanceof Map<?, ?> raw) || !StringUtils.hasText(text(raw.get("name")))) {
-                continue;
-            }
-            Map<String, Object> field = new LinkedHashMap<>();
-            raw.forEach((key, fieldValue) -> field.put(String.valueOf(key), fieldValue));
-            fields.add(field);
-        }
-        return fields;
     }
 
     private Map<String, Object> normalizeExtractedFields(Map<String, Object> modelValues,
@@ -306,7 +386,7 @@ final class RuntimeModelNodeHandlers {
                     && (required || !(defaultValue instanceof String string && string.isEmpty()))) value = defaultValue;
             value = convertParameterValue(value, text(field.get("type")));
             value = restrictToOptions(field, value, context);
-            if (required && isEmptyValue(value)) {
+            if (required && RuntimeLlmPromptAndSchemaSupport.isEmptyValue(value)) {
                 throw new IllegalArgumentException("PARAMETER_EXTRACT required field is missing: " + name);
             }
             if (value != null) {
@@ -415,21 +495,6 @@ final class RuntimeModelNodeHandlers {
         } catch (RuntimeException ex) {
             throw new IllegalArgumentException(
                     "PARAMETER_EXTRACT field type conversion failed for " + type + ": " + value);
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> parseJsonObject(String content) {
-        String candidate = content == null ? "" : content.trim();
-        int objectStart = candidate.indexOf('{');
-        int objectEnd = candidate.lastIndexOf('}');
-        if (objectStart < 0 || objectEnd <= objectStart) {
-            throw new IllegalArgumentException("model output is not a JSON object");
-        }
-        try {
-            return objectMapper.readValue(candidate.substring(objectStart, objectEnd + 1), Map.class);
-        } catch (Exception ex) {
-            throw new IllegalArgumentException("model output JSON is invalid: " + ex.getMessage());
         }
     }
 
@@ -549,7 +614,7 @@ final class RuntimeModelNodeHandlers {
             }
             classes.add(new ClassifierClass(
                     id,
-                    firstText(text(raw.get("label")), id),
+                    firstText(text(raw.get("label")), text(raw.get("name")), id),
                     firstText(text(raw.get("description")), ""),
                     classifierKeywords(raw.get("keywords"))));
         }
@@ -582,92 +647,6 @@ final class RuntimeModelNodeHandlers {
         return value == null ? "" : String.valueOf(value);
     }
 
-    private List<ChatMessage> buildLlmMessages(Map<String, Object> config, Map<String, Object> context) {
-        List<ChatMessage> messages = new ArrayList<>();
-        String systemPrompt = valueResolver.renderTemplate(text(config.get("systemPrompt")), context);
-        if (StringUtils.hasText(systemPrompt)) {
-            messages.add(ChatMessage.builder().role("system").content(systemPrompt).build());
-        }
-        Object configuredMessages = config.get("messages");
-        if (configuredMessages instanceof List<?> items && !items.isEmpty()) {
-            for (Object item : items) {
-                if (!(item instanceof Map<?, ?> message) || Boolean.FALSE.equals(message.get("enabled"))) {
-                    continue;
-                }
-                String role = firstText(text(message.get("role")), "user");
-                String content = valueResolver.renderTemplate(text(message.get("content")), context);
-                if (StringUtils.hasText(content)) {
-                    messages.add(ChatMessage.builder().role(role).content(content).build());
-                }
-            }
-        }
-        if (messages.stream().noneMatch(message -> "user".equalsIgnoreCase(message.getRole()))) {
-            String userPrompt = firstText(
-                    valueResolver.renderTemplate(text(config.get("userPrompt")), context),
-                    valueResolver.renderTemplate(text(config.get("prompt")), context),
-                    valueResolver.userInputText(context));
-            if (StringUtils.hasText(userPrompt)) {
-                messages.add(ChatMessage.builder().role("user").content(userPrompt).build());
-            }
-        }
-        return messages;
-    }
-
-    private boolean isSafePublicUserOutputLlm(GraphSpec.Node node,
-                                              GraphSpec graph,
-                                              Map<String, Object> config) {
-        if (config != null && Boolean.TRUE.equals(config.get("publicUserOutput"))) {
-            return true;
-        }
-        if (graph == null || node == null || !StringUtils.hasText(node.getId())) {
-            return false;
-        }
-        List<GraphSpec.Edge> outgoing = graph.getEdges() == null ? List.of() : graph.getEdges().stream()
-                .filter(edge -> edge != null && node.getId().equals(text(edge.getFrom())))
-                .toList();
-        if (outgoing.isEmpty()) {
-            return true;
-        }
-        if (outgoing.size() != 1) {
-            return false;
-        }
-        String targetId = text(outgoing.get(0).getTo());
-        GraphSpec.Node next = graph.getNodes() == null ? null : graph.getNodes().stream()
-                .filter(candidate -> candidate != null && targetId != null && targetId.equals(candidate.getId()))
-                .findFirst().orElse(null);
-        return next != null
-                && "ANSWER".equals(AgentGraphNodeType.normalize(next.getType()))
-                && isPassthroughAnswer(next);
-    }
-
-    private boolean isPassthroughAnswer(GraphSpec.Node answerNode) {
-        Map<String, Object> config = answerNode.getConfig() == null ? Map.of() : answerNode.getConfig();
-        String template = firstText(
-                text(config.get("template")), text(config.get("answer")),
-                text(config.get("content")), text(config.get("message")));
-        if (!StringUtils.hasText(template)) {
-            return true;
-        }
-        String normalized = template.trim();
-        return "{{lastOutput}}".equals(normalized)
-                || "{{previousOutput}}".equals(normalized)
-                || "{{last_output}}".equals(normalized)
-                || "{{previous_output}}".equals(normalized);
-    }
-
-    private Map<String, Object> modelMetadata(GraphSpec.Node node, ModelChatData data) {
-        Map<String, Object> metadata = nodeMetadata(node, "LLM");
-        putIfPresent(metadata, "model", data.getModel());
-        putIfPresent(metadata, "provider", data.getProvider());
-        putIfPresent(metadata, "usage", data.getUsage());
-        // Reasoning content itself must never enter metadata or public Trace fields.
-        if (data.getReasoningContent() != null && !data.getReasoningContent().isEmpty()) {
-            metadata.put("reasoningLength", data.getReasoningContent().length());
-        }
-        putIfPresent(metadata, "finishReason", data.getFinishReason());
-        return metadata;
-    }
-
     private String resolveModelInstanceId(Map<String, Object> config, Map<String, Object> context) {
         String nodeModelInstanceId = text(config.get("modelInstanceId"));
         if (StringUtils.hasText(nodeModelInstanceId)) {
@@ -687,25 +666,19 @@ final class RuntimeModelNodeHandlers {
         }
         Map<String, Object> merged = new LinkedHashMap<>(nested);
         config.forEach((key, value) -> {
-            if (!nestedKey.equals(key)) {
+            if (!nestedKey.equals(key) && value != null) {
                 merged.put(key, value);
             }
         });
         return merged;
     }
 
-    private String normalizeClassifierStrategy(String value) {
-        String strategy = firstText(value, "KEYWORD").toUpperCase(Locale.ROOT);
+    private String normalizeClassifierStrategy(String value, Map<String, Object> config) {
+        if (!StringUtils.hasText(value)) {
+            return StringUtils.hasText(text(config.get("modelInstanceId"))) ? "HYBRID" : "KEYWORD";
+        }
+        String strategy = value.trim().toUpperCase(Locale.ROOT);
         return "LLM".equals(strategy) || "HYBRID".equals(strategy) ? strategy : "KEYWORD";
-    }
-
-    private boolean isEmptyValue(Object value) {
-        if (value == null) return true;
-        if (value instanceof CharSequence text) return !StringUtils.hasText(text);
-        if (value instanceof Collection<?> collection) return collection.isEmpty();
-        if (value instanceof Map<?, ?> map) return map.isEmpty();
-        if (value.getClass().isArray()) return java.lang.reflect.Array.getLength(value) == 0;
-        return false;
     }
 
     private Map<String, Object> safeNodePayload(GraphSpec.Node node, String nodeType) {
@@ -730,9 +703,14 @@ final class RuntimeModelNodeHandlers {
     }
 
     private RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId, String nodeType) {
+        return failure(code, answer, nodeId, nodeType, false);
+    }
+
+    private RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId, String nodeType, boolean retryable) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         if (StringUtils.hasText(nodeId)) metadata.put("nodeId", nodeId);
         if (StringUtils.hasText(nodeType)) metadata.put("nodeType", nodeType);
+        if (retryable) metadata.put("retryableFailure", true);
         return new RuntimeGraphSpecExecutionResult(false, code, answer, nodeId, nodeType, List.of(), metadata);
     }
 
@@ -750,27 +728,14 @@ final class RuntimeModelNodeHandlers {
         return step;
     }
 
-    private void putIfPresent(Map<String, Object> target, String key, Object value) {
-        if (value != null) target.put(key, value);
-    }
-
     @SuppressWarnings("unchecked")
-    private Map<String, Object> mapValue(Object value) {
-        return value instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
-    }
-
-    private static Object firstPresent(Object first, Object fallback) {
-        return first != null ? first : fallback;
-    }
+    private Map<String, Object> mapValue(Object value) { return value instanceof Map<?, ?> map ? (Map<String, Object>) map : null; }
+    private static Object firstPresent(Object first, Object fallback) { return first != null ? first : fallback; }
 
     private double doubleValue(Object value, double fallback) {
         if (value instanceof Number number) return number.doubleValue();
         if (value != null) {
-            try {
-                return Double.parseDouble(String.valueOf(value));
-            } catch (NumberFormatException ignored) {
-                // Use fallback.
-            }
+            try { return Double.parseDouble(String.valueOf(value)); } catch (NumberFormatException ignored) { }
         }
         return fallback;
     }
@@ -782,18 +747,11 @@ final class RuntimeModelNodeHandlers {
     }
 
     private String firstText(String... values) {
-        for (String value : values) {
-            if (StringUtils.hasText(value)) return value.trim();
-        }
+        for (String value : values) { if (StringUtils.hasText(value)) return value.trim(); }
         return null;
     }
 
-    private record ClassifierClass(String id, String label, String description, List<String> keywords) {
-    }
-
-    private record ClassifierDecision(String route, double confidence, String matchedBy, String modelOutput) {
-    }
-
-    private record ModelClassifierOutput(String route, double confidence) {
-    }
+    private record ClassifierClass(String id, String label, String description, List<String> keywords) { }
+    private record ClassifierDecision(String route, double confidence, String matchedBy, String modelOutput) { }
+    private record ModelClassifierOutput(String route, double confidence) { }
 }

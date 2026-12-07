@@ -52,12 +52,9 @@ public class McpUsageController {
     public ResponseEntity<byte[]> auditExport(HttpServletRequest request,
                                               @RequestParam(required = false) Integer days,
                                               @RequestParam(required = false) String projectCode) {
-        PlatformAuthenticatedSession session = access.require(request, McpHubManagementAccess.READ);
+        PlatformAuthenticatedSession session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
         boolean platformWide = session.permissions().contains("*")
                 || session.hasGlobalPermission(McpHubManagementAccess.READ);
-        if (!platformWide && !StringUtils.hasText(projectCode)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请先选择要导出的业务系统");
-        }
         AiAuditExportService.Export export = auditExportService.export(days, projectCode,
                 readsRuns(session, projectCode), platformWide);
         Map<String, Object> details = new LinkedHashMap<>();
@@ -85,7 +82,7 @@ public class McpUsageController {
     public AiCostService.CostReport cost(HttpServletRequest request,
                                          @RequestParam(required = false) Integer days,
                                          @RequestParam(required = false) String projectCode) {
-        PlatformAuthenticatedSession session = access.require(request, McpHubManagementAccess.READ);
+        PlatformAuthenticatedSession session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
         return costService.report(days, projectCode, readsRuns(session, projectCode));
     }
 
@@ -107,7 +104,7 @@ public class McpUsageController {
     public java.util.List<Map<String, Object>> routes(HttpServletRequest request,
                                                       @RequestParam(required = false) Integer days,
                                                       @RequestParam(required = false) String projectCode) {
-        PlatformAuthenticatedSession session = access.require(request, McpHubManagementAccess.READ);
+        PlatformAuthenticatedSession session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
         if (runtimeClient == null || runtimeSigner == null || !readsRuns(session, projectCode)) {
             return java.util.List.of();
         }
@@ -125,7 +122,7 @@ public class McpUsageController {
     public AiUsageService.Report report(HttpServletRequest request,
                                         @RequestParam(required = false) Integer days,
                                         @RequestParam(required = false) String projectCode) {
-        PlatformAuthenticatedSession session = access.require(request, McpHubManagementAccess.READ);
+        PlatformAuthenticatedSession session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
         return service.report(days, projectCode, readsRuns(session, projectCode));
     }
 

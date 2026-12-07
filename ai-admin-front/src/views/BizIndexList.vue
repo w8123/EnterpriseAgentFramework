@@ -15,6 +15,7 @@
         <el-tooltip content="刷新索引" placement="top">
           <LiquidGlassButton source="wallpaper" circle :icon="Refresh" :loading="bizIndexStore.loading" aria-label="刷新索引" @click="bizIndexStore.fetchList()" />
         </el-tooltip>
+        <AiHandoffButton v-if="canWriteKnowledge" scenario="biz-index-manage" />
         <LiquidGlassButton v-if="canWriteKnowledge" source="wallpaper" type="primary" :icon="Plus" @click="openCreateDialog">注册索引</LiquidGlassButton>
       </template>
     </PageHeader>
@@ -225,6 +226,7 @@ import {
   LiquidGlassTable,
 } from '@/components/common/liquid-glass'
 import PageHeader from '@/components/common/PageHeader.vue'
+import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import { useBizIndexStore } from '@/store/bizIndex'
 import { createBizIndex, updateBizIndex, deleteBizIndex } from '@/api/bizIndex'
 import { getModelInstances } from '@/api/model'

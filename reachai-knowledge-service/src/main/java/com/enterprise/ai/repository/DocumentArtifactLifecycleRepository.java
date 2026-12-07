@@ -20,6 +20,38 @@ public interface DocumentArtifactLifecycleRepository extends BaseMapper<Document
             """)
     int register(@Param("id") String id, @Param("storage") String storage, @Param("key") String key);
 
+    @Insert("""
+            INSERT INTO knowledge_document_artifact_lifecycle
+                (artifact_id, storage_id, object_key, state, write_acknowledged, next_cleanup_at)
+            VALUES (#{id}, #{storage}, #{key}, 'RECLAIMING', 0, TIMESTAMPADD(HOUR, 24, CURRENT_TIMESTAMP))
+            """)
+    int registerEphemeral(@Param("id") String id, @Param("storage") String storage, @Param("key") String key);
+
+    @Update("""
+            UPDATE knowledge_document_artifact_lifecycle
+            SET state = 'RECLAIMING', write_acknowledged = 1,
+                next_cleanup_at = TIMESTAMPADD(HOUR, 24, CURRENT_TIMESTAMP),
+                cleanup_lease_owner = NULL, cleanup_lease_until = NULL
+            WHERE artifact_id = #{id} AND state IN ('WRITING', 'RECLAIMING')
+            """)
+    int acknowledgeEphemeral(@Param("id") String id);
+
+    @Update("""
+            UPDATE knowledge_document_artifact_lifecycle
+            SET state = 'RECLAIMED', write_acknowledged = 1,
+                cleanup_lease_owner = NULL, cleanup_lease_until = NULL, last_cleanup_error = NULL
+            WHERE artifact_id = #{id} AND state IN ('WRITING', 'RETAINED', 'RECLAIMING')
+            """)
+    int markReclaimed(@Param("id") String id);
+
+    @Update("""
+            UPDATE knowledge_document_artifact_lifecycle
+            SET state = 'RECLAIMING', next_cleanup_at = CURRENT_TIMESTAMP,
+                cleanup_lease_owner = NULL, cleanup_lease_until = NULL
+            WHERE artifact_id = #{id} AND state IN ('WRITING', 'RETAINED', 'RECLAIMING')
+            """)
+    int scheduleImmediateCleanup(@Param("id") String id);
+
     @Select("SELECT * FROM knowledge_document_artifact_lifecycle WHERE artifact_id = #{id} FOR UPDATE")
     @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
     DocumentArtifactLifecycle lock(@Param("id") String id);

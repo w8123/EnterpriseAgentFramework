@@ -44,7 +44,7 @@
             <AiHandoffButton
               scenario="capability-retrofit"
               size="small"
-              type="primary"
+              type="default"
               :context="{ projectCode, objective: objective.trim() || '扫描业务代码，列出适合开放给 AI 的业务方法' }"
               missing-hint="当前项目还没有设置项目编码。"
             />
@@ -69,7 +69,7 @@
           <template v-if="latestHandoff && latestHandoff.taskId === selectedTaskId">
             <div class="prompt-foot">
               <span class="muted">领取码一次有效，{{ formatTime(latestHandoff.activationExpiresAt) }} 前使用。</span>
-              <AiHandoffButton scenario="ai-coding-task" size="small" type="primary"
+              <AiHandoffButton scenario="ai-coding-task" size="small" type="default"
                 :context="{ taskId: latestHandoff.taskId, claimCode: latestHandoff.activationCode }" />
             </div>
           </template>

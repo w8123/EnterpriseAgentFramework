@@ -28,9 +28,13 @@ public class ReachAiActivityInterceptor implements WebRequestInterceptor {
     static final String BEST_MATCHING_HANDLER = "org.springframework.web.servlet.HandlerMapping.bestMatchingHandler";
     static final String BEST_MATCHING_PATTERN = "org.springframework.web.servlet.HandlerMapping.bestMatchingPattern";
     static final String RESOLVED_EXCEPTION = "org.springframework.web.servlet.DispatcherServlet.EXCEPTION";
+    private static final Pattern AUTH_HEADER = Pattern.compile("(?i)\\b(?:bearer|basic)\\s+[A-Za-z0-9._~+/=-]{6,}");
+    private static final Pattern JWT = Pattern.compile("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b");
+    private static final Pattern API_KEY = Pattern.compile("\\b(?:sk|pk|ak|rk|ghp|gho|xox[baprs])-[A-Za-z0-9_-]{12,}\\b");
+    private static final Pattern SECRET = Pattern.compile("(?i)\\b(?:password|passwd|pwd|secret|token|access_token|refresh_token|api[_-]?key|app[_-]?secret|authorization)\\b\\s*[:=]\\s*[\"']?[^\\s,;'\"]+[\"']?");
     private static final Pattern EMAIL = Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
     private static final Pattern MOBILE = Pattern.compile("(?<!\\d)(1[3-9]\\d)\\d{4}(\\d{4})(?!\\d)");
-    private static final Pattern LONG_NUMBER = Pattern.compile("(?<!\\d)\\d{15,}[\\dXx]?(?!\\d)");
+    private static final Pattern LONG_NUMBER = Pattern.compile("(?<!\\d)\\d{12,}[\\dXx]?(?!\\d)");
 
     private final ReachAiRegistryProperties.Activity settings;
     private final ReachAiActivityRecorder recorder;
@@ -51,6 +55,7 @@ public class ReachAiActivityInterceptor implements WebRequestInterceptor {
 
     @Override
     public void preHandle(WebRequest request) {
+        if (recorder.isPaused()) return;
         if (request.getAttribute(START, RequestAttributes.SCOPE_REQUEST) == null) {
             request.setAttribute(START, System.nanoTime(), RequestAttributes.SCOPE_REQUEST);
         }
@@ -63,6 +68,7 @@ public class ReachAiActivityInterceptor implements WebRequestInterceptor {
 
     @Override
     public void afterCompletion(WebRequest request, Exception ex) {
+        if (recorder.isPaused()) return;
         try {
             Map<String, Object> event = event(request, ex);
             if (event != null) recorder.record(event);
@@ -129,8 +135,8 @@ public class ReachAiActivityInterceptor implements WebRequestInterceptor {
             if (resolved instanceof Throwable) error = (Throwable) resolved;
         }
         if (error != null) {
-            String message = error.getMessage();
-            return StringUtils.hasText(message) ? message : error.getClass().getSimpleName();
+            // Avoid shipping raw uncaught SQL/infrastructure exception messages off the host.
+            return "系统异常 (" + error.getClass().getSimpleName() + ")";
         }
         String status = nativeString(request, false, "getStatus");
         if (status != null && status.matches("\\d{3}") && Integer.parseInt(status) >= 400) return "HTTP " + status;
@@ -241,7 +247,11 @@ public class ReachAiActivityInterceptor implements WebRequestInterceptor {
 
     static String mask(String value) {
         if (value == null) return null;
-        String masked = EMAIL.matcher(value).replaceAll("***@***");
+        String masked = AUTH_HEADER.matcher(value).replaceAll("***");
+        masked = JWT.matcher(masked).replaceAll("***");
+        masked = API_KEY.matcher(masked).replaceAll("***");
+        masked = SECRET.matcher(masked).replaceAll("***");
+        masked = EMAIL.matcher(masked).replaceAll("***@***");
         masked = MOBILE.matcher(masked).replaceAll("$1****$2");
         return LONG_NUMBER.matcher(masked).replaceAll("******");
     }

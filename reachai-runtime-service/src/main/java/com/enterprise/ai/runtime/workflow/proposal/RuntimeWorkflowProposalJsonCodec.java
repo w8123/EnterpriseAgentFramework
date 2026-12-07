@@ -62,9 +62,23 @@ final class RuntimeWorkflowProposalJsonCodec {
             }
             JsonNode config = node.get("config");
             if (config != null) {
+                boolean isLlm = "LLM".equalsIgnoreCase(node.path("type").asText(""));
                 for (String field : OBJECT_CONFIG_FIELDS) {
                     JsonNode value = config.get(field);
-                    if (value != null && !value.isNull() && !value.isObject()) {
+                    if (value == null || value.isNull()) {
+                        continue;
+                    }
+                    if (isLlm && "outputSchema".equals(field) && value.isArray()) {
+                        for (int schemaIdx = 0; schemaIdx < value.size(); schemaIdx++) {
+                            JsonNode schemaItem = value.get(schemaIdx);
+                            if (schemaItem == null || !schemaItem.isObject()) {
+                                throw new IllegalArgumentException(
+                                        context + ".config.outputSchema[" + schemaIdx + "] must be a field schema object");
+                            }
+                        }
+                        continue;
+                    }
+                    if (!value.isObject()) {
                         throw new IllegalArgumentException(context + ".config." + field + " must be a JSON object");
                     }
                 }

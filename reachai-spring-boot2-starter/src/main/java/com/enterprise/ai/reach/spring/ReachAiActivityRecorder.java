@@ -10,6 +10,7 @@ import org.springframework.beans.factory.DisposableBean;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,7 @@ public class ReachAiActivityRecorder implements DisposableBean {
 
     static final String SDK = "java-starter";
     static final long PAUSE_WHEN_DISABLED_MS = 10 * 60 * 1000L;
+    private static final long PROBE_RETRY_BACKOFF_MS = 60 * 1000L;
     private static final long WARN_INTERVAL_MS = 5 * 60 * 1000L;
     private static final Logger log = LoggerFactory.getLogger(ReachAiActivityRecorder.class);
 
@@ -33,6 +35,7 @@ public class ReachAiActivityRecorder implements DisposableBean {
     private final LinkedBlockingQueue<Map<String, Object>> queue;
     private final AtomicLong dropped = new AtomicLong();
     private volatile long pausedUntil;
+    private volatile boolean probeBeforeResume;
     private volatile boolean captureSearch = true;
     private volatile long lastWarnAt;
 
@@ -42,10 +45,17 @@ public class ReachAiActivityRecorder implements DisposableBean {
         this.queue = new LinkedBlockingQueue<Map<String, Object>>(properties.getActivity().getMaxQueueSize());
     }
 
+    /** True while collection has been paused by ReachAI (until an empty probe confirms re-enablement). */
+    public boolean isPaused() {
+        return probeBeforeResume || System.currentTimeMillis() < pausedUntil;
+    }
+
     /** Never blocks and never throws. */
     public void record(Map<String, Object> event) {
-        if (event == null || System.currentTimeMillis() < pausedUntil) return;
-        if (!captureSearch) event.remove("keyword");
+        if (event == null || isPaused()) return;
+        if (!captureSearch && event.remove("keyword") != null && "SEARCH".equals(event.get("type"))) {
+            event.put("type", "OPERATION");
+        }
         if (!queue.offer(event)) dropped.incrementAndGet();
     }
 
@@ -59,11 +69,27 @@ public class ReachAiActivityRecorder implements DisposableBean {
 
     /** Called by the scheduler; sends at most ten batches per tick. */
     public void flush() {
-        for (int round = 0; round < 10 && !queue.isEmpty(); round++) {
+        flushBatches(10);
+    }
+
+    private void flushBatches(int maxRounds) {
+        long now = System.currentTimeMillis();
+        if (now < pausedUntil) {
+            return;
+        }
+        if (probeBeforeResume) {
+            // Send an empty probe so no real employee operations leave the host while ReachAI has collection off.
+            if (!send(Collections.<Map<String, Object>>emptyList())) {
+                pausedUntil = System.currentTimeMillis() + PROBE_RETRY_BACKOFF_MS;
+            }
+            return;
+        }
+        for (int round = 0; round < maxRounds && !queue.isEmpty(); round++) {
             List<Map<String, Object>> batch = new ArrayList<Map<String, Object>>();
             queue.drainTo(batch, properties.getActivity().getBatchSize());
             if (batch.isEmpty()) return;
             if (!send(batch)) return;
+            if (isPaused()) return;
         }
     }
 
@@ -74,6 +100,7 @@ public class ReachAiActivityRecorder implements DisposableBean {
         String appSecret = properties.getRegistry().getAppSecret();
         if (!StringUtils.hasText(baseUrl) || !StringUtils.hasText(projectCode)
                 || !StringUtils.hasText(appKey) || !StringUtils.hasText(appSecret)) {
+            if (!batch.isEmpty()) dropped.addAndGet(batch.size());
             warn("ReachAI project code, registry URL, app key and app secret are required to report activity", null);
             return false;
         }
@@ -89,6 +116,7 @@ public class ReachAiActivityRecorder implements DisposableBean {
             applyResponse(response);
             return true;
         } catch (Exception failure) {
+            if (!batch.isEmpty()) dropped.addAndGet(batch.size());
             warn("ReachAI activity report failed; " + batch.size() + " event(s) dropped", failure);
             return false;
         }
@@ -99,11 +127,17 @@ public class ReachAiActivityRecorder implements DisposableBean {
         try {
             JsonNode node = objectMapper.readTree(response);
             if (node.has("data") && node.get("data").isObject()) node = node.get("data");
-            if (node.path("enabled").isBoolean() && !node.path("enabled").asBoolean()) {
-                pausedUntil = System.currentTimeMillis() + PAUSE_WHEN_DISABLED_MS;
-                queue.clear();
-                log.info("[ReachAI Activity] collection is switched off in ReachAI for project={}; pausing",
-                        properties.getProject().getCode());
+            if (node.path("enabled").isBoolean()) {
+                if (!node.path("enabled").asBoolean()) {
+                    pausedUntil = System.currentTimeMillis() + PAUSE_WHEN_DISABLED_MS;
+                    probeBeforeResume = true;
+                    queue.clear();
+                    log.info("[ReachAI Activity] collection is switched off in ReachAI for project={}; pausing",
+                            properties.getProject().getCode());
+                } else {
+                    pausedUntil = 0L;
+                    probeBeforeResume = false;
+                }
             }
             if (node.path("captureSearch").isBoolean()) captureSearch = node.path("captureSearch").asBoolean();
         } catch (Exception ignored) {
@@ -122,7 +156,9 @@ public class ReachAiActivityRecorder implements DisposableBean {
     @Override
     public void destroy() {
         try {
-            flush();
+            if (!isPaused() && !queue.isEmpty()) {
+                flushBatches(1);
+            }
         } catch (Exception ignored) {
             // shutting down
         }

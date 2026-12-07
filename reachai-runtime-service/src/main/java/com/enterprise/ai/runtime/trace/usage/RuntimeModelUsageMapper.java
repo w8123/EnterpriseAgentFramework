@@ -32,7 +32,7 @@ public interface RuntimeModelUsageMapper extends BaseMapper<RuntimeModelUsageEnt
               <if test="projectCode != null">AND r.project_code = #{projectCode}</if>
             GROUP BY DATE(u.created_at), r.app_id, r.external_user_id, r.user_id, r.project_code,
                      COALESCE(r.entry_type, u.usage_source), u.model_instance_id
-            ORDER BY day
+            ORDER BY day DESC
             LIMIT 20000
             </script>
             """)
@@ -76,6 +76,7 @@ public interface RuntimeModelUsageMapper extends BaseMapper<RuntimeModelUsageEnt
               SELECT CASE
                        WHEN EXISTS (SELECT 1 FROM runtime_trace_span s WHERE s.trace_id = r.trace_id
                                     AND s.span_type = 'PROJECT_CAPABILITY'
+                                    AND s.status = 'SUCCESS'
                                     AND s.tool_name &lt;&gt; 'find_business_capabilities') THEN 'REASONING'
                        WHEN r.workflow_call_count &gt; 0 THEN 'FLOW'
                        ELSE 'CHAT'

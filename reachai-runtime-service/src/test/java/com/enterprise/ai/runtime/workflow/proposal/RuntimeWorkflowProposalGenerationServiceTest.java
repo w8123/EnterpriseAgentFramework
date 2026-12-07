@@ -210,10 +210,15 @@ class RuntimeWorkflowProposalGenerationServiceTest {
         assertTrue(promptTypes.contains("LOOP"));
         assertTrue(promptTypes.contains("INTERACTION"));
         assertTrue(promptTypes.contains("HUMAN_APPROVAL"));
-        assertFalse(promptTypes.contains("MCP_CALL"));
+        assertTrue(promptTypes.contains("MCP_CALL"));
         assertTrue(systemPrompt.contains("Authorable canonical node types"));
         assertTrue(systemPrompt.contains("Closed / non-authorable types are forbidden"));
         assertTrue(systemPrompt.contains("config.interactionType=PRESENT_OUTPUT"));
+        assertTrue(systemPrompt.contains("COLLECT_INPUT"));
+        assertTrue(systemPrompt.contains("USER_CHOICE"));
+        assertTrue(systemPrompt.contains("CONFIRM_ACTION"));
+        assertTrue(systemPrompt.contains("MCP_CALL"));
+        assertTrue(systemPrompt.contains("SET_CONVERSATION_VARIABLES"));
         assertTrue(systemPrompt.contains("config.evidencePolicy to REQUIRED"));
         assertTrue(systemPrompt.contains("route:no_evidence"));
         assertTrue(systemPrompt.contains("must not ask an LLM to invent an answer"));
@@ -370,6 +375,218 @@ class RuntimeWorkflowProposalGenerationServiceTest {
         assertFalse(config.containsKey("directReturnEnabled"));
         assertFalse(config.containsKey("directReturnThreshold"));
         assertEquals("REQUIRED", config.get("evidencePolicy"));
+    }
+
+    @Test
+    void acceptsStructuredLlmOutputSchemaVariableOperationsAndIntermediateAnswerInProposal() {
+        ObjectMapper objectMapper = new ObjectMapper();
+        var model = new CapturingModelClient("""
+                {
+                  "summary": "结构化风控与中间播报流",
+                  "entryNodeId": "assess",
+                  "exitNodeIds": ["final_reply"],
+                  "nodes": [
+                    {
+                      "id": "assess",
+                      "type": "LLM",
+                      "label": "风控分析",
+                      "config": {
+                        "outputFormat": "json",
+                        "structuredOutput": true,
+                        "strictJsonSchema": true,
+                        "outputSchema": [
+                          {"name": "riskLevel", "type": "string", "required": true, "description": "风险等级"},
+                          {"name": "score", "type": "number", "required": true, "description": "分数"}
+                        ],
+                        "contextVariables": ["params.orderId"],
+                        "userPrompt": "分析订单 {{ params.orderId }}"
+                      }
+                    },
+                    {
+                      "id": "track",
+                      "type": "VARIABLE_ASSIGN",
+                      "label": "记录标签",
+                      "config": {
+                        "operations": [
+                          {"target": "tags", "operator": "append", "value": "checked"},
+                          {"target": "count", "operator": "increment", "value": 1}
+                        ]
+                      }
+                    },
+                    {
+                      "id": "progress",
+                      "type": "ANSWER",
+                      "label": "阶段播报",
+                      "config": {
+                        "template": "风险等级：{{ nodeOutput.assess.riskLevel }}，正在生成建议...",
+                        "continueAfterAnswer": true
+                      }
+                    },
+                    {
+                      "id": "final_reply",
+                      "type": "ANSWER",
+                      "label": "最终答复",
+                      "config": {
+                        "template": "完成，共处理 {{ var.count }} 次"
+                      }
+                    }
+                  ],
+                  "edges": [
+                    {"from": "assess", "to": "track", "condition": "always"},
+                    {"from": "track", "to": "progress", "condition": "always"},
+                    {"from": "progress", "to": "final_reply", "condition": "always"}
+                  ]
+                }
+                """);
+        var validation = validationService();
+        RuntimeWorkflowProposalGenerationService service = new RuntimeWorkflowProposalGenerationService(
+                objectMapper,
+                model,
+                new RuntimeWorkflowCanvasLayoutService(objectMapper),
+                validation,
+                new RuntimeWorkflowProposalRepairService(objectMapper, model,
+                        new RuntimeWorkflowGraphMutationService(objectMapper), validation));
+
+        var result = service.generate(new RuntimeWorkflowProposalGenerationRequest(
+                "workflow-phase2", "Risk Flow", "输出结构化风险评估并播报进度", "orders", "model-1", "GENERAL",
+                List.of(), List.of(), List.of(), List.of()));
+
+        assertTrue(result.validationErrors().isEmpty(), "Unexpected validation errors: " + result.validationErrors());
+        assertEquals(4, result.graphSpec().getNodes().size());
+        GraphSpec.Node assess = result.graphSpec().getNodes().stream()
+                .filter(n -> "assess".equals(n.getId())).findFirst().orElseThrow();
+        assertTrue(assess.getConfig().get("outputSchema") instanceof List<?>);
+        assertEquals(2, ((List<?>) assess.getConfig().get("outputSchema")).size());
+        assertEquals(List.of("params.orderId"), assess.getConfig().get("contextVariables"));
+
+        GraphSpec.Node track = result.graphSpec().getNodes().stream()
+                .filter(n -> "track".equals(n.getId())).findFirst().orElseThrow();
+        assertTrue(track.getConfig().get("operations") instanceof List<?>);
+
+        GraphSpec.Node progress = result.graphSpec().getNodes().stream()
+                .filter(n -> "progress".equals(n.getId())).findFirst().orElseThrow();
+        assertEquals(Boolean.TRUE, progress.getConfig().get("continueAfterAnswer"));
+
+        String sentSystemPrompt = model.requests.get(0).getMessages().stream()
+                .filter(message -> "system".equals(message.getRole()))
+                .map(ModelChatRequest.ChatMessage::getContent)
+                .findFirst()
+                .orElseThrow();
+        assertTrue(sentSystemPrompt.contains("strictJsonSchema"));
+        assertTrue(sentSystemPrompt.contains("continueAfterAnswer"));
+        assertTrue(sentSystemPrompt.contains("config.operations"));
+        assertTrue(sentSystemPrompt.contains("hits[0].content"));
+    }
+
+    @Test
+    void preservesCollectInputUserChoiceMcpCallAndCanonicalHumanApprovalInProposal() {
+        ObjectMapper objectMapper = new ObjectMapper();
+        var model = new CapturingModelClient("""
+                {
+                  "summary": "多轮采集、选择、MCP 调用与审批流",
+                  "entryNodeId": "collect_info",
+                  "exitNodeIds": ["done", "rejected_ans", "timeout_ans"],
+                  "nodes": [
+                    {
+                      "id": "collect_info",
+                      "type": "INTERACTION",
+                      "label": "采集工单信息",
+                      "config": {
+                        "interactionType": "COLLECT_INPUT",
+                        "title": "请填写工单信息",
+                        "fields": [{"key": "ticketId", "label": "工单号", "type": "string", "required": true}]
+                      }
+                    },
+                    {
+                      "id": "pick_plan",
+                      "type": "INTERACTION",
+                      "label": "选择处理方案",
+                      "config": {
+                        "interactionType": "USER_CHOICE",
+                        "options": [
+                          {"value": "fast", "label": "加急处理", "route": "urgent_branch"},
+                          {"value": "normal", "label": "常规处理", "route": "normal_branch"}
+                        ]
+                      }
+                    },
+                    {
+                      "id": "call_mcp",
+                      "type": "MCP_CALL",
+                      "label": "查询外部工单",
+                      "config": {
+                        "serverUrl": "https://mcp.example.com/sse",
+                        "toolName": "get_ticket",
+                        "inputMapping": {"id": "var.ticketId"}
+                      }
+                    },
+                    {
+                      "id": "approve_exec",
+                      "type": "HUMAN_APPROVAL",
+                      "label": "主管审批",
+                      "config": {
+                        "title": "确认执行",
+                        "prompt": "确认执行工单 {{ var.ticketId }}",
+                        "assigneeMode": "ASSIGNED",
+                        "approverUserIds": ["alice"],
+                        "timeoutAction": "route_timeout",
+                        "timeoutSeconds": 600
+                      }
+                    },
+                    {"id": "done", "type": "ANSWER", "label": "完成", "config": {"template": "已执行"}},
+                    {"id": "rejected_ans", "type": "ANSWER", "label": "已拒绝", "config": {"template": "已取消"}},
+                    {"id": "timeout_ans", "type": "ANSWER", "label": "超时", "config": {"template": "审批超时"}}
+                  ],
+                  "edges": [
+                    {"from": "collect_info", "to": "pick_plan", "condition": "always"},
+                    {"from": "pick_plan", "to": "call_mcp", "condition": "route:urgent_branch"},
+                    {"from": "pick_plan", "to": "call_mcp", "condition": "route:normal_branch"},
+                    {"from": "call_mcp", "to": "approve_exec", "condition": "always"},
+                    {"from": "approve_exec", "to": "done", "condition": "route:approved"},
+                    {"from": "approve_exec", "to": "rejected_ans", "condition": "route:rejected"},
+                    {"from": "approve_exec", "to": "timeout_ans", "condition": "route:timeout"}
+                  ]
+                }
+                """);
+        var validation = validationService();
+        RuntimeWorkflowProposalGenerationService service = new RuntimeWorkflowProposalGenerationService(
+                objectMapper,
+                model,
+                new RuntimeWorkflowCanvasLayoutService(objectMapper),
+                validation,
+                new RuntimeWorkflowProposalRepairService(objectMapper, model,
+                        new RuntimeWorkflowGraphMutationService(objectMapper), validation),
+                new RuntimeWorkflowNodeCapabilityRegistry());
+
+        var result = service.generate(new RuntimeWorkflowProposalGenerationRequest(
+                "workflow-wave-b", "Ticket Flow", "采集工单并调用 MCP 后审批", "orders", "model-1", "GENERAL",
+                List.of(), List.of(), List.of(), List.of()));
+
+        assertTrue(result.validationErrors().isEmpty(), "Unexpected validation errors: " + result.validationErrors());
+        assertTrue(result.placeholderNodes().isEmpty(), "Configured MCP_CALL must not become a placeholder: " + result.placeholderNodes());
+
+        GraphSpec.Node collect = result.graphSpec().getNodes().stream()
+                .filter(n -> "collect_info".equals(n.getId())).findFirst().orElseThrow();
+        assertEquals("COLLECT_INPUT", collect.getConfig().get("interactionType"));
+        assertEquals(true, ((Map<?, ?>) collect.getConfig().get("behavior")).get("blocking"));
+
+        GraphSpec.Node choice = result.graphSpec().getNodes().stream()
+                .filter(n -> "pick_plan".equals(n.getId())).findFirst().orElseThrow();
+        assertEquals("USER_CHOICE", choice.getConfig().get("interactionType"));
+        assertEquals(2, ((List<?>) choice.getConfig().get("options")).size());
+
+        GraphSpec.Node mcp = result.graphSpec().getNodes().stream()
+                .filter(n -> "call_mcp".equals(n.getId())).findFirst().orElseThrow();
+        assertEquals(null, mcp.getRef(), "MCP_CALL must not emit a Tool CapabilityRef");
+        assertEquals("https://mcp.example.com/sse", mcp.getConfig().get("serverUrl"));
+        assertEquals("get_ticket", mcp.getConfig().get("toolName"));
+
+        GraphSpec.Node approval = result.graphSpec().getNodes().stream()
+                .filter(n -> "approve_exec".equals(n.getId())).findFirst().orElseThrow();
+        assertEquals("ASSIGNED", approval.getConfig().get("approverMode"));
+        assertEquals(List.of("alice"), approval.getConfig().get("approverUsers"));
+        assertEquals("route_timeout", approval.getConfig().get("onTimeout"));
+        assertFalse(approval.getConfig().containsKey("approvers"));
+        assertFalse(approval.getConfig().containsKey("defaultRoute"));
     }
 
     @SuppressWarnings("unchecked")

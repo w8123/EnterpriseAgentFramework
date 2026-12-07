@@ -144,8 +144,9 @@ class RuntimeWorkflowGraphMutationServiceTest {
     void rejectsAddAndUpdateForNonAuthorableNodesButAllowsDelete() {
         GraphSpec.Node approval = GraphSpec.Node.builder()
                 .id("approve")
-                .type("DOCUMENT_EXTRACT")
+                .type("INTERACTION")
                 .name("Approve")
+                .config(Map.of("interactionType", "REVIEW_EDIT"))
                 .build();
         GraphSpec source = GraphSpec.builder()
                 .node(approval)
@@ -175,7 +176,7 @@ class RuntimeWorkflowGraphMutationServiceTest {
                         MutationOperation.Op.UPDATE_NODE,
                         null,
                         "answer",
-                        Map.of("type", "MCP_CALL"),
+                        Map.of("type", "INTERACTION", "config", Map.of("interactionType", "REVIEW_EDIT")),
                         null,
                         null,
                         null,

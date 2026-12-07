@@ -1,0 +1,809 @@
+package com.enterprise.ai.reach.sdk.client;
+
+import com.enterprise.ai.reach.sdk.auth.ReachAiProjectRequestSigner;
+import com.enterprise.ai.reach.sdk.workflow.ReachWorkflow;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
+import java.util.function.Supplier;
+
+/**
+ * Thread-safe Java 8 client for driving published ReachAI Workflows directly from business code.
+ *
+ * <p>Uses project-scoped exact-body HMAC signing ({@link ReachAiProjectRequestSigner}) against
+ * Control's {@code /api/project-workflows/{projectCode}/...} endpoints. Supports synchronous runs,
+ * real-time SSE token streaming, asynchronous start + polling, durable suspend/signal/resume
+ * (including human approval callbacks), and cancellation.</p>
+ */
+public final class ReachWorkflowClient {
+
+    private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+    private final Supplier<ReachAiClientConfig> configuration;
+    private final Transport transport;
+    private final StreamTransport streamTransport;
+    private final ObjectMapper json = new ObjectMapper()
+            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+
+    public ReachWorkflowClient(ReachAiClientConfig config) {
+        this(() -> config, ReachWorkflowClient::defaultExchange, ReachWorkflowClient::defaultStream);
+    }
+
+    public ReachWorkflowClient(Supplier<ReachAiClientConfig> configuration,
+                               Transport transport,
+                               StreamTransport streamTransport) {
+        this.configuration = Objects.requireNonNull(configuration, "configuration");
+        this.transport = Objects.requireNonNull(transport, "transport");
+        this.streamTransport = streamTransport == null ? ReachWorkflowClient::defaultStream : streamTransport;
+    }
+
+    public WorkflowExecutionResult run(String workflowCode, Map<String, Object> inputs) {
+        return run(workflowCode, inputs, RunOptions.defaults());
+    }
+
+    public WorkflowExecutionResult run(String workflowCode, Map<String, Object> inputs, RunOptions options) {
+        Map<String, Object> body = buildRunBody(workflowCode, inputs, options);
+        return parseResult(invokeJson("POST", "/run", body));
+    }
+
+    @SuppressWarnings("unchecked")
+    public <I, O> WorkflowExecutionResult run(ReachWorkflow<I, O> workflow, I input) {
+        Objects.requireNonNull(workflow, "workflow");
+        Map<String, Object> inputMap;
+        if (input == null) {
+            inputMap = Collections.<String, Object>emptyMap();
+        } else if (workflow.isInputWrapped() && workflow.getInputName() != null) {
+            inputMap = Collections.<String, Object>singletonMap(workflow.getInputName(), input);
+        } else {
+            inputMap = json.convertValue(input, Map.class);
+        }
+        return run(workflow.getCode(), inputMap, RunOptions.defaults());
+    }
+
+    public WorkflowExecutionResult start(String workflowCode, Map<String, Object> inputs) {
+        return start(workflowCode, inputs, RunOptions.defaults());
+    }
+
+    public WorkflowExecutionResult start(String workflowCode, Map<String, Object> inputs, RunOptions options) {
+        Map<String, Object> body = buildRunBody(workflowCode, inputs, options);
+        return parseResult(invokeJson("POST", "/start", body));
+    }
+
+    public void stream(String workflowCode, Map<String, Object> inputs, StreamListener listener) {
+        stream(workflowCode, inputs, RunOptions.defaults(), listener);
+    }
+
+    public void stream(String workflowCode, Map<String, Object> inputs, RunOptions options, StreamListener listener) {
+        Objects.requireNonNull(listener, "listener");
+        ReachAiClientConfig config = requireConfig();
+        String path = basePath(config) + "/stream";
+        Map<String, Object> payload = buildRunBody(workflowCode, inputs, options);
+        try {
+            byte[] body = json.writeValueAsBytes(payload);
+            Map<String, String> headers = ReachAiProjectRequestSigner.sign(
+                    config.getAppKey(), config.getAppSecret(), config.getProjectCode(), "POST", path, body)
+                    .toHttpHeaders();
+            streamTransport.stream(config.getEndpoint() + path, headers, body, (eventName, data) ->
+                    dispatchStreamEvent(eventName, data, listener));
+        } catch (IOException ex) {
+            throw new IllegalStateException("ReachAI workflow stream failed", ex);
+        }
+    }
+
+    public WorkflowExecutionResult getExecution(String executionId) {
+        String id = requireExecutionId(executionId);
+        return parseResult(invokeJson("GET", "/executions/" + id, null));
+    }
+
+    public WorkflowExecutionResult signal(String executionId,
+                                          String action,
+                                          Map<String, Object> values,
+                                          String idempotencyKey) {
+        return signal(executionId, action, values, null, idempotencyKey, null);
+    }
+
+    public WorkflowExecutionResult signal(String executionId,
+                                          String action,
+                                          Map<String, Object> values,
+                                          String message,
+                                          String idempotencyKey,
+                                          String actorId) {
+        String id = requireExecutionId(executionId);
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        if (action != null && !action.trim().isEmpty()) {
+            body.put("action", action.trim());
+        }
+        if (values != null) {
+            body.put("values", values);
+        }
+        if (message != null && !message.trim().isEmpty()) {
+            body.put("message", message.trim());
+        }
+        if (idempotencyKey != null && !idempotencyKey.trim().isEmpty()) {
+            body.put("idempotencyKey", idempotencyKey.trim());
+        }
+        if (actorId != null && !actorId.trim().isEmpty()) {
+            body.put("actorId", actorId.trim());
+        }
+        return parseResult(invokeJson("POST", "/executions/" + id + "/signal", body));
+    }
+
+    public WorkflowExecutionResult approve(String executionId, String comment, String idempotencyKey) {
+        Map<String, Object> values = new LinkedHashMap<String, Object>();
+        if (comment != null && !comment.trim().isEmpty()) {
+            values.put("comment", comment.trim());
+        }
+        return signal(executionId, "approved", values, comment, idempotencyKey, null);
+    }
+
+    public WorkflowExecutionResult reject(String executionId, String comment, String idempotencyKey) {
+        Map<String, Object> values = new LinkedHashMap<String, Object>();
+        if (comment != null && !comment.trim().isEmpty()) {
+            values.put("comment", comment.trim());
+        }
+        return signal(executionId, "rejected", values, comment, idempotencyKey, null);
+    }
+
+    public WorkflowExecutionResult cancel(String executionId) {
+        String id = requireExecutionId(executionId);
+        return parseResult(invokeJson("POST", "/executions/" + id + "/cancel", Collections.<String, Object>emptyMap()));
+    }
+
+    /**
+     * Polls an async workflow execution until it leaves {@code RUNNING} (reaching {@code COMPLETED},
+     * {@code WAITING_INPUT}, {@code FAILED}, or {@code CANCELLED}) or until {@code timeoutMs} elapses.
+     */
+    public WorkflowExecutionResult awaitCompletion(String executionId, long pollIntervalMs, long timeoutMs) {
+        String id = requireExecutionId(executionId);
+        long interval = pollIntervalMs < 50L ? 50L : pollIntervalMs;
+        long deadline = System.currentTimeMillis() + (timeoutMs <= 0L ? 120_000L : timeoutMs);
+        while (true) {
+            WorkflowExecutionResult current = getExecution(id);
+            if (!"RUNNING".equalsIgnoreCase(current.getStatus())) {
+                return current;
+            }
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0L) {
+                throw new IllegalStateException("Timed out waiting for workflow execution: " + id);
+            }
+            try {
+                Thread.sleep(Math.min(interval, remaining));
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while waiting for workflow execution: " + id, ex);
+            }
+        }
+    }
+
+    /**
+     * Executes a batch of workflow inputs with bounded concurrency (1..16), preserving input order and isolating
+     * per-item failures. When {@code baseOptions} specifies an {@code idempotencyKey}, each item derives
+     * {@code <baseKey>#<index>} so retries remain deduplicated per item.
+     */
+    public List<BatchItemResult> runBatch(String workflowCode,
+                                          List<Map<String, Object>> batchInputs,
+                                          int maxConcurrency,
+                                          RunOptions baseOptions) {
+        if (batchInputs == null || batchInputs.isEmpty()) {
+            return Collections.emptyList();
+        }
+        int concurrency = Math.max(1, Math.min(16, Math.min(maxConcurrency, batchInputs.size())));
+        ExecutorService pool = Executors.newFixedThreadPool(concurrency, new ThreadFactory() {
+            private int seq = 1;
+
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "reachai-wf-batch-" + (seq++));
+                t.setDaemon(true);
+                return t;
+            }
+        });
+        try {
+            List<Future<BatchItemResult>> futures = new ArrayList<Future<BatchItemResult>>(batchInputs.size());
+            for (int i = 0; i < batchInputs.size(); i++) {
+                final int index = i;
+                final Map<String, Object> itemInput = batchInputs.get(i);
+                final RunOptions itemOptions = deriveBatchItemOptions(baseOptions, index);
+                futures.add(pool.submit(new Callable<BatchItemResult>() {
+                    @Override
+                    public BatchItemResult call() {
+                        try {
+                            WorkflowExecutionResult res = run(workflowCode, itemInput, itemOptions);
+                            return new BatchItemResult(index, res.isSuccess(), res, res.getErrorMessage());
+                        } catch (RuntimeException ex) {
+                            return new BatchItemResult(index, false, null, ex.getMessage());
+                        }
+                    }
+                }));
+            }
+            List<BatchItemResult> results = new ArrayList<BatchItemResult>(batchInputs.size());
+            for (int i = 0; i < futures.size(); i++) {
+                try {
+                    results.add(futures.get(i).get());
+                } catch (Exception ex) {
+                    results.add(new BatchItemResult(i, false, null, ex.getMessage()));
+                }
+            }
+            return results;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    public List<WorkflowExecutionResult> listByBusinessKey(String businessKey) {
+        return listByBusinessKey(businessKey, 20);
+    }
+
+    public List<WorkflowExecutionResult> listByBusinessKey(String businessKey, int limit) {
+        if (businessKey == null || businessKey.trim().isEmpty()) {
+            throw new IllegalArgumentException("businessKey is required");
+        }
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        body.put("businessKey", businessKey.trim());
+        body.put("limit", Integer.valueOf(Math.max(1, Math.min(100, limit))));
+        JsonNode data = invokeJson("POST", "/executions/query", body);
+        JsonNode items = data.get("items");
+        if (items == null || !items.isArray()) {
+            return Collections.emptyList();
+        }
+        List<WorkflowExecutionResult> results = new ArrayList<WorkflowExecutionResult>(items.size());
+        for (int i = 0; i < items.size(); i++) {
+            results.add(parseResult(items.get(i)));
+        }
+        return results;
+    }
+
+    public JsonNode getTrace(String executionId) {
+        if (executionId == null || executionId.trim().isEmpty()) {
+            throw new IllegalArgumentException("executionId is required");
+        }
+        return invokeJson("GET", "/executions/" + executionId.trim() + "/trace", null);
+    }
+
+    /**
+     * Verifies the {@code X-ReachAI-Webhook-Signature} header sent by ReachAI workflow webhooks
+     * in constant time ({@code sha256=HMAC_SHA256(secret, timestamp + "\n" + rawBody)}).
+     */
+    public static boolean verifyWebhookSignature(String secret,
+                                                 String timestamp,
+                                                 String rawBody,
+                                                 String signatureHeader) {
+        if (secret == null || secret.isEmpty() || timestamp == null || rawBody == null || signatureHeader == null) {
+            return false;
+        }
+        String trimmed = signatureHeader.trim();
+        String expectedPrefix = "sha256=";
+        if (!trimmed.startsWith(expectedPrefix)) {
+            return false;
+        }
+        String providedHex = trimmed.substring(expectedPrefix.length()).toLowerCase();
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] digest = mac.doFinal((timestamp + "\n" + rawBody).getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (int i = 0; i < digest.length; i++) {
+                int v = digest[i] & 0xFF;
+                if (v < 16) hex.append('0');
+                hex.append(Integer.toHexString(v));
+            }
+            return MessageDigest.isEqual(
+                    hex.toString().getBytes(StandardCharsets.UTF_8),
+                    providedHex.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    private static RunOptions deriveBatchItemOptions(RunOptions base, int index) {
+        if (base == null) {
+            return RunOptions.defaults();
+        }
+        RunOptions copy = RunOptions.defaults()
+                .versionId(base.getVersionId())
+                .message(base.getMessage())
+                .timeoutMs(base.getTimeoutMs())
+                .actorId(base.getActorId())
+                .callbackUrl(base.getCallbackUrl())
+                .callbackSecret(base.getCallbackSecret())
+                .webhookFormat(base.getWebhookFormat());
+        if (base.getIdempotencyKey() != null && !base.getIdempotencyKey().trim().isEmpty()) {
+            copy.idempotencyKey(base.getIdempotencyKey().trim() + "#" + index);
+        }
+        if (base.getBusinessKey() != null && !base.getBusinessKey().trim().isEmpty()) {
+            copy.businessKey(base.getBusinessKey().trim() + "#" + index);
+        }
+        return copy;
+    }
+
+    private void dispatchStreamEvent(String eventName, String rawData, StreamListener listener) {
+        if (rawData == null || rawData.trim().isEmpty()) {
+            return;
+        }
+        try {
+            JsonNode node = json.readTree(rawData);
+            if ("message.delta".equals(eventName)) {
+                listener.onDelta(textOrEmpty(node, "text"));
+            } else if ("node.started".equals(eventName)) {
+                listener.onNodeStarted(textOrNull(node, "nodeId"), textOrNull(node, "nodeType"));
+            } else if ("node.completed".equals(eventName)) {
+                listener.onNodeCompleted(textOrNull(node, "nodeId"), textOrNull(node, "nodeType"));
+            } else if ("execution.completed".equals(eventName)) {
+                listener.onCompleted(parseResult(node));
+            } else if ("execution.waiting".equals(eventName)) {
+                listener.onWaiting(parseResult(node));
+            } else if ("execution.cancelled".equals(eventName)) {
+                listener.onCancelled(parseResult(node));
+            } else if ("execution.failed".equals(eventName) || "execution.error".equals(eventName)) {
+                listener.onError(textOrNull(node, "code"),
+                        firstText(textOrNull(node, "errorMessage"), textOrNull(node, "message")));
+            }
+        } catch (IOException ex) {
+            listener.onError("STREAM_PARSE_ERROR", ex.getMessage());
+        }
+    }
+
+    private Map<String, Object> buildRunBody(String workflowCode, Map<String, Object> inputs, RunOptions options) {
+        if (workflowCode == null || workflowCode.trim().isEmpty()) {
+            throw new IllegalArgumentException("workflowCode is required");
+        }
+        RunOptions effective = options == null ? RunOptions.defaults() : options;
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        body.put("workflowCode", workflowCode.trim());
+        if (effective.getVersionId() != null) {
+            body.put("versionId", effective.getVersionId());
+        }
+        if (effective.getMessage() != null && !effective.getMessage().trim().isEmpty()) {
+            body.put("message", effective.getMessage().trim());
+        }
+        if (inputs != null) {
+            body.put("inputs", inputs);
+        }
+        if (effective.getTimeoutMs() != null) {
+            body.put("timeoutMs", effective.getTimeoutMs());
+        }
+        if (effective.getActorId() != null && !effective.getActorId().trim().isEmpty()) {
+            body.put("actorId", effective.getActorId().trim());
+        }
+        if (effective.getIdempotencyKey() != null && !effective.getIdempotencyKey().trim().isEmpty()) {
+            body.put("idempotencyKey", effective.getIdempotencyKey().trim());
+        }
+        if (effective.getBusinessKey() != null && !effective.getBusinessKey().trim().isEmpty()) {
+            body.put("businessKey", effective.getBusinessKey().trim());
+        }
+        if (effective.getCallbackUrl() != null && !effective.getCallbackUrl().trim().isEmpty()) {
+            body.put("callbackUrl", effective.getCallbackUrl().trim());
+        }
+        if (effective.getCallbackSecret() != null && !effective.getCallbackSecret().trim().isEmpty()) {
+            body.put("callbackSecret", effective.getCallbackSecret().trim());
+        }
+        if (effective.getWebhookFormat() != null && !effective.getWebhookFormat().trim().isEmpty()) {
+            body.put("webhookFormat", effective.getWebhookFormat().trim());
+        }
+        return body;
+    }
+
+    private JsonNode invokeJson(String method, String suffix, Map<String, Object> payload) {
+        ReachAiClientConfig config = requireConfig();
+        String path = basePath(config) + suffix;
+        try {
+            byte[] body = "GET".equals(method) ? new byte[0] : json.writeValueAsBytes(payload == null ? Collections.emptyMap() : payload);
+            Map<String, String> headers = ReachAiProjectRequestSigner.sign(
+                    config.getAppKey(), config.getAppSecret(), config.getProjectCode(), method, path, body)
+                    .toHttpHeaders();
+            String raw = transport.exchange(method, config.getEndpoint() + path, headers, body);
+            JsonNode envelope = json.readTree(raw);
+            if (envelope == null || !envelope.path("code").isInt() || envelope.path("code").intValue() != 200
+                    || !envelope.hasNonNull("data")) {
+                String msg = envelope == null ? "empty response" : envelope.path("message").asText("workflow request failed");
+                throw new IllegalStateException("ReachAI workflow request failed: " + msg);
+            }
+            return envelope.get("data");
+        } catch (IOException ex) {
+            throw new IllegalStateException("ReachAI workflow request failed", ex);
+        }
+    }
+
+    private WorkflowExecutionResult parseResult(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            throw new IllegalStateException("Expected workflow execution JSON object");
+        }
+        return new WorkflowExecutionResult(
+                textOrNull(node, "executionId"),
+                textOrNull(node, "traceId"),
+                textOrNull(node, "projectCode"),
+                textOrNull(node, "workflowId"),
+                textOrNull(node, "workflowCode"),
+                node.hasNonNull("versionId") ? Long.valueOf(node.get("versionId").asLong()) : null,
+                textOrNull(node, "status"),
+                node.path("success").asBoolean(false),
+                node.path("waiting").asBoolean(false),
+                textOrNull(node, "code"),
+                textOrNull(node, "answer"),
+                node.has("structuredOutput") && !node.get("structuredOutput").isNull() ? node.get("structuredOutput") : null,
+                textOrNull(node, "nodeId"),
+                textOrNull(node, "nodeType"),
+                textOrNull(node, "interactionId"),
+                node.has("uiRequest") && !node.get("uiRequest").isNull() ? node.get("uiRequest") : null,
+                textOrNull(node, "errorMessage"),
+                textOrNull(node, "idempotencyKey"),
+                textOrNull(node, "businessKey"),
+                json);
+    }
+
+    private ReachAiClientConfig requireConfig() {
+        ReachAiClientConfig config = Objects.requireNonNull(configuration.get(), "ReachAI configuration");
+        if (!config.getProjectCode().matches("[a-z0-9][a-z0-9_-]{0,95}")) {
+            throw new IllegalArgumentException("Invalid ReachAI project code");
+        }
+        return config;
+    }
+
+    private static String basePath(ReachAiClientConfig config) {
+        return "/api/project-workflows/" + config.getProjectCode();
+    }
+
+    private static String requireExecutionId(String executionId) {
+        if (executionId == null || !executionId.trim().matches("[A-Za-z0-9_-]{4,96}")) {
+            throw new IllegalArgumentException("Invalid executionId");
+        }
+        return executionId.trim();
+    }
+
+    private static String textOrNull(JsonNode node, String field) {
+        return node.hasNonNull(field) ? node.get(field).asText() : null;
+    }
+
+    private static String textOrEmpty(JsonNode node, String field) {
+        return node.hasNonNull(field) ? node.get(field).asText() : "";
+    }
+
+    private static String firstText(String first, String second) {
+        return (first != null && !first.trim().isEmpty()) ? first : second;
+    }
+
+    @FunctionalInterface
+    public interface Transport {
+        String exchange(String method, String url, Map<String, String> headers, byte[] body) throws IOException;
+    }
+
+    @FunctionalInterface
+    public interface SseEventConsumer {
+        void onEvent(String eventName, String data);
+    }
+
+    @FunctionalInterface
+    public interface StreamTransport {
+        void stream(String url, Map<String, String> headers, byte[] body, SseEventConsumer consumer) throws IOException;
+    }
+
+    public interface StreamListener {
+        default void onDelta(String text) { }
+        default void onNodeStarted(String nodeId, String nodeType) { }
+        default void onNodeCompleted(String nodeId, String nodeType) { }
+        default void onCompleted(WorkflowExecutionResult result) { }
+        default void onWaiting(WorkflowExecutionResult result) { }
+        default void onCancelled(WorkflowExecutionResult result) { }
+        default void onError(String code, String message) { }
+    }
+
+    private static String defaultExchange(String method, String url, Map<String, String> headers, byte[] body)
+            throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(300000);
+            connection.setRequestMethod(method);
+            connection.setRequestProperty("Accept", "application/json");
+            headers.forEach(connection::setRequestProperty);
+            if (!"GET".equals(method)) {
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(body.length);
+                connection.setRequestProperty("Content-Type", "application/json");
+                try (OutputStream stream = connection.getOutputStream()) {
+                    stream.write(body);
+                }
+            }
+            int status = connection.getResponseCode();
+            InputStream stream = status >= 200 && status < 300
+                    ? connection.getInputStream()
+                    : connection.getErrorStream();
+            String responseText = readBounded(stream);
+            if (status < 200 || status >= 300) {
+                throw new IOException("ReachAI workflow request returned HTTP " + status + ": " + responseText);
+            }
+            return responseText;
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static void defaultStream(String url, Map<String, String> headers, byte[] body, SseEventConsumer consumer)
+            throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(600000);
+            connection.setRequestMethod("POST");
+            connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(body.length);
+            connection.setRequestProperty("Content-Type", "application/json");
+            connection.setRequestProperty("Accept", "text/event-stream");
+            headers.forEach(connection::setRequestProperty);
+            try (OutputStream stream = connection.getOutputStream()) {
+                stream.write(body);
+            }
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                throw new IOException("ReachAI workflow stream returned HTTP " + status);
+            }
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
+                String eventName = "message";
+                StringBuilder data = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.isEmpty()) {
+                        if (data.length() > 0) {
+                            consumer.onEvent(eventName, data.toString());
+                            data.setLength(0);
+                        }
+                        eventName = "message";
+                        continue;
+                    }
+                    if (line.startsWith(":")) {
+                        continue;
+                    }
+                    if (line.startsWith("event:")) {
+                        eventName = line.substring(6).trim();
+                    } else if (line.startsWith("data:")) {
+                        if (data.length() > 0) {
+                            data.append('\n');
+                        }
+                        String piece = line.substring(5);
+                        if (piece.startsWith(" ")) {
+                            piece = piece.substring(1);
+                        }
+                        data.append(piece);
+                    }
+                }
+                if (data.length() > 0) {
+                    consumer.onEvent(eventName, data.toString());
+                }
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static String readBounded(InputStream stream) throws IOException {
+        if (stream == null) {
+            return "";
+        }
+        try (InputStream in = stream) {
+            ByteArrayOutputStream result = new ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            int count;
+            while ((count = in.read(buffer)) != -1) {
+                if (result.size() + count > MAX_RESPONSE_BYTES) {
+                    throw new IOException("Workflow response too large");
+                }
+                result.write(buffer, 0, count);
+            }
+            return new String(result.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    public static final class RunOptions {
+        private Long versionId;
+        private String message;
+        private Long timeoutMs;
+        private String actorId;
+        private String idempotencyKey;
+        private String businessKey;
+        private String callbackUrl;
+        private String callbackSecret;
+        private String webhookFormat;
+
+        public static RunOptions defaults() {
+            return new RunOptions();
+        }
+
+        public RunOptions versionId(Long versionId) {
+            this.versionId = versionId;
+            return this;
+        }
+
+        public RunOptions message(String message) {
+            this.message = message;
+            return this;
+        }
+
+        public RunOptions timeoutMs(Long timeoutMs) {
+            this.timeoutMs = timeoutMs;
+            return this;
+        }
+
+        public RunOptions actorId(String actorId) {
+            this.actorId = actorId;
+            return this;
+        }
+
+        public RunOptions idempotencyKey(String idempotencyKey) {
+            this.idempotencyKey = idempotencyKey;
+            return this;
+        }
+
+        public RunOptions businessKey(String businessKey) {
+            this.businessKey = businessKey;
+            return this;
+        }
+
+        public RunOptions callbackUrl(String callbackUrl) {
+            this.callbackUrl = callbackUrl;
+            return this;
+        }
+
+        public RunOptions callbackSecret(String callbackSecret) {
+            this.callbackSecret = callbackSecret;
+            return this;
+        }
+
+        public RunOptions webhookFormat(String webhookFormat) {
+            this.webhookFormat = webhookFormat;
+            return this;
+        }
+
+        public Long getVersionId() { return versionId; }
+        public String getMessage() { return message; }
+        public Long getTimeoutMs() { return timeoutMs; }
+        public String getActorId() { return actorId; }
+        public String getIdempotencyKey() { return idempotencyKey; }
+        public String getBusinessKey() { return businessKey; }
+        public String getCallbackUrl() { return callbackUrl; }
+        public String getCallbackSecret() { return callbackSecret; }
+        public String getWebhookFormat() { return webhookFormat; }
+    }
+
+    public static final class BatchItemResult {
+        private final int index;
+        private final boolean success;
+        private final WorkflowExecutionResult result;
+        private final String errorMessage;
+
+        BatchItemResult(int index, boolean success, WorkflowExecutionResult result, String errorMessage) {
+            this.index = index;
+            this.success = success;
+            this.result = result;
+            this.errorMessage = errorMessage;
+        }
+
+        public int getIndex() { return index; }
+        public boolean isSuccess() { return success; }
+        public WorkflowExecutionResult getResult() { return result; }
+        public String getErrorMessage() { return errorMessage; }
+    }
+
+    public static final class WorkflowExecutionResult {
+        private final String executionId;
+        private final String traceId;
+        private final String projectCode;
+        private final String workflowId;
+        private final String workflowCode;
+        private final Long versionId;
+        private final String status;
+        private final boolean success;
+        private final boolean waiting;
+        private final String code;
+        private final String answer;
+        private final JsonNode structuredOutput;
+        private final String nodeId;
+        private final String nodeType;
+        private final String interactionId;
+        private final JsonNode uiRequest;
+        private final String errorMessage;
+        private final String idempotencyKey;
+        private final String businessKey;
+        private final ObjectMapper mapper;
+
+        WorkflowExecutionResult(String executionId,
+                                String traceId,
+                                String projectCode,
+                                String workflowId,
+                                String workflowCode,
+                                Long versionId,
+                                String status,
+                                boolean success,
+                                boolean waiting,
+                                String code,
+                                String answer,
+                                JsonNode structuredOutput,
+                                String nodeId,
+                                String nodeType,
+                                String interactionId,
+                                JsonNode uiRequest,
+                                String errorMessage,
+                                String idempotencyKey,
+                                String businessKey,
+                                ObjectMapper mapper) {
+            this.executionId = executionId;
+            this.traceId = traceId;
+            this.projectCode = projectCode;
+            this.workflowId = workflowId;
+            this.workflowCode = workflowCode;
+            this.versionId = versionId;
+            this.status = status;
+            this.success = success;
+            this.waiting = waiting;
+            this.code = code;
+            this.answer = answer;
+            this.structuredOutput = structuredOutput;
+            this.nodeId = nodeId;
+            this.nodeType = nodeType;
+            this.interactionId = interactionId;
+            this.uiRequest = uiRequest;
+            this.errorMessage = errorMessage;
+            this.idempotencyKey = idempotencyKey;
+            this.businessKey = businessKey;
+            this.mapper = mapper;
+        }
+
+        public String getExecutionId() { return executionId; }
+        public String getTraceId() { return traceId; }
+        public String getProjectCode() { return projectCode; }
+        public String getWorkflowId() { return workflowId; }
+        public String getWorkflowCode() { return workflowCode; }
+        public Long getVersionId() { return versionId; }
+        public String getStatus() { return status; }
+        public boolean isSuccess() { return success; }
+        public boolean isWaiting() { return waiting; }
+        public String getCode() { return code; }
+        public String getAnswer() { return answer; }
+        public JsonNode getStructuredOutput() { return structuredOutput; }
+        public String getNodeId() { return nodeId; }
+        public String getNodeType() { return nodeType; }
+        public String getInteractionId() { return interactionId; }
+        public JsonNode getUiRequest() { return uiRequest; }
+        public String getErrorMessage() { return errorMessage; }
+        public String getIdempotencyKey() { return idempotencyKey; }
+        public String getBusinessKey() { return businessKey; }
+
+        public <T> T structuredOutputAs(Class<T> type) {
+            Objects.requireNonNull(type, "type");
+            if (structuredOutput == null) {
+                return null;
+            }
+            try {
+                return mapper.treeToValue(structuredOutput, type);
+            } catch (IOException ex) {
+                throw new IllegalStateException("Workflow structuredOutput does not match " + type.getName(), ex);
+            }
+        }
+    }
+}

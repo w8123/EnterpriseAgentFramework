@@ -1,74 +1,238 @@
 <template>
   <div class="node-specific-panel">
-    <ConfigSection title="代码" description="在沙箱里运行 JavaScript，或用表达式直接拼出输出字段">
+    <ConfigSection title="代码" description="在沙箱里运行 JavaScript / Python，或用表达式直接拼出输出字段">
       <el-form-item label="方式">
-        <el-radio-group v-model="language">
-          <el-radio value="javascript">JavaScript</el-radio>
-          <el-radio value="expression">表达式</el-radio>
-        </el-radio-group>
+        <el-segmented
+          v-model="language"
+          :options="[
+            { label: 'JavaScript', value: 'javascript' },
+            { label: 'Python', value: 'python' },
+            { label: '表达式', value: 'expression' },
+          ]"
+        />
       </el-form-item>
-      <template v-if="language === 'javascript'">
-        <el-form-item label="输入变量">
+      <template v-if="language === 'javascript' || language === 'python'">
+        <div class="field-table-head">
+          <strong>输入变量（inputs.名称）</strong>
+          <el-button size="small" type="primary" plain @click="addInputRow">添加输入</el-button>
+        </div>
+        <div v-for="(row, index) in inputRows" :key="`in-${index}`" class="kv-row">
           <el-input
-            v-model="inputsText"
-            type="textarea"
-            :rows="3"
-            placeholder="每行一个：名称 = 变量路径或模板&#10;text = lastOutput&#10;items = var.orders"
-            @change="commitInputs"
+            :model-value="row.key"
+            placeholder="变量名，如 items"
+            @update:model-value="updateInputRow(index, { key: String($event || '') })"
           />
-          <div class="hint">代码里用 inputs.名称 读取。</div>
-        </el-form-item>
+          <StudioVariableSelect
+            :model-value="row.value"
+            :variable-options="variableOptions"
+            placeholder="选择上游变量或常量"
+            @update:model-value="updateInputRow(index, { value: $event })"
+          />
+          <el-button text type="danger" @click="removeInputRow(index)">删除</el-button>
+        </div>
+        <div v-if="!inputRows.length" class="panel-empty-row">暂未绑定输入变量；代码里可通过 <code>inputs</code> 读取。</div>
+
         <el-form-item label="代码">
+          <template #label>
+            <div class="code-label-row">
+              <span>{{ language === 'python' ? 'Python 3 代码' : 'JavaScript 代码' }}</span>
+              <el-dropdown trigger="click" @command="applySnippet">
+                <el-button size="small" text type="primary">插入模板</el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item v-for="item in activeSnippets" :key="item.key" :command="item.key">
+                      {{ item.label }}
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </div>
+          </template>
           <el-input
-            v-model="codeText"
+            :model-value="codeText"
             type="textarea"
             class="code-editor"
             :rows="12"
             spellcheck="false"
-            @change="commitCode"
+            @update:model-value="onCodeInput"
+            @keydown.tab.prevent="insertTab"
           />
-          <div class="hint">
-            需要定义 <code>function main(inputs) {...}</code> 并返回一个对象。不能访问网络、文件和系统，默认最多运行 3 秒。
+          <div v-if="language === 'python'" class="hint">
+            定义 <code>def main(inputs): ...</code>（或按输入变量名声明参数）并返回字典。支持 <code>json/math/re/datetime/collections</code> 等纯计算标准库与 <code>print(...)</code> 调试输出；禁止网络、文件、系统调用与危险内建函数，默认限时 3 秒。
+          </div>
+          <div v-else class="hint">
+            定义 <code>function main(inputs) { ... }</code> 或 <code>const main = (inputs) =&gt; ({ ... })</code> 并返回对象。
+            支持 <code>console.log(...)</code> 调试输出；不能访问网络、文件和系统，默认限时 3 秒。
           </div>
         </el-form-item>
-        <el-form-item label="输出字段">
+
+        <div class="field-table-head">
+          <strong>输出字段声明</strong>
+          <el-button size="small" type="primary" plain @click="addOutputRow">添加输出</el-button>
+        </div>
+        <div v-for="(row, index) in outputRows" :key="`out-${index}`" class="kv-row">
           <el-input
-            v-model="outputsText"
-            type="textarea"
-            :rows="3"
-            placeholder="每行一个：字段名 = 类型&#10;result = string&#10;total = number"
-            @change="commitOutputs"
+            :model-value="row.key"
+            placeholder="输出字段名，如 total"
+            @update:model-value="updateOutputRow(index, { key: String($event || '') })"
           />
-          <div class="hint">返回的对象必须包含这些字段；后续节点用 nodeOutput.节点ID.字段名 引用。</div>
-        </el-form-item>
+          <el-select
+            :model-value="row.value || 'string'"
+            style="width: 100%"
+            @update:model-value="updateOutputRow(index, { value: String($event || 'string') })"
+          >
+            <el-option v-for="t in OUTPUT_TYPES" :key="t.value" :label="t.label" :value="t.value" />
+          </el-select>
+          <el-button text type="danger" @click="removeOutputRow(index)">删除</el-button>
+        </div>
+        <div class="hint">返回的对象必须包含上述字段；后续节点用 <code>nodeOutput.{{ nodeId || '节点ID' }}.字段名</code> 引用。</div>
+
         <el-form-item label="运行时限">
-          <el-input-number v-model="timeoutSeconds" :min="0.1" :max="10" :step="0.5" :precision="1" />
-          <span class="hint-inline">秒</span>
+          <div class="timeout-row">
+            <el-input-number v-model="timeoutSeconds" :min="0.1" :max="10" :step="0.5" :precision="1" />
+            <span class="hint-inline">秒</span>
+          </div>
         </el-form-item>
       </template>
-      <el-form-item v-else label="输出字段">
-        <el-input
-          v-model="outputsText"
-          type="textarea"
-          :rows="6"
-          placeholder="每行一个：字段名 = 变量路径或模板&#10;result = lastOutput&#10;customerId = params.customerId"
-          @change="commitOutputs"
-        />
-      </el-form-item>
+
+      <template v-else>
+        <div class="field-table-head">
+          <strong>输出字段（表达式 / 模板）</strong>
+          <el-button size="small" type="primary" plain @click="addOutputRow">添加输出</el-button>
+        </div>
+        <div v-for="(row, index) in outputRows" :key="`expr-${index}`" class="kv-row">
+          <el-input
+            :model-value="row.key"
+            placeholder="字段名，如 result"
+            @update:model-value="updateOutputRow(index, { key: String($event || '') })"
+          />
+          <StudioVariableSelect
+            :model-value="row.value"
+            :variable-options="variableOptions"
+            placeholder="变量路径或模板，如 lastOutput"
+            @update:model-value="updateOutputRow(index, { value: $event })"
+          />
+          <el-button text type="danger" @click="removeOutputRow(index)">删除</el-button>
+        </div>
+        <div v-if="!outputRows.length" class="panel-empty-row">表达式模式至少需要 1 个输出字段。</div>
+      </template>
     </ConfigSection>
   </div>
 </template>
 
 <script setup lang="ts">
 import ConfigSection from './ConfigSection.vue'
+import StudioVariableSelect from './StudioVariableSelect.vue'
 import { computed, ref, watch } from 'vue'
-import type { CanvasNodeData, CodeNodeConfig } from '@/types/studio'
-import { formatMap, parseMap } from './panelUtils'
-import { DEFAULT_CODE_TEMPLATE } from '@/utils/studio/defaults'
+import type { CanvasNodeData, CodeNodeConfig, StudioVariableOption } from '@/types/studio'
+import { DEFAULT_CODE_TEMPLATE, DEFAULT_PYTHON_CODE_TEMPLATE } from '@/utils/studio/defaults'
 
 const props = defineProps<{
   data: CanvasNodeData
+  nodeId?: string
+  variableOptions?: Array<string | StudioVariableOption>
 }>()
+
+const OUTPUT_TYPES = [
+  { label: '文本 (string)', value: 'string' },
+  { label: '数字 (number)', value: 'number' },
+  { label: '布尔 (boolean)', value: 'boolean' },
+  { label: '对象 (object)', value: 'object' },
+  { label: '数组 (array)', value: 'array' },
+  { label: '任意 (any)', value: 'any' },
+]
+
+const CODE_SNIPPETS: Array<{ key: string; label: string; inputs: Record<string, string>; outputs: Record<string, string>; code: string }> = [
+  {
+    key: 'clean',
+    label: '文本清洗与统计',
+    inputs: { text: 'lastOutput' },
+    outputs: { result: 'string', length: 'number' },
+    code: DEFAULT_CODE_TEMPLATE,
+  },
+  {
+    key: 'sum',
+    label: '数组求和与均值',
+    inputs: { items: 'var.items' },
+    outputs: { total: 'number', count: 'number', average: 'number' },
+    code: `function main(inputs) {
+  const list = Array.isArray(inputs.items) ? inputs.items : []
+  const total = list.reduce((acc, item) => acc + Number(item?.amount ?? item ?? 0), 0)
+  return {
+    total,
+    count: list.length,
+    average: list.length ? Number((total / list.length).toFixed(2)) : 0,
+  }
+}`,
+  },
+  {
+    key: 'json_parse',
+    label: 'JSON 解析与提取',
+    inputs: { raw: 'lastOutput' },
+    outputs: { ok: 'boolean', data: 'object' },
+    code: `function main(inputs) {
+  try {
+    const data = typeof inputs.raw === 'string' ? JSON.parse(inputs.raw) : (inputs.raw || {})
+    return { ok: true, data }
+  } catch (e) {
+    console.warn('JSON parse failed:', e.message)
+    return { ok: false, data: {} }
+  }
+}`,
+  },
+  {
+    key: 'format_date',
+    label: '日期编号格式化',
+    inputs: { prefix: 'SO', seq: '1' },
+    outputs: { code: 'string' },
+    code: `function main(inputs) {
+  const now = new Date()
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  const seq = String(inputs.seq || 1).padStart(4, '0')
+  return { code: \`\${inputs.prefix || 'NO'}-\${y}\${m}\${d}-\${seq}\` }
+}`,
+  },
+]
+
+const PYTHON_SNIPPETS: Array<{ key: string; label: string; inputs: Record<string, string>; outputs: Record<string, string>; code: string }> = [
+  {
+    key: 'py_clean',
+    label: '文本清洗与统计',
+    inputs: { text: 'lastOutput' },
+    outputs: { result: 'string', length: 'number' },
+    code: DEFAULT_PYTHON_CODE_TEMPLATE,
+  },
+  {
+    key: 'py_sum',
+    label: '列表汇总与均值',
+    inputs: { items: 'var.items' },
+    outputs: { total: 'number', count: 'number', average: 'number' },
+    code: `def main(inputs):
+  items = inputs.get("items") or []
+  vals = [float(x.get("amount", 0) if isinstance(x, dict) else x) for x in items]
+  total = sum(vals)
+  count = len(vals)
+  return {
+    "total": round(total, 2),
+    "count": count,
+    "average": round(total / count, 2) if count else 0,
+  }`,
+  },
+  {
+    key: 'py_regex',
+    label: '正则批量提取',
+    inputs: { text: 'lastOutput' },
+    outputs: { matches: 'array', count: 'number' },
+    code: `import re
+
+def main(inputs):
+  text = str(inputs.get("text") or "")
+  matches = re.findall(r"[A-Z]{2,}-\\d+", text)
+  return {"matches": matches, "count": len(matches)}`,
+  },
+]
 
 const FALLBACK: CodeNodeConfig = { language: 'expression', code: '', outputs: { result: 'lastOutput' } }
 
@@ -79,46 +243,146 @@ function write(patch: Partial<CodeNodeConfig>) {
   props.data.codeConfig = { ...config.value, ...patch }
 }
 
+const savedJsDraft = ref<{ code: string; inputs: Record<string, string>; outputs: Record<string, string> } | null>(null)
+const savedPyDraft = ref<{ code: string; inputs: Record<string, string>; outputs: Record<string, string> } | null>(null)
+const savedExprDraft = ref<Record<string, string> | null>(null)
+
 const language = computed({
-  get: () => config.value.language === 'javascript' ? 'javascript' : 'expression',
+  get: (): CodeNodeConfig['language'] => {
+    if (config.value.language === 'javascript') return 'javascript'
+    if (config.value.language === 'python') return 'python'
+    return 'expression'
+  },
   set: (value: CodeNodeConfig['language']) => {
-    if (value === 'javascript') {
-      const code = config.value.code && config.value.code.includes('function main') ? config.value.code : DEFAULT_CODE_TEMPLATE
-      write({
-        language: 'javascript',
-        code,
-        inputs: config.value.inputs && Object.keys(config.value.inputs).length ? config.value.inputs : { text: 'lastOutput' },
-        outputs: { result: 'string', length: 'number' },
-      })
+    const prev = config.value.language
+    if (prev === 'javascript') {
+      savedJsDraft.value = { code: config.value.code || '', inputs: { ...(config.value.inputs || {}) }, outputs: { ...(config.value.outputs || {}) } }
+    } else if (prev === 'python') {
+      savedPyDraft.value = { code: config.value.code || '', inputs: { ...(config.value.inputs || {}) }, outputs: { ...(config.value.outputs || {}) } }
     } else {
-      write({ language: 'expression', inputs: undefined, timeoutMs: undefined, outputs: { result: 'lastOutput' } })
+      savedExprDraft.value = { ...(config.value.outputs || {}) }
+    }
+
+    if (value === 'javascript') {
+      const draft = savedJsDraft.value
+      const code = draft?.code || DEFAULT_CODE_TEMPLATE
+      const inputs = draft?.inputs || (config.value.inputs && Object.keys(config.value.inputs).length ? config.value.inputs : { text: 'lastOutput' })
+      const outputs = draft?.outputs || { result: 'string', length: 'number' }
+      write({ language: 'javascript', code, inputs, outputs })
+    } else if (value === 'python') {
+      const draft = savedPyDraft.value
+      const code = draft?.code || DEFAULT_PYTHON_CODE_TEMPLATE
+      const inputs = draft?.inputs || (config.value.inputs && Object.keys(config.value.inputs).length ? config.value.inputs : { text: 'lastOutput' })
+      const outputs = draft?.outputs || { result: 'string', length: 'number' }
+      write({ language: 'python', code, inputs, outputs })
+    } else {
+      write({
+        language: 'expression',
+        inputs: undefined,
+        timeoutMs: undefined,
+        outputs: savedExprDraft.value && Object.keys(savedExprDraft.value).length
+          ? savedExprDraft.value
+          : { result: 'lastOutput' },
+      })
     }
   },
 })
 
-const inputsText = ref('')
+const activeSnippets = computed(() => (language.value === 'python' ? PYTHON_SNIPPETS : CODE_SNIPPETS))
+
+interface KvRow {
+  key: string
+  value: string
+}
+
+const inputRows = ref<KvRow[]>([])
+const outputRows = ref<KvRow[]>([])
 const codeText = ref('')
-const outputsText = ref('')
+
+function toRows(record?: Record<string, string>): KvRow[] {
+  return Object.entries(record || {}).map(([key, value]) => ({ key, value: value == null ? '' : String(value) }))
+}
+
+function toRecord(rows: KvRow[]): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const row of rows) {
+    const key = row.key.trim()
+    if (key) out[key] = row.value
+  }
+  return out
+}
+
 watch(
   () => [props.data, config.value] as const,
   () => {
-    inputsText.value = formatMap(config.value.inputs)
     codeText.value = config.value.code || ''
-    outputsText.value = formatMap(config.value.outputs)
+    if (JSON.stringify(toRecord(inputRows.value)) !== JSON.stringify(config.value.inputs || {})) {
+      inputRows.value = toRows(config.value.inputs)
+    }
+    if (JSON.stringify(toRecord(outputRows.value)) !== JSON.stringify(config.value.outputs || {})) {
+      outputRows.value = toRows(config.value.outputs)
+    }
   },
-  { immediate: true },
+  { immediate: true, deep: true },
 )
 
-function commitInputs() {
-  const next = parseMap(inputsText.value)
-  if (JSON.stringify(next) !== JSON.stringify(config.value.inputs || {})) write({ inputs: next })
+function onCodeInput(val: string) {
+  codeText.value = val
+  write({ code: val })
 }
-function commitCode() {
-  if (codeText.value !== (config.value.code || '')) write({ code: codeText.value })
+
+function insertTab(event: KeyboardEvent) {
+  const target = event.target as HTMLTextAreaElement | null
+  if (!target) return
+  const start = target.selectionStart ?? codeText.value.length
+  const end = target.selectionEnd ?? codeText.value.length
+  const next = `${codeText.value.slice(0, start)}  ${codeText.value.slice(end)}`
+  onCodeInput(next)
+  requestAnimationFrame(() => {
+    target.selectionStart = target.selectionEnd = start + 2
+  })
 }
-function commitOutputs() {
-  const next = parseMap(outputsText.value)
-  if (JSON.stringify(next) !== JSON.stringify(config.value.outputs || {})) write({ outputs: next })
+
+function applySnippet(key: string) {
+  const found = activeSnippets.value.find((item) => item.key === key)
+  if (!found) return
+  write({
+    language: language.value === 'python' ? 'python' : 'javascript',
+    code: found.code,
+    inputs: { ...found.inputs },
+    outputs: { ...found.outputs },
+  })
+}
+
+function addInputRow() {
+  inputRows.value = [...inputRows.value, { key: `arg${inputRows.value.length + 1}`, value: '' }]
+  write({ inputs: toRecord(inputRows.value) })
+}
+
+function updateInputRow(index: number, patch: Partial<KvRow>) {
+  inputRows.value = inputRows.value.map((row, i) => (i === index ? { ...row, ...patch } : row))
+  write({ inputs: toRecord(inputRows.value) })
+}
+
+function removeInputRow(index: number) {
+  inputRows.value = inputRows.value.filter((_, i) => i !== index)
+  write({ inputs: toRecord(inputRows.value) })
+}
+
+function addOutputRow() {
+  const defaultVal = (language.value === 'javascript' || language.value === 'python') ? 'string' : 'lastOutput'
+  outputRows.value = [...outputRows.value, { key: `field${outputRows.value.length + 1}`, value: defaultVal }]
+  write({ outputs: toRecord(outputRows.value) })
+}
+
+function updateOutputRow(index: number, patch: Partial<KvRow>) {
+  outputRows.value = outputRows.value.map((row, i) => (i === index ? { ...row, ...patch } : row))
+  write({ outputs: toRecord(outputRows.value) })
+}
+
+function removeOutputRow(index: number) {
+  outputRows.value = outputRows.value.filter((_, i) => i !== index)
+  write({ outputs: toRecord(outputRows.value) })
 }
 
 const timeoutSeconds = computed({
@@ -130,11 +394,41 @@ const timeoutSeconds = computed({
 })
 </script>
 
-<style scoped>
+<style scoped lang="scss">
+.kv-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 0.85fr) minmax(130px, 1.35fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-solid-control);
+}
+
+.code-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+}
+
+.timeout-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hint-inline {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 .code-editor :deep(textarea) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.55;
   tab-size: 2;
 }
 </style>

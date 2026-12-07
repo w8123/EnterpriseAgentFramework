@@ -1,6 +1,6 @@
 # ReachAI Runtime Service
 
-`reachai-runtime-service` 负责Agent、Workflow、GraphSpec、执行、Trace、评测、自动化与托管执行控制面。只读写自有表；跨服务通过显式内部 API 协作，同库不改变所有权。
+`reachai-runtime-service` 负责 AgentScope Supervisor、Workflow 与 GraphSpec v2 执行内核（含流式/多模态/只读工具循环 LLM、GraalJS 与隔离 Python 沙箱、文档抽取、外部 MCP 调用、隐式并发扇出与持久对话变量）、项目签名与对外 API 工作流执行、Trace / OTLP、RunOps、EvalOps（含按系统自动出题评测与 LLM 裁判）、Cron/Webhook 自动化及托管执行控制面。只读写自有表；跨服务通过显式内部 API 协作，同库不改变所有权。
 
 - 源码：`src/main/java/`，配置：`src/main/resources/application.yml`。
 - 公共请求、身份和调用方向见[架构](../docs/architecture.md)与[公共路由](../docs/contracts/public-routes.md)。

@@ -84,6 +84,7 @@ export const STUDIO_NODE_REGISTRY: Record<CanvasNodeKind, StudioNodeRegistryItem
     group: '智能与推理',
     category: 'action',
     color: { bg: '#eef2ff', border: '#6366f1' },
+    retryable: true,
   },
   tool: {
     kind: 'tool',
@@ -161,7 +162,7 @@ export const STUDIO_NODE_REGISTRY: Record<CanvasNodeKind, StudioNodeRegistryItem
     label: '变量聚合',
     defaultLabel: '变量聚合',
     meta: '聚合',
-    hint: '把多个变量聚合成对象、数组或文本。',
+    hint: '把多个变量聚合成对象、数组、文本，或取首个非空值（分支汇合）。',
     group: '数据与变量',
     category: 'flow',
     color: { bg: '#ecfeff', border: '#0891b2' },
@@ -190,8 +191,8 @@ export const STUDIO_NODE_REGISTRY: Record<CanvasNodeKind, StudioNodeRegistryItem
     kind: 'code',
     label: '代码',
     defaultLabel: '代码',
-    meta: 'JavaScript',
-    hint: '在沙箱里运行 JavaScript：读输入、返回对象。不能访问网络、文件和系统，默认限时 3 秒。',
+    meta: 'JS / Python',
+    hint: '在沙箱里运行 JavaScript 或 Python，或用表达式映射字段：读输入、返回对象。不能访问网络、文件和系统，默认限时 3 秒。',
     group: '数据与变量',
     category: 'flow',
     color: { bg: '#f8fafc', border: '#475569' },
@@ -278,7 +279,7 @@ export const STUDIO_NODE_REGISTRY: Record<CanvasNodeKind, StudioNodeRegistryItem
     group: '知识与检索',
     category: 'integration',
     color: { bg: '#fff1f2', border: '#e11d48' },
-    retryable: true,
+    retryable: false,
   },
 }
 

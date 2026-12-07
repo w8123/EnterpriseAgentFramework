@@ -81,6 +81,13 @@ public class RuntimeInteractionResumeService {
                 action = String.valueOf(decided.get("action"));
                 values = safeMap(decided.get("values"));
             }
+        } else if (!"cancel".equals(action)) {
+            Map<String, Object> decided = RuntimeWorkflowApprovalService.decisionForResume(
+                    sessionService.readMap(session.getContinuationJson()));
+            if (decided != null && "timeout".equals(decided.get("action"))) {
+                action = "timeout";
+                values = safeMap(decided.get("values"));
+            }
         }
         String idempotencyKey = firstText(text(request == null ? null : request.get("idempotencyKey")),
                 text(request == null ? null : request.get("idempotency_key")));
@@ -108,7 +115,17 @@ public class RuntimeInteractionResumeService {
             if (!expiryProcessor.expireOne(session, LocalDateTime.now())) {
                 return conflict(session, "interaction session changed while expiry was being reconciled");
             }
-            return failure("RUNTIME_INTERACTION_EXPIRED", "interaction session expired", session.getId());
+            if (!WAITING_USER.equals(session.getStatus())) {
+                return failure("RUNTIME_INTERACTION_EXPIRED", "interaction session expired", session.getId());
+            }
+            Map<String, Object> timeoutDecided = RuntimeWorkflowApprovalService.decisionForResume(
+                    sessionService.readMap(session.getContinuationJson()));
+            if (timeoutDecided == null || !"timeout".equals(timeoutDecided.get("action"))) {
+                return failure("RUNTIME_INTERACTION_EXPIRED", "interaction session expired", session.getId());
+            }
+            action = "timeout";
+            values = safeMap(timeoutDecided.get("values"));
+            submission = Map.of("submissionSchemaVersion", 1, "action", action, "values", values);
         }
         if (!sessionService.claimResume(session, idempotencyKey, submission, operatorId)) {
             RuntimeInteractionSessionEntity latest = sessionService.requireById(session.getId());
@@ -183,9 +200,16 @@ public class RuntimeInteractionResumeService {
         checkpoint.remove("submittedPayload");
         // Ownership was checked above against the freshly authenticated caller. Never restore
         // authority (including roles) from checkpoint data or from a stale session snapshot.
-        WorkflowExecutionIdentity identity = requiresOwnership(session) && ownership != null
-                ? WorkflowExecutionIdentity.forAgentExecution(null, session.getAppId(), ownership.trustedIdentity())
-                : WorkflowExecutionIdentity.untrustedDebug();
+        WorkflowExecutionIdentity identity;
+        if (requiresOwnership(session) && ownership != null && ownership.trustedIdentity() != null) {
+            if (ownership.trustedIdentity().source() == WorkflowExecutionIdentity.Source.PROJECT_WORKFLOW_API) {
+                identity = ownership.trustedIdentity();
+            } else {
+                identity = WorkflowExecutionIdentity.forAgentExecution(null, session.getAppId(), ownership.trustedIdentity());
+            }
+        } else {
+            identity = WorkflowExecutionIdentity.untrustedDebug();
+        }
         RuntimeGraphSpecExecutionResult result;
         try {
             result = graphSpecExecutor.executeFromCheckpoint(graphSpecJson, checkpoint, session.getNodeId(),
@@ -240,7 +264,16 @@ public class RuntimeInteractionResumeService {
         if (COMPLETED.equals(status)) {
             Map<String, Object> continuation = sessionService.readMap(session.getContinuationJson());
             if (!continuation.isEmpty()) response.put("continuation", continuation);
-            return finish(session, status, response, operatorId, "RESUMED", COMPLETED);
+            Map<String, Object> finished = new LinkedHashMap<>(
+                    finish(session, status, response, operatorId, "RESUMED", COMPLETED));
+            Object rawConv = result.resumeCheckpoint() == null
+                    ? null
+                    : result.resumeCheckpoint().get(
+                            com.enterprise.ai.runtime.execution.context.WorkflowVariableNamespaces.CONVERSATION_ROOT);
+            if (rawConv instanceof Map<?, ?> convMap && !convMap.isEmpty()) {
+                finished.put("conversationVariables", safeMap(convMap));
+            }
+            return finished;
         }
         return finish(session, status, response, operatorId, status);
     }
@@ -419,13 +452,24 @@ public class RuntimeInteractionResumeService {
             return !requiresOwnership(session);
         }
         if (requiresOwnership(session)) {
-            if (ownership.trustedIdentity() == null || !ownership.trustedIdentity().canResolveUserAcl()
+            if (ownership.trustedIdentity() == null
                     || !StringUtils.hasText(session.getSessionId())
                     || !StringUtils.hasText(session.getAppId())
                     || !StringUtils.hasText(session.getUserId())) {
                 return false;
             }
             var identity = ownership.trustedIdentity();
+            if (identity.source() == WorkflowExecutionIdentity.Source.PROJECT_WORKFLOW_API) {
+                return identity.canResolveProjectCredential()
+                        && identity.authorizeProjectCredential(null, session.getAppId())
+                        && eq(session.getSessionId(), ownership.sessionId())
+                        && eq(session.getAppId(), ownership.appId())
+                        && eq(session.getUserId(), identity.userId())
+                        && eq(session.getTenantId(), ownership.tenantId());
+            }
+            if (!identity.canResolveUserAcl()) {
+                return false;
+            }
             boolean business = identity.source() == WorkflowExecutionIdentity.Source.EMBED_SESSION
                     || identity.source() == WorkflowExecutionIdentity.Source.MCP_EMPLOYEE;
             boolean scoped = identity.projectId() != null || StringUtils.hasText(identity.projectCode());

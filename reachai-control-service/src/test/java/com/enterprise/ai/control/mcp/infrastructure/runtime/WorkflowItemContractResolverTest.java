@@ -83,7 +83,7 @@ class WorkflowItemContractResolverTest {
                         resolved.sourceKind(), resolved.sourceRef(), resolved.workflowVersionId(), "WRITE", null,
                         resolved.minimumRiskLevel(), resolved.riskContractVersion()));
         version.put("graphSpecSnapshotJson", "{\"nodes\":[{\"type\":\"http\"}]}");
-        assertEquals("MCP_WORKFLOW_RISK_UNRESOLVABLE", assertThrows(McpContractResolutionException.class,
+        assertEquals("MCP_WORKFLOW_HTTP_UNSUPPORTED", assertThrows(McpContractResolutionException.class,
                 () -> resolver.resolve(WORKFLOW_ID)).code());
     }
 
@@ -109,6 +109,55 @@ class WorkflowItemContractResolverTest {
         stubVersions(version);
         assertEquals("READ", resolver.resolve(WORKFLOW_ID).minimumRiskLevel());
         version.put("graphSpecSnapshotJson", "{\"nodes\":[{\"type\":\"mcp\"}]}");
+        assertEquals("MCP_WORKFLOW_EXTERNAL_MCP_UNSUPPORTED", assertThrows(McpContractResolutionException.class,
+                () -> resolver.resolve(WORKFLOW_ID)).code());
+    }
+
+    @Test
+    void onlyPresentOutputInteractionIsReadWhileBlockingInteractionsApprovalsPageActionsAndRawHttpAreRejected() {
+        stubWorkflowLookup();
+        Map<String, Object> version = version("ACTIVE", "{\"inputSchemaJson\":\"{}\"}");
+        version.put("graphSpecSnapshotJson",
+                "{\"nodes\":[{\"type\":\"INTERACTION\",\"config\":{\"interactionType\":\"PRESENT_OUTPUT\"}}]}");
+        stubVersions(version);
+        assertEquals("READ", resolver.resolve(WORKFLOW_ID).minimumRiskLevel());
+
+        // Nested interactionConfig with PRESENT_OUTPUT is also READ unless blocking=true
+        version.put("graphSpecSnapshotJson",
+                "{\"nodes\":[{\"type\":\"INTERACTION\",\"config\":{\"interactionConfig\":{\"interactionType\":\"present-output\"}}}]}");
+        assertEquals("READ", resolver.resolve(WORKFLOW_ID).minimumRiskLevel());
+
+        for (String blockingGraph : List.of(
+                "{\"nodes\":[{\"type\":\"INTERACTION\"}]}",
+                "{\"nodes\":[{\"type\":\"INTERACTION\",\"config\":{\"interactionType\":\"CONFIRM_ACTION\"}}]}",
+                "{\"nodes\":[{\"type\":\"INTERACTION\",\"config\":{\"interactionType\":\"COLLECT_INPUT\"}}]}",
+                "{\"nodes\":[{\"type\":\"INTERACTION\",\"config\":{\"interactionType\":\"USER_CHOICE\"}}]}",
+                "{\"nodes\":[{\"type\":\"INTERACTION\",\"config\":{\"interactionType\":\"CUSTOM\"}}]}",
+                "{\"nodes\":[{\"type\":\"INTERACTION\",\"config\":{\"interactionType\":\"PRESENT_OUTPUT\",\"behavior\":{\"blocking\":true}}}]}",
+                "{\"nodes\":[{\"type\":\"HUMAN_APPROVAL\"}]}",
+                "{\"nodes\":[{\"type\":\"approval\"}]}")) {
+            version.put("graphSpecSnapshotJson", blockingGraph);
+            assertEquals("MCP_WORKFLOW_INTERACTION_UNSUPPORTED", assertThrows(McpContractResolutionException.class,
+                    () -> resolver.resolve(WORKFLOW_ID), "Must reject " + blockingGraph).code());
+        }
+
+        version.put("graphSpecSnapshotJson", "{\"nodes\":[{\"type\":\"PAGE_ACTION\"}]}");
+        assertEquals("MCP_WORKFLOW_PAGE_ACTION_UNSUPPORTED", assertThrows(McpContractResolutionException.class,
+                () -> resolver.resolve(WORKFLOW_ID)).code());
+
+        for (String rawHttpGraph : List.of(
+                "{\"nodes\":[{\"type\":\"HTTP_REQUEST\",\"config\":{\"method\":\"GET\"}}]}",
+                "{\"nodes\":[{\"type\":\"HTTP_REQUEST\",\"config\":{\"method\":\"POST\"}}]}")) {
+            version.put("graphSpecSnapshotJson", rawHttpGraph);
+            assertEquals("MCP_WORKFLOW_HTTP_UNSUPPORTED", assertThrows(McpContractResolutionException.class,
+                    () -> resolver.resolve(WORKFLOW_ID)).code());
+        }
+
+        version.put("graphSpecSnapshotJson", "{\"nodes\":[{\"type\":\"MCP_CALL\"}]}");
+        assertEquals("MCP_WORKFLOW_EXTERNAL_MCP_UNSUPPORTED", assertThrows(McpContractResolutionException.class,
+                () -> resolver.resolve(WORKFLOW_ID)).code());
+
+        version.put("graphSpecSnapshotJson", "{\"nodes\":[{\"type\":\"TOTALLY_UNKNOWN_NODE\"}]}");
         assertEquals("MCP_WORKFLOW_RISK_UNRESOLVABLE", assertThrows(McpContractResolutionException.class,
                 () -> resolver.resolve(WORKFLOW_ID)).code());
     }

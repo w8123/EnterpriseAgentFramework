@@ -4,7 +4,10 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.runtime.agent.RuntimeAgentIdentityQuery;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsQueryService;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsDetailView;
+import com.enterprise.ai.runtime.workflow.RuntimeWorkflowEvalTargetQuery;
+import com.enterprise.ai.runtime.workflow.RuntimeWorkflowExecutionView;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -30,6 +33,12 @@ public class RuntimeEvalDatasetService {
     private final RuntimeAgentIdentityQuery agentIdentities;
     private final RuntimeRunOpsQueryService runOpsQueryService;
     private final RuntimeEvalJsonSupport json;
+    private RuntimeWorkflowEvalTargetQuery workflowEvalTargetQuery;
+
+    @Autowired(required = false)
+    public void setWorkflowEvalTargetQuery(RuntimeWorkflowEvalTargetQuery workflowEvalTargetQuery) {
+        this.workflowEvalTargetQuery = workflowEvalTargetQuery;
+    }
 
     public List<RuntimeEvalDatasetSummaryView> list(String tenantId, String targetId) {
         String tenant = normalizedTenant(tenantId);
@@ -70,17 +79,34 @@ public class RuntimeEvalDatasetService {
     @Transactional
     public RuntimeEvalDatasetDetailView create(Map<String, Object> request) {
         String targetType = upper(defaultText(request, "targetType", "AGENT"));
-        if (!"AGENT".equals(targetType)) {
-            throw new IllegalArgumentException("Eval dataset targetType currently supports AGENT only");
+        if (!"AGENT".equals(targetType) && !"WORKFLOW".equals(targetType)) {
+            throw new IllegalArgumentException("Eval dataset targetType supports AGENT or WORKFLOW only");
         }
-        String requestedTargetId = requiredText(request, "targetId", "agentId");
-        var agent = agentIdentities.find(requestedTargetId).orElseThrow(() ->
-                new IllegalArgumentException("Eval dataset Agent target not found: " + requestedTargetId));
+        String resolvedTargetId;
+        String resolvedProjectCode;
+        if ("WORKFLOW".equals(targetType)) {
+            String requestedTargetId = requiredText(request, "targetId", "workflowId");
+            if (workflowEvalTargetQuery == null) {
+                throw new IllegalStateException("Workflow eval target query is not configured for Eval datasets");
+            }
+            RuntimeWorkflowExecutionView workflow = workflowEvalTargetQuery.findWorkflow(requestedTargetId).orElse(null);
+            if (workflow == null) {
+                throw new IllegalArgumentException("Eval dataset Workflow target not found: " + requestedTargetId);
+            }
+            resolvedTargetId = workflow.getId();
+            resolvedProjectCode = workflow.getProjectCode();
+        } else {
+            String requestedTargetId = requiredText(request, "targetId", "agentId");
+            var agent = agentIdentities.find(requestedTargetId).orElseThrow(() ->
+                    new IllegalArgumentException("Eval dataset Agent target not found: " + requestedTargetId));
+            resolvedTargetId = agent.id();
+            resolvedProjectCode = agent.projectCode();
+        }
         RuntimeEvalDatasetEntity dataset = new RuntimeEvalDatasetEntity();
         dataset.setTenantId(normalizedTenant(text(request, "tenantId")));
-        dataset.setProjectCode(agent.projectCode());
+        dataset.setProjectCode(resolvedProjectCode);
         dataset.setTargetType(targetType);
-        dataset.setTargetId(agent.id());
+        dataset.setTargetId(resolvedTargetId);
         dataset.setName(requiredText(request, "name"));
         dataset.setDescription(text(request, "description"));
         dataset.setSource(upper(defaultText(request, "source", "MANUAL")));

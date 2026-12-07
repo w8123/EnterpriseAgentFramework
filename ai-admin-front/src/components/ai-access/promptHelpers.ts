@@ -1,7 +1,7 @@
 import type { AiPromptScenario } from './aiPromptScenarios'
 
 /** 所有平台场景共用的开头：只用已经接好的那一个 ReachAI 连接。 */
-export const PLATFORM_PREAMBLE = '请使用你已经接好的 ReachAI 连接（MCP 服务名以 reachai_platform_ 开头）完成下面的事。如果还没有这个连接，先停下来告诉我去 ReachAI 的「AI 工具接入」页接入。'
+export const PLATFORM_PREAMBLE = '请使用你已经接好的 ReachAI 连接（MCP 服务名以 reachai_platform_ 开头）完成下面的事。如果还没有这个连接，先停下来引导我去 ReachAI 的「AI 工具接入」完成连接。'
 
 export interface GuidePromptInput {
   key: string

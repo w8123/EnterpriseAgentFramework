@@ -1104,9 +1104,10 @@ public class McpPlatformProtocolService {
                     "workflowKind", Map.of("type", "string", "enum", List.of("GENERAL", "PAGE_ASSISTANT")),
                     "description", text("用途说明")), List.of("name", "keySlug"), false));
     private static final Set<String> PATCH_OPERATIONS = Set.of("ADD_NODE", "UPDATE_NODE", "DELETE_NODE", "ADD_EDGE",
-            "UPDATE_EDGE", "DELETE_EDGE", "SET_ENTRY_NODE", "SET_EXIT_NODES", "SET_INPUT_SCHEMA");
+            "UPDATE_EDGE", "DELETE_EDGE", "SET_ENTRY_NODE", "SET_EXIT_NODES", "SET_INPUT_SCHEMA",
+            "SET_ENV", "SET_CONVERSATION_VARIABLES");
     private static final Set<String> PATCH_FIELDS = Set.of("op", "node", "nodeId", "patch", "edge", "edgeId",
-            "entryNodeId", "exitNodeIds");
+            "entryNodeId", "exitNodeIds", "conversationVariables");
     private static final Set<String> AGENT_DRAFT_FIELDS = Set.of("runtimeType", "systemPrompt", "modelInstanceId",
             "maxPlanSteps", "maxWorkflowCalls", "maxReplans", "totalTimeoutMs", "workflowTimeoutMs", "pageBridgeTimeoutMs",
             "parallelReadOnly", "policyProfile", "toolCatalogMode", "configJson", "tools", "skills", "remoteAgents", "memory");
@@ -2615,6 +2616,12 @@ public class McpPlatformProtocolService {
             }
             return failed(response.getStatusCode().value());
         }
+        if (response.getBody() instanceof Map<?, ?> body
+                && body.get("code") instanceof Number code
+                && code.intValue() >= 400
+                && body.get("data") == null) {
+            return failed(code.intValue());
+        }
         Map<String, Object> output = new LinkedHashMap<>();
         output.put("data", response.getBody());
         return new McpToolCallResult(true, output, null, null, null);
@@ -3330,11 +3337,13 @@ public class McpPlatformProtocolService {
         operation.put("type", "object");
         operation.put("properties", Map.of(
                 "op", Map.of("type", "string", "enum", List.of("ADD_NODE", "UPDATE_NODE", "DELETE_NODE",
-                        "ADD_EDGE", "UPDATE_EDGE", "DELETE_EDGE", "SET_ENTRY_NODE", "SET_EXIT_NODES", "SET_INPUT_SCHEMA")),
+                        "ADD_EDGE", "UPDATE_EDGE", "DELETE_EDGE", "SET_ENTRY_NODE", "SET_EXIT_NODES",
+                        "SET_INPUT_SCHEMA", "SET_ENV", "SET_CONVERSATION_VARIABLES")),
                 "node", Map.of("type", "object", "description", "ADD_NODE 的 GraphSpec 节点"), "nodeId", text("节点标识"),
-                "patch", Map.of("type", "object", "description", "UPDATE_NODE、UPDATE_EDGE 的合并字段，或 SET_INPUT_SCHEMA 的完整 JSON Schema"),
+                "patch", Map.of("type", "object", "description", "UPDATE_NODE、UPDATE_EDGE 的合并字段，或 SET_INPUT_SCHEMA / SET_ENV 的完整对象"),
                 "edge", Map.of("type", "object"), "edgeId", text("连线标识"),
-                "entryNodeId", text("入口节点标识"), "exitNodeIds", Map.of("type", "array", "items", Map.of("type", "string"))));
+                "entryNodeId", text("入口节点标识"), "exitNodeIds", Map.of("type", "array", "items", Map.of("type", "string")),
+                "conversationVariables", Map.of("type", "array", "items", Map.of("type", "object"), "description", "SET_CONVERSATION_VARIABLES 的会话变量定义列表")));
         operation.put("required", List.of("op"));
         operation.put("additionalProperties", false);
         return Map.of("workflowId", text("Workflow 标识"), "baseRevision", text("读取工作副本得到的 revision"),

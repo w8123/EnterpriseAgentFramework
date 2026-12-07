@@ -75,4 +75,22 @@ class AiCostServiceTest {
         assertEquals(15, report.total().inputTokens() + report.total().outputTokens());
         assertTrue(report.notice().contains("价格"));
     }
+
+    @Test
+    void attributesApiEntryRunsToApiChannelAndProjectSystem() {
+        when(source.tokens("yudao-erp", 30)).thenReturn(List.of(
+                new TokenRow(DAY, "yudao-erp", null, null, "yudao-erp", "API", "flash", 3, 500_000, 250_000, 2)));
+        when(source.prices()).thenReturn(List.of(
+                new PriceRow("flash", "DeepSeek Flash", "deepseek-v4-flash", "ACTIVE",
+                        new BigDecimal("2"), new BigDecimal("4"), "CNY")));
+
+        AiCostService.CostReport report = service.report(30, "yudao-erp", true);
+
+        assertTrue(report.available());
+        assertEquals(0, new BigDecimal("2").compareTo(report.total().cost()));
+        assertEquals(List.of("API"), report.channels().stream().map(AiCostService.CostLine::key).toList());
+        assertEquals("外部 API 与 SDK 调用", report.channels().get(0).name());
+        assertEquals(List.of("yudao-erp"), report.systems().stream().map(AiCostService.CostLine::key).toList());
+        assertEquals("外部 API 与 SDK 调用", report.people().get(0).name());
+    }
 }

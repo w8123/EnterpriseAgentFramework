@@ -12,6 +12,8 @@ export interface WorkflowFileDependencies {
   knowledgeBases: string[]
   subWorkflows: string[]
   models: string[]
+  credentialRefs: string[]
+  mcpServers: string[]
 }
 
 export interface WorkflowFile {
@@ -45,25 +47,79 @@ function push(target: string[], value: unknown) {
   if (item && !target.includes(item)) target.push(item)
 }
 
+const SECRET_CONFIG_KEYS = new Set(['notifyWebhookSecret'])
+
+function scrubSecretsInPlace(target: unknown): void {
+  if (!target || typeof target !== 'object') return
+  if (Array.isArray(target)) {
+    for (const item of target) scrubSecretsInPlace(item)
+    return
+  }
+  const record = target as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (SECRET_CONFIG_KEYS.has(key)) {
+      delete record[key]
+    } else {
+      scrubSecretsInPlace(record[key])
+    }
+  }
+}
+
+function stripCredentialBindingsInPlace(graphSpec: Record<string, unknown>): void {
+  const nodes = Array.isArray(graphSpec.nodes) ? (graphSpec.nodes as GraphNodeLike[]) : []
+  for (const node of nodes) {
+    const config = node.config
+    if (!config) continue
+    delete config.credentialRef
+    for (const key of ['toolConfig', 'httpConfig', 'mcpConfig']) {
+      const nested = config[key] as Record<string, unknown> | undefined
+      if (nested && typeof nested === 'object') delete nested.credentialRef
+    }
+  }
+}
+
 export function workflowDependencies(graphSpec: Record<string, unknown>): WorkflowFileDependencies {
-  const deps: WorkflowFileDependencies = { tools: [], knowledgeBases: [], subWorkflows: [], models: [] }
+  const deps: WorkflowFileDependencies = {
+    tools: [],
+    knowledgeBases: [],
+    subWorkflows: [],
+    models: [],
+    credentialRefs: [],
+    mcpServers: [],
+  }
   const nodes = Array.isArray(graphSpec.nodes) ? (graphSpec.nodes as GraphNodeLike[]) : []
   for (const node of nodes) {
     const config = node.config || {}
     const type = text(node.type).toUpperCase()
     if (type === 'TOOL') push(deps.tools, node.ref?.qualifiedName || node.ref?.name || config.qualifiedName || config.toolName)
-    if (type === 'KNOWLEDGE_RETRIEVAL' && Array.isArray(config.knowledgeBaseCodes)) {
-      for (const code of config.knowledgeBaseCodes) push(deps.knowledgeBases, code)
+    if (type === 'KNOWLEDGE_RETRIEVAL') {
+      const kbNested = (config.knowledgeConfig as Record<string, unknown> | undefined) || {}
+      const codes = Array.isArray(config.knowledgeBaseCodes) ? config.knowledgeBaseCodes
+        : Array.isArray(kbNested.knowledgeBaseCodes) ? kbNested.knowledgeBaseCodes : []
+      for (const code of codes) push(deps.knowledgeBases, code)
     }
     if (type === 'KNOWLEDGE_WRITE') {
-      const write = (config.knowledgeWriteConfig as Record<string, unknown> | undefined) || config
-      push(deps.knowledgeBases, write.knowledgeBaseCode)
+      const write = (config.knowledgeWriteConfig as Record<string, unknown> | undefined) || {}
+      push(deps.knowledgeBases, config.knowledgeBaseCode || write.knowledgeBaseCode)
     }
     if (type === 'SUB_WORKFLOW') {
-      const sub = (config.subWorkflowConfig as Record<string, unknown> | undefined) || config
-      push(deps.subWorkflows, sub.workflowName || sub.workflowId)
+      const sub = (config.subWorkflowConfig as Record<string, unknown> | undefined) || {}
+      push(deps.subWorkflows, sub.workflowName || config.workflowName || config.workflowId || sub.workflowId)
+    }
+    if (type === 'MCP_CALL') {
+      const mcp = (config.mcpConfig as Record<string, unknown> | undefined) || {}
+      push(deps.mcpServers, config.serverUrl || mcp.serverUrl || config.serverRef || mcp.serverRef)
     }
     push(deps.models, config.modelInstanceId)
+    for (const nestedKey of ['llmConfig', 'classifierConfig', 'parameterConfig']) {
+      const nested = config[nestedKey] as Record<string, unknown> | undefined
+      if (nested && typeof nested === 'object') push(deps.models, nested.modelInstanceId)
+    }
+    push(deps.credentialRefs, config.credentialRef)
+    for (const nestedKey of ['toolConfig', 'httpConfig', 'mcpConfig']) {
+      const nested = config[nestedKey] as Record<string, unknown> | undefined
+      if (nested && typeof nested === 'object') push(deps.credentialRefs, nested.credentialRef)
+    }
   }
   return deps
 }
@@ -77,10 +133,14 @@ export function buildWorkflowFile(input: {
   canvasJson?: string | null
 }): WorkflowFile {
   const graphSpec = JSON.parse(input.graphSpecJson || '{}') as Record<string, unknown>
+  const dependencies = workflowDependencies(graphSpec)
+  scrubSecretsInPlace(graphSpec)
+  stripCredentialBindingsInPlace(graphSpec)
   let canvas: Record<string, unknown> | null = null
   if (input.canvasJson?.trim()) {
     try {
       canvas = JSON.parse(input.canvasJson) as Record<string, unknown>
+      scrubSecretsInPlace(canvas)
     } catch {
       canvas = null
     }
@@ -97,7 +157,7 @@ export function buildWorkflowFile(input: {
     },
     graphSpec,
     canvas,
-    dependencies: workflowDependencies(graphSpec),
+    dependencies,
   }
 }
 
@@ -134,6 +194,16 @@ export function parseWorkflowFile(content: string): WorkflowFile {
     throw new Error('文件里没有可用的工作流图（GraphSpec v2）')
   }
   const workflow = file.workflow || { name: '', keySlug: '' }
+  const computedDeps = workflowDependencies(graphSpec)
+  const declaredDeps = (file.dependencies && typeof file.dependencies === 'object')
+    ? (file.dependencies as Partial<WorkflowFileDependencies>)
+    : undefined
+  for (const ref of Array.isArray(declaredDeps?.credentialRefs) ? declaredDeps.credentialRefs : []) {
+    push(computedDeps.credentialRefs, ref)
+  }
+  scrubSecretsInPlace(graphSpec)
+  const canvas = file.canvas && typeof file.canvas === 'object' ? file.canvas : null
+  if (canvas) scrubSecretsInPlace(canvas)
   return {
     format: WORKFLOW_FILE_FORMAT,
     version: file.version,
@@ -145,18 +215,20 @@ export function parseWorkflowFile(content: string): WorkflowFile {
       workflowKind: text(workflow.workflowKind) || null,
     },
     graphSpec,
-    canvas: file.canvas && typeof file.canvas === 'object' ? file.canvas : null,
+    canvas,
     // Recomputed from the graph so a hand-edited list can't hide a dependency.
-    dependencies: workflowDependencies(graphSpec),
+    dependencies: computedDeps,
   }
 }
 
 /**
- * Model choices point at another server's model instances; drop them so imported model nodes use the
- * target workflow's default model.
+ * Model choices and credential bindings point at another server's environment; drop them (along with
+ * any webhook secrets) so imported nodes use the target project's bindings cleanly.
  */
 export function stripEnvironmentBindings(graphSpec: Record<string, unknown>): Record<string, unknown> {
   const copy = JSON.parse(JSON.stringify(graphSpec)) as Record<string, unknown>
+  scrubSecretsInPlace(copy)
+  stripCredentialBindingsInPlace(copy)
   const nodes = Array.isArray(copy.nodes) ? (copy.nodes as GraphNodeLike[]) : []
   for (const node of nodes) {
     const config = node.config

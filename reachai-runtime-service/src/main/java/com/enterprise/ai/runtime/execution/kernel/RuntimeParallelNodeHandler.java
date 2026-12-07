@@ -6,6 +6,7 @@ import com.enterprise.ai.agent.graph.GraphSpecParallelPlan;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionCancellation;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionEventSink;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
+import com.enterprise.ai.runtime.execution.context.WorkflowVariableNamespaces;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
 import org.springframework.util.StringUtils;
 
@@ -67,6 +68,10 @@ final class RuntimeParallelNodeHandler {
 
         Map<String, Object> context = execution.variables();
         Map<String, Object> baseline = RuntimeContextCopies.copy(context);
+        boolean failFast = GraphSpecParallelPlan.FAIL_FAST.equals(plan.failureMode());
+        RuntimeGraphSpecExecutionCancellation branchCancel = failFast
+                ? RuntimeGraphSpecExecutionCancellation.childOf(execution.cancellation())
+                : execution.cancellation();
         Object sinkLock = new Object();
         List<Map<String, Object>> branchContexts = new ArrayList<>();
         List<RuntimeConcurrentNodeRunner.GuardedEventSink> sinks = new ArrayList<>();
@@ -84,8 +89,15 @@ final class RuntimeParallelNodeHandler {
             sinks.add(sink);
             String entry = plan.branchEntries().get(index);
             Set<String> members = plan.branchNodeIds().get(index);
-            tasks.add(() -> branchExecutor.execute(graph, nodesById, members, entry, plan.joinNodeId(),
-                    branchContext, sink, execution.cancellation()));
+            tasks.add(() -> {
+                RuntimeGraphSpecExecutionResult res = branchExecutor.execute(graph, nodesById, members, entry,
+                        plan.joinNodeId(), branchContext, sink, branchCancel);
+                boolean waiting = res.isWaitingUser() || WorkflowInteractionCodes.WAITING.equals(res.code());
+                if (failFast && (!res.success() || waiting) && !execution.cancellation().isCancelled()) {
+                    branchCancel.cancel();
+                }
+                return res;
+            });
         }
         List<RuntimeGraphSpecExecutionResult> results;
         try {
@@ -101,6 +113,7 @@ final class RuntimeParallelNodeHandler {
 
         List<Map<String, Object>> branchSummaries = new ArrayList<>();
         List<Map<String, Object>> steps = new ArrayList<>();
+        steps.add(step(node.getId()));
         List<Object> branchTraces = new ArrayList<>();
         RuntimeGraphSpecExecutionResult firstFailure = null;
         int failureIndex = -1;
@@ -111,8 +124,20 @@ final class RuntimeParallelNodeHandler {
             if (result.metadata() != null && result.metadata().get("workflowNodeTraces") instanceof List<?> traces) {
                 branchTraces.addAll(traces);
             }
-            if ("RUNTIME_GRAPH_CANCELLED".equals(result.code()) || execution.cancellation().isCancelled()) {
+            if (execution.cancellation().isCancelled()) {
                 return failure("RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled", node.getId());
+            }
+            if ("RUNTIME_GRAPH_CANCELLED".equals(result.code())) {
+                if (!failFast) {
+                    return failure("RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled", node.getId());
+                }
+                Map<String, Object> cancelledSummary = new LinkedHashMap<>();
+                cancelledSummary.put("index", index);
+                cancelledSummary.put("entryNodeId", plan.branchEntries().get(index));
+                cancelledSummary.put("status", "CANCELLED");
+                cancelledSummary.put("output", null);
+                branchSummaries.add(cancelledSummary);
+                continue;
             }
             boolean waiting = result.isWaitingUser() || WorkflowInteractionCodes.WAITING.equals(result.code());
             Map<String, Object> summary = new LinkedHashMap<>();
@@ -175,7 +200,6 @@ final class RuntimeParallelNodeHandler {
         }
         metadata.put("structuredOutput", structured);
         metadata.put("forceNextNodeId", plan.joinNodeId());
-        if (steps.isEmpty()) steps.add(step(node.getId()));
         return new RuntimeGraphSpecExecutionResult(true, "RUNTIME_GRAPH_EXECUTED",
                 succeeded + "/" + results.size(), node.getId(), "PARALLEL", steps, metadata);
     }
@@ -195,7 +219,7 @@ final class RuntimeParallelNodeHandler {
     }
 
     @SuppressWarnings("unchecked")
-    private static void merge(Map<String, Object> target, Map<String, Object> original, Map<String, Object> branch) {
+    static void merge(Map<String, Object> target, Map<String, Object> original, Map<String, Object> branch) {
         for (Map.Entry<String, Object> entry : branch.entrySet()) {
             String key = entry.getKey();
             if (key == null || PATH_LOCAL_KEYS.contains(key) || key.startsWith("__")) continue;
@@ -203,7 +227,8 @@ final class RuntimeParallelNodeHandler {
             Object before = original.get(key);
             if (original.containsKey(key) && Objects.equals(before, value)) continue;
             if (value instanceof Map<?, ?> branchMap
-                    && ("nodeOutput".equals(key) || "var".equals(key) || "params".equals(key))) {
+                    && ("nodeOutput".equals(key) || "var".equals(key) || "params".equals(key)
+                    || WorkflowVariableNamespaces.CONVERSATION_ROOT.equals(key))) {
                 Map<?, ?> beforeMap = before instanceof Map<?, ?> map ? map : Map.of();
                 if (before instanceof Map<?, ?> && !(target.get(key) instanceof Map<?, ?>)) {
                     target.put(key, value);

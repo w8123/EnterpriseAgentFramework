@@ -78,7 +78,8 @@ public class HttpApiDocumentImportService {
         String fetchedFrom = null;
         if (!StringUtils.hasText(content)) {
             if (!StringUtils.hasText(request.url())) throw new IllegalArgumentException("请上传文件、粘贴文档内容或填写文档地址");
-            HttpApiDocumentFetcher.Fetched fetched = fetcher.fetch(request.url().trim(), request.authorization());
+            HttpApiDocumentFetcher.Fetched fetched = fetcher.fetch(
+                    request.url().trim(), request.authorization(), project.getProjectCode());
             content = fetched.content();
             fetchedFrom = fetched.url();
         }
@@ -95,7 +96,8 @@ public class HttpApiDocumentImportService {
         if (projectId <= 0) throw new IllegalArgumentException("项目无效");
         ScanProjectEntity project = projects.selectById(projectId);
         if (project == null) throw new ManualHttpApiService.NotFound();
-        Preview parsed = new WorkflowPlatformReader(json, fetcher).read(request, project.getContextPath());
+        Preview parsed = new WorkflowPlatformReader(json, fetcher, project.getProjectCode())
+                .read(request, project.getContextPath());
         return mark(project, parsed, parsed.fetchedFrom(), parsed.stripPrefix());
     }
 
@@ -1046,7 +1048,11 @@ public class HttpApiDocumentImportService {
             if (!keys.add(key)) unsupported = "文档里有重复的同一接口，只导入第一个";
             List<ManualHttpApiService.Parameter> parameters = dedupe(draft.parameters);
             String sideEffect = draft.sideEffect != null ? draft.sideEffect : sideEffect(draft);
-            if ("READ_ONLY".equals(sideEffect) && !"GET".equals(draft.method)) draft.warnings.add("按名称推测是查询接口（只读），请核对");
+            if ("POST".equals(draft.method) && "WRITE".equals(sideEffect) && looksLikeReadOnlyPost(draft)) {
+                draft.warnings.add("该 POST 接口语义类似查询，已按安全默认标为写入（WRITE）；若确认严格只读无副作用，可在接纳前手动改为只读");
+            } else if ("READ_ONLY".equals(sideEffect) && !"GET".equals(draft.method)) {
+                draft.warnings.add("按来源标注为只读接口，请核对");
+            }
             ManualHttpApiService.RequestBody body = draft.bodySchema == null ? null
                     : new ManualHttpApiService.RequestBody(draft.bodyContentType, draft.bodyRequired, draft.bodySchema);
             ManualHttpApiService.Authentication auth = draft.auth != null ? draft.auth
@@ -1057,20 +1063,27 @@ public class HttpApiDocumentImportService {
             candidates.add(new Candidate(key, request, draft.host, draft.deprecated, List.copyOf(draft.warnings), unsupported, false));
         }
 
+        private static final Pattern WRITE_HINT = Pattern.compile(
+                "(?is)(新增|创建|修改|更新|删除|保存|提交|审核|审批|导入|导出|取消|重置|发布|发送|领取|绑定|解绑|停用|启用|同步|支付|扣减|核销|退款|"
+                        + "\\b(?:create|add|insert|update|modify|edit|delete|remove|save|submit|approve|reject|import|export|cancel|reset|publish|send|trigger|revoke|disable|enable|claim|pay|refund|sync|bind|unbind)\\b)");
+
         private String sideEffect(Draft draft) {
             return switch (draft.method) {
                 case "GET" -> "READ_ONLY";
                 case "DELETE" -> "IRREVERSIBLE";
                 case "PUT" -> "IDEMPOTENT_WRITE";
                 case "PATCH" -> "WRITE";
-                default -> {
-                    // Only POST: many enterprise systems query with POST /xxx/page or /xxx/list.
-                    String last = draft.path.substring(draft.path.lastIndexOf('/') + 1);
-                    String hint = "/" + last + " " + (draft.summary == null ? "" : draft.summary);
-                    yield READ_HINT.matcher(hint).find() && !hint.matches("(?s).*(新增|创建|修改|更新|删除|保存|提交|审核|导入|create|update|delete|save|submit).*")
-                            ? "READ_ONLY" : "WRITE";
-                }
+                // Fail-closed: POST is always imported as WRITE until an admin explicitly confirms it is read-only.
+                default -> "WRITE";
             };
+        }
+
+        private boolean looksLikeReadOnlyPost(Draft draft) {
+            String fullHint = (draft.path == null ? "" : draft.path) + " "
+                    + (draft.summary == null ? "" : draft.summary);
+            String last = draft.path == null ? "" : draft.path.substring(draft.path.lastIndexOf('/') + 1);
+            String lastHint = "/" + last + " " + (draft.summary == null ? "" : draft.summary);
+            return READ_HINT.matcher(lastHint).find() && !WRITE_HINT.matcher(fullHint).find();
         }
 
         private List<ManualHttpApiService.Parameter> dedupe(List<ManualHttpApiService.Parameter> raw) {

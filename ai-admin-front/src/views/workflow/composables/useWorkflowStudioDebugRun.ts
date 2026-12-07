@@ -125,6 +125,8 @@ function sleep(ms: number) {
 
 export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
   const debugConversationSnapshot = ref<ConversationSnapshot>(createEmptySnapshot())
+  const pinnedNodeOutputs = ref<Record<string, unknown>>({})
+  const debugVariableOverrides = ref<Record<string, unknown>>({})
   let sessionViewSyncToken = 0
   let traceReplayRequestSequence = 0
   let debugController: ReturnType<typeof createConversationController> | null = null
@@ -197,7 +199,7 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
       getCreateRequest: () => ({
         targetType: 'WORKFLOW_WORKING_COPY',
         workingCopyDefinition: buildWorkflowDebugWorkingCopyDefinition(),
-        debugOptions: {},
+        debugOptions: buildSandboxDebugOptions(),
       }),
       onSessionView: (view) => {
         if (!isCurrent()) return
@@ -304,6 +306,8 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
     deps.debugMessage.value = ''
     deps.nodeDebugMessage.value = ''
     deps.nodeDebugStateJson.value = '{}'
+    pinnedNodeOutputs.value = {}
+    debugVariableOverrides.value = {}
     Object.keys(deps.debugInputParams).forEach(key => { delete deps.debugInputParams[key] })
   }, { flush: 'sync' })
 
@@ -877,14 +881,15 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
       })
       if (!isCurrent()) return
       deps.nodeDebugResult.value = data
-      deps.debugRunResult.value = null
-      deps.debugSession.value = null
-      deps.selectedDebugStepIndex.value = null
       deps.currentDebugNodeId.value = data.nodeId || deps.debugNodeId.value.trim()
       deps.selectedNodeId.value = deps.currentDebugNodeId.value
       deps.selectedEdgeId.value = null
       deps.refreshWorkflowNodeClasses()
-      ElMessage.success(data.success ? 'Node debug completed' : 'Node debug failed')
+      if (data.success) {
+        ElMessage.success('单节点测试通过')
+      } else {
+        ElMessage.error(`单节点测试失败：${data.errorMessage || data.errorCode || '请查看输出详情'}`)
+      }
     } catch (err) {
       if (!isCurrent()) return
       ElMessage.error((err as Error).message)
@@ -903,16 +908,25 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
     await runNodeDebug()
   }
 
-  /** Last debug run state, without server bookkeeping keys, for reuse as node test input. */
-  function lastRunState(): Record<string, unknown> | null {
-    const snapshot = deps.debugRunResult.value?.stateSnapshot
-    if (!snapshot || typeof snapshot !== 'object') return null
-    const state: Record<string, unknown> = {}
-    for (const [key, value] of Object.entries(snapshot)) {
-      if (key.startsWith('__') || LAST_RUN_STATE_SKIPPED_KEYS.has(key)) continue
-      state[key] = value
+  /** Last debug run state, preferring the selected node's pre-execution input snapshot when available. */
+  function lastRunState(nodeId?: string | null): Record<string, unknown> | null {
+    const clean = (source: Record<string, unknown> | null | undefined) => {
+      if (!source || typeof source !== 'object') return null
+      const state: Record<string, unknown> = {}
+      for (const [key, value] of Object.entries(source)) {
+        if (key.startsWith('__') || LAST_RUN_STATE_SKIPPED_KEYS.has(key)) continue
+        state[key] = value
+      }
+      return Object.keys(state).length ? state : null
     }
-    return Object.keys(state).length ? state : null
+    const targetNodeId = nodeId || deps.selectedNodeId.value || deps.selectedNode.value?.id || ''
+    if (targetNodeId) {
+      const steps = deps.debugRunResult.value?.steps || []
+      const step = [...steps].reverse().find((item) => item.nodeId === targetNodeId && item.input && Object.keys(item.input).length)
+      const stepState = clean(step?.input)
+      if (stepState) return stepState
+    }
+    return clean(deps.debugRunResult.value?.stateSnapshot)
   }
 
   /** Fill the node test box with the last run state. Returns false when there is no run to reuse. */
@@ -925,6 +939,58 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
     deps.nodeDebugStateText.value = JSON.stringify(state, null, 2)
     if (!options.silent) ElMessage.success('已带入上次调试的数据')
     return true
+  }
+
+  function pinNodeOutput(nodeId: string, output: unknown) {
+    const id = nodeId.trim()
+    if (!id) return
+    pinnedNodeOutputs.value = { ...pinnedNodeOutputs.value, [id]: output }
+  }
+
+  function unpinNodeOutput(nodeId: string) {
+    const next = { ...pinnedNodeOutputs.value }
+    delete next[nodeId]
+    pinnedNodeOutputs.value = next
+  }
+
+  function clearPinnedOutputs() {
+    pinnedNodeOutputs.value = {}
+  }
+
+  function buildSandboxDebugOptions(extra: Record<string, unknown> = {}) {
+    const options: Record<string, unknown> = { ...extra }
+    if (Object.keys(pinnedNodeOutputs.value).length > 0) {
+      options.pinnedOutputs = { ...pinnedNodeOutputs.value }
+    }
+    if (Object.keys(debugVariableOverrides.value).length > 0) {
+      options.variableOverrides = { ...debugVariableOverrides.value }
+    }
+    return options
+  }
+
+  function setDebugVariableOverrides(overrides: Record<string, unknown>) {
+    debugVariableOverrides.value = { ...overrides }
+  }
+
+  function clearDebugVariableOverrides() {
+    debugVariableOverrides.value = {}
+  }
+
+  async function runDebugBatchRow(rowInput: Record<string, unknown>) {
+    const { data } = await debugWorkflowRun({
+      ...buildDebugBaseRequest(),
+      message: typeof rowInput.message === 'string'
+        ? rowInput.message
+        : (typeof rowInput.input === 'string' ? rowInput.input : undefined),
+      inputParams: rowInput,
+      debugOptions: buildSandboxDebugOptions({ source: 'studio-batch-debug' }),
+    })
+    return {
+      success: Boolean(data.success),
+      status: data.success ? 'COMPLETED' : 'FAILED',
+      answer: data.answer || '',
+      error: data.success ? undefined : (data.errorMessage || data.errorCode || '执行失败'),
+    }
   }
 
   /** Re-run from the state captured immediately before the selected node. */
@@ -945,7 +1011,10 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
         ...buildDebugBaseRequest(),
         message: typeof state.input === 'string' ? state.input : undefined,
         inputParams: state,
-        debugOptions: { entryNodeId: nodeId, source: 'studio-rerun-from-node' },
+        debugOptions: buildSandboxDebugOptions({
+          entryNodeId: nodeId,
+          source: 'studio-rerun-from-node',
+        }),
       })
       if (!isCurrent()) return
       deps.debugSession.value = null
@@ -998,6 +1067,14 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
     handleRunPublishedDebug,
     handleRunNodeDebug,
     handleRerunFromNode,
+    pinnedNodeOutputs,
+    pinNodeOutput,
+    unpinNodeOutput,
+    clearPinnedOutputs,
+    debugVariableOverrides,
+    setDebugVariableOverrides,
+    clearDebugVariableOverrides,
+    runDebugBatchRow,
     applyLastRunStateToNodeTest,
     isDebugStepRunning,
     debugConversationSnapshot,

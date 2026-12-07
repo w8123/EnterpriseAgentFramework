@@ -20,6 +20,7 @@ public class ActivityInsightEntity {
     @TableId(type = IdType.AUTO)
     private Long id;
     private String projectCode;
+    private String tenantId;
     private String kind;
     private String fingerprint;
     private String title;

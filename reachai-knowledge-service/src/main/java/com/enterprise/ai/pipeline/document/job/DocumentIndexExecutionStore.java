@@ -3,6 +3,7 @@ package com.enterprise.ai.pipeline.document.job;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.enterprise.ai.domain.entity.Chunk;
+import com.enterprise.ai.domain.entity.FileInfo;
 import com.enterprise.ai.domain.entity.KnowledgeBase;
 import com.enterprise.ai.domain.entity.DocumentImportJob;
 import com.enterprise.ai.domain.entity.DocumentIndexExecution;
@@ -58,8 +59,18 @@ public class DocumentIndexExecutionStore {
                 requireIdentity(old, context, context.getKnowledgeBaseId(), manifest);
                 return false;
             }
-            if (!"JOB".equals(operation)) lockStandaloneTarget(context);
-            else lockReplacementFile(ownedJob, context);
+            FileInfo snapshotTargetFile = null;
+            if ("WORKFLOW_UPSERT".equals(operation)) {
+                snapshotTargetFile = files.lockByFileId(context.getFileId());
+                if (snapshotTargetFile != null
+                        && !Objects.equals(snapshotTargetFile.getKnowledgeBaseId(), context.getKnowledgeBaseId())) {
+                    throw denied(context);
+                }
+            } else if (!"JOB".equals(operation)) {
+                lockStandaloneTarget(context, null);
+            } else {
+                lockReplacementFile(ownedJob, context);
+            }
             var execution = new DocumentIndexExecution();
             execution.setLeaseOwner(identity);
             execution.setJobId(context.getImportJobId());
@@ -74,6 +85,9 @@ public class DocumentIndexExecutionStore {
                 execution.setTargetFileGeneration(target.fileGeneration());
                 execution.setTargetVectorId(target.vectorId()); execution.setTargetCollectionName(target.collectionName());
                 execution.setTargetContentHash(target.contentHash());
+            } else if (snapshotTargetFile != null) {
+                execution.setTargetFileRowId(snapshotTargetFile.getId());
+                execution.setTargetFileGeneration(snapshotTargetFile.requireRecordGeneration());
             }
             if (executions.insert(execution) != 1) throw denied(context);
             if (!"JOB".equals(operation) && executions.startPublicationDeadline(identity, 1200) != 1) throw denied(context);
@@ -104,7 +118,7 @@ public class DocumentIndexExecutionStore {
         var manifest = DocumentIndexVectorManifest.forExecution(context.getFileId(), identity, ids.size());
         requireIdentity(execution, context, knowledgeBaseId, manifest);
         for (int i = 0; i < ids.size(); i++) if (!manifest.vectorId(i).equals(ids.get(i))) throw denied(context);
-        if (!job) lockStandaloneTarget(context);
+        if (!job) lockStandaloneTarget(context, execution);
         else lockReplacementFile(ownedJob, context);
     }
 
@@ -175,12 +189,17 @@ public class DocumentIndexExecutionStore {
     }
 
     private void requireIdentity(DocumentIndexExecution e, PipelineContext c, Long kb, DocumentIndexVectorManifest manifest) {
+        String op = operation(c);
         if (!Objects.equals(e.getJobId(), c.getImportJobId()) || !Objects.equals(e.getFileId(), c.getFileId())
-                || !Objects.equals(e.getOperationType(), operation(c)) || e.getSingleVectorId() != null
+                || !Objects.equals(e.getOperationType(), op) || e.getSingleVectorId() != null
                 || !Objects.equals(e.getKnowledgeBaseId(), kb) || !Objects.equals(e.getCollectionName(), c.getVectorCollectionName())
                 || !Objects.equals(e.getVectorPrefix(), manifest.prefix()) || !Objects.equals(e.getVectorCount(), manifest.count())) throw denied(c);
         var target = c.getIndexTarget();
-        if (target == null) {
+        if ("WORKFLOW_UPSERT".equals(op)) {
+            if (e.getTargetChunkId() != null || e.getTargetVectorId() != null
+                    || e.getTargetCollectionName() != null || e.getTargetContentHash() != null
+                    || (e.getTargetFileRowId() == null) != (e.getTargetFileGeneration() == null)) throw denied(c);
+        } else if (target == null) {
             if (e.getTargetFileRowId() != null || e.getTargetFileGeneration() != null || e.getTargetChunkId() != null || e.getTargetVectorId() != null
                     || e.getTargetCollectionName() != null || e.getTargetContentHash() != null) throw denied(c);
         } else if (!Objects.equals(e.getTargetFileRowId(), target.fileRowId()) || !Objects.equals(e.getTargetChunkId(), target.chunkId())
@@ -215,7 +234,7 @@ public class DocumentIndexExecutionStore {
             return "JOB";
         }
         String operation = context.getIndexOperation();
-        if (!java.util.Set.of("DIRECT", "PIPELINE", "REEMBED").contains(operation == null ? "" : operation)) throw denied(context);
+        if (!java.util.Set.of("DIRECT", "PIPELINE", "REEMBED", "WORKFLOW_UPSERT").contains(operation == null ? "" : operation)) throw denied(context);
         if ("REEMBED".equals(operation) != (context.getIndexTarget() != null)) throw denied(context);
         return operation;
     }
@@ -227,9 +246,25 @@ public class DocumentIndexExecutionStore {
         return kb;
     }
 
-    private void lockStandaloneTarget(PipelineContext context) {
+    private void lockStandaloneTarget(PipelineContext context, DocumentIndexExecution registered) {
+        String op = operation(context);
         var file = files.lockByFileId(context.getFileId());
-        if (!"REEMBED".equals(operation(context))) {
+        if ("WORKFLOW_UPSERT".equals(op)) {
+            if (registered == null) throw denied(context);
+            Long expectedRowId = registered.getTargetFileRowId();
+            String expectedGeneration = registered.getTargetFileGeneration();
+            if (expectedRowId == null) {
+                if (file != null) throw denied(context);
+            } else if (file == null
+                    || !Objects.equals(file.getKnowledgeBaseId(), context.getKnowledgeBaseId())
+                    || !Objects.equals(file.getId(), expectedRowId)
+                    || !Objects.equals(file.getRecordGeneration(), expectedGeneration)
+                    || !file.hasRecordIdentity(expectedRowId, expectedGeneration)) {
+                throw denied(context);
+            }
+            return;
+        }
+        if (!"REEMBED".equals(op)) {
             if (file != null) throw denied(context);
             return;
         }
@@ -246,6 +281,73 @@ public class DocumentIndexExecutionStore {
                 || !Objects.equals(context.getChunks().get(0), chunk.getContent())) throw denied(context);
         if (target.vectorId() != null && !target.vectorId().isBlank()
                 && !Objects.equals(target.collectionName(), context.getVectorCollectionName())) throw denied(context);
+    }
+
+    /** Retires previous executions and uncovered chunk vectors for a workflow upsert within the publication tx. */
+    public void retireWorkflowUpsertPrevious(PipelineContext context, Long knowledgeBaseId) {
+        requireTransaction();
+        if (!"WORKFLOW_UPSERT".equals(operation(context))
+                || !Objects.equals(context.getKnowledgeBaseId(), knowledgeBaseId)) {
+            throw denied(context);
+        }
+        String identity = executionId(context);
+        String fileId = context.getFileId();
+        var oldExecutions = executions.selectList(new LambdaQueryWrapper<DocumentIndexExecution>()
+                .eq(DocumentIndexExecution::getKnowledgeBaseId, knowledgeBaseId)
+                .eq(DocumentIndexExecution::getFileId, fileId)
+                .ne(DocumentIndexExecution::getLeaseOwner, identity)
+                .in(DocumentIndexExecution::getState, "REGISTERED", "PUBLISHED", "RECLAIMING")
+                .orderByAsc(DocumentIndexExecution::getLeaseOwner).last("FOR UPDATE"));
+        var oldChunks = chunks.selectList(new LambdaQueryWrapper<Chunk>()
+                .eq(Chunk::getKnowledgeBaseId, knowledgeBaseId)
+                .eq(Chunk::getFileId, fileId)
+                .orderByAsc(Chunk::getId).last("FOR UPDATE"));
+        var covered = workflowReferenceCoverage(oldExecutions);
+        for (var chunk : oldChunks) {
+            if (chunk.getVectorId() == null || chunk.getVectorId().isBlank()) {
+                continue;
+            }
+            if (chunk.getCollectionName() == null || chunk.getCollectionName().isBlank()) {
+                throw new IllegalStateException("片段缺少物理集合身份，无法安全替换");
+            }
+            if (!covered.test(chunk)) {
+                retireVectorReference(knowledgeBaseId, chunk.getCollectionName(), chunk.getFileId(), chunk.getVectorId());
+            }
+        }
+        for (var old : oldExecutions) {
+            executions.retireForFileDeletion(old.getLeaseOwner());
+        }
+    }
+
+    private java.util.function.Predicate<Chunk> workflowReferenceCoverage(java.util.List<DocumentIndexExecution> records) {
+        var exact = new java.util.HashSet<String>();
+        var prefixes = new java.util.HashMap<String, DocumentIndexVectorManifest>();
+        for (var execution : records) {
+            try {
+                var manifest = new DocumentIndexVectorManifest(
+                        execution.getVectorPrefix(), execution.getVectorCount(), execution.getSingleVectorId());
+                if (manifest.singleVectorId() != null) {
+                    exact.add(execution.getCollectionName() + "\u0000" + manifest.singleVectorId());
+                } else {
+                    prefixes.put(execution.getCollectionName() + "\u0000" + manifest.prefix(), manifest);
+                }
+            } catch (IllegalArgumentException ignored) {
+                // Ignore malformed historical records and retire exact vector id explicitly.
+            }
+        }
+        return chunk -> {
+            String id = chunk.getVectorId();
+            if (exact.contains(chunk.getCollectionName() + "\u0000" + id)) return true;
+            if (id.length() <= 71 || !id.startsWith("_chunk_", 64)) return false;
+            var manifest = prefixes.get(chunk.getCollectionName() + "\u0000" + id.substring(0, 64));
+            if (manifest == null) return false;
+            try {
+                int index = Integer.parseInt(id.substring(71));
+                return index >= 0 && index < manifest.count() && manifest.vectorId(index).equals(id);
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+        };
     }
 
     private void retirePreviousVector(PipelineContext context, DocumentIndexTargetSnapshot target) {

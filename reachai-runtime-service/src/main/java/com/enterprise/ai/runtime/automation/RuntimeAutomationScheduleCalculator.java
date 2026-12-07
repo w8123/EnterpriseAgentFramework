@@ -24,7 +24,7 @@ final class RuntimeAutomationScheduleCalculator {
         String type = RuntimeAutomationTypes.upper(command.type());
         if (!RuntimeAutomationTypes.TRIGGER_TYPES.contains(type)) {
             throw RuntimeAutomationException.badRequest(
-                    "AUTOMATION_TRIGGER_INVALID", "schedule.type must be CRON or ONCE");
+                    "AUTOMATION_TRIGGER_INVALID", "schedule.type must be CRON, ONCE, or WEBHOOK");
         }
         ZoneId zone = zone(command.timeZone());
         String misfire = defaultText(RuntimeAutomationTypes.upper(command.misfirePolicy()), "FIRE_ONCE");
@@ -34,6 +34,9 @@ final class RuntimeAutomationScheduleCalculator {
         }
         int grace = bounded(command.misfireGraceSeconds(), 60, 0, 86_400, "misfireGraceSeconds");
         int maxCatchUp = bounded(command.maxCatchUp(), 10, 1, 100, "maxCatchUp");
+        if ("WEBHOOK".equals(type)) {
+            return new NormalizedSchedule(type, null, null, zone, misfire, grace, maxCatchUp);
+        }
         if ("CRON".equals(type)) {
             if (!StringUtils.hasText(command.cronExpression())) {
                 throw RuntimeAutomationException.badRequest(
@@ -64,6 +67,9 @@ final class RuntimeAutomationScheduleCalculator {
 
     Instant next(RuntimeAutomationVersionEntity version, Instant after) {
         if (version == null) return null;
+        if ("WEBHOOK".equals(version.getTriggerType())) {
+            return null;
+        }
         if ("ONCE".equals(version.getTriggerType())) {
             Instant fire = instant(version.getFireAt());
             return fire != null && fire.isAfter(after) ? fire : null;

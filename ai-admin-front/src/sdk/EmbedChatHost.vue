@@ -66,15 +66,17 @@
       @close="memoryOpen = false"
     />
     <EmbedShortcutBar
-      v-if="authState.status === 'ready' && !memoryOpen && !aiToolOpen && shortcutsEnabled && shortcutsActive"
+      v-if="authState.status === 'ready' && shortcutsEnabled && shortcutsActive"
+      v-show="!memoryOpen && !aiToolOpen"
       :api-base="apiBase"
       :get-token="() => resolveToken('send')"
       :route="currentRoute"
       :locale="locale"
       :disabled="clearBlocked"
-      @pick="onSend"
+      @pick="onShortcutPick"
     />
     <ConversationView
+      ref="conversationRef"
       class="eaf-chat__conversation"
       :inert="memoryOpen || aiToolOpen"
       chrome="inline"
@@ -200,10 +202,30 @@ let context: Record<string, unknown> = { ...props.context }
 // swaps these bindings after the target page has registered its actions.
 let activeBridge = props.bridge
 let activePage = props.page
+const conversationRef = ref<InstanceType<typeof ConversationView> | null>(null)
 const currentRoute = ref(buildEafChatSessionPayload(props.bridge, props.page).route)
 // Shortcuts load only once the employee actually opens the chat, so an idle page makes no extra requests.
 const shortcutsActive = ref(false)
+function syncCurrentRouteFromLocation() {
+  const fromBridge = buildEafChatSessionPayload(activeBridge, activePage).route
+  if (typeof window !== 'undefined' && window.location) {
+    const loc = `${window.location.pathname || '/'}`
+    currentRoute.value = loc && loc !== '/' ? loc : fromBridge
+    return
+  }
+  currentRoute.value = fromBridge
+}
+function onBrowserRouteChange() {
+  if (typeof window !== 'undefined' && window.location?.pathname) {
+    currentRoute.value = window.location.pathname
+  }
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('popstate', onBrowserRouteChange)
+  window.addEventListener('hashchange', onBrowserRouteChange)
+}
 function activateShortcuts() {
+  syncCurrentRouteFromLocation()
   shortcutsActive.value = true
 }
 let cachedToken = ''
@@ -987,6 +1009,13 @@ function onSend(text: string) {
   void sendMessage(text).catch(reportError)
 }
 
+function onShortcutPick(prompt: string) {
+  const text = prompt.trim()
+  if (!text) return
+  // Prefill the composer instead of auto-sending so employees can review and fill placeholders.
+  conversationRef.value?.fillDraft(text)
+}
+
 function onAuthenticationRetry() {
   void retryAuthentication().catch(reportError)
 }
@@ -1058,6 +1087,10 @@ function closeAiTools() {
 
 function disposeHost() {
   disposed = true
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('popstate', onBrowserRouteChange)
+    window.removeEventListener('hashchange', onBrowserRouteChange)
+  }
   cachedToken = ''
   cachedTokenExpiresAt = 0
   tokenAbortController?.abort()

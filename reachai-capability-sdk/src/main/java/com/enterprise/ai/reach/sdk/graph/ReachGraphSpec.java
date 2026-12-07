@@ -13,6 +13,7 @@ public class ReachGraphSpec {
     private Map<String, Object> inputSchema;
     private Map<String, Object> stateSchema;
     private Map<String, Object> env;
+    private List<Map<String, Object>> conversationVariables;
     private List<Node> nodes = new ArrayList<Node>();
     private List<Edge> edges = new ArrayList<Edge>();
     private String entryNodeId;
@@ -45,6 +46,14 @@ public class ReachGraphSpec {
     public Map<String, Object> getEnv() { return env; }
 
     public void setEnv(Map<String, Object> env) { this.env = env; }
+
+    public List<Map<String, Object>> getConversationVariables() {
+        return conversationVariables;
+    }
+
+    public void setConversationVariables(List<Map<String, Object>> conversationVariables) {
+        this.conversationVariables = conversationVariables;
+    }
 
     public List<Node> getNodes() {
         return nodes;
@@ -258,6 +267,7 @@ public class ReachGraphSpec {
 
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public static class CapabilityRef {
         private String kind;
         private String name;
@@ -306,6 +316,7 @@ public class ReachGraphSpec {
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public static class Port {
         private String id;
         private String name;
@@ -363,6 +374,7 @@ public class ReachGraphSpec {
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public static class RetryPolicy {
         private Boolean enabled;
         private Integer maxAttempts;
@@ -393,10 +405,12 @@ public class ReachGraphSpec {
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public static class ErrorPolicy {
         private String strategy;
         private String fallbackNodeId;
         private Map<String, Object> defaultOutput;
+        private Long timeoutMs;
 
         public String getStrategy() {
             return strategy;
@@ -420,6 +434,14 @@ public class ReachGraphSpec {
 
         public void setDefaultOutput(Map<String, Object> defaultOutput) {
             this.defaultOutput = defaultOutput;
+        }
+
+        public Long getTimeoutMs() {
+            return timeoutMs;
+        }
+
+        public void setTimeoutMs(Long timeoutMs) {
+            this.timeoutMs = timeoutMs;
         }
     }
 

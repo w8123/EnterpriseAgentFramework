@@ -195,6 +195,19 @@ public class RuntimeWorkflowPublicController {
         return ResponseEntity.ok(workflowManagementService.update(id, request));
     }
 
+    @PutMapping("/api/workflows/{id}/sdk-param-overrides")
+    public ResponseEntity<RuntimeWorkflowDefinitionView> applySdkParamOverrides(
+            @PathVariable String id,
+            @RequestBody(required = false) SdkParamOverridesRequest request) {
+        String baseRevision = request == null ? null : request.baseRevision();
+        Map<String, Map<String, Object>> overrides = request == null ? Map.of() : request.overrides();
+        return ResponseEntity.ok(workflowManagementService.applySdkParamOverrides(id, overrides, baseRevision));
+    }
+
+    public record SdkParamOverridesRequest(String baseRevision,
+                                           Map<String, Map<String, Object>> overrides) {
+    }
+
     @DeleteMapping("/api/workflows/{id}")
     public ResponseEntity<?> delete(@PathVariable String id) {
         try {

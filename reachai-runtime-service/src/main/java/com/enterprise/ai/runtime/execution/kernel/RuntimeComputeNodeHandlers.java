@@ -29,6 +29,7 @@ final class RuntimeComputeNodeHandlers {
     private final ObjectMapper objectMapper;
     private final RuntimeNodeValueResolver valueResolver;
     private final RuntimeDeterministicNodeHandlers conditions;
+    private final RuntimeDocumentExtractSupport documentExtract;
 
     RuntimeComputeNodeHandlers(ObjectMapper objectMapper,
                                RuntimeNodeValueResolver valueResolver,
@@ -36,14 +37,31 @@ final class RuntimeComputeNodeHandlers {
         this.objectMapper = objectMapper;
         this.valueResolver = valueResolver;
         this.conditions = conditions;
+        this.documentExtract = new RuntimeDocumentExtractSupport(objectMapper);
+    }
+
+    void setBinaryDocumentParser(RuntimeDocumentExtractSupport.BinaryDocumentParser parser) {
+        this.documentExtract.setBinaryDocumentParser(parser);
+    }
+
+    void setWorkflowFileResolver(RuntimeWorkflowFileResolver resolver) {
+        this.documentExtract.setWorkflowFileResolver(resolver);
     }
 
     RuntimeGraphSpecExecutionResult executeCode(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
         Map<String, Object> config = merged(node, "codeConfig");
         Map<String, Object> context = execution.variables();
         String language = text(config.get("language"));
-        if (!"javascript".equalsIgnoreCase(language)) {
+        if (!StringUtils.hasText(language) || "expression".equalsIgnoreCase(language)) {
             return executeExpressionCode(node, config, context);
+        }
+        boolean isJavascript = "javascript".equalsIgnoreCase(language) || "js".equalsIgnoreCase(language);
+        boolean isPython = "python".equalsIgnoreCase(language)
+                || "python3".equalsIgnoreCase(language)
+                || "py".equalsIgnoreCase(language);
+        if (!isJavascript && !isPython) {
+            return failure("RUNTIME_GRAPH_CODE_LANGUAGE_INVALID",
+                    "代码节点只支持 javascript、python 或 expression，不支持：" + language, node.getId(), "CODE");
         }
         Map<String, Object> inputs = new LinkedHashMap<>();
         Object rawInputs = config.get("inputs");
@@ -52,10 +70,17 @@ final class RuntimeComputeNodeHandlers {
         }
         long timeoutMs = longValue(config.get("timeoutMs"), RuntimeCodeSandbox.DEFAULT_TIMEOUT_MS);
         Object output;
+        List<String> logs = List.of();
         try {
             String inputJson = objectMapper.writeValueAsString(inputs);
-            String resultJson = RuntimeCodeSandbox.run(text(config.get("code")), inputJson, timeoutMs);
-            output = objectMapper.readValue(resultJson, Object.class);
+            String envelopeJson = isPython
+                    ? RuntimePythonCodeSandbox.runEnvelope(text(config.get("code")), inputJson, timeoutMs)
+                    : RuntimeCodeSandbox.runEnvelope(text(config.get("code")), inputJson, timeoutMs);
+            Map<String, Object> envelope = objectMapper.readValue(envelopeJson, new TypeReference<Map<String, Object>>() { });
+            output = envelope == null ? null : envelope.get("result");
+            if (envelope != null && envelope.get("logs") instanceof List<?> rawLogs && !rawLogs.isEmpty()) {
+                logs = rawLogs.stream().map(String::valueOf).toList();
+            }
         } catch (RuntimeCodeSandbox.CodeFailure ex) {
             return failure(ex.code(), ex.getMessage(), node.getId(), "CODE");
         } catch (Exception ex) {
@@ -63,7 +88,9 @@ final class RuntimeComputeNodeHandlers {
         }
         if (!(output instanceof Map<?, ?>)) {
             return failure("RUNTIME_GRAPH_CODE_OUTPUT_INVALID",
-                    "main(inputs) 需要返回一个对象，例如 return { result: 1 }", node.getId(), "CODE");
+                    isPython ? "main(inputs) 需要返回一个字典对象，例如 return {'result': 1}"
+                            : "main(inputs) 需要返回一个对象，例如 return { result: 1 }",
+                    node.getId(), "CODE");
         }
         @SuppressWarnings("unchecked")
         Map<String, Object> structured = (Map<String, Object>) output;
@@ -79,9 +106,23 @@ final class RuntimeComputeNodeHandlers {
         }
         Map<String, Object> metadata = metadata(node, "CODE");
         metadata.put("structuredOutput", structured);
-        metadata.put("traceSummary", Map.of("language", "javascript", "inputCount", inputs.size(),
-                "outputKeys", List.copyOf(structured.keySet())));
-        return success(node, "CODE", serialize(structured), metadata);
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("language", isPython ? "python" : "javascript");
+        summary.put("inputCount", inputs.size());
+        summary.put("outputKeys", List.copyOf(structured.keySet()));
+        if (!logs.isEmpty()) {
+            metadata.put("logs", logs);
+            summary.put("logCount", logs.size());
+        }
+        metadata.put("traceSummary", summary);
+        Map<String, Object> step = new LinkedHashMap<>();
+        step.put("name", "execute-node");
+        step.put("detail", node.getId());
+        if (!logs.isEmpty()) {
+            step.put("logs", logs);
+        }
+        return new RuntimeGraphSpecExecutionResult(true, "RUNTIME_GRAPH_EXECUTED", serialize(structured), node.getId(),
+                "CODE", List.of(step), metadata);
     }
 
     private RuntimeGraphSpecExecutionResult executeExpressionCode(GraphSpec.Node node,
@@ -156,20 +197,38 @@ final class RuntimeComputeNodeHandlers {
                 Object rawConditions = operation.get("conditions");
                 List<?> list = rawConditions instanceof List<?> l ? l : List.of();
                 if (list.isEmpty()) return items;
+                List<Object> normalizedConditions = new ArrayList<>(list.size());
+                for (Object rawCond : list) {
+                    if (rawCond instanceof Map<?, ?> condMap
+                            && condMap.get("left") == null && condMap.get("variable") == null
+                            && condMap.get("field") != null) {
+                        Map<String, Object> copy = new LinkedHashMap<>();
+                        condMap.forEach((k, v) -> copy.put(String.valueOf(k), v));
+                        String fieldName = text(condMap.get("field"));
+                        if (StringUtils.hasText(fieldName)) {
+                            copy.put("left", fieldName.startsWith("item.") ? fieldName : "item." + fieldName);
+                        }
+                        normalizedConditions.add(copy);
+                    } else {
+                        normalizedConditions.add(rawCond);
+                    }
+                }
                 String logic = firstText(text(operation.get("logic")), "AND");
                 Map<String, Object> local = new HashMap<>(context);
+                // Clear outer LOOP flattened item.* keys so LIST_OPERATOR always reads its own current element.
+                local.keySet().removeIf(key -> key != null && ("item".equals(key) || key.startsWith("item.")));
                 List<Object> kept = new ArrayList<>();
                 for (Object item : items) {
                     local.put("item", item);
-                    if (conditions.evaluateConditionGroup(list, logic, local)) kept.add(item);
+                    if (conditions.evaluateConditionGroup(normalizedConditions, logic, local)) kept.add(item);
                 }
                 return kept;
             }
             case "sort" -> {
                 boolean desc = "desc".equalsIgnoreCase(text(operation.get("order")));
-                Comparator<Object> comparator = (left, right) -> compare(field(left, field), field(right, field));
+                Comparator<Object> comparator = (left, right) -> compareForSort(field(left, field), field(right, field), desc);
                 List<Object> sorted = new ArrayList<>(items);
-                sorted.sort(desc ? comparator.reversed() : comparator);
+                sorted.sort(comparator);
                 return sorted;
             }
             case "unique" -> {
@@ -208,6 +267,14 @@ final class RuntimeComputeNodeHandlers {
             current = map.get(part);
         }
         return current;
+    }
+
+    private static int compareForSort(Object left, Object right, boolean desc) {
+        if (left == null && right == null) return 0;
+        if (left == null) return 1;
+        if (right == null) return -1;
+        int cmp = compare(left, right);
+        return desc ? -cmp : cmp;
     }
 
     private static int compare(Object left, Object right) {
@@ -260,10 +327,42 @@ final class RuntimeComputeNodeHandlers {
                 List.of(step), metadata);
     }
 
+    RuntimeGraphSpecExecutionResult executeDocumentExtract(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
+        Map<String, Object> config = merged(node, "documentExtractConfig");
+        Map<String, Object> context = execution.variables();
+        String sourceExpr = firstText(text(config.get("sourceExpression")), text(config.get("source")), "lastOutput");
+        String format = firstText(text(config.get("format")), "text").toLowerCase(Locale.ROOT);
+        Object resolved = valueResolver.resolveContextValue(sourceExpr, context);
+        List<?> fields = config.get("fields") instanceof List<?> list ? list : List.of();
+        try {
+            String workflowId = text(context.get("workflowId"));
+            RuntimeDocumentExtractSupport.ExtractedDocument extracted =
+                    documentExtract.extract(resolved, format, fields, workflowId);
+            Map<String, Object> metadata = metadata(node, "DOCUMENT_EXTRACT");
+            metadata.put("format", format);
+            metadata.put("structuredOutput", extracted.structuredOutput());
+            metadata.put("traceSummary", Map.of(
+                    "format", format,
+                    "charCount", extracted.charCount(),
+                    "fieldCount", extracted.fieldCount()));
+            return success(node, "DOCUMENT_EXTRACT", extracted.answer(), metadata);
+        } catch (RuntimeDocumentExtractSupport.DocumentExtractException extractFailure) {
+            return failure(extractFailure.code(), extractFailure.getMessage(),
+                    node.getId(), "DOCUMENT_EXTRACT", extractFailure.retryable());
+        } catch (IllegalArgumentException invalid) {
+            return failure("RUNTIME_GRAPH_DOCUMENT_EXTRACT_INVALID", invalid.getMessage(), node.getId(), "DOCUMENT_EXTRACT");
+        }
+    }
+
     private RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId, String type) {
+        return failure(code, answer, nodeId, type, false);
+    }
+
+    private RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId, String type, boolean retryable) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("nodeId", nodeId);
         metadata.put("nodeType", type);
+        if (retryable) metadata.put("retryableFailure", true);
         return new RuntimeGraphSpecExecutionResult(false, code, answer, nodeId, type, List.of(), metadata);
     }
 

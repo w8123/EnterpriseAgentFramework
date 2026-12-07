@@ -1,11 +1,14 @@
-import type { AgentForm } from '@/types/agent'
+import type { AgentForm, WorkflowConversationVariable } from '@/types/agent'
 import type {
   CanvasEdge,
   CanvasNode,
   CanvasNodeData,
   CanvasNodeKind,
+  CanvasNote,
+  CanvasNoteColor,
   CanvasSnapshot,
   ConditionOperator,
+  StudioFieldSchema,
 } from '@/types/studio'
 import { canvasToDefinition, createDefaultNodeData } from '@/utils/studio'
 
@@ -79,7 +82,10 @@ export class DraftGraph {
   readonly nodes: DraftNode[] = []
   readonly edges: DraftEdge[] = []
   readonly notes: ImportNote[] = []
+  readonly canvasNotes: Array<{ id?: string; x: number; y: number; text: string; color?: CanvasNoteColor; width?: number; height?: number }> = []
   readonly remarks: string[] = []
+  readonly env: Record<string, unknown> = {}
+  readonly conversationVariables: WorkflowConversationVariable[] = []
   private readonly ids = new Set<string>(['start', 'end'])
 
   /** A stable, unique node id derived from the source id. */
@@ -106,6 +112,10 @@ export class DraftGraph {
 
   note(node: string, from: string, result: string, level: ImportNoteLevel = 'ok') {
     this.notes.push({ node, from, result, level })
+  }
+
+  addCanvasNote(note: { id?: string; x: number; y: number; text: string; color?: CanvasNoteColor; width?: number; height?: number }) {
+    this.canvasNotes.push(note)
   }
 
   /**
@@ -250,8 +260,28 @@ export class DraftGraph {
         ...(route ? { sourceHandle: route } : {}),
       } as CanvasEdge
     })
-    const snapshot: CanvasSnapshot = { version: 2, nodes: canvasNodes, edges: canvasEdges }
+    const canvasNotes: CanvasNote[] = this.canvasNotes.map((note, index) => ({
+      id: note.id?.trim() || `note-${index + 1}`,
+      position: { x: Math.round(note.x + offsetX), y: Math.round(note.y + offsetY) },
+      text: note.text,
+      color: note.color || 'yellow',
+      ...(note.width && note.width > 0 ? { width: Math.round(note.width) } : {}),
+      ...(note.height && note.height > 0 ? { height: Math.round(note.height) } : {}),
+    }))
+    const snapshot: CanvasSnapshot = {
+      version: 2,
+      nodes: canvasNodes,
+      edges: canvasEdges,
+      ...(canvasNotes.length ? { notes: canvasNotes } : {}),
+    }
     const definition = canvasToDefinition(BASE, snapshot)
+    const graphSpec = definition.graphSpec as unknown as Record<string, unknown>
+    if (Object.keys(this.env).length) {
+      graphSpec.env = { ...this.env }
+    }
+    if (this.conversationVariables.length) {
+      graphSpec.conversationVariables = this.conversationVariables.map((item) => ({ ...item }))
+    }
     let canvas: Record<string, unknown> | null = null
     try {
       canvas = definition.canvasJson ? JSON.parse(definition.canvasJson) as Record<string, unknown> : null
@@ -263,7 +293,7 @@ export class DraftGraph {
       name: input.name,
       keySlug: input.keySlug,
       description: input.description,
-      graphSpec: definition.graphSpec as unknown as Record<string, unknown>,
+      graphSpec,
       canvas,
       report: {
         source: input.source,
@@ -287,9 +317,23 @@ export function placeholderTool(note: string, inputs: Record<string, string> = {
   } as Partial<CanvasNodeData>
 }
 
-export function llmData(systemPrompt: string, userPrompt: string, extra: { json?: boolean; temperature?: number } = {}): Partial<CanvasNodeData> {
+export function llmData(
+  systemPrompt: string,
+  userPrompt: string,
+  extra: {
+    json?: boolean
+    structuredOutput?: boolean
+    strictJsonSchema?: boolean
+    outputSchema?: StudioFieldSchema[]
+    contextVariables?: string[]
+    visionEnabled?: boolean
+    visionInputs?: string[]
+    temperature?: number
+  } = {},
+): Partial<CanvasNodeData> {
   const modelParams: Record<string, unknown> = {}
   if (typeof extra.temperature === 'number' && Number.isFinite(extra.temperature)) modelParams.temperature = extra.temperature
+  const structured = extra.structuredOutput === true || extra.json === true || (extra.outputSchema?.length || 0) > 0
   return {
     llmConfig: {
       systemPrompt,
@@ -298,15 +342,31 @@ export function llmData(systemPrompt: string, userPrompt: string, extra: { json?
         ...(systemPrompt ? [{ id: 'system', role: 'system' as const, content: systemPrompt, templateEngine: 'mustache' as const, enabled: true }] : []),
         { id: 'user', role: 'user' as const, content: userPrompt || '{{ input }}', templateEngine: 'mustache' as const, enabled: true },
       ],
-      outputFormat: extra.json ? 'json' : 'text',
+      ...(extra.contextVariables?.length ? { contextVariables: extra.contextVariables } : {}),
+      ...(extra.visionEnabled ? { visionEnabled: true, visionInputs: extra.visionInputs?.length ? extra.visionInputs : ['input.files'] } : {}),
+      outputFormat: structured ? 'json' : 'text',
+      ...(structured ? { structuredOutput: true } : {}),
+      ...(extra.strictJsonSchema !== undefined ? { strictJsonSchema: extra.strictJsonSchema } : {}),
+      ...(extra.outputSchema?.length ? { outputSchema: extra.outputSchema } : {}),
       modelParams,
       promptTemplateMode: 'messages',
     },
   } as Partial<CanvasNodeData>
 }
 
-export function answerData(template: string): Partial<CanvasNodeData> {
-  return { answerConfig: { template }, template, writeToAnswer: true } as Partial<CanvasNodeData>
+export function answerData(
+  template: string,
+  extra: { continueAfterAnswer?: boolean; directAnswer?: boolean } = {},
+): Partial<CanvasNodeData> {
+  return {
+    answerConfig: {
+      template,
+      ...(extra.continueAfterAnswer ? { continueAfterAnswer: true } : {}),
+      ...(extra.directAnswer ? { directAnswer: true } : {}),
+    },
+    template,
+    writeToAnswer: true,
+  } as Partial<CanvasNodeData>
 }
 
 /** Route ids must be plain identifiers. */

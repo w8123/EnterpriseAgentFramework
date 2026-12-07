@@ -72,6 +72,10 @@ SDK 在发送首次注册前持久化 pending 标记；响应丢失、进程中�
 
 `await reach.index_upsert(index_code, record)`、`index_batch(index_code, records)` 和 `index_delete(index_code, biz_id)` 对实际 UTF-8 正文做签名。回源业务方法使用 `business_index_resolver=True`、`business_identity_required=True`，声明唯一参数 `request: BusinessIndexRequest` 和返回值 `BusinessIndexResolution`。宿主查询真实业务记录后，通过 `BusinessIndexAccessScope.authorize_row(...)` 校验当前用户对该租户和对象的可见性，再使用 `BusinessIndexResolution.create_authorized(...)` 返回结果。SDK 会将返回作用域与已验签身份、请求对象逐项核对；宿主仍负责可靠地判断用户是否能看到该行。
 
+## 驱动与构建工作流
+
+`ReachWorkflowClient` 使用同一套项目精确正文签名直接调用 `/api/project-workflows/{projectCode}/...`，支持 `run`、`stream`（SSE 异步迭代）、`start`、`await_completion`、`signal`/`approve`/`reject`、`cancel`、`list_by_business_key`、`get_trace`（OTLP JSON）、`run_batch` 以及 `verify_webhook_signature` 验签；`ReachGraph.workflow(...)` 可在 Python 代码中流式构建 GraphSpec v2 定义。
+
 ## 验证
 
 在项目根目录安装 `.[test]` 后执行 `python -m pytest`。共享协议向量、无效签名和过期令牌、并发身份、注册结果不确定、主体解析和业务索引作用域均有测试。单元测试和测试夹具不代替独立业务系统、平台联调与目标环境验收。

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
+import AiHandoffDialog from '@/components/ai-access/AiHandoffDialog.vue'
+import AiHandoffPanel from '@/components/ai-access/AiHandoffPanel.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -1258,6 +1259,15 @@ function jsonText(value: unknown) {
   return JSON.stringify(value, null, 2)
 }
 
+watch(
+  [sourceDialogVisible, taskDialogVisible, handoffDialogVisible],
+  ([sourceOpen, taskOpen, handoffOpen], [wasSourceOpen, wasTaskOpen, wasHandoffOpen]) => {
+    if ((wasSourceOpen || wasTaskOpen || wasHandoffOpen) && !sourceOpen && !taskOpen && !handoffOpen) {
+      handoffPackage.value = null
+    }
+  },
+)
+
 watch(projectCode, () => {
   handoffPackage.value = null
   handoffDialogVisible.value = false
@@ -1422,18 +1432,17 @@ watch(projectCode, () => {
         class="page-source-pane page-source-pane--handoff"
       >
         <AiCodingHandoffPanel :handoff="handoffPackage" />
+        <AiHandoffPanel
+          :active="sourceDialogVisible && sourceDialogStage === 'HANDOFF'"
+          scenario="page-workbench"
+          :context="{ projectCode, taskId: handoffPackage?.taskId, claimCode: handoffPackage?.activationCode }"
+        />
         <footer class="page-source-pane__footer">
           <p>领取码仅能使用一次；稍后可从任务详情重新生成。</p>
           <div class="page-source-pane__actions">
             <el-button @click="sourceDialogVisible = false">
               稍后处理
             </el-button>
-            <AiHandoffButton
-              scenario="page-workbench"
-              type="primary"
-              label="交给我的 AI"
-              :context="{ projectCode, taskId: handoffPackage?.taskId, claimCode: handoffPackage?.activationCode }"
-            />
           </div>
         </footer>
       </section>
@@ -1548,10 +1557,14 @@ watch(projectCode, () => {
       class="page-workbench-dialog task-editor-dialog"
       :close-on-click-modal="taskDialogStage === 'FORM'"
     >
-      <AiCodingHandoffPanel
-        v-if="taskDialogStage === 'HANDOFF'"
-        :handoff="handoffPackage"
-      />
+      <template v-if="taskDialogStage === 'HANDOFF'">
+        <AiCodingHandoffPanel :handoff="handoffPackage" />
+        <AiHandoffPanel
+          :active="taskDialogVisible && taskDialogStage === 'HANDOFF'"
+          scenario="page-workbench"
+          :context="{ projectCode, taskId: handoffPackage?.taskId, claimCode: handoffPackage?.activationCode }"
+        />
+      </template>
       <el-form v-else label-position="top">
         <el-form-item label="执行方式" required>
           <el-radio-group v-model="taskForm.executionMode">
@@ -1680,36 +1693,24 @@ watch(projectCode, () => {
           <LiquidGlassButton @click="taskDialogVisible = false">
             稍后处理
           </LiquidGlassButton>
-          <AiHandoffButton
-            scenario="page-workbench"
-            type="primary"
-            label="交给我的 AI"
-            :context="{ projectCode, taskId: handoffPackage?.taskId, claimCode: handoffPackage?.activationCode }"
-          />
         </template>
       </template>
     </AppDialog>
 
-    <AppDialog
+    <AiHandoffDialog
       v-model="handoffDialogVisible"
-      title="交给 AI 编程工具"
-      width="760px"
-      class="page-workbench-dialog handoff-dialog"
-      :close-on-click-modal="false"
+      scenario="page-workbench"
+      :context="{ projectCode, taskId: handoffPackage?.taskId, claimCode: handoffPackage?.activationCode }"
     >
-      <AiCodingHandoffPanel :handoff="handoffPackage" />
+      <template #notice>
+        <AiCodingHandoffPanel :handoff="handoffPackage" />
+      </template>
       <template #footer>
         <LiquidGlassButton @click="handoffDialogVisible = false">
           稍后处理
         </LiquidGlassButton>
-        <AiHandoffButton
-          scenario="page-workbench"
-          type="primary"
-          label="交给我的 AI"
-          :context="{ projectCode, taskId: handoffPackage?.taskId, claimCode: handoffPackage?.activationCode }"
-        />
       </template>
-    </AppDialog>
+    </AiHandoffDialog>
 
     <PageWorkbenchAnalysisRecommendationDialog
       v-model="analysisRecommendationVisible"

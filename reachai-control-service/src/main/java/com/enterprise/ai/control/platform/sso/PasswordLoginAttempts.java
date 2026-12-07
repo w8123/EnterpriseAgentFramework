@@ -8,20 +8,26 @@ import java.util.Map;
 /** Bounded, process-local password counters. Admission reserves both keys before any password is checked. */
 final class PasswordLoginAttempts {
     private final int capacity;
-    private final int maxFailures;
+    private final int maxAccountFailures;
+    private final int maxIpFailures;
     private final Duration window;
     private final Map<String, Counter> counters = new HashMap<>();
 
     PasswordLoginAttempts(int capacity, int maxFailures, Duration window) {
+        this(capacity, maxFailures, maxFailures, window);
+    }
+
+    PasswordLoginAttempts(int capacity, int maxAccountFailures, int maxIpFailures, Duration window) {
         this.capacity = capacity;
-        this.maxFailures = maxFailures;
+        this.maxAccountFailures = maxAccountFailures;
+        this.maxIpFailures = maxIpFailures;
         this.window = window;
     }
 
     synchronized Permit acquire(String accountKey, String ipKey, Instant now) {
         Counter account = current(accountKey, now);
         Counter ip = current(ipKey, now);
-        if (locked(account) || locked(ip)) {
+        if (locked(account, maxAccountFailures) || locked(ip, maxIpFailures)) {
             throw new BusinessSsoException("试错次数太多了，请 10 分钟后再试");
         }
         int needed = (account == null ? 1 : 0) + (ip == null ? 1 : 0);
@@ -77,8 +83,8 @@ final class PasswordLoginAttempts {
         return counter;
     }
 
-    private boolean locked(Counter counter) {
-        return counter != null && counter.failures + counter.pending >= maxFailures;
+    private boolean locked(Counter counter, int limit) {
+        return counter != null && counter.failures + counter.pending >= limit;
     }
 
     record Permit(String accountKey, String ipKey, Counter account, Counter ip) {

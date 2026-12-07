@@ -26,17 +26,20 @@ public class RuntimeWorkflowDocumentCanonicalizer {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {
     };
     private static final Set<String> GRAPH_SPEC_FIELDS = Set.of(
-            "schemaVersion", "inputSchema", "stateSchema", "env", "nodes", "edges", "entryNodeId", "exitNodeIds");
+            "schemaVersion", "inputSchema", "stateSchema", "env", "conversationVariables",
+            "nodes", "edges", "entryNodeId", "exitNodeIds");
     private static final Set<String> GRAPH_NODE_FIELDS = Set.of(
             "id", "type", "name", "description", "ref", "inputs", "outputs",
             "inputSchema", "outputSchema", "retry", "errorPolicy", "config");
     private static final Set<String> GRAPH_EDGE_FIELDS = Set.of(
             "id", "from", "to", "condition", "sourceHandle", "targetHandle", "priority");
     private static final Set<String> CANVAS_FIELDS = Set.of(
-            "schemaVersion", "layoutVersion", "viewport", "layout", "nodes", "edges");
+            "schemaVersion", "layoutVersion", "viewport", "layout", "nodes", "edges", "notes");
     private static final Set<String> CANVAS_NODE_FIELDS = Set.of(
             "id", "position", "width", "height", "collapsed");
     private static final Set<String> CANVAS_EDGE_FIELDS = Set.of("id", "label", "style");
+    private static final Set<String> CANVAS_NOTE_FIELDS = Set.of(
+            "id", "position", "text", "color", "width", "height");
 
     private final ObjectMapper objectMapper;
 
@@ -185,6 +188,29 @@ public class RuntimeWorkflowDocumentCanonicalizer {
             layoutEdges.add(layoutEdge);
         }
         document.put("edges", layoutEdges);
+
+        List<Map<String, Object>> layoutNotes = new ArrayList<>();
+        for (Map<String, Object> note : maps(canvas.get("notes"))) {
+            String id = trimToNull(text(note.get("id")));
+            Map<String, Object> position = map(note.get("position"));
+            if (!StringUtils.hasText(id) || !hasCoordinate(position)) {
+                continue;
+            }
+            Map<String, Object> layoutNote = new LinkedHashMap<>();
+            layoutNote.put("id", id);
+            layoutNote.put("position", Map.of("x", position.get("x"), "y", position.get("y")));
+            layoutNote.put("text", note.get("text") == null ? "" : String.valueOf(note.get("text")));
+            String color = trimToNull(text(note.get("color")));
+            if (StringUtils.hasText(color)) {
+                layoutNote.put("color", color);
+            }
+            copyNumberIfPresent(note, layoutNote, "width");
+            copyNumberIfPresent(note, layoutNote, "height");
+            layoutNotes.add(layoutNote);
+        }
+        if (!layoutNotes.isEmpty()) {
+            document.put("notes", layoutNotes);
+        }
         return document;
     }
 
@@ -274,6 +300,14 @@ public class RuntimeWorkflowDocumentCanonicalizer {
                     throw new IllegalArgumentException(
                             "canvasJson edge." + field + " has been removed from the layout contract");
                 }
+            }
+        }
+        if (canvas.containsKey("notes")) {
+            if (!(canvas.get("notes") instanceof List<?>)) {
+                throw new IllegalArgumentException("canvasJson notes must be an array");
+            }
+            for (Map<String, Object> note : maps(canvas.get("notes"))) {
+                rejectUnknownFields(note, CANVAS_NOTE_FIELDS, "canvasJson note");
             }
         }
     }

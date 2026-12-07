@@ -5,7 +5,11 @@
         <el-segmented v-model="config.mode" :options="modeOptions" />
       </el-form-item>
       <el-form-item v-if="config.mode === 'llm'" label="输入表达式">
-        <el-input v-model="config.inputExpression" placeholder="input / lastOutput / nodeOutput.query_node" />
+        <StudioVariableSelect
+          v-model="config.inputExpression"
+          :variable-options="variableOptions"
+          placeholder="input / lastOutput / nodeOutput.query_node"
+        />
       </el-form-item>
       <el-form-item v-if="config.mode === 'llm'" label="模型实例">
         <el-select
@@ -51,12 +55,16 @@
         </el-select>
         <el-switch v-model="field.required" active-text="必填" />
         <el-input v-model="field.defaultValue" placeholder="默认值" />
-        <el-input v-model="field.source" placeholder="来源表达式，如 lastOutput.id" />
+        <StudioVariableSelect
+          v-model="field.source"
+          :variable-options="variableOptions"
+          placeholder="来源表达式，如 lastOutput.id"
+        />
         <el-button text type="danger" @click="fields.splice(index, 1)">删除</el-button>
         <div class="field-options-row">
-          <el-input
+          <StudioVariableSelect
             v-model="field.optionsFrom"
-            clearable
+            :variable-options="variableOptions"
             placeholder="取值必须来自列表（可选），如 nodeOutput.products"
           />
           <el-input v-model="field.optionValueKey" :disabled="!field.optionsFrom" placeholder="取值字段，如 id" />
@@ -83,7 +91,11 @@
             placeholder="留空则使用平台内置的结构化参数提取提示词"
           />
         </el-form-item>
-        <el-form-item label="用户提示词">
+        <div class="field-table-head">
+          <strong>用户提示词</strong>
+          <StudioVariableInsertButton :variable-options="variableOptions" @insert="insertIntoUserPrompt" />
+        </div>
+        <el-form-item>
           <el-input
             v-model="config.userPrompt"
             type="textarea"
@@ -112,8 +124,10 @@
 
 <script setup lang="ts">
 import ConfigSection from './ConfigSection.vue'
+import StudioVariableSelect from './StudioVariableSelect.vue'
+import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
 import { computed } from 'vue'
-import type { CanvasNodeData, ParameterNodeConfig } from '@/types/studio'
+import type { CanvasNodeData, ParameterNodeConfig, StudioVariableOption } from '@/types/studio'
 import type { ModelInstance } from '@/types/model'
 import ModelSelectEmptyState from '@/components/model/ModelSelectEmptyState.vue'
 import { addField, ensureFieldList } from './panelUtils'
@@ -125,6 +139,7 @@ const props = defineProps<{
   modelOptions: ModelInstance[]
   modelOptionsLoading: boolean
   modelOptionsLoadError: boolean
+  variableOptions?: Array<string | StudioVariableOption>
 }>()
 
 const emit = defineEmits<{
@@ -151,6 +166,10 @@ const promptInputWarning = computed(() => parameterPromptInputWarning(config.val
 
 function handleModelSelectVisible(visible: boolean) {
   if (visible) emit('reloadModelOptions')
+}
+
+function insertIntoUserPrompt(token: string) {
+  config.value.userPrompt = `${config.value.userPrompt || ''}${token}`
 }
 </script>
 

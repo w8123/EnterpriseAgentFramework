@@ -15,6 +15,7 @@ import type {
   McpClientUpdateRequest,
   McpClientView,
   McpEmployeeAccessView,
+  McpProjectEmployeeAccessView,
   McpEmployeeConnection,
   McpEmployeeConnectionPage,
   McpItemPageView,
@@ -142,6 +143,13 @@ export function getMcpEmployeeAccess(publicationId: number) {
   return controlRequest.get<McpEmployeeAccessView>(`${ROOT}/publications/${publicationId}/employee-access`)
 }
 
+export function getMcpEmployeeAccessByProject(projectCode: string) {
+  return controlRequest.get<McpProjectEmployeeAccessView>(`${ROOT}/employee-access/by-project`, {
+    params: { projectCode },
+    errorFeedback: 'local',
+  })
+}
+
 export function saveMcpEmployeeAccess(
   publicationId: number,
   body: { projectId?: number; projectCode: string; displayName?: string; enabled: boolean; writeApprovalRequired?: boolean },
@@ -220,6 +228,13 @@ export function updateActivityInsight(
   data: { status?: string; title?: string; advice?: string; shortcutPrompt?: string },
 ) {
   return controlRequest.put<ActivityInsight>(`${ROOT}/usage/activity/insights/${id}`, data, {
+    params: { projectCode },
+    errorFeedback: 'local',
+  })
+}
+
+export function deleteActivityInsight(projectCode: string, id: number) {
+  return controlRequest.delete<{ deleted: boolean }>(`${ROOT}/usage/activity/insights/${id}`, {
     params: { projectCode },
     errorFeedback: 'local',
   })

@@ -100,6 +100,68 @@
     padding-top: 14px;
     border-top: 1px solid var(--border-divider);
   }
+  .schema-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .llm-preset-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .llm-preset-label {
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+  .llm-preset-pills {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .llm-slider-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .llm-slider-row {
+    padding: 7px 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    background: var(--surface-solid-control);
+  }
+  .llm-slider-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .llm-slider-name {
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .llm-slider-key {
+    margin-left: 6px;
+    color: var(--text-muted);
+    font: 11px/1.4 Consolas, monospace;
+  }
+  .llm-slider-num {
+    width: 82px;
+  }
+  .llm-slider-unset {
+    color: var(--text-muted);
+    font-size: 11px;
+  }
+  .llm-slider-bar {
+    margin-top: 2px;
+    padding: 0 4px;
+  }
   @container studio-config (max-width: 410px) {
     .message-head {
       gap: 4px;

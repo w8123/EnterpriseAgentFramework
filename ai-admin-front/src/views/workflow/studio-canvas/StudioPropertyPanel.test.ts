@@ -118,7 +118,7 @@ describe('StudioPropertyPanel', () => {
     const wrapper = render(first, { readOnly: true })
     try {
       await nextTick(); await flushPromises()
-      const editor = wrapper.get('input[placeholder="目标，如 customer_id 或 var.order.status"]')
+      const editor = wrapper.get('input[placeholder="目标，如 customer_id、var.order.status 或 conversation.turnCount"]')
       expect(editor.attributes('disabled')).toBeDefined()
       const scroll = wrapper.get('.node-property-tabs > .el-tabs__content').element
       scroll.scrollTop = 400

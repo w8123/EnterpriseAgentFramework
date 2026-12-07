@@ -11,18 +11,32 @@
         </el-form-item>
         <template v-if="retryEnabled">
           <el-form-item label="最多尝试">
-            <el-input-number v-model="retryMaxAttempts" :min="1" :max="5" />
-            <span class="hint-inline">次（含第一次）</span>
+            <div class="inline-field">
+              <el-input-number v-model="retryMaxAttempts" :min="1" :max="5" />
+              <span class="hint-inline">次（含第一次）</span>
+            </div>
           </el-form-item>
           <el-form-item label="间隔">
-            <el-input-number v-model="retryBackoffSeconds" :min="0" :max="10" :step="0.5" />
-            <span class="hint-inline">秒</span>
+            <div class="inline-field">
+              <el-input-number v-model="retryBackoffSeconds" :min="0" :max="10" :step="0.5" />
+              <span class="hint-inline">秒</span>
+            </div>
+          </el-form-item>
+          <el-form-item v-if="isNonIdempotentHttp" label="非幂等请求重试">
+            <el-checkbox v-model="httpAllowNonIdempotent">
+              已确认接口支持幂等（允许 {{ httpMethod }} 失败重试）
+            </el-checkbox>
+            <div v-if="!httpAllowNonIdempotent" class="hint is-error">
+              {{ httpMethod }} 请求开启重试必须勾选此项，或关闭失败重试，否则无法发布。
+            </div>
           </el-form-item>
         </template>
       </template>
       <el-form-item v-if="timeoutSupported" label="超时">
-        <el-input-number v-model="timeoutSeconds" :min="0" :max="600" />
-        <span class="hint-inline">秒（0 表示不限制）</span>
+        <div class="inline-field">
+          <el-input-number v-model="timeoutSeconds" :min="0" :max="600" />
+          <span class="hint-inline">秒（0 表示不限制）</span>
+        </div>
       </el-form-item>
       <el-form-item label="失败时">
         <el-radio-group v-model="strategy">
@@ -44,6 +58,7 @@
         <el-select v-model="fallbackNodeId" filterable placeholder="选择失败后执行的节点" style="width: 100%">
           <el-option v-for="item in fallbackOptions" :key="item.id" :label="item.label" :value="item.id" />
         </el-select>
+        <div v-if="ownerLoopNode" class="hint">当前节点位于循环体内，仅可跳转到同一循环体内的其他节点。</div>
       </el-form-item>
       <div class="hint">
         「停止或走失败连线」：画布上从本节点连出「失败时」连线就走那条线，否则整个流程停止。
@@ -65,11 +80,30 @@ const props = defineProps<{
   canvasNodes?: CanvasNode[]
 }>()
 
+const emit = defineEmits<{
+  'validation-change': [payload: { nodeId?: string; valid: boolean; message?: string }]
+}>()
+
 const TIMEOUT_UNSUPPORTED = new Set(['start', 'end', 'userInput', 'interaction', 'approval', 'pageAction', 'answer'])
 
 const retryable = computed(() => studioNodeRetryable(props.data.kind))
 const timeoutSupported = computed(() => !TIMEOUT_UNSUPPORTED.has(props.data.kind))
-const businessCall = computed(() => ['tool', 'http', 'mcp'].includes(props.data.kind))
+const businessCall = computed(() => ['tool', 'http', 'mcp', 'knowledgeWrite', 'subWorkflow'].includes(props.data.kind))
+
+const httpMethod = computed(() => (props.data.httpConfig?.method || 'GET').toUpperCase())
+const isNonIdempotentHttp = computed(() => props.data.kind === 'http'
+  && !['GET', 'HEAD', 'OPTIONS'].includes(httpMethod.value))
+
+const httpAllowNonIdempotent = computed({
+  get: () => props.data.httpConfig?.retryAllowNonIdempotent === true,
+  set: (value: boolean) => {
+    if (!props.data.httpConfig) return
+    props.data.httpConfig = {
+      ...props.data.httpConfig,
+      retryAllowNonIdempotent: value || undefined,
+    }
+  },
+})
 
 const DEFAULT_RETRY: StudioRetryPolicy = { enabled: false, maxAttempts: 2, backoffMs: 1000 }
 
@@ -137,26 +171,44 @@ watch(defaultOutputText, (text) => {
       writePolicy((target) => { delete target.defaultOutput })
     }
     defaultOutputError.value = ''
+    emit('validation-change', { nodeId: props.nodeId, valid: true })
     return
   }
   try {
     const parsed = JSON.parse(trimmed)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       defaultOutputError.value = '默认输出必须是 JSON 对象'
+      emit('validation-change', { nodeId: props.nodeId, valid: false, message: defaultOutputError.value })
       return
     }
     if (JSON.stringify(parsed) !== JSON.stringify(props.data.errorPolicy?.defaultOutput)) {
       writePolicy((target) => { target.defaultOutput = parsed })
     }
     defaultOutputError.value = ''
+    emit('validation-change', { nodeId: props.nodeId, valid: true })
   } catch {
     defaultOutputError.value = 'JSON 格式不正确'
+    emit('validation-change', { nodeId: props.nodeId, valid: false, message: defaultOutputError.value })
   }
 })
 
-const fallbackOptions = computed(() => (props.canvasNodes || [])
-  .filter((node) => node.id !== props.nodeId && node.data?.kind !== 'start')
-  .map((node) => ({ id: node.id, label: `${node.data?.label || node.id} · ${node.id}` })))
+const ownerLoopNode = computed(() => {
+  if (!props.nodeId) return null
+  return (props.canvasNodes || []).find((node) => node.data?.kind === 'loop'
+    && (node.data.loopConfig?.bodyNodeIds || []).includes(props.nodeId!)) || null
+})
+
+const fallbackOptions = computed(() => {
+  const allowedBodyIds = ownerLoopNode.value
+    ? new Set(ownerLoopNode.value.data.loopConfig?.bodyNodeIds || [])
+    : null
+  return (props.canvasNodes || [])
+    .filter((node) => node.id !== props.nodeId
+      && node.data?.kind !== 'start'
+      && node.data?.kind !== 'end'
+      && (!allowedBodyIds || allowedBodyIds.has(node.id)))
+    .map((node) => ({ id: node.id, label: `${node.data?.label || node.id} · ${node.id}` }))
+})
 
 const summary = computed(() => {
   const parts: string[] = []
@@ -169,19 +221,23 @@ const summary = computed(() => {
 })
 </script>
 
-<style scoped>
+<style scoped lang="scss">
+.inline-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .hint {
   margin-top: 6px;
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--text-muted);
   line-height: 1.5;
 }
 .hint.is-error {
-  color: var(--el-color-danger);
+  color: var(--status-danger);
 }
 .hint-inline {
-  margin-left: 8px;
   font-size: 12px;
-  color: var(--el-text-color-secondary);
+  color: var(--text-muted);
 }
 </style>

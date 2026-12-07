@@ -79,17 +79,25 @@ export function jsonValueRecord(value: unknown): Record<string, unknown> {
   return out
 }
 
-export function schemaValue(value: unknown): StudioFieldSchema[] {
-  if (!Array.isArray(value)) return []
+export function schemaValue(value: unknown, depth = 0): StudioFieldSchema[] {
+  if (!Array.isArray(value) || depth > 4) return []
   return value
     .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
     .map((item) => {
       const name = stringValue(item.name || item.key)
+      const type = fieldTypeValue(item.type)
+      const childProperties = Array.isArray(item.properties)
+        ? schemaValue(item.properties, depth + 1)
+        : undefined
+      const itemType = item.itemType ? fieldTypeValue(item.itemType) : undefined
+      const itemProperties = Array.isArray(item.itemProperties)
+        ? schemaValue(item.itemProperties, depth + 1)
+        : undefined
       return {
         ...item,
         name,
         key: stringValue(item.key || item.name) || name,
-        type: fieldTypeValue(item.type),
+        type,
         required: item.required === true,
         description: stringValue(item.description || item.label),
         defaultValue: stringValue(item.defaultValue),
@@ -98,6 +106,9 @@ export function schemaValue(value: unknown): StudioFieldSchema[] {
         component: stringValue(item.component),
         datasource: stringValue(item.datasource),
         slotFilling: slotFillingValue(item.slotFilling),
+        ...(childProperties?.length ? { properties: childProperties } : {}),
+        ...(itemType ? { itemType } : {}),
+        ...(itemProperties?.length ? { itemProperties } : {}),
       } as StudioFieldSchema
     })
 }
@@ -134,24 +145,42 @@ function normalizeSlotStrategies(
 
 export function fieldTypeValue(value: unknown): StudioFieldSchema['type'] {
   const raw = stringValue(value).toLowerCase()
-  return ['number', 'integer', 'boolean', 'object', 'array', 'file'].includes(raw)
+  return ['number', 'integer', 'boolean', 'object', 'array', 'file', 'select', 'enum', 'multi_select'].includes(raw)
     ? raw as StudioFieldSchema['type']
     : 'string'
 }
 
 export function interactionTypeValue(value: unknown): InteractionNodeConfig['interactionType'] {
-  const raw = stringValue(value).toUpperCase()
+  const raw = stringValue(value).trim().replace(/[-\s]+/g, '_').toUpperCase()
   if (['PRESENT_OUTPUT', 'USER_CHOICE', 'CONFIRM_ACTION', 'REVIEW_EDIT'].includes(raw)) {
     return raw as InteractionNodeConfig['interactionType']
   }
   return 'COLLECT_INPUT'
 }
 
-export function interactionComponentValue(value: unknown): InteractionNodeConfig['component'] {
-  const raw = stringValue(value).toUpperCase()
-  if (['DETAIL', 'TABLE', 'CARD', 'REPORT', 'CUSTOM'].includes(raw)) {
+export function interactionComponentValue(
+  value: unknown,
+  interactionType?: InteractionNodeConfig['interactionType'],
+): InteractionNodeConfig['component'] {
+  const raw = stringValue(value).trim().replace(/[-\s]+/g, '_').toUpperCase()
+  if ([
+    'FORM',
+    'DETAIL',
+    'TABLE',
+    'LIST_CARD',
+    'CARD',
+    'MARKDOWN',
+    'CHOICE',
+    'MULTI_SELECT',
+    'CONFIRM',
+    'REPORT',
+    'CUSTOM',
+  ].includes(raw)) {
     return raw as InteractionNodeConfig['component']
   }
+  if (interactionType === 'PRESENT_OUTPUT') return 'DETAIL'
+  if (interactionType === 'USER_CHOICE') return 'CHOICE'
+  if (interactionType === 'CONFIRM_ACTION') return 'CONFIRM'
   return 'FORM'
 }
 
@@ -193,7 +222,7 @@ export function classifierClassesValue(value: unknown): IntentClassifierNodeConf
     .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
     .map((item) => ({
       id: stringValue(item.id),
-      label: stringValue(item.label),
+      label: stringValue(item.label || item.name),
       description: stringValue(item.description),
       keywords: Array.isArray(item.keywords) ? item.keywords.map((keyword) => stringValue(keyword)).filter(Boolean) : [],
     }))
@@ -204,13 +233,13 @@ export function aggregateItemsValue(value: unknown): VariableAggregateNodeConfig
   if (!Array.isArray(value)) return []
   return value
     .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
-    .map((item) => ({ name: stringValue(item.name), source: stringValue(item.source) }))
-    .filter((item) => !!item.name && !!item.source)
+    .map((item, index) => ({ name: stringValue(item.name) || `item_${index + 1}`, source: stringValue(item.source || item.expression) }))
+    .filter((item) => !!item.source)
 }
 
 export function aggregateModeValue(value: unknown): VariableAggregateNodeConfig['mode'] {
-  const mode = stringValue(value)
-  if (mode === 'array' || mode === 'text') return mode
+  const mode = stringValue(value).toLowerCase()
+  if (mode === 'array' || mode === 'text' || mode === 'first_non_empty') return mode
   return 'object'
 }
 

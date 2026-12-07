@@ -1,3 +1,4 @@
+import type { WorkflowConversationVariable } from '@/types/agent'
 import type {
   CanvasNodeData,
   CanvasNodeKind,
@@ -6,6 +7,8 @@ import type {
   StudioCondition,
   StudioConditionGroup,
   StudioFieldSchema,
+  VariableAssignOperation,
+  VariableAssignOperator,
 } from '@/types/studio'
 import {
   DraftGraph,
@@ -82,23 +85,30 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
     const position = asRecord(raw.position)
     positions.set(str(raw.id), { x: Number(position.x) || 0, y: Number(position.y) || 0 })
   }
-  const nodes: DifyNode[] = rawNodes.map((raw) => {
+  const allParsedNodes: DifyNode[] = rawNodes.map((raw) => {
     const data = asRecord(raw.data)
     const id = str(raw.id)
     const parent = str(raw.parentId) || str(data.iteration_id) || str(data.loop_id)
     const own = positions.get(id) || { x: 0, y: 0 }
     const parentPos = parent ? positions.get(parent) : undefined
+    const rawType = str(raw.type)
     return {
       id,
-      type: str(data.type),
+      type: rawType === 'custom-note' ? 'custom-note' : (str(data.type) || rawType),
       title: str(data.title) || str(data.type) || id,
-      data,
+      data: {
+        ...data,
+        __rawWidth: Number(raw.width) || Number(data.width) || undefined,
+        __rawHeight: Number(raw.height) || Number(data.height) || undefined,
+      },
       // Children of an iteration/loop are positioned relative to it.
       x: own.x + (parentPos && parent !== id ? parentPos.x : 0),
       y: own.y + (parentPos && parent !== id ? parentPos.y + 80 : 0),
       parent: parent === id ? '' : parent,
     }
-  }).filter((node) => node.id && node.type !== 'custom-note')
+  }).filter((node) => node.id)
+  const noteNodes = allParsedNodes.filter((node) => node.type === 'custom-note')
+  const nodes: DifyNode[] = allParsedNodes.filter((node) => node.type !== 'custom-note')
   const edges: DifyEdge[] = asList(graph.edges).map(asRecord).map((edge) => ({
     source: str(edge.source),
     target: str(edge.target),
@@ -106,6 +116,73 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
   }))
 
   const draft = new DraftGraph()
+  for (const noteNode of noteNodes) {
+    const text = extractDifyNoteText(noteNode.data.text) || str(noteNode.data.title)
+    const theme = str(noteNode.data.theme).toLowerCase()
+    const color = theme === 'blue' || theme === 'cyan'
+      ? 'blue'
+      : theme === 'green'
+        ? 'green'
+        : theme === 'pink' || theme === 'red' || theme === 'rose'
+          ? 'rose'
+          : theme === 'violet' || theme === 'purple' || theme === 'indigo'
+            ? 'purple'
+            : 'yellow'
+    draft.addCanvasNote({
+      id: noteNode.id,
+      x: noteNode.x,
+      y: noteNode.y,
+      text,
+      color,
+      width: Number(noteNode.data.__rawWidth) || undefined,
+      height: Number(noteNode.data.__rawHeight) || undefined,
+    })
+  }
+  const workflowObj = asRecord(root.workflow)
+  const skippedSecrets: string[] = []
+  for (const rawEnv of asList(workflowObj.environment_variables).map(asRecord)) {
+    const envName = str(rawEnv.name).trim()
+    if (!envName) continue
+    const envType = str(rawEnv.value_type).toLowerCase()
+    if (envType === 'secret') {
+      skippedSecrets.push(envName)
+      continue
+    }
+    if (rawEnv.value !== undefined) draft.env[envName] = rawEnv.value
+  }
+  const seenConvVars = new Set<string>()
+  for (const rawConv of asList(workflowObj.conversation_variables).map(asRecord)) {
+    const convName = str(rawConv.name).trim()
+    if (!convName || seenConvVars.has(convName)) continue
+    const rawType = str(rawConv.value_type || rawConv.type).trim().toLowerCase()
+    if (rawType === 'secret') {
+      skippedSecrets.push(convName)
+      continue
+    }
+    seenConvVars.add(convName)
+    const convType: WorkflowConversationVariable['type'] = rawType === 'integer'
+      ? 'integer'
+      : rawType === 'number'
+        ? 'number'
+        : rawType === 'boolean' || rawType === 'bool'
+          ? 'boolean'
+          : rawType === 'object'
+            ? 'object'
+            : rawType.startsWith('array')
+              ? 'array'
+              : 'string'
+    const defaultValue = coerceDifyConversationDefault(rawConv.value, convType)
+    const desc = str(rawConv.description).trim()
+    draft.conversationVariables.push({
+      name: convName,
+      type: convType,
+      ...(defaultValue !== undefined ? { defaultValue } : {}),
+      ...(desc ? { description: desc } : {}),
+    })
+  }
+  if (skippedSecrets.length) {
+    draft.remarks.push(`未导入 ${skippedSecrets.length} 个密钥型环境变量（${skippedSecrets.join('、')}），请在目标环境凭据或环境变量中重新配置。`)
+  }
   const ids = new Map<string, string>()
   const refs = new Map<string, OutputRef>()
   const startIds = new Set<string>()
@@ -115,6 +192,12 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
   for (const node of nodes) {
     if (SKIPPED.has(node.type)) continue
     ids.set(node.id, draft.uniqueId(node.id, node.type.replace(/-/g, '_')))
+  }
+  const hasOutgoing = new Set<string>()
+  for (const edge of edges) {
+    if (ids.has(edge.source) && ids.has(edge.target)) {
+      hasOutgoing.add(edge.source)
+    }
   }
   // Output references are known before any node is converted, so forward references (rare) still resolve.
   for (const node of nodes) {
@@ -152,8 +235,14 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
       case 'parameter-extractor':
         return (rest) => (!rest.length || rest[0].startsWith('__') ? base : tail(rest))
       case 'variable-aggregator':
-      case 'variable-assigner':
-        return (rest) => (!rest.length ? `${base}.output` : rest[0] === 'output' ? `${base}.output` : `${base}.${rest[0]}`)
+      case 'variable-assigner': {
+        const advanced = asRecord(node.data.advanced_settings)
+        const isGrouped = advanced.group_enabled === true && asList(advanced.groups).length > 0
+        if (!isGrouped) {
+          return (rest) => (!rest.length || rest[0] === 'output' ? base : tail(rest))
+        }
+        return (rest) => (!rest.length ? `${base}.output` : `${base}.${rest.join('.')}`)
+      }
       default:
         return tail
     }
@@ -165,7 +254,7 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
     const [head, ...rest] = parts
     if (head === 'sys') return SYS_VARS[rest[0]] || `sys.${rest.join('.')}`
     if (head === 'env') return `env.${rest.join('.')}`
-    if (head === 'conversation') return `var.${rest.join('.')}`
+    if (head === 'conversation') return rest.length ? `conversation.${rest.join('.')}` : 'conversation'
     if (startIds.has(head)) return rest.length ? `params.${rest.join('.')}` : 'params'
     const loop = loopItem.get(head)
     if (loop && (rest[0] === 'item' || rest[0] === 'index')) {
@@ -240,10 +329,12 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
         draft.note(node.title, from, '回复（结束输出）', 'ok')
         return
       }
-      case 'answer':
-        add(node, id, 'answer', answerData(text(d.answer) || '{{ lastOutput }}'))
-        draft.note(node.title, from, '回复', 'ok')
+      case 'answer': {
+        const isIntermediate = hasOutgoing.has(node.id)
+        add(node, id, 'answer', answerData(text(d.answer) || '{{ lastOutput }}', { continueAfterAnswer: isIntermediate }))
+        draft.note(node.title, from, isIntermediate ? '回复（中间流式输出，输出后继续执行下游）' : '回复', 'ok')
         return
+      }
       case 'llm': {
         const context = asRecord(d.context)
         const contextPath = context.enabled ? refPath(context.variable_selector) : ''
@@ -254,16 +345,29 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
           || (contextPath ? `{{ input.message }}\n\n参考资料：{{ ${contextPath} }}` : '{{ input.message }}')
         const model = asRecord(d.model)
         const params = asRecord(model.completion_params)
+        const outputSchema = parseDifyStructuredSchema(d.structured_output)
+        const structuredEnabled = d.structured_output_enabled === true || outputSchema.length > 0
+        const vision = asRecord(d.vision)
+        const visionEnabled = vision.enabled === true
+        const visionSelector = refPath(asRecord(vision.configs).variable_selector) || 'input.files'
         add(node, id, 'llm', llmData(system, user, {
-          json: d.structured_output_enabled === true,
+          json: structuredEnabled,
+          structuredOutput: structuredEnabled,
+          strictJsonSchema: outputSchema.length > 0 ? true : undefined,
+          outputSchema: outputSchema.length ? outputSchema : undefined,
+          contextVariables: contextPath ? [contextPath] : undefined,
+          visionEnabled,
+          visionInputs: visionEnabled ? [visionSelector] : undefined,
           temperature: typeof params.temperature === 'number' ? params.temperature : undefined,
         }))
         const extras: string[] = []
+        if (outputSchema.length) extras.push(`已导入 ${outputSchema.length} 个结构化输出字段`)
+        if (visionEnabled) extras.push(`已启用视觉输入（${visionSelector}）`)
         if (str(model.name)) extras.push(`原模型 ${str(model.provider).split('/').pop() || ''} ${str(model.name)}，现用工作流默认模型`)
         if (asRecord(d.memory).window || d.memory) extras.push('Dify 的对话记忆没有带过来')
-        if (asRecord(d.vision).enabled) extras.push('图片输入需要重新配置')
         if (prompts.some((item) => item.edition_type === 'jinja2')) extras.push('Jinja2 提示词请检查')
-        draft.note(node.title, from, `LLM${extras.length ? `（${extras.join('；')}）` : ''}`, extras.length > 1 ? 'review' : 'ok')
+        const reviewReasons = extras.filter((note) => !note.startsWith('已导入') && !note.startsWith('已启用视觉') && !note.startsWith('原模型'))
+        draft.note(node.title, from, `LLM${extras.length ? `（${extras.join('；')}）` : ''}`, reviewReasons.length > 0 ? 'review' : 'ok')
         return
       }
       case 'knowledge-retrieval': {
@@ -345,7 +449,7 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
         return
       }
       case 'code': {
-        const language = str(d.code_language)
+        const language = str(d.code_language).toLowerCase()
         const inputs: Record<string, string> = {}
         for (const item of asList(d.variables).map(asRecord)) {
           if (str(item.variable)) inputs[str(item.variable)] = refPath(item.value_selector)
@@ -353,26 +457,36 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
         const outputs: Record<string, string> = {}
         for (const [name, spec] of Object.entries(asRecord(d.outputs))) outputs[name] = str(asRecord(spec).type) || 'string'
         if (!Object.keys(outputs).length) outputs.result = 'string'
-        const isJs = language === 'javascript'
-        const code = isJs ? str(d.code) : pythonStub(str(d.code), Object.keys(outputs))
+        const isPy = language === 'python3' || language === 'python'
+        const isJs = language === 'javascript' || language === 'js'
+        const targetLang = isPy ? 'python' : 'javascript'
+        const code = (isJs || isPy) ? str(d.code) : pythonStub(str(d.code), Object.keys(outputs))
         add(node, id, 'code', {
-          codeConfig: { language: 'javascript', code, inputs, outputs },
-          ...(isJs ? {} : { needsConfiguration: true, placeholderReason: '原来是 Python 代码，ReachAI 只能运行 JavaScript，请改写' }),
+          codeConfig: { language: targetLang, code, inputs, outputs },
+          ...(isJs || isPy ? {} : { needsConfiguration: true, placeholderReason: `原来是 ${language || '未知'} 代码，请改写为 JavaScript 或 Python` }),
         } as Partial<CanvasNodeData>)
-        draft.note(node.title, from, isJs ? '代码（JavaScript 原样保留，请试运行确认）' : '代码：Python 需要改写成 JavaScript，原代码放在注释里', isJs ? 'review' : 'todo')
+        draft.note(
+          node.title,
+          from,
+          isPy
+            ? '代码（Python 原样保留，在受限沙箱中运行，请试运行确认）'
+            : (isJs ? '代码（JavaScript 原样保留，请试运行确认）' : `代码：${language || '未知'} 需要改写`),
+          isJs || isPy ? 'review' : 'todo',
+        )
         return
       }
       case 'template-transform': {
         const names = new Map<string, string>()
         for (const item of asList(d.variables).map(asRecord)) names.set(str(item.variable), refPath(item.value_selector))
         const source = str(d.template)
-        const converted = source.replace(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)((?:\.[A-Za-z0-9_]+)*)\s*\}\}/g, (all, name: string, path: string) => {
-          const target = names.get(name)
-          return target ? `{{ ${target}${path || ''} }}` : all
-        })
-        const jinja = /\{%|\|\s*[a-z]/.test(source)
+        const { converted, hasNativeBlocksOrFilters, hasUnsupportedJinja } = convertDifyJinjaTemplate(source, names)
         add(node, id, 'template', { template: converted, writeToAnswer: false } as Partial<CanvasNodeData>)
-        draft.note(node.title, from, jinja ? '模板（含 Jinja2 循环/过滤器，这部分不支持，请改写）' : '模板', jinja ? 'review' : 'ok')
+        const noteText = hasUnsupportedJinja
+          ? '模板（含部分未原生支持的 Jinja2 语法，请检查）'
+          : hasNativeBlocksOrFilters
+            ? '模板（已保留条件/循环与常用过滤器）'
+            : '模板'
+        draft.note(node.title, from, noteText, hasUnsupportedJinja ? 'review' : 'ok')
         return
       }
       case 'http-request': {
@@ -388,21 +502,31 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
           bodyText = text(body.data)
         }
         const timeout = asRecord(d.timeout)
+        const httpMethod = (str(d.method) || 'get').toUpperCase()
+        const idempotent = ['GET', 'HEAD', 'OPTIONS'].includes(httpMethod)
         add(node, id, 'http', {
           httpConfig: {
-            method: (str(d.method) || 'get').toUpperCase(),
+            method: httpMethod,
             url: text(d.url),
             queryParams: keyValues(str(d.params), text),
             headers: keyValues(str(d.headers), text),
-            bodyType: bodyType === 'none' || !bodyType ? 'none' : bodyType === 'raw-text' ? 'text' : 'json',
+            bodyType: bodyType === 'none' || !bodyType
+              ? 'none'
+              : bodyType === 'raw-text'
+                ? 'text'
+                : bodyType === 'x-www-form-urlencoded'
+                  ? 'form-urlencoded'
+                  : bodyType === 'form-data'
+                    ? 'form-data'
+                    : 'json',
             body: bodyText,
-            timeoutMs: Math.min(600000, Math.max(1000, (Number(timeout.max_read_timeout) || 30) * 1000)),
+            timeoutMs: Math.min(120000, Math.max(1000, (Number(timeout.max_read_timeout) || 30) * 1000)),
             credentialRef: '',
           },
+          ...(idempotent ? {} : { retry: { enabled: false, maxAttempts: 1, backoffMs: 800 } }),
         } as Partial<CanvasNodeData>)
         const notes: string[] = []
         if (str(auth.type) && str(auth.type) !== 'no-auth') notes.push('原来带了鉴权，请在节点里选择凭据（密钥没有导入）')
-        if (bodyType === 'form-data' || bodyType === 'x-www-form-urlencoded') notes.push('表单请求体改成了 JSON')
         draft.note(node.title, from, `HTTP 请求${notes.length ? `（${notes.join('；')}）` : ''}`, notes.length ? 'review' : 'ok')
         return
       }
@@ -410,12 +534,10 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
       case 'variable-assigner': {
         const advanced = asRecord(d.advanced_settings)
         const groups = advanced.group_enabled ? asList(advanced.groups).map(asRecord) : []
-        const inputs: Record<string, string> = {}
-        let code: string
-        let outputs: Record<string, string>
         if (groups.length) {
+          const inputs: Record<string, string> = {}
           const lines: string[] = []
-          outputs = {}
+          const outputs: Record<string, string> = {}
           groups.forEach((group, groupIndex) => {
             const name = routeId(str(group.group_name), `group_${groupIndex + 1}`)
             const keys = asList(group.variables).map((selector, index) => {
@@ -426,34 +548,67 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
             outputs[name] = 'object'
             lines.push(`    ${name}: { output: first(${JSON.stringify(keys)}) },`)
           })
-          code = coalesceCode(lines.join('\n'))
-        } else {
-          const keys = asList(d.variables).map((selector, index) => {
-            const key = `v${index}`
-            inputs[key] = refPath(selector)
-            return key
-          })
-          outputs = { output: str(d.output_type) || 'string' }
-          code = coalesceCode(`    output: first(${JSON.stringify(keys)}),`)
+          const code = coalesceCode(lines.join('\n'))
+          add(node, id, 'code', { codeConfig: { language: 'javascript', code, inputs, outputs } } as Partial<CanvasNodeData>)
+          draft.note(node.title, from, `变量聚合（多分组模式，用代码节点输出 ${groups.length} 组结果）`, 'ok')
+          return
         }
-        add(node, id, 'code', { codeConfig: { language: 'javascript', code, inputs, outputs } } as Partial<CanvasNodeData>)
-        draft.note(node.title, from, '变量聚合（用代码节点取第一个有值的变量）', 'ok')
+        const items = asList(d.variables)
+          .map((selector, index) => ({ name: `v${index}`, source: refPath(selector) }))
+          .filter((item) => !!item.source)
+        add(node, id, 'aggregate', {
+          aggregateConfig: {
+            mode: 'first_non_empty',
+            items,
+          },
+        } as Partial<CanvasNodeData>)
+        draft.note(node.title, from, '变量聚合（原生首个非空模式）', 'ok')
         return
       }
       case 'assigner': {
-        const assignments: Record<string, string> = {}
+        const assignments: Record<string, unknown> = {}
+        const variableOperations: VariableAssignOperation[] = []
         for (const item of asList(d.items).map(asRecord)) {
-          const target = asList(item.variable_selector).map(str)
-          const name = target[target.length - 1]
+          const target = asList(item.variable_selector).map(str).filter(Boolean)
+          const name = target[0] === 'conversation' && target.length > 1
+            ? `conversation.${target.slice(1).join('.')}`
+            : target[target.length - 1]
           if (!name) continue
-          assignments[name] = item.input_type === 'constant' ? str(item.value) : refPath(item.value)
+          const operator = mapDifyAssignOperator(str(item.operation))
+          const rawValue = item.input_type === 'constant'
+            ? parseDifyAssignConstant(item.value, operator)
+            : refPath(item.value)
+          const op: VariableAssignOperation = operator === 'clear'
+            ? { target: name, operator }
+            : { target: name, operator, value: rawValue }
+          variableOperations.push(op)
+          if (operator === 'set') {
+            assignments[name] = rawValue
+          }
         }
-        if (!Object.keys(assignments).length && d.assigned_variable_selector) {
-          const target = asList(d.assigned_variable_selector).map(str)
-          assignments[target[target.length - 1] || 'value'] = refPath(d.input_variable_selector)
+        if (!variableOperations.length && d.assigned_variable_selector) {
+          const target = asList(d.assigned_variable_selector).map(str).filter(Boolean)
+          const name = (target[0] === 'conversation' && target.length > 1
+            ? `conversation.${target.slice(1).join('.')}`
+            : target[target.length - 1]) || 'value'
+          const operator = mapDifyAssignOperator(str(d.write_mode))
+          const val = refPath(d.input_variable_selector)
+          variableOperations.push(operator === 'clear' ? { target: name, operator } : { target: name, operator, value: val })
+          if (operator === 'set') assignments[name] = val
         }
-        add(node, id, 'variable', { assignments } as Partial<CanvasNodeData>)
-        draft.note(node.title, from, '变量赋值（会话变量变成本次运行的 var.变量，不会跨对话保存）', 'review')
+        const hasAdvancedOps = variableOperations.some((op) => op.operator !== 'set')
+        add(node, id, 'variable', {
+          assignments: hasAdvancedOps ? {} : assignments,
+          ...(hasAdvancedOps ? { variableOperations } : {}),
+        } as Partial<CanvasNodeData>)
+        const opsHint = hasAdvancedOps ? `已保留 ${variableOperations.length} 个原生操作符，` : ''
+        const hasConvTarget = variableOperations.some((op) => op.target.startsWith('conversation.'))
+        draft.note(
+          node.title,
+          from,
+          `变量赋值（${opsHint}${hasConvTarget ? '已映射为跨轮次 conversation.对话变量' : '写入流程变量'}）`,
+          'ok',
+        )
         return
       }
       case 'list-operator': {
@@ -463,7 +618,8 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
           const conditions: StudioCondition[] = []
           for (const item of asList(filter.conditions).map(asRecord)) {
             const operator = conditionOperator(str(item.comparison_operator))
-            if (operator) conditions.push({ left: `item.${str(item.key) || 'value'}`, operator, right: valueExpr(item.value) })
+            const key = str(item.key).trim()
+            if (operator) conditions.push({ left: key ? `item.${key}` : 'item', operator, right: valueExpr(item.value) })
           }
           if (conditions.length) operations.push({ type: 'filter', logic: 'AND', conditions })
         }
@@ -498,7 +654,8 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
             bodyOutput: refPath(d.output_selector) || 'lastOutput',
             maxIterations: 100,
             parallelism: d.is_parallel ? Math.min(4, Math.max(1, Number(d.parallel_nums) || 1)) : 1,
-            errorMode: errorMode === 'continue-on-error' || errorMode === 'remove-abnormal-output' ? 'SKIP' : 'TERMINATE',
+            errorMode: errorMode === 'continue-on-error' ? 'KEEP'
+              : errorMode === 'remove-abnormal-output' ? 'SKIP' : 'TERMINATE',
             bodyEntry: entry,
             bodyExit: (exit && ids.get(exit)) || entry,
             bodyNodeIds: bodyIds,
@@ -523,7 +680,7 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
             indexAlias: 'index',
             outputAlias: `${id}_results`,
             bodyOutput: 'lastOutput',
-            maxIterations: Math.min(100, Math.max(1, Number(d.loop_count) || 10)),
+            maxIterations: Math.min(50, Math.max(1, Number(d.loop_count) || 10)),
             breakConditions,
             breakLogic: str(d.logical_operator).toLowerCase() === 'or' ? 'OR' : 'AND',
             loopVariables: asList(d.loop_variables).map(asRecord).map((item) => ({
@@ -535,7 +692,7 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
             bodyNodeIds: bodyIds,
           },
         } as Partial<CanvasNodeData>)
-        draft.note(node.title, from, `循环（直到满足条件），最多 ${Math.min(100, Number(d.loop_count) || 10)} 轮`, 'review')
+        draft.note(node.title, from, `循环（直到满足条件），最多 ${Math.min(50, Math.max(1, Number(d.loop_count) || 10))} 轮`, 'review')
         return
       }
       case 'tool': {
@@ -561,10 +718,18 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
         draft.note(node.title, from, 'Agent 改成了 LLM，原来挂的工具需要另接', 'todo')
         return
       }
-      case 'document-extractor':
-        add(node, id, 'tool', placeholderTool('原 Dify 文档提取：把上传的文件转成文字', { file: refPath(d.variable_selector) }))
-        draft.note(node.title, from, '文档提取暂不支持，留了占位', 'todo')
+      case 'document-extractor': {
+        const source = refPath(d.variable_selector) || 'input.files'
+        add(node, id, 'documentExtract', {
+          documentExtractConfig: {
+            sourceExpression: source,
+            format: 'text',
+            fields: [],
+          },
+        } as Partial<CanvasNodeData>)
+        draft.note(node.title, from, `文档抽取（来源 ${source}）`, 'ok')
         return
+      }
       default:
         add(node, id, 'tool', placeholderTool(`原 Dify 节点「${node.title}」（${node.type}）`))
         draft.note(node.title, from, `ReachAI 没有对应节点，留了占位`, 'todo')
@@ -580,7 +745,7 @@ export function convertDifyDsl(value: unknown): ForeignImportResult {
     if (['empty', 'not_empty', 'exists'].includes(operator)) return out
     if (Array.isArray(value)) {
       const head = str(value[0])
-      out.right = head === 'sys' || startIds.has(head) || refs.has(head) ? refPath(value) : value.map(str).join(',')
+      out.right = head === 'sys' || head === 'env' || head === 'conversation' || startIds.has(head) || refs.has(head) ? refPath(value) : value.map(str).join(',')
     } else {
       out.right = valueExpr(value)
     }
@@ -661,6 +826,47 @@ function difyDefaultOutput(node: DifyNode): Record<string, unknown> {
   return Object.fromEntries(entries)
 }
 
+function coerceDifyConversationDefault(raw: unknown, type: WorkflowConversationVariable['type']): unknown {
+  if (raw === undefined || raw === null) return undefined
+  if (type === 'integer') {
+    const n = typeof raw === 'number' ? raw : Number(String(raw).trim())
+    return Number.isFinite(n) ? Math.trunc(n) : 0
+  }
+  if (type === 'number') {
+    const n = typeof raw === 'number' ? raw : Number(String(raw).trim())
+    return Number.isFinite(n) ? n : 0
+  }
+  if (type === 'boolean') {
+    if (typeof raw === 'boolean') return raw
+    return String(raw).trim().toLowerCase() === 'true'
+  }
+  if (type === 'array') {
+    if (Array.isArray(raw)) return raw
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed)) return parsed
+      } catch {
+        return []
+      }
+    }
+    return []
+  }
+  if (type === 'object') {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+      } catch {
+        return {}
+      }
+    }
+    return {}
+  }
+  return String(raw)
+}
+
 function fieldType(type: string): FieldType {
   switch (type) {
     case 'number': return 'number'
@@ -714,4 +920,161 @@ ${commented}
 ${outputs.map((name) => `    ${name}: null,`).join('\n')}
   }
 }`
+}
+
+const SUPPORTED_TEMPLATE_FILTERS = new Set([
+  'default', 'length', 'join', 'upper', 'lower', 'trim', 'json', 'first', 'last', 'truncate',
+])
+
+function parseDifyStructuredSchema(raw: unknown): StudioFieldSchema[] {
+  const container = asRecord(raw)
+  const schema = asRecord(container.schema)
+  const effective = Object.keys(schema).length ? schema : container
+  const properties = asRecord(effective.properties)
+  const requiredSet = new Set(asList(effective.required).map(str).filter(Boolean))
+  const fields: StudioFieldSchema[] = []
+  for (const [name, propRaw] of Object.entries(properties)) {
+    const prop = asRecord(propRaw)
+    const propType = str(prop.type).toLowerCase()
+    const mappedType: FieldType = propType === 'integer' ? 'number' : fieldType(propType)
+    fields.push({
+      name,
+      type: mappedType,
+      required: requiredSet.has(name),
+      description: str(prop.description),
+    })
+  }
+  return fields
+}
+
+function mapDifyAssignOperator(raw: string): VariableAssignOperator {
+  const normalized = raw.trim().toLowerCase()
+  switch (normalized) {
+    case 'append': return 'append'
+    case 'extend': return 'extend'
+    case 'clear': return 'clear'
+    case '+=':
+    case 'add':
+    case 'increment': return 'increment'
+    case '-=':
+    case 'subtract':
+    case 'decrement': return 'decrement'
+    case '*=':
+    case 'multiply': return 'multiply'
+    case '/=':
+    case 'divide': return 'divide'
+    case 'over-write':
+    case 'overwrite':
+    case 'set':
+    default: return 'set'
+  }
+}
+
+function parseDifyAssignConstant(value: unknown, operator: VariableAssignOperator): unknown {
+  if (operator === 'clear') return undefined
+  if (['increment', 'decrement', 'multiply', 'divide'].includes(operator)) {
+    if (typeof value === 'number' && Number.isFinite(value)) return value
+    const numeric = Number(value)
+    if (value !== '' && value !== null && value !== undefined && Number.isFinite(numeric)) return numeric
+  }
+  if ((operator === 'append' || operator === 'extend') && (Array.isArray(value) || (value !== null && typeof value === 'object'))) {
+    return value
+  }
+  return str(value)
+}
+
+function convertDifyJinjaTemplate(
+  source: string,
+  names: Map<string, string>,
+): { converted: string; hasNativeBlocksOrFilters: boolean; hasUnsupportedJinja: boolean } {
+  let hasNativeBlocksOrFilters = false
+  let hasUnsupportedJinja = false
+
+  const rewriteVarPath = (expr: string): string =>
+    expr.replace(/\b([A-Za-z_][A-Za-z0-9_]*)((?:\.[A-Za-z0-9_]+|\[\d+\])*)/g, (match, name: string, rest: string) => {
+      const target = names.get(name)
+      return target ? `${target}${rest || ''}` : match
+    })
+
+  // Convert {{ expr | filter(arg) }} expressions
+  let converted = source.replace(/\{\{([\s\S]*?)\}\}/g, (_all, rawInner: string) => {
+    const parts = rawInner.split('|')
+    const head = rewriteVarPath(parts[0].trim())
+    if (parts.length === 1) {
+      return `{{ ${head} }}`
+    }
+    hasNativeBlocksOrFilters = true
+    const rewrittenFilters = parts.slice(1).map((segment) => {
+      const trimmed = segment.trim()
+      const callMatch = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)$/)
+      if (callMatch) {
+        const filterName = callMatch[1].toLowerCase()
+        if (!SUPPORTED_TEMPLATE_FILTERS.has(filterName)) hasUnsupportedJinja = true
+        const arg = callMatch[2].trim()
+        return arg ? `${filterName}:${arg}` : filterName
+      }
+      const colonMatch = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)(?::(.*))?$/)
+      if (colonMatch) {
+        const filterName = colonMatch[1].toLowerCase()
+        if (!SUPPORTED_TEMPLATE_FILTERS.has(filterName)) hasUnsupportedJinja = true
+        return trimmed
+      }
+      hasUnsupportedJinja = true
+      return trimmed
+    })
+    return `{{ ${head} | ${rewrittenFilters.join(' | ')} }}`
+  })
+
+  // Inspect and rewrite {% ... %} Jinja control blocks
+  converted = converted.replace(/\{%([\s\S]*?)%\}/g, (full, rawTag: string) => {
+    const tag = rawTag.trim()
+    if (/^(?:endif|endfor|else)\b/.test(tag)) {
+      hasNativeBlocksOrFilters = true
+      return full
+    }
+    const ifMatch = tag.match(/^(if|elif)\s+([\s\S]+)$/)
+    if (ifMatch) {
+      hasNativeBlocksOrFilters = true
+      return `{% ${ifMatch[1]} ${rewriteVarPath(ifMatch[2])} %}`
+    }
+    const forMatch = tag.match(/^for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([\s\S]+)$/)
+    if (forMatch) {
+      hasNativeBlocksOrFilters = true
+      return `{% for ${forMatch[1]} in ${rewriteVarPath(forMatch[2])} %}`
+    }
+    hasUnsupportedJinja = true
+    return full
+  })
+
+  return { converted, hasNativeBlocksOrFilters, hasUnsupportedJinja }
+}
+
+/** Extracts plain text from Dify custom-note text (plain string or Lexical editor JSON). */
+function extractDifyNoteText(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  if (!trimmed.startsWith('{')) return trimmed
+  try {
+    const parsed = JSON.parse(trimmed) as { root?: unknown }
+    if (!parsed || typeof parsed !== 'object' || !parsed.root) return trimmed
+    const lines: string[] = []
+    const walk = (node: unknown) => {
+      if (!node || typeof node !== 'object') return
+      const rec = node as Record<string, unknown>
+      if (typeof rec.text === 'string') {
+        lines.push(rec.text)
+        return
+      }
+      if (Array.isArray(rec.children)) {
+        const before = lines.length
+        for (const child of rec.children) walk(child)
+        if (rec.type === 'paragraph' && lines.length > before) lines.push('\n')
+      }
+    }
+    walk(parsed.root)
+    return lines.join('').replace(/\n{3,}/g, '\n\n').trim() || trimmed
+  } catch {
+    return trimmed
+  }
 }

@@ -61,6 +61,12 @@ public class ControlRuntimePublicController {
     private ControlPageAssistantSmokeGateway pageAssistantSmokeGateway;
 
     private com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService employeeProtocol;
+    private WorkflowExternalApiAccessService workflowExternalApiAccessService;
+
+    @Autowired(required = false)
+    void setWorkflowExternalApiAccessService(WorkflowExternalApiAccessService service) {
+        this.workflowExternalApiAccessService = service;
+    }
 
     @Autowired(required = false)
     void setEmployeeProtocol(com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService service) {
@@ -199,6 +205,38 @@ public class ControlRuntimePublicController {
         if (StringUtils.hasText(workflowId)) {
             requireRuntimeResponseProject(
                     session, permission, runtimeProxyClient.getWorkflow(workflowId));
+            return;
+        }
+        requireRuntimeBodyProject(session, permission, body);
+    }
+
+    private void requireEvalTargetLookup(
+            PlatformAuthenticatedSession session,
+            String permission,
+            String targetId,
+            String targetType) {
+        if (runtimeManagementAccess == null) return;
+        boolean workflowTarget = "WORKFLOW".equalsIgnoreCase(normalizedText(targetType))
+                || (!StringUtils.hasText(targetType) && StringUtils.hasText(targetId) && targetId.startsWith("wf_"));
+        ResponseEntity<Object> response = workflowTarget
+                ? runtimeProxyClient.getWorkflow(targetId)
+                : runtimeProxyClient.getAgent(targetId);
+        requireRuntimeResponseProject(session, permission, response);
+    }
+
+    private void requireEvalTargetPayload(
+            PlatformAuthenticatedSession session,
+            String permission,
+            Map<String, Object> body) {
+        if (runtimeManagementAccess == null) return;
+        String targetType = normalizedText(body == null ? null : body.get("targetType"));
+        String targetId = normalizedText(body == null ? null : body.get("targetId"));
+        if (!StringUtils.hasText(targetId)) {
+            targetId = normalizedText(body == null ? null
+                    : ("WORKFLOW".equalsIgnoreCase(targetType) ? body.get("workflowId") : body.get("agentId")));
+        }
+        if (StringUtils.hasText(targetId)) {
+            requireEvalTargetLookup(session, permission, targetId, targetType);
             return;
         }
         requireRuntimeBodyProject(session, permission, body);
@@ -483,6 +521,18 @@ public class ControlRuntimePublicController {
         return runtimeProxyClient.updateWorkflow(id, body);
     }
 
+    @PutMapping("/api/workflows/{id}/sdk-param-overrides")
+    public ResponseEntity<Object> applySdkParamOverrides(@PathVariable String id,
+                                                         @RequestBody Map<String, Object> body) {
+        if (runtimeManagementAccess != null) {
+            PlatformAuthenticatedSession session = requireRuntimePermission(PlatformPermissions.WORKFLOW_WRITE);
+            ResponseEntity<Object> current = runtimeProxyClient.getWorkflow(id);
+            requireRuntimeResponseProject(session, PlatformPermissions.WORKFLOW_WRITE, current);
+            if (!current.getStatusCode().is2xxSuccessful()) return current;
+        }
+        return runtimeProxyClient.applySdkParamOverrides(id, body);
+    }
+
     @DeleteMapping("/api/workflows/{id}")
     public ResponseEntity<Object> deleteWorkflow(@PathVariable String id) {
         if (runtimeManagementAccess != null) {
@@ -491,7 +541,11 @@ public class ControlRuntimePublicController {
             requireRuntimeResponseProject(session, PlatformPermissions.WORKFLOW_WRITE, current);
             if (!current.getStatusCode().is2xxSuccessful()) return current;
         }
-        return runtimeProxyClient.deleteWorkflow(id);
+        ResponseEntity<Object> response = runtimeProxyClient.deleteWorkflow(id);
+        if (response != null && response.getStatusCode().is2xxSuccessful() && workflowExternalApiAccessService != null) {
+            workflowExternalApiAccessService.deleteForWorkflow(id);
+        }
+        return response;
     }
 
     @GetMapping("/api/workflows/graph-node-types")
@@ -755,14 +809,41 @@ public class ControlRuntimePublicController {
     @PutMapping("/api/workflows/credentials/{id}")
     public ResponseEntity<Object> updateWorkflowCredential(@PathVariable Long id,
                                                           @RequestBody Map<String, Object> body) {
-        requireRuntimeProject(PlatformPermissions.WORKFLOW_CREDENTIAL_MANAGE, null, null);
+        PlatformAuthenticatedSession session = authorizeExistingWorkflowCredential(id);
+        if (session != null && body != null) {
+            requireRuntimeBodyProject(session, PlatformPermissions.WORKFLOW_CREDENTIAL_MANAGE, body);
+        }
         return runtimeProxyClient.updateWorkflowCredential(id, body);
     }
 
     @DeleteMapping("/api/workflows/credentials/{id}")
     public ResponseEntity<Object> deleteWorkflowCredential(@PathVariable Long id) {
-        requireRuntimeProject(PlatformPermissions.WORKFLOW_CREDENTIAL_MANAGE, null, null);
+        authorizeExistingWorkflowCredential(id);
         return runtimeProxyClient.deleteWorkflowCredential(id);
+    }
+
+    private PlatformAuthenticatedSession authorizeExistingWorkflowCredential(Long id) {
+        if (runtimeManagementAccess == null) {
+            return null;
+        }
+        PlatformAuthenticatedSession session = requireRuntimePermission(
+                PlatformPermissions.WORKFLOW_CREDENTIAL_MANAGE);
+        ResponseEntity<Object> existing = runtimeProxyClient.getWorkflowCredentialInternal(id);
+        if (existing == null || existing.getStatusCode().value() == 404) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Workflow credential not found");
+        }
+        if (!existing.getStatusCode().is2xxSuccessful() || !(existing.getBody() instanceof Map<?, ?> view)) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Unable to inspect workflow credential scope");
+        }
+        String scope = normalizedText(view.get("scope"));
+        if ("PROJECT".equalsIgnoreCase(scope)) {
+            Long projectId = view.get("projectId") instanceof Number number ? number.longValue() : null;
+            String projectCode = normalizedText(view.get("projectCode"));
+            requireRuntimeProject(PlatformPermissions.WORKFLOW_CREDENTIAL_MANAGE, projectId, projectCode);
+        } else {
+            requireRuntimeProject(PlatformPermissions.WORKFLOW_CREDENTIAL_MANAGE, null, null);
+        }
+        return session;
     }
 
     @GetMapping("/api/runtime/evals/v2/readiness")
@@ -771,12 +852,16 @@ public class ControlRuntimePublicController {
         return runtimeProxyClient.evalOpsReadiness();
     }
 
+    public ResponseEntity<Object> listEvalOpsDatasets(String targetId) {
+        return listEvalOpsDatasets(targetId, null);
+    }
+
     @GetMapping("/api/runtime/evals/v2/datasets")
-    public ResponseEntity<Object> listEvalOpsDatasets(@RequestParam(required = false) String targetId) {
+    public ResponseEntity<Object> listEvalOpsDatasets(@RequestParam(required = false) String targetId,
+                                                      @RequestParam(required = false) String targetType) {
         if (StringUtils.hasText(targetId) && runtimeManagementAccess != null) {
             PlatformAuthenticatedSession session = requireRuntimePermission(PlatformPermissions.AGENT_EVALUATE);
-            requireRuntimeResponseProject(
-                    session, PlatformPermissions.AGENT_EVALUATE, runtimeProxyClient.getAgent(targetId));
+            requireEvalTargetLookup(session, PlatformPermissions.AGENT_EVALUATE, targetId, targetType);
         } else {
             requireRuntimeProject(PlatformPermissions.AGENT_EVALUATE, null, null);
         }
@@ -787,7 +872,7 @@ public class ControlRuntimePublicController {
     public ResponseEntity<Object> createEvalOpsDataset(HttpServletRequest request,
                                                        @RequestBody Map<String, Object> body) {
         PlatformAuthenticatedSession session = requireRuntimePermission(PlatformPermissions.AGENT_EVALUATE);
-        requireAgentPayload(session, PlatformPermissions.AGENT_EVALUATE, body);
+        requireEvalTargetPayload(session, PlatformPermissions.AGENT_EVALUATE, body);
         return runtimeProxyClient.createEvalOpsDataset(attestedEvalBody(request, body));
     }
 
@@ -851,12 +936,16 @@ public class ControlRuntimePublicController {
         return runtimeProxyClient.createEvalOpsEvaluatorSuite(attestedEvalBody(request, body));
     }
 
+    public ResponseEntity<Object> listEvalOpsExperiments(String targetId) {
+        return listEvalOpsExperiments(targetId, null);
+    }
+
     @GetMapping("/api/runtime/evals/v2/experiments")
-    public ResponseEntity<Object> listEvalOpsExperiments(@RequestParam(required = false) String targetId) {
+    public ResponseEntity<Object> listEvalOpsExperiments(@RequestParam(required = false) String targetId,
+                                                         @RequestParam(required = false) String targetType) {
         if (StringUtils.hasText(targetId) && runtimeManagementAccess != null) {
             PlatformAuthenticatedSession session = requireRuntimePermission(PlatformPermissions.AGENT_EVALUATE);
-            requireRuntimeResponseProject(
-                    session, PlatformPermissions.AGENT_EVALUATE, runtimeProxyClient.getAgent(targetId));
+            requireEvalTargetLookup(session, PlatformPermissions.AGENT_EVALUATE, targetId, targetType);
         } else {
             requireRuntimeProject(PlatformPermissions.AGENT_EVALUATE, null, null);
         }
@@ -868,7 +957,7 @@ public class ControlRuntimePublicController {
             HttpServletRequest request,
             @RequestBody Map<String, Object> body) {
         PlatformAuthenticatedSession session = requireRuntimePermission(PlatformPermissions.AGENT_EVALUATE);
-        requireAgentPayload(session, PlatformPermissions.AGENT_EVALUATE, body);
+        requireEvalTargetPayload(session, PlatformPermissions.AGENT_EVALUATE, body);
         return runtimeProxyClient.createEvalOpsExperiment(attestedEvalBody(request, body));
     }
 
@@ -1301,10 +1390,17 @@ public class ControlRuntimePublicController {
     @PostMapping("/api/agents/{agentId}/learned-flows/enable")
     public ResponseEntity<Object> enableLearnedFlow(@PathVariable String agentId,
                                                     @RequestBody Map<String, Object> body) {
-        requireLearnedFlowAccess(agentId, PlatformPermissions.AGENT_PUBLISH, PlatformPermissions.WORKFLOW_PUBLISH);
+        PlatformAuthenticatedSession session = requireLearnedFlowAccess(
+                agentId, PlatformPermissions.AGENT_PUBLISH, PlatformPermissions.WORKFLOW_PUBLISH);
         Map<String, Object> runtimeBody = new LinkedHashMap<>();
         runtimeBody.put("sourceRef", normalizedText(body == null ? null : body.get("sourceRef")));
-        runtimeBody.put("publishedBy", normalizedText(body == null ? null : body.get("publishedBy")));
+        String actor = session != null && session.user() != null && StringUtils.hasText(session.user().getUsername())
+                ? session.user().getUsername().trim()
+                : null;
+        if (actor == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "platform session is required");
+        }
+        runtimeBody.put("publishedBy", actor);
         return runtimeProxyClient.enableLearnedFlow(agentId, runtimeBody);
     }
 
@@ -1438,6 +1534,12 @@ public class ControlRuntimePublicController {
         requireRuntimePermission(PlatformPermissions.PLATFORM_ADMIN);
         Map<String, Object> safe = new LinkedHashMap<>();
         safe.put("host", body == null ? null : body.get("host"));
+        if (body != null && body.get("port") != null) {
+            safe.put("port", body.get("port"));
+        }
+        if (body != null && body.get("projectCode") != null) {
+            safe.put("projectCode", body.get("projectCode"));
+        }
         safe.put("note", body == null ? null : body.get("note"));
         safe.put("createdBy", consoleActor(request));
         return runtimeProxyClient.addHttpEgressHost(safe);
@@ -1483,6 +1585,9 @@ public class ControlRuntimePublicController {
         Map<String, Object> safeBody = body == null ? Map.of() : body;
         Long projectId = safeBody.get("projectId") instanceof Number number ? number.longValue() : null;
         String projectCode = normalizedText(safeBody.get("projectCode"));
+        if (projectCode == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "projectCode 必填");
+        }
         requireRuntimeProject(PlatformPermissions.WORKFLOW_WRITE, projectId, projectCode);
         Map<String, Object> runtimeBody = new LinkedHashMap<>();
         runtimeBody.put("projectCode", projectCode);
@@ -1490,9 +1595,10 @@ public class ControlRuntimePublicController {
         return runtimeProxyClient.suggestHttpApiFlowNames(runtimeBody);
     }
 
-    private void requireLearnedFlowAccess(String agentId, String agentPermission, String workflowPermission) {
+    private PlatformAuthenticatedSession requireLearnedFlowAccess(String agentId, String agentPermission,
+                                                                  String workflowPermission) {
         if (runtimeManagementAccess == null) {
-            return;
+            return null;
         }
         PlatformAuthenticatedSession session = requireRuntimePermission(agentPermission);
         ResponseEntity<Object> agent = runtimeProxyClient.getAgent(agentId);
@@ -1500,6 +1606,7 @@ public class ControlRuntimePublicController {
         if (workflowPermission != null) {
             requireRuntimeResponseProject(session, workflowPermission, agent);
         }
+        return session;
     }
 
     /**
@@ -1659,7 +1766,7 @@ public class ControlRuntimePublicController {
             for (Object value : values) {
                 if (!(value instanceof Map<?, ?> raw)) continue;
                 Map<String, Object> variant = new LinkedHashMap<>();
-                for (String field : List.of("key", "variantKey", "displayName", "role", "configVersionId")) {
+                for (String field : List.of("key", "variantKey", "displayName", "role", "configVersionId", "workflowVersionId")) {
                     if (raw.containsKey(field)) variant.put(field, raw.get(field));
                 }
                 sanitized.add(variant);

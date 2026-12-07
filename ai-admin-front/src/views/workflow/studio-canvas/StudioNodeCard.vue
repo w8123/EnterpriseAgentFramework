@@ -1,10 +1,103 @@
 <template>
   <div
     class="studio-node glass-surface-node"
-    :class="[model.kindClass, runClass, { collapsed, 'needs-config': model.needsConfig }]"
+    :class="[
+      model.kindClass,
+      runClass,
+      {
+        collapsed,
+        'needs-config': model.needsConfig,
+        'is-selected': selected,
+        'is-pinned': isPinned,
+        'has-error-edge': hasErrorEdge,
+        'is-rel-highlighted': relHighlightActive,
+      },
+    ]"
   >
+    <div
+      v-if="!model.isBoundary"
+      class="node-quick-actions"
+      role="toolbar"
+      aria-label="节点快捷操作"
+      @mousedown.stop
+    >
+      <div class="node-quick-actions-pill">
+        <button
+          type="button"
+          class="node-qa-btn"
+          title="单步试跑此节点"
+          aria-label="单步试跑"
+          @click.stop="emit('quick-test')"
+        >
+          <el-icon><VideoPlay /></el-icon>
+        </button>
+        <button
+          v-if="!readOnly"
+          type="button"
+          class="node-qa-btn"
+          title="复制节点"
+          aria-label="复制节点"
+          @click.stop="emit('quick-copy')"
+        >
+          <el-icon><CopyDocument /></el-icon>
+        </button>
+        <button
+          type="button"
+          class="node-qa-btn"
+          :class="{ 'is-active': isPinned }"
+          :title="isPinned ? '已 Pin Mock 输出（点击管理）' : 'Pin 输出作为 Mock'"
+          :aria-label="isPinned ? '管理 Pin 输出' : 'Pin 输出'"
+          @click.stop="emit('quick-pin')"
+        >
+          <el-icon><Lock /></el-icon>
+        </button>
+        <button
+          type="button"
+          class="node-qa-btn"
+          :class="{ 'is-active': relHighlightActive }"
+          :title="relHighlightActive ? '取消上下游链路高亮' : '高亮上下游依赖链路'"
+          :aria-label="relHighlightActive ? '取消链路高亮' : '高亮上下游链路'"
+          @click.stop="emit('toggle-rel-highlight')"
+        >
+          <el-icon><Connection /></el-icon>
+        </button>
+        <button
+          v-if="!readOnly"
+          type="button"
+          class="node-qa-btn is-danger"
+          title="删除节点"
+          aria-label="删除节点"
+          @click.stop="emit('quick-delete')"
+        >
+          <el-icon><Delete /></el-icon>
+        </button>
+      </div>
+    </div>
+
+    <span
+      v-if="diagnosticLevel && (diagnosticCount || 0) > 0"
+      class="node-diagnostic-badge"
+      :class="`is-${diagnosticLevel}`"
+      :title="diagnosticTooltip || (diagnosticLevel === 'error' ? '存在校验阻断项' : '存在配置警告')"
+      :aria-label="diagnosticTooltip || `${diagnosticCount} 条诊断`"
+    >
+      {{ diagnosticCount }}
+    </span>
+
     <Handle v-if="model.hasTarget" type="target" :position="Position.Left" />
     <Handle v-if="model.hasSource" type="source" :position="Position.Right" />
+    <button
+      v-if="model.hasSource && !readOnly && !collapsed"
+      type="button"
+      class="handle-quick-add handle-quick-add--main"
+      title="添加下一个节点"
+      aria-label="添加下一个节点"
+      @mousedown.stop
+      @click.stop="emit('quick-add')"
+    >
+      +
+    </button>
+
     <div class="node-icon">
       <ModelProviderIcon v-if="model.modelProvider" class="node-model-provider" :provider="model.modelProvider" :size="20" />
       <el-icon v-else><component :is="iconComponent" /></el-icon>
@@ -15,7 +108,7 @@
       <span class="node-state">{{ model.state }}</span>
     </div>
     <div class="node-label">{{ model.label }}</div>
-    <div v-if="model.description" class="node-desc">{{ model.description }}</div>
+    <div v-if="model.description" class="node-desc"><span class="node-desc-text">{{ model.description }}</span></div>
     <div v-if="model.routes.length" class="classifier-routes">
       <div
         v-for="route in model.routes"
@@ -27,6 +120,17 @@
           <strong>{{ route.label }}</strong>
           <span>{{ route.meta }}</span>
         </div>
+        <button
+          v-if="!readOnly"
+          type="button"
+          class="handle-quick-add handle-quick-add--route"
+          :title="`在「${route.label}」后添加节点`"
+          :aria-label="`在「${route.label}」后添加节点`"
+          @mousedown.stop
+          @click.stop="emit('quick-add', route.handleId)"
+        >
+          +
+        </button>
         <Handle
           :id="route.handleId"
           type="source"
@@ -35,12 +139,44 @@
         />
       </div>
     </div>
-    <div class="node-port-row">{{ model.ports }}</div>
     <div v-if="model.showAlias && outputAlias" class="node-alias">输出别名：{{ outputAlias }}</div>
+    <div v-if="model.groupBadge || isPinned" class="node-badge-row">
+      <div v-if="model.groupBadge" class="node-group-badge">{{ model.groupBadge }}</div>
+      <span v-if="isPinned" class="node-pin-badge" title="已固定输出（调试时跳过执行）">Mock</span>
+    </div>
     <button v-if="runLabel" class="node-runtime" type="button" @click.stop="emit('open-trace')">
       <span class="runtime-dot"></span>
       <span>{{ runLabel }}</span>
+      <span v-if="tokenCost && tokenCost > 0" class="runtime-tokens">{{ formatTokenCost(tokenCost) }}</span>
     </button>
+    <div class="node-port-row">
+      <span class="node-port-summary">{{ model.ports }}</span>
+      <span
+        v-if="model.hasErrorHandle || hasErrorEdge"
+        class="node-error-branch"
+        :class="{ 'is-connected': hasErrorEdge }"
+        title="拖出或点击 + 连接失败分支（异常时走此分支）"
+      >
+        <span class="error-branch-label">失败</span>
+        <button
+          v-if="!readOnly"
+          type="button"
+          class="handle-quick-add handle-quick-add--error"
+          title="添加失败分支节点"
+          aria-label="添加失败分支节点"
+          @mousedown.stop
+          @click.stop="emit('quick-add', ERROR_BRANCH_HANDLE_ID)"
+        >
+          +
+        </button>
+        <Handle
+          :id="ERROR_BRANCH_HANDLE_ID"
+          type="source"
+          :position="Position.Right"
+          class="error-route-handle"
+        />
+      </span>
+    </div>
   </div>
 </template>
 
@@ -52,11 +188,14 @@ import {
   Coin,
   Collection,
   Connection,
+  CopyDocument,
+  Delete,
   Document,
   Files,
   Filter,
   Finished,
   Link,
+  Lock,
   MagicStick,
   Operation,
   RefreshRight,
@@ -67,6 +206,7 @@ import {
 } from '@element-plus/icons-vue'
 import LlmModelIcon from '@/components/icons/LlmModelIcon.vue'
 import ModelProviderIcon from '@/views/model/components/ModelProviderIcon.vue'
+import { ERROR_BRANCH_HANDLE_ID } from '@/utils/studio'
 import type { StudioNodeCardModel } from './studioNodeCardModel'
 
 const props = defineProps<{
@@ -76,10 +216,25 @@ const props = defineProps<{
   runClass?: string | string[]
   /** Debug/trace state label; the badge shows only while the node has one. */
   runLabel?: string
+  readOnly?: boolean
+  selected?: boolean
+  isPinned?: boolean
+  tokenCost?: number | null
+  diagnosticLevel?: 'error' | 'warning' | null
+  diagnosticCount?: number
+  diagnosticTooltip?: string
+  hasErrorEdge?: boolean
+  relHighlightActive?: boolean
 }>()
 
 const emit = defineEmits<{
   'open-trace': []
+  'quick-add': [sourceHandle?: string]
+  'quick-test': []
+  'quick-copy': []
+  'quick-pin': []
+  'quick-delete': []
+  'toggle-rel-highlight': []
 }>()
 
 const icons: Record<string, Component> = {
@@ -103,11 +258,12 @@ const icons: Record<string, Component> = {
 }
 
 const iconComponent = computed(() => icons[props.model.icon] || SetUp)
+
+function formatTokenCost(tokens: number) {
+  if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}k tok`
+  return `${tokens} tok`
+}
 </script>
-
-<style scoped lang="scss">
-
-</style>
 
 <style scoped lang="scss">
 .studio-node {
@@ -121,7 +277,7 @@ const iconComponent = computed(() => icons[props.model.icon] || SetUp)
   max-width: 240px;
   min-height: 118px;
   padding: 20px 14px 0;
-  overflow: hidden;
+  overflow: visible;
   border: 1px solid color-mix(in srgb, var(--node-color) 16%, var(--border-glass-edge));
   border-radius: 16px;
   color: var(--text-primary);
@@ -138,6 +294,7 @@ const iconComponent = computed(() => icons[props.model.icon] || SetUp)
   left: 0;
   right: 0;
   height: 4px;
+  border-radius: 15px 15px 0 0;
   background: linear-gradient(90deg, var(--node-color), color-mix(in srgb, var(--node-color) 56%, var(--surface-solid-panel)));
   box-shadow: var(--inner-highlight);
   content: '';
@@ -244,19 +401,23 @@ const iconComponent = computed(() => icons[props.model.icon] || SetUp)
 }
 
 .studio-node .node-desc {
-  display: -webkit-box;
   min-height: 34px;
   margin-top: 9px;
-  padding: 8px 10px;
-  overflow: hidden;
+  padding: 7px 10px;
   border-radius: 8px;
   background: var(--surface-glass-inset);
   box-shadow: var(--inner-highlight);
   color: var(--text-secondary);
   font-size: 11px;
   line-height: 1.45;
+}
+
+.studio-node .node-desc-text {
+  display: -webkit-box;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: normal;
+  word-break: break-word;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
 }
@@ -274,6 +435,22 @@ const iconComponent = computed(() => icons[props.model.icon] || SetUp)
   font-size: 11px;
 }
 
+.studio-node .node-group-badge {
+  display: inline-flex;
+  max-width: 100%;
+  margin-top: 8px;
+  padding: 2px 8px;
+  border: 1px dashed color-mix(in srgb, var(--brand-on-surface) 32%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand-on-surface) 8%, transparent);
+  color: var(--brand-on-surface);
+  font-size: 11px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .node-port-row {
   display: flex;
   align-items: center;
@@ -282,6 +459,7 @@ const iconComponent = computed(() => icons[props.model.icon] || SetUp)
   margin: 10px -14px 0;
   padding: 8px 14px;
   border-top: 1px solid var(--border-glass-edge);
+  border-radius: 0 0 15px 15px;
   background: var(--surface-glass-inset);
   box-shadow: var(--inner-highlight);
   color: var(--text-muted);
@@ -300,7 +478,9 @@ const iconComponent = computed(() => icons[props.model.icon] || SetUp)
 
 .studio-node.collapsed .node-desc,
 .studio-node.collapsed .node-port-row,
-.studio-node.collapsed .node-alias {
+.studio-node.collapsed .node-alias,
+.studio-node.collapsed .node-group-badge,
+.studio-node.collapsed .classifier-routes {
   display: none;
 }
 
@@ -415,12 +595,12 @@ const iconComponent = computed(() => icons[props.model.icon] || SetUp)
   min-height: 22px;
   align-items: center;
   padding: 0 8px;
-  border: 1px solid color-mix(in srgb, var(--status-warning) 20%, transparent);
+  border: 1px solid color-mix(in srgb, var(--status-warning) 26%, transparent);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--status-warning) 86%, transparent);
-  color: var(--status-danger);
+  background: color-mix(in srgb, var(--status-warning) 12%, var(--surface-solid-opaque-raised));
+  color: var(--status-warning);
   font-size: 11px;
-  font-weight: 800;
+  font-weight: 750;
   line-height: 22px;
 }
 
@@ -436,9 +616,9 @@ const iconComponent = computed(() => icons[props.model.icon] || SetUp)
   min-height: 42px;
   align-items: center;
   padding: 8px 28px 8px 10px;
-  border: 1px solid color-mix(in srgb, var(--status-warning) 22%, transparent);
+  border: 1px solid color-mix(in srgb, var(--status-warning) 26%, transparent);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--status-warning) 88%, transparent);
+  background: color-mix(in srgb, var(--status-warning) 10%, var(--surface-solid-opaque-raised));
 }
 
 .classifier-route-row.is-default {
@@ -467,9 +647,9 @@ const iconComponent = computed(() => icons[props.model.icon] || SetUp)
 
 .classifier-route-copy strong {
   overflow: hidden;
-  color: var(--status-danger);
+  color: var(--text-primary);
   font-size: 12px;
-  font-weight: 850;
+  font-weight: 750;
   line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -593,6 +773,24 @@ const iconComponent = computed(() => icons[props.model.icon] || SetUp)
   --node-line: rgba(2, 132, 199, 0.24);
 }
 
+.parallel-node {
+  --node-color: var(--status-info);
+  --node-soft: rgba(14, 165, 233, 0.1);
+  --node-line: rgba(14, 165, 233, 0.25);
+}
+
+.list-operator-node {
+  --node-color: var(--status-success);
+  --node-soft: rgba(16, 185, 129, 0.1);
+  --node-line: rgba(16, 185, 129, 0.24);
+}
+
+.sub-workflow-node {
+  --node-color: var(--brand-on-surface);
+  --node-soft: rgba(124, 58, 237, 0.1);
+  --node-line: rgba(124, 58, 237, 0.24);
+}
+
 .knowledge-write-node {
   --node-color: var(--status-danger);
   --node-soft: rgba(225, 29, 72, 0.09);
@@ -602,5 +800,254 @@ const iconComponent = computed(() => icons[props.model.icon] || SetUp)
 .studio-node.needs-config {
   border-style: dashed;
   border-color: color-mix(in srgb, var(--status-warning) 40%, transparent);
+}
+
+.studio-node.is-pinned {
+  border-color: color-mix(in srgb, var(--status-warning) 58%, var(--border-glass-edge));
+}
+
+.node-quick-actions {
+  position: absolute;
+  top: -36px;
+  right: 0;
+  z-index: 6;
+  padding-bottom: 8px;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(3px);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.studio-node:hover .node-quick-actions,
+.studio-node.is-selected .node-quick-actions,
+.studio-node:focus-within .node-quick-actions {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.node-quick-actions-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border-glass-edge);
+  border-radius: 10px;
+  background: var(--surface-solid-panel);
+  box-shadow: var(--shadow-glass-frost);
+}
+
+.node-qa-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 13px;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.node-qa-btn:hover {
+  background: color-mix(in srgb, var(--brand-primary) 12%, transparent);
+  color: var(--brand-on-surface);
+}
+
+.node-qa-btn.is-active {
+  background: color-mix(in srgb, var(--brand-primary) 16%, transparent);
+  color: var(--brand-on-surface);
+}
+
+.node-qa-btn.is-danger:hover {
+  background: color-mix(in srgb, var(--status-danger) 14%, transparent);
+  color: var(--status-danger);
+}
+
+.node-diagnostic-badge {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border: 2px solid var(--surface-solid-panel);
+  border-radius: 999px;
+  color: var(--surface-solid-panel);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  box-shadow: var(--shadow-glass-node);
+}
+
+.node-diagnostic-badge.is-error {
+  background: var(--status-danger);
+}
+
+.node-diagnostic-badge.is-warning {
+  background: var(--status-warning);
+}
+
+.node-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.node-badge-row .node-group-badge {
+  margin-top: 0;
+}
+
+.node-pin-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--status-warning) 36%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-warning) 14%, transparent);
+  color: var(--status-warning);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.runtime-tokens {
+  padding-left: 6px;
+  border-left: 1px solid var(--border-readable);
+  color: var(--text-muted);
+  font-family: 'Cascadia Code', 'Fira Code', monospace;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.handle-quick-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1.5px solid var(--brand-primary);
+  border-radius: 999px;
+  background: var(--surface-solid-panel);
+  color: var(--brand-primary);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, transform 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.handle-quick-add:hover,
+.handle-quick-add:focus-visible {
+  background: var(--brand-primary);
+  color: var(--surface-solid-panel);
+  opacity: 1;
+}
+
+.handle-quick-add--main {
+  position: absolute;
+  top: 50%;
+  right: -24px;
+  z-index: 5;
+  transform: translateY(-50%) scale(0.92);
+}
+
+.studio-node:hover .handle-quick-add--main,
+.studio-node.is-selected .handle-quick-add--main,
+.studio-node:focus-within .handle-quick-add--main {
+  opacity: 1;
+  transform: translateY(-50%) scale(1);
+}
+
+.handle-quick-add--route {
+  position: absolute;
+  top: 50%;
+  right: -26px;
+  z-index: 5;
+  transform: translateY(-50%) scale(0.92);
+}
+
+.classifier-route-row:hover .handle-quick-add--route,
+.studio-node.is-selected .handle-quick-add--route,
+.studio-node:hover .handle-quick-add--route {
+  opacity: 1;
+  transform: translateY(-50%) scale(1);
+}
+
+.node-port-row {
+  position: relative;
+}
+
+.node-port-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-error-branch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border: 1px dashed color-mix(in srgb, var(--status-danger) 36%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-danger) 7%, transparent);
+  color: var(--status-danger);
+  font-size: 10px;
+  font-weight: 700;
+  opacity: 0.68;
+  transition: opacity 0.14s ease, border-style 0.14s ease, background-color 0.14s ease;
+}
+
+.node-error-branch.is-connected,
+.studio-node:hover .node-error-branch,
+.studio-node.is-selected .node-error-branch {
+  opacity: 1;
+}
+
+.node-error-branch.is-connected {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--status-danger) 55%, transparent);
+  background: color-mix(in srgb, var(--status-danger) 14%, transparent);
+}
+
+.handle-quick-add--error {
+  width: 15px;
+  height: 15px;
+  border-color: var(--status-danger);
+  color: var(--status-danger);
+  font-size: 11px;
+  opacity: 0.9;
+}
+
+.handle-quick-add--error:hover,
+.handle-quick-add--error:focus-visible {
+  background: var(--status-danger);
+  color: var(--surface-solid-panel);
+}
+
+.node-error-branch :deep(.error-route-handle) {
+  right: -19px;
+  border-color: var(--status-danger);
+  background: color-mix(in srgb, var(--status-danger) 24%, var(--surface-solid-panel));
+}
+
+.studio-node.collapsed .node-badge-row {
+  display: none;
 }
 </style>

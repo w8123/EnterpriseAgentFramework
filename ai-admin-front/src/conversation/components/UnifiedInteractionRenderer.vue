@@ -15,7 +15,13 @@
       <span v-if="request.missing?.length" class="reachai-interaction__badge">待补充 {{ request.missing.length }} 项</span>
     </header>
 
-    <p v-if="request.message && kind !== 'form'" class="reachai-interaction__message">{{ request.message }}</p>
+    <div
+      v-if="request.message && kind === 'approval_pending'"
+      class="reachai-interaction__message reachai-interaction__markdown"
+      data-testid="approval-pending-markdown-body"
+      v-html="renderedMessageMarkdown"
+    />
+    <p v-else-if="request.message && kind !== 'form' && kind !== 'confirm'" class="reachai-interaction__message">{{ request.message }}</p>
 
     <div v-if="stateLabel" class="reachai-interaction__state" aria-live="polite">{{ stateLabel }}</div>
 
@@ -83,6 +89,49 @@
           :aria-describedby="fieldInvalid(field) ? validationErrorId : undefined"
           :data-interaction-field-index="fieldIndex"
         />
+        <div v-else-if="field.type === 'file' || field.type === 'upload'" class="reachai-interaction__file-field">
+          <div class="reachai-interaction__file-row">
+            <label
+              class="reachai-interaction__file-trigger"
+              :class="{ 'is-disabled': isDisabled }"
+            >
+              <span>{{ uploadedFileLabels[field.key] ? '更换本地文件' : '选择本地文件' }}</span>
+              <input
+                type="file"
+                class="reachai-interaction__file-native"
+                :disabled="isDisabled"
+                @change="onFileFieldChange(field, $event)"
+              />
+            </label>
+            <span v-if="uploadedFileLabels[field.key]" class="reachai-interaction__file-chip">
+              {{ uploadedFileLabels[field.key] }}
+            </span>
+            <span v-else-if="isInlineDataUri(formValues[field.key])" class="reachai-interaction__file-chip">
+              {{ describeInlineDataUri(formValues[field.key]) }}
+            </span>
+            <button
+              v-if="uploadedFileLabels[field.key] || formValues[field.key]"
+              type="button"
+              class="reachai-interaction__file-clear"
+              :disabled="isDisabled"
+              @click="clearFileField(field.key)"
+            >
+              清除
+            </button>
+          </div>
+          <input
+            v-if="!isInlineDataUri(formValues[field.key])"
+            :value="String(formValues[field.key] ?? '')"
+            type="text"
+            :disabled="isDisabled"
+            :placeholder="field.placeholder || '或粘贴文件/图片链接（支持 PDF / Word / Excel / 图片 / 文本）'"
+            :aria-required="field.required || undefined"
+            :aria-invalid="fieldInvalid(field) || undefined"
+            :aria-describedby="fieldInvalid(field) ? validationErrorId : undefined"
+            :data-interaction-field-index="fieldIndex"
+            @input="formValues[field.key] = ($event.target as HTMLInputElement).value"
+          />
+        </div>
         <textarea
           v-else-if="field.type === 'textarea' || field.type === 'object' || field.type === 'array'"
           class="resize-none"
@@ -117,7 +166,11 @@
 
     <!-- confirm -->
     <div v-else-if="kind === 'confirm'" class="reachai-interaction__confirm">
-      <p class="reachai-interaction__confirm-message">{{ request.message || '请确认是否继续。' }}</p>
+      <div
+        class="reachai-interaction__confirm-message reachai-interaction__markdown"
+        data-testid="confirm-markdown-body"
+        v-html="renderedConfirmMessage"
+      />
       <p v-if="request.extension?.approvalBlocked === true" role="status">操作内容未能完整展示，不能确认执行。请缩小操作范围，或在业务页面核对并操作。</p>
       <div v-if="showActionButtons" class="reachai-interaction__actions">
         <button type="button" :disabled="isDisabled" @click="emitCancel">取消</button>
@@ -154,13 +207,24 @@
           :value="opt.value"
           :disabled="isDisabled"
         />
-        <span>{{ opt.label }}</span>
+        <span class="reachai-interaction__option-copy">
+          <span>{{ opt.label }}</span>
+          <small v-if="opt.description" class="reachai-interaction__option-desc">{{ opt.description }}</small>
+        </span>
       </label>
       <div v-if="showActionButtons" class="reachai-interaction__actions">
         <button type="button" :disabled="isDisabled" @click="emitCancel">取消</button>
         <button type="button" class="is-primary" :disabled="isDisabled" @click="submitChoice">选择</button>
       </div>
     </div>
+
+    <!-- markdown -->
+    <div
+      v-else-if="kind === 'markdown'"
+      class="reachai-interaction__markdown"
+      data-testid="interaction-markdown-body"
+      v-html="renderedDisplayMarkdown"
+    />
 
     <!-- table -->
     <div v-else-if="kind === 'table'" class="reachai-interaction__table-wrap">
@@ -303,6 +367,7 @@ import {
   resolveRendererKind,
 } from '../renderers/interactionRegistry'
 import { buildListCardPresentation } from '../renderers/listCardPresentation'
+import { renderSafeMarkdown } from '@/utils/safeMarkdown'
 
 const props = defineProps<{
   request: UiRequestV1
@@ -338,7 +403,7 @@ const actionButtons = computed(() => (props.request.actions || []) as UiActionPa
 
 const isReadonlyDisplay = computed(() => {
   if (props.request.behavior?.readonly === true) return true
-  const displayOnly = new Set(['table', 'detail', 'summary_card', 'list_card', 'output_card', 'card', 'report'])
+  const displayOnly = new Set(['table', 'detail', 'summary_card', 'list_card', 'output_card', 'card', 'report', 'markdown'])
   return displayOnly.has(kind.value) && !actionButtons.value.length
 })
 
@@ -356,6 +421,8 @@ const stateLabel = computed(() => {
 })
 
 const formValues = reactive<Record<string, string | number | boolean | string[]>>({})
+const uploadedFileLabels = reactive<Record<string, string>>({})
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 const choiceValue = ref<string | number | boolean | null>(null)
 const multiChoice = ref<unknown[]>([])
 const lastSubmit = ref<{ action: string; values: Record<string, unknown> } | null>(null)
@@ -378,6 +445,7 @@ watch(
     invalidFieldKey.value = null
     listExpanded.value = false
     Object.keys(formValues).forEach((k) => delete formValues[k])
+    Object.keys(uploadedFileLabels).forEach((k) => delete uploadedFileLabels[k])
     for (const field of req.fields || []) {
       const pre = req.prefilled?.[field.key]
       formValues[field.key] = normalizeFormPrefill(pre, field)
@@ -450,7 +518,59 @@ function onSelectChange(field: UiFieldPayload, event: Event) {
   }
 }
 
+function isInlineDataUri(value: unknown): boolean {
+  return typeof value === 'string' && /^data:[^;,]+;base64,/i.test(value.trim())
+}
+
+function formatUploadBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function describeInlineDataUri(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const match = value.trim().match(/^data:([^;,]+);base64,(.*)$/i)
+  if (!match) return ''
+  const approxBytes = Math.floor((match[2].length * 3) / 4)
+  return `已载入 ${match[1]} (${formatUploadBytes(approxBytes)})`
+}
+
+function clearFileField(fieldKey: string) {
+  formValues[fieldKey] = ''
+  delete uploadedFileLabels[fieldKey]
+}
+
+function onFileFieldChange(field: UiFieldPayload, event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (file.size > MAX_UPLOAD_BYTES) {
+    invalidFieldKey.value = field.key
+    validationError.value = `文件「${file.name}」超过 8MB 上限，请压缩后重试`
+    return
+  }
+  const reader = new FileReader()
+  reader.onload = () => {
+    if (typeof reader.result === 'string') {
+      formValues[field.key] = reader.result
+      uploadedFileLabels[field.key] = `${file.name} (${formatUploadBytes(file.size)})`
+      if (invalidFieldKey.value === field.key) {
+        invalidFieldKey.value = null
+        validationError.value = ''
+      }
+    }
+  }
+  reader.onerror = () => {
+    invalidFieldKey.value = field.key
+    validationError.value = `读取文件「${file.name}」失败`
+  }
+  reader.readAsDataURL(file)
+}
+
 const choiceOptions = computed(() => {
+  if (props.request.options?.length) return props.request.options
   const field = props.request.fields?.[0]
   if (field?.options?.length) return field.options
   const data = props.request.data
@@ -458,7 +578,11 @@ const choiceOptions = computed(() => {
     return data.map((item, index) => {
       if (item && typeof item === 'object') {
         const rec = item as Record<string, unknown>
-        return { value: rec.value ?? rec.id ?? index, label: String(rec.label ?? rec.name ?? rec.value ?? index) }
+        return {
+          value: (rec.value ?? rec.id ?? index) as string | number | boolean,
+          label: String(rec.label ?? rec.name ?? rec.value ?? index),
+          ...(typeof rec.description === 'string' && rec.description.trim() ? { description: rec.description.trim() } : {}),
+        }
       }
       return { value: item as string | number | boolean, label: String(item) }
     })
@@ -535,6 +659,15 @@ const pageActionTitle = computed(() =>
   String(pageActionRequest.value.title || props.request.title || '页面动作'),
 )
 
+const renderedMessageMarkdown = computed(() => renderSafeMarkdown(props.request.message || ''))
+const renderedConfirmMessage = computed(() => renderSafeMarkdown(props.request.message || '请确认是否继续。'))
+const renderedDisplayMarkdown = computed(() => {
+  const data = props.request.data
+  if (typeof data === 'string' && data.trim()) return renderSafeMarkdown(data)
+  if (props.request.message?.trim()) return renderSafeMarkdown(props.request.message)
+  return renderSafeMarkdown(data == null ? '' : stringify(data))
+})
+
 const customRendererKey = computed(() =>
   props.request.extension?.rendererKey ? String(props.request.extension.rendererKey) : '',
 )
@@ -610,8 +743,9 @@ function submitForm(action: string) {
 }
 
 function submitChoice() {
+  const mustChoose = Boolean(props.request.options?.length) || Boolean(props.request.fields?.some((f) => f.required))
   if (props.request.component === 'multi_select') {
-    if (!multiChoice.value.length && props.request.fields?.some((f) => f.required)) {
+    if (!multiChoice.value.length && mustChoose) {
       invalidFieldKey.value = null
       validationError.value = '请至少选择一项'
       return
@@ -620,7 +754,7 @@ function submitChoice() {
     invalidFieldKey.value = null
     submit('choose', { value: [...multiChoice.value] })
   } else {
-    if ((choiceValue.value === null || choiceValue.value === '') && props.request.fields?.some((f) => f.required)) {
+    if ((choiceValue.value === null || choiceValue.value === '') && mustChoose) {
       invalidFieldKey.value = null
       validationError.value = '请选择一项'
       return
@@ -647,18 +781,31 @@ const approvalExtension = computed(() => {
 })
 const approvalAssignees = computed(() => String(approvalView.value?.assignees || approvalExtension.value.assignees || '指定审批人'))
 const approvalStatus = computed(() => String(approvalView.value?.status || approvalExtension.value.status || 'PENDING').toUpperCase())
-const approvalSettled = computed(() => ['WITHDRAWN', 'EXPIRED', 'CONTINUED_APPROVED', 'CONTINUED_REJECTED', 'COMPLETED', 'FAILED']
-  .includes(approvalStatus.value))
+const approvalSettled = computed(() =>
+  [
+    'WITHDRAWN',
+    'EXPIRED',
+    'CONTINUED_APPROVED',
+    'CONTINUED_REJECTED',
+    'CONTINUED_TIMEOUT',
+    'COMPLETED',
+    'FAILED',
+  ].includes(approvalStatus.value)
+  || (approvalStatus.value === 'TIMED_OUT' && (state.value !== 'waiting' || approvalContinuing.value || !approvalFetcher.value)),
+)
 const approvalComment = computed(() => String(approvalView.value?.comment || approvalExtension.value.comment || ''))
 const approvalText = computed(() => {
   const who = String(approvalView.value?.approverName || approvalExtension.value.approverName || '审批人')
   let status = approvalStatus.value
   if (state.value === 'resolved' && (status === 'APPROVED' || status === 'REJECTED')) status = `CONTINUED_${status}`
+  if (state.value === 'resolved' && status === 'TIMED_OUT') status = 'CONTINUED_TIMEOUT'
   switch (status) {
     case 'APPROVED': return `${who} 已批准，正在继续执行…`
     case 'REJECTED': return `${who} 已拒绝，正在继续处理…`
+    case 'TIMED_OUT': return '审批已超时，正在按超时分支继续执行…'
     case 'CONTINUED_APPROVED': return `${who} 已批准`
     case 'CONTINUED_REJECTED': return `${who} 已拒绝`
+    case 'CONTINUED_TIMEOUT': return '审批已超时，已按超时分支继续执行'
     case 'WITHDRAWN': return '已撤回'
     case 'EXPIRED': return '审批已超时，这次运行已结束'
     default:
@@ -682,10 +829,14 @@ async function pollApproval() {
   if (approvalStopped) return
   if (view) approvalView.value = view
   const status = String(view?.status || '').toUpperCase()
-  if ((status === 'APPROVED' || status === 'REJECTED') && view?.sessionStatus !== 'RESUMING' && !approvalContinuing.value) {
+  if (
+    (status === 'APPROVED' || status === 'REJECTED' || status === 'TIMED_OUT')
+    && view?.sessionStatus !== 'RESUMING'
+    && !approvalContinuing.value
+  ) {
     approvalContinuing.value = true
     stopApprovalPolling()
-    // 动作内容由服务端按审批人的决定替换，这里只是请求「继续」。
+    // 动作内容由服务端按审批人或超时策略决定替换，这里只是请求「继续」。
     submit('continue', {})
     return
   }
@@ -790,6 +941,62 @@ function retryLast() {
 }
 .reachai-interaction__field textarea {
   resize: none;
+}
+.reachai-interaction__file-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.reachai-interaction__file-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.reachai-interaction__file-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 10px;
+  border: 1px dashed var(--reachai-chat-primary, #0f766e);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--reachai-chat-primary, #0f766e) 8%, transparent);
+  color: var(--reachai-chat-primary, #0f766e);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.reachai-interaction__file-trigger.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.reachai-interaction__file-native {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.reachai-interaction__file-chip {
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--reachai-chat-glass-border-soft, var(--reachai-chat-border, #d7e0de));
+  background: var(--reachai-chat-glass-control, var(--reachai-chat-surface-muted, #f5f7f7));
+  color: var(--reachai-chat-text, #1e293b);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reachai-interaction__file-clear {
+  border: 0;
+  background: transparent;
+  color: var(--reachai-chat-danger, #b42318);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 4px;
 }
 .reachai-interaction__actions {
   display: flex;
@@ -988,6 +1195,35 @@ function retryLast() {
   background: var(--reachai-chat-glass-control, var(--reachai-chat-surface-muted, #f5f7f7));
   padding: 8px;
   border-radius: 8px;
+}
+.reachai-interaction__markdown :deep(p) {
+  margin: 0 0 6px;
+}
+.reachai-interaction__markdown :deep(p:last-child) {
+  margin-bottom: 0;
+}
+.reachai-interaction__markdown :deep(ul),
+.reachai-interaction__markdown :deep(ol) {
+  margin: 4px 0 6px;
+  padding-left: 18px;
+}
+.reachai-interaction__markdown :deep(code) {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 12px;
+  background: var(--reachai-chat-glass-control, var(--reachai-chat-surface-muted, #f5f7f7));
+}
+.reachai-interaction__markdown :deep(table) {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 6px 0;
+  font-size: 12px;
+}
+.reachai-interaction__markdown :deep(th),
+.reachai-interaction__markdown :deep(td) {
+  border: 1px solid var(--reachai-chat-border, rgba(15, 23, 42, 0.12));
+  padding: 4px 8px;
+  text-align: left;
 }
 @media (prefers-reduced-motion: reduce) {
   .reachai-interaction * {

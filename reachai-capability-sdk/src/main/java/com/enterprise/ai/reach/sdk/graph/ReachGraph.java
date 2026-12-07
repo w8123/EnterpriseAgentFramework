@@ -1,6 +1,8 @@
 package com.enterprise.ai.reach.sdk.graph;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -8,6 +10,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * Fluent Java 8 Code-First DSL for authoring ReachAI GraphSpec v2 workflows.
+ *
+ * <p>Produces native {@link ReachGraphSpec} definitions that synchronize directly to ReachAI
+ * Runtime and pass the exact same release validation and execution kernel as Workflow Studio.</p>
+ */
 public final class ReachGraph {
 
     public static final String START = "START";
@@ -21,8 +29,25 @@ public final class ReachGraph {
         return new Builder(code, true);
     }
 
+    /** Full Workflow GraphSpec v2 builder (supports all deterministic, AI, loop, parallel and approval nodes). */
     public static Builder workflow(String code) {
         return new Builder(code, false);
+    }
+
+    /** Helper for building an IF_ELSE / LIST_OPERATOR / WHILE condition entry. */
+    public static Map<String, Object> cond(String left, String operator, Object right) {
+        Map<String, Object> item = new LinkedHashMap<String, Object>();
+        item.put("left", requireText(left, "condition left"));
+        item.put("operator", requireText(operator, "condition operator"));
+        if (right != null) {
+            item.put("right", right);
+        }
+        return item;
+    }
+
+    /** Unary condition helper (e.g. {@code empty}, {@code not_empty}, {@code exists}). */
+    public static Map<String, Object> cond(String left, String operator) {
+        return cond(left, operator, null);
     }
 
     public static class Builder {
@@ -34,6 +59,11 @@ public final class ReachGraph {
         private String modelInstanceId;
         private String systemPrompt;
         private String visibility = "PROJECT";
+        private String explicitEntryNodeId;
+        private final Set<String> explicitExitNodeIds = new LinkedHashSet<String>();
+        private final Map<String, Object> env = new LinkedHashMap<String, Object>();
+        private final List<Map<String, Object>> conversationVariables = new ArrayList<Map<String, Object>>();
+        private Map<String, Object> inputSchema;
         private final List<NodeDraft> nodes = new ArrayList<NodeDraft>();
         private final List<EdgeDraft> edges = new ArrayList<EdgeDraft>();
         private final Map<String, Object> metadata = new LinkedHashMap<String, Object>();
@@ -64,7 +94,7 @@ public final class ReachGraph {
             this.modelInstanceId = trimToNull(modelInstanceId);
             if (this.modelInstanceId != null) {
                 for (NodeDraft node : nodes) {
-                    if ("LLM".equals(node.type)) {
+                    if ("LLM".equals(node.type) && !node.config.containsKey("modelInstanceId")) {
                         node.config.put("modelInstanceId", this.modelInstanceId);
                     }
                 }
@@ -74,7 +104,7 @@ public final class ReachGraph {
 
         public Builder systemPrompt(String systemPrompt) {
             String text = trimToNull(systemPrompt);
-            if (currentNode != null && "LLM".equals(currentNode.type)) {
+            if (currentNode != null && ("LLM".equals(currentNode.type) || "PARAMETER_EXTRACT".equals(currentNode.type))) {
                 currentNode.config.put("systemPrompt", text);
             } else {
                 this.systemPrompt = text;
@@ -94,6 +124,105 @@ public final class ReachGraph {
             return this;
         }
 
+        /** Declares a workflow-level environment variable accessible as {@code env.<key>}. */
+        public Builder env(String key, Object value) {
+            env.put(requireText(key, "env key"), value);
+            return this;
+        }
+
+        /** Declares a multi-turn conversation variable accessible as {@code conversation.<name>}. */
+        public Builder conversationVar(String name, String type) {
+            return conversationVar(name, type, null, null);
+        }
+
+        /** Declares a multi-turn conversation variable with an initial default value. */
+        public Builder conversationVar(String name, String type, Object defaultValue) {
+            return conversationVar(name, type, defaultValue, null);
+        }
+
+        /** Declares a multi-turn conversation variable with optional default value and description. */
+        public Builder conversationVar(String name, String type, Object defaultValue, String description) {
+            String varName = requireText(name, "conversation variable name");
+            Map<String, Object> item = new LinkedHashMap<String, Object>();
+            item.put("name", varName);
+            item.put("type", textOr(type, "string"));
+            if (defaultValue != null) {
+                item.put("defaultValue", defaultValue);
+            }
+            if (hasText(description)) {
+                item.put("description", description.trim());
+            }
+            for (int i = 0; i < conversationVariables.size(); i++) {
+                if (varName.equals(conversationVariables.get(i).get("name"))) {
+                    conversationVariables.set(i, item);
+                    return this;
+                }
+            }
+            conversationVariables.add(item);
+            return this;
+        }
+
+        /** Sets the workflow-level JSON Schema request contract. */
+        public Builder inputSchema(Map<String, Object> schema) {
+            this.inputSchema = schema == null ? null : new LinkedHashMap<String, Object>(schema);
+            return this;
+        }
+
+        /** Explicitly sets the workflow entry node id. */
+        public Builder entry(String nodeId) {
+            this.explicitEntryNodeId = requireText(nodeId, "entry node id");
+            return this;
+        }
+
+        /** Explicitly declares one or more workflow exit node ids. */
+        public Builder exit(String... nodeIds) {
+            if (nodeIds != null) {
+                for (String id : nodeIds) {
+                    if (hasText(id)) {
+                        this.explicitExitNodeIds.add(id.trim());
+                    }
+                }
+            }
+            return this;
+        }
+
+        // ---------------- Node declarations ----------------
+
+        public Builder userInput(String id) {
+            currentNode = addNode(id, "USER_INPUT");
+            currentNode.config.put("outputAlias", "params");
+            currentNode.config.put("fields", new ArrayList<Map<String, Object>>());
+            return this;
+        }
+
+        public Builder inputField(String name, String type, boolean required, String description) {
+            return inputField(name, type, required, description, null);
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder inputField(String name, String type, boolean required, String description, Object defaultValue) {
+            NodeDraft node = requireCurrentNode("USER_INPUT");
+            String fieldName = requireText(name, "input field name");
+            List<Map<String, Object>> fields = (List<Map<String, Object>>) node.config.get("fields");
+            if (fields == null) {
+                fields = new ArrayList<Map<String, Object>>();
+                node.config.put("fields", fields);
+            }
+            Map<String, Object> field = new LinkedHashMap<String, Object>();
+            field.put("name", fieldName);
+            field.put("type", textOr(type, "string"));
+            field.put("required", Boolean.valueOf(required));
+            if (hasText(description)) {
+                field.put("description", description.trim());
+            }
+            field.put("source", "input." + fieldName);
+            if (defaultValue != null) {
+                field.put("defaultValue", defaultValue);
+            }
+            fields.add(field);
+            return this;
+        }
+
         public Builder llm(String id) {
             currentNode = addNode(id, "LLM");
             if (modelInstanceId != null) {
@@ -108,11 +237,240 @@ public final class ReachGraph {
             return userPrompt(requireText(userPrompt, "user prompt"));
         }
 
+        public Builder nodeModel(String modelInstanceId) {
+            requireCurrentNode().config.put("modelInstanceId", requireText(modelInstanceId, "model instance id"));
+            return this;
+        }
+
+        public Builder outputFormat(String format) {
+            NodeDraft node = requireCurrentNode("LLM");
+            String normalized = requireText(format, "outputFormat").toLowerCase(Locale.ROOT);
+            node.config.put("outputFormat", normalized);
+            if ("json".equals(normalized)) {
+                node.config.put("structuredOutput", Boolean.TRUE);
+            }
+            return this;
+        }
+
+        public Builder structuredOutput(boolean enabled) {
+            NodeDraft node = requireCurrentNode("LLM");
+            node.config.put("structuredOutput", Boolean.valueOf(enabled));
+            if (enabled) {
+                node.config.put("outputFormat", "json");
+            }
+            return this;
+        }
+
+        public Builder strictJsonSchema(boolean enabled) {
+            requireCurrentNode("LLM").config.put("strictJsonSchema", Boolean.valueOf(enabled));
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder outputSchemaField(String name, String type, boolean required, String description) {
+            NodeDraft node = requireCurrentNode("LLM");
+            node.config.put("outputFormat", "json");
+            node.config.put("structuredOutput", Boolean.TRUE);
+            List<Map<String, Object>> schema = (List<Map<String, Object>>) node.config.get("outputSchema");
+            if (schema == null) {
+                schema = new ArrayList<Map<String, Object>>();
+                node.config.put("outputSchema", schema);
+            }
+            Map<String, Object> field = new LinkedHashMap<String, Object>();
+            field.put("name", requireText(name, "output schema field name"));
+            field.put("type", textOr(type, "string"));
+            field.put("required", Boolean.valueOf(required));
+            if (hasText(description)) {
+                field.put("description", description.trim());
+            }
+            schema.add(field);
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder contextVariable(String path) {
+            NodeDraft node = requireCurrentNode("LLM");
+            List<String> vars = (List<String>) node.config.get("contextVariables");
+            if (vars == null) {
+                vars = new ArrayList<String>();
+                node.config.put("contextVariables", vars);
+            }
+            vars.add(requireText(path, "context variable path"));
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder vision(String... imageVariablePaths) {
+            NodeDraft node = requireCurrentNode("LLM");
+            node.config.put("visionEnabled", Boolean.TRUE);
+            List<String> inputs = (List<String>) node.config.get("visionInputs");
+            if (inputs == null) {
+                inputs = new ArrayList<String>();
+                node.config.put("visionInputs", inputs);
+            }
+            if (imageVariablePaths != null) {
+                for (String path : imageVariablePaths) {
+                    if (hasText(path)) {
+                        inputs.add(path.trim());
+                    }
+                }
+            }
+            return this;
+        }
+
+        public Builder agentTools(String... qualifiedToolNames) {
+            return agentTools(4, qualifiedToolNames);
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder agentTools(int maxToolIterations, String... qualifiedToolNames) {
+            NodeDraft node = requireCurrentNode("LLM");
+            List<Object> tools = (List<Object>) node.config.get("agentTools");
+            if (tools == null) {
+                tools = new ArrayList<Object>();
+                node.config.put("agentTools", tools);
+            }
+            if (qualifiedToolNames != null) {
+                for (String name : qualifiedToolNames) {
+                    if (hasText(name)) {
+                        tools.add(name.trim());
+                    }
+                }
+            }
+            node.config.put("maxToolIterations", Integer.valueOf(Math.max(1, Math.min(6, maxToolIterations))));
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder modelParam(String key, Object value) {
+            NodeDraft node = requireCurrentNode();
+            Map<String, Object> params = (Map<String, Object>) node.config.get("modelParams");
+            if (params == null) {
+                params = new LinkedHashMap<String, Object>();
+                node.config.put("modelParams", params);
+            }
+            params.put(requireText(key, "modelParam key"), value);
+            return this;
+        }
+
         public Builder retrieve(String id, String knowledgeBaseCode, String queryExpression) {
             currentNode = addNode(id, "KNOWLEDGE_RETRIEVAL");
-            currentNode.config.put("knowledgeBaseCodes", java.util.Collections.singletonList(
-                    requireText(knowledgeBaseCode, "knowledge base code")));
+            List<String> codes = new ArrayList<String>();
+            codes.add(requireText(knowledgeBaseCode, "knowledge base code"));
+            currentNode.config.put("knowledgeBaseCodes", codes);
             currentNode.config.put("query", requireText(queryExpression, "retrieval query"));
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder knowledgeBase(String knowledgeBaseCode) {
+            NodeDraft node = requireCurrentNode("KNOWLEDGE_RETRIEVAL");
+            List<String> codes = (List<String>) node.config.get("knowledgeBaseCodes");
+            if (codes == null) {
+                codes = new ArrayList<String>();
+                node.config.put("knowledgeBaseCodes", codes);
+            }
+            String codeText = requireText(knowledgeBaseCode, "knowledge base code");
+            if (!codes.contains(codeText)) {
+                codes.add(codeText);
+            }
+            return this;
+        }
+
+        public Builder topK(int topK) {
+            requireCurrentNode("KNOWLEDGE_RETRIEVAL").config.put("topK", Integer.valueOf(topK));
+            return this;
+        }
+
+        public Builder similarityThreshold(double threshold) {
+            requireCurrentNode("KNOWLEDGE_RETRIEVAL").config.put("similarityThreshold", Double.valueOf(threshold));
+            return this;
+        }
+
+        public Builder searchMode(String searchMode) {
+            requireCurrentNode("KNOWLEDGE_RETRIEVAL").config.put(
+                    "searchMode", requireText(searchMode, "searchMode").toLowerCase(Locale.ROOT));
+            return this;
+        }
+
+        public Builder evidencePolicy(String policy) {
+            requireCurrentNode("KNOWLEDGE_RETRIEVAL").config.put(
+                    "evidencePolicy", requireText(policy, "evidencePolicy").toUpperCase(Locale.ROOT));
+            return this;
+        }
+
+        public Builder rerankEnabled(boolean enabled) {
+            requireCurrentNode("KNOWLEDGE_RETRIEVAL").config.put("rerankEnabled", Boolean.valueOf(enabled));
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder metadataFilters(List<?> filters) {
+            NodeDraft node = requireCurrentNode("KNOWLEDGE_RETRIEVAL");
+            List<Map<String, Object>> normalized = new ArrayList<Map<String, Object>>();
+            if (filters != null) {
+                for (Object item : filters) {
+                    if (item instanceof Map<?, ?>) {
+                        Map<String, Object> copy = new LinkedHashMap<String, Object>();
+                        for (Map.Entry<?, ?> entry : ((Map<?, ?>) item).entrySet()) {
+                            if (entry.getKey() != null) {
+                                copy.put(String.valueOf(entry.getKey()), entry.getValue());
+                            }
+                        }
+                        if (!copy.isEmpty()) {
+                            normalized.add(copy);
+                        }
+                    }
+                }
+            }
+            node.config.put("metadataFilters", normalized);
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder metadataFilter(String field, String operator, Object value) {
+            NodeDraft node = requireCurrentNode("KNOWLEDGE_RETRIEVAL");
+            List<Map<String, Object>> filters = (List<Map<String, Object>>) node.config.get("metadataFilters");
+            if (filters == null) {
+                filters = new ArrayList<Map<String, Object>>();
+                node.config.put("metadataFilters", filters);
+            }
+            Map<String, Object> item = new LinkedHashMap<String, Object>();
+            item.put("field", requireText(field, "metadataFilter field"));
+            item.put("operator", textOr(operator, "equals"));
+            if (value != null) {
+                item.put("value", value);
+            }
+            filters.add(item);
+            return this;
+        }
+
+        public Builder metadataFilterLogic(String logic) {
+            requireCurrentNode("KNOWLEDGE_RETRIEVAL").config.put(
+                    "metadataFilterLogic", requireText(logic, "metadataFilterLogic").toUpperCase(Locale.ROOT));
+            return this;
+        }
+
+        public Builder knowledgeWrite(String id, String knowledgeBaseCode, String titleExpression, String contentExpression) {
+            currentNode = addNode(id, "KNOWLEDGE_WRITE");
+            currentNode.config.put("knowledgeBaseCode", requireText(knowledgeBaseCode, "knowledge base code"));
+            if (hasText(titleExpression)) {
+                currentNode.config.put("titleExpression", titleExpression.trim());
+            }
+            if (hasText(contentExpression)) {
+                currentNode.config.put("contentExpression", contentExpression.trim());
+            }
+            return this;
+        }
+
+        public Builder tags(String... tags) {
+            requireCurrentNode("KNOWLEDGE_WRITE").config.put("tags", nonBlankList(tags));
+            return this;
+        }
+
+        public Builder mode(String writeMode) {
+            requireCurrentNode("KNOWLEDGE_WRITE").config.put(
+                    "mode", requireText(writeMode, "knowledgeWrite mode").toLowerCase(Locale.ROOT));
             return this;
         }
 
@@ -139,10 +497,817 @@ public final class ReachGraph {
             return this;
         }
 
+        public Builder ifElse(String id) {
+            currentNode = addNode(id, "IF_ELSE");
+            currentNode.config.put("conditionGroups", new ArrayList<Map<String, Object>>());
+            currentNode.config.put("defaultRoute", "else");
+            return this;
+        }
+
+        public Builder when(String routeId, String left, String operator, Object right) {
+            return whenGroup(routeId, routeId, "AND", Collections.singletonList(cond(left, operator, right)));
+        }
+
+        public Builder when(String routeId, String left, String operator) {
+            return when(routeId, left, operator, null);
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder whenGroup(String routeId, String label, String logic, List<Map<String, Object>> conditions) {
+            NodeDraft node = requireCurrentNode("IF_ELSE");
+            List<Map<String, Object>> groups = (List<Map<String, Object>>) node.config.get("conditionGroups");
+            if (groups == null) {
+                groups = new ArrayList<Map<String, Object>>();
+                node.config.put("conditionGroups", groups);
+            }
+            Map<String, Object> group = new LinkedHashMap<String, Object>();
+            String id = requireText(routeId, "condition group routeId");
+            group.put("id", id);
+            group.put("label", textOr(label, id));
+            group.put("logic", textOr(logic, "AND").toUpperCase(Locale.ROOT));
+            group.put("conditions", conditions == null ? new ArrayList<Map<String, Object>>() : new ArrayList<Map<String, Object>>(conditions));
+            groups.add(group);
+            return this;
+        }
+
+        public Builder defaultRoute(String routeId) {
+            requireCurrentNode().config.put("defaultRoute", requireText(routeId, "defaultRoute"));
+            return this;
+        }
+
+        public Builder intentClassifier(String id, String strategy, String inputExpression) {
+            currentNode = addNode(id, "INTENT_CLASSIFIER");
+            currentNode.config.put("strategy", textOr(strategy, "HYBRID").toUpperCase(Locale.ROOT));
+            currentNode.config.put("inputExpression", textOr(inputExpression, "input"));
+            currentNode.config.put("classes", new ArrayList<Map<String, Object>>());
+            currentNode.config.put("defaultRoute", "else");
+            if (modelInstanceId != null) {
+                currentNode.config.put("modelInstanceId", modelInstanceId);
+            }
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder intentClass(String classId, String label, String description, String... keywords) {
+            NodeDraft node = requireCurrentNode("INTENT_CLASSIFIER");
+            List<Map<String, Object>> classes = (List<Map<String, Object>>) node.config.get("classes");
+            if (classes == null) {
+                classes = new ArrayList<Map<String, Object>>();
+                node.config.put("classes", classes);
+            }
+            Map<String, Object> item = new LinkedHashMap<String, Object>();
+            String id = requireText(classId, "intent class id");
+            item.put("id", id);
+            item.put("label", textOr(label, id));
+            if (hasText(description)) {
+                item.put("description", description.trim());
+            }
+            List<String> kw = new ArrayList<String>();
+            if (keywords != null) {
+                for (String k : keywords) {
+                    if (hasText(k)) {
+                        kw.add(k.trim());
+                    }
+                }
+            }
+            item.put("keywords", kw);
+            classes.add(item);
+            return this;
+        }
+
+        public Builder confidenceThreshold(double threshold) {
+            requireCurrentNode("INTENT_CLASSIFIER").config.put("confidenceThreshold", Double.valueOf(threshold));
+            return this;
+        }
+
+        public Builder llmPrompt(String prompt) {
+            requireCurrentNode("INTENT_CLASSIFIER").config.put("llmPrompt", trimToNull(prompt));
+            return this;
+        }
+
+        public Builder parameterExtract(String id, String extractMode, String inputExpression) {
+            currentNode = addNode(id, "PARAMETER_EXTRACT");
+            currentNode.config.put("extractMode", textOr(extractMode, "expression").toLowerCase(Locale.ROOT));
+            currentNode.config.put("inputExpression", textOr(inputExpression, "input"));
+            currentNode.config.put("fields", new ArrayList<Map<String, Object>>());
+            if ("llm".equalsIgnoreCase(extractMode) && modelInstanceId != null) {
+                currentNode.config.put("modelInstanceId", modelInstanceId);
+            }
+            return this;
+        }
+
+        public Builder extractField(String name, String type, boolean required, String description) {
+            return extractField(name, type, required, null, description, null);
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder extractField(String name, String type, boolean required, String source, String description, Object defaultValue) {
+            NodeDraft node = requireCurrentNode("PARAMETER_EXTRACT");
+            List<Map<String, Object>> fields = (List<Map<String, Object>>) node.config.get("fields");
+            if (fields == null) {
+                fields = new ArrayList<Map<String, Object>>();
+                node.config.put("fields", fields);
+            }
+            Map<String, Object> field = new LinkedHashMap<String, Object>();
+            field.put("name", requireText(name, "extract field name"));
+            field.put("type", textOr(type, "string"));
+            field.put("required", Boolean.valueOf(required));
+            if (hasText(source)) {
+                field.put("source", source.trim());
+            }
+            if (hasText(description)) {
+                field.put("description", description.trim());
+            }
+            if (defaultValue != null) {
+                field.put("defaultValue", defaultValue);
+            }
+            fields.add(field);
+            return this;
+        }
+
+        public Builder variableAssign(String id) {
+            currentNode = addNode(id, "VARIABLE_ASSIGN");
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder assign(String target, Object expression) {
+            NodeDraft node = requireCurrentNode("VARIABLE_ASSIGN");
+            Map<String, Object> assignments = (Map<String, Object>) node.config.get("assignments");
+            if (assignments == null) {
+                assignments = new LinkedHashMap<String, Object>();
+                node.config.put("assignments", assignments);
+            }
+            assignments.put(requireText(target, "assignment target"), expression);
+            return this;
+        }
+
+        public Builder assignOp(String target, String operator) {
+            return assignOp(target, operator, null);
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder assignOp(String target, String operator, Object value) {
+            NodeDraft node = requireCurrentNode("VARIABLE_ASSIGN");
+            List<Map<String, Object>> ops = (List<Map<String, Object>>) node.config.get("operations");
+            if (ops == null) {
+                ops = new ArrayList<Map<String, Object>>();
+                node.config.put("operations", ops);
+            }
+            Map<String, Object> op = new LinkedHashMap<String, Object>();
+            op.put("target", requireText(target, "operation target"));
+            op.put("operator", requireText(operator, "operation operator").toLowerCase(Locale.ROOT));
+            if (value != null) {
+                op.put("value", value);
+            }
+            ops.add(op);
+            return this;
+        }
+
+        public Builder template(String id, String templateText) {
+            currentNode = addNode(id, "TEMPLATE");
+            currentNode.config.put("template", requireText(templateText, "template"));
+            return this;
+        }
+
+        public Builder template(String templateText) {
+            requireCurrentNode().config.put("template", requireText(templateText, "template"));
+            return this;
+        }
+
+        public Builder variableAggregator(String id, String mode) {
+            currentNode = addNode(id, "VARIABLE_AGGREGATOR");
+            currentNode.config.put("mode", textOr(mode, "object").toLowerCase(Locale.ROOT));
+            currentNode.config.put("items", new ArrayList<Map<String, Object>>());
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder aggregateItem(String name, String source) {
+            NodeDraft node = requireCurrentNode("VARIABLE_AGGREGATOR");
+            List<Map<String, Object>> items = (List<Map<String, Object>>) node.config.get("items");
+            if (items == null) {
+                items = new ArrayList<Map<String, Object>>();
+                node.config.put("items", items);
+            }
+            Map<String, Object> item = new LinkedHashMap<String, Object>();
+            if (hasText(name)) {
+                item.put("name", name.trim());
+            }
+            item.put("source", requireText(source, "aggregate source"));
+            items.add(item);
+            return this;
+        }
+
+        public Builder httpRequest(String id, String method, String url) {
+            currentNode = addNode(id, "HTTP_REQUEST");
+            currentNode.config.put("method", textOr(method, "GET").toUpperCase(Locale.ROOT));
+            currentNode.config.put("url", requireText(url, "HTTP url"));
+            currentNode.config.put("bodyType", "none");
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder header(String key, String value) {
+            NodeDraft node = requireCurrentNode("HTTP_REQUEST", "MCP_CALL");
+            Map<String, Object> headers = (Map<String, Object>) node.config.get("headers");
+            if (headers == null) {
+                headers = new LinkedHashMap<String, Object>();
+                node.config.put("headers", headers);
+            }
+            headers.put(requireText(key, "header name"), value == null ? "" : value);
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder queryParam(String key, String value) {
+            NodeDraft node = requireCurrentNode("HTTP_REQUEST");
+            Map<String, Object> params = (Map<String, Object>) node.config.get("queryParams");
+            if (params == null) {
+                params = new LinkedHashMap<String, Object>();
+                node.config.put("queryParams", params);
+            }
+            params.put(requireText(key, "queryParam name"), value == null ? "" : value);
+            return this;
+        }
+
+        public Builder body(String bodyType, String body) {
+            NodeDraft node = requireCurrentNode("HTTP_REQUEST");
+            node.config.put("bodyType", textOr(bodyType, "json").toLowerCase(Locale.ROOT));
+            node.config.put("body", body == null ? "" : body);
+            return this;
+        }
+
+        public Builder credentialRef(String credentialRef) {
+            requireCurrentNode("HTTP_REQUEST", "MCP_CALL", "TOOL").config.put("credentialRef", trimToNull(credentialRef));
+            return this;
+        }
+
+        public Builder httpTimeoutMs(int timeoutMs) {
+            requireCurrentNode("HTTP_REQUEST").config.put("timeoutMs", Integer.valueOf(timeoutMs));
+            return this;
+        }
+
+        public Builder retryAllowNonIdempotent(boolean allow) {
+            requireCurrentNode("HTTP_REQUEST", "MCP_CALL").config.put("retryAllowNonIdempotent", Boolean.valueOf(allow));
+            return this;
+        }
+
+        public Builder mcpCall(String id, String serverUrl, String toolName) {
+            currentNode = addNode(id, "MCP_CALL");
+            currentNode.config.put("serverUrl", requireText(serverUrl, "MCP serverUrl"));
+            currentNode.config.put("toolName", requireText(toolName, "MCP toolName"));
+            return this;
+        }
+
+        public Builder serverRef(String serverRef) {
+            requireCurrentNode("MCP_CALL").config.put("serverRef", requireText(serverRef, "MCP serverRef"));
+            return this;
+        }
+
+        public Builder mcpInput(String name, Object expressionOrValue) {
+            NodeDraft node = requireCurrentNode("MCP_CALL");
+            String inputName = requireText(name, "MCP input name");
+            if (expressionOrValue instanceof String) {
+                node.inputMapping.put(inputName, requireText((String) expressionOrValue, "MCP input expression"));
+            } else {
+                node.inputMapping.put(inputName, expressionOrValue);
+            }
+            return this;
+        }
+
+        public Builder mcpTimeoutMs(int timeoutMs) {
+            requireCurrentNode("MCP_CALL").config.put("timeoutMs", Integer.valueOf(timeoutMs));
+            return this;
+        }
+
+        public Builder pageAction(String id, String actionKey) {
+            currentNode = addNode(id, "PAGE_ACTION");
+            currentNode.config.put("actionKey", requireText(actionKey, "pageAction actionKey"));
+            return this;
+        }
+
+        public Builder pageAction(String id, String pageKey, String actionKey) {
+            return pageAction(id, pageKey, actionKey, null);
+        }
+
+        public Builder pageAction(String id, String pageKey, String actionKey, String title) {
+            currentNode = addNode(id, "PAGE_ACTION");
+            if (hasText(pageKey)) {
+                currentNode.config.put("pageKey", pageKey.trim());
+            }
+            currentNode.config.put("actionKey", requireText(actionKey, "pageAction actionKey"));
+            if (hasText(title)) {
+                currentNode.config.put("title", title.trim());
+            }
+            return this;
+        }
+
+        public Builder projectCode(String projectCode) {
+            requireCurrentNode("PAGE_ACTION").config.put("projectCode", requireText(projectCode, "pageAction projectCode"));
+            return this;
+        }
+
+        public Builder routePattern(String routePattern) {
+            requireCurrentNode("PAGE_ACTION").config.put("routePattern", requireText(routePattern, "pageAction routePattern"));
+            return this;
+        }
+
+        public Builder actionTitle(String title) {
+            requireCurrentNode("PAGE_ACTION").config.put("title", requireText(title, "pageAction title"));
+            return this;
+        }
+
+        public Builder confirm(boolean confirm) {
+            requireCurrentNode("PAGE_ACTION").config.put("confirm", Boolean.valueOf(confirm));
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder arg(String key, Object value) {
+            NodeDraft node = requireCurrentNode("PAGE_ACTION");
+            Map<String, Object> args = (Map<String, Object>) node.config.get("args");
+            if (args == null) {
+                args = new LinkedHashMap<String, Object>();
+                node.config.put("args", args);
+            }
+            args.put(requireText(key, "pageAction arg key"), value);
+            return this;
+        }
+
+        public Builder code(String id, String sourceCode) {
+            currentNode = addNode(id, "CODE");
+            currentNode.config.put("language", "javascript");
+            currentNode.config.put("code", requireText(sourceCode, "code"));
+            return this;
+        }
+
+        public Builder language(String language) {
+            NodeDraft node = requireCurrentNode("CODE");
+            String raw = requireText(language, "code language").toLowerCase(Locale.ROOT);
+            String normalized;
+            if ("python".equals(raw) || "python3".equals(raw) || "py".equals(raw)) {
+                normalized = "python";
+            } else if ("javascript".equals(raw) || "js".equals(raw)) {
+                normalized = "javascript";
+            } else {
+                normalized = raw;
+            }
+            node.config.put("language", normalized);
+            return this;
+        }
+
+        public Builder codeExpression(String id) {
+            currentNode = addNode(id, "CODE");
+            currentNode.config.put("language", "expression");
+            currentNode.config.put("outputs", new LinkedHashMap<String, Object>());
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder codeInput(String name, String expression) {
+            NodeDraft node = requireCurrentNode("CODE");
+            Map<String, Object> inputs = (Map<String, Object>) node.config.get("inputs");
+            if (inputs == null) {
+                inputs = new LinkedHashMap<String, Object>();
+                node.config.put("inputs", inputs);
+            }
+            inputs.put(requireText(name, "code input name"), requireText(expression, "code input expression"));
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder codeOutput(String name, String typeOrExpression) {
+            NodeDraft node = requireCurrentNode("CODE");
+            Map<String, Object> outputs = (Map<String, Object>) node.config.get("outputs");
+            if (outputs == null) {
+                outputs = new LinkedHashMap<String, Object>();
+                node.config.put("outputs", outputs);
+            }
+            outputs.put(requireText(name, "code output name"), requireText(typeOrExpression, "code output type/expression"));
+            return this;
+        }
+
+        public Builder codeTimeoutMs(int timeoutMs) {
+            requireCurrentNode("CODE").config.put("timeoutMs", Integer.valueOf(timeoutMs));
+            return this;
+        }
+
+        public Builder listOperator(String id, String sourceExpression) {
+            currentNode = addNode(id, "LIST_OPERATOR");
+            currentNode.config.put("source", requireText(sourceExpression, "list source"));
+            currentNode.config.put("operations", new ArrayList<Map<String, Object>>());
+            return this;
+        }
+
+        public Builder listFilter(String left, String operator, Object right) {
+            return listFilter("AND", Collections.singletonList(cond(left, operator, right)));
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder listFilter(String logic, List<Map<String, Object>> conditions) {
+            NodeDraft node = requireCurrentNode("LIST_OPERATOR");
+            List<Map<String, Object>> ops = (List<Map<String, Object>>) node.config.get("operations");
+            Map<String, Object> op = new LinkedHashMap<String, Object>();
+            op.put("type", "filter");
+            op.put("logic", textOr(logic, "AND").toUpperCase(Locale.ROOT));
+            op.put("conditions", conditions == null ? new ArrayList<Map<String, Object>>() : new ArrayList<Map<String, Object>>(conditions));
+            ops.add(op);
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder listSort(String field, String order) {
+            NodeDraft node = requireCurrentNode("LIST_OPERATOR");
+            List<Map<String, Object>> ops = (List<Map<String, Object>>) node.config.get("operations");
+            Map<String, Object> op = new LinkedHashMap<String, Object>();
+            op.put("type", "sort");
+            if (hasText(field)) {
+                op.put("field", field.trim());
+            }
+            op.put("order", textOr(order, "asc").toLowerCase(Locale.ROOT));
+            ops.add(op);
+            return this;
+        }
+
+        public Builder listUnique() {
+            return listUnique(null);
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder listUnique(String field) {
+            NodeDraft node = requireCurrentNode("LIST_OPERATOR");
+            List<Map<String, Object>> ops = (List<Map<String, Object>>) node.config.get("operations");
+            Map<String, Object> op = new LinkedHashMap<String, Object>();
+            op.put("type", "unique");
+            if (hasText(field)) {
+                op.put("field", field.trim());
+            }
+            ops.add(op);
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder listLimit(int count) {
+            NodeDraft node = requireCurrentNode("LIST_OPERATOR");
+            List<Map<String, Object>> ops = (List<Map<String, Object>>) node.config.get("operations");
+            Map<String, Object> op = new LinkedHashMap<String, Object>();
+            op.put("type", "limit");
+            op.put("count", Integer.valueOf(count));
+            ops.add(op);
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder listOffset(int count) {
+            NodeDraft node = requireCurrentNode("LIST_OPERATOR");
+            List<Map<String, Object>> ops = (List<Map<String, Object>>) node.config.get("operations");
+            Map<String, Object> op = new LinkedHashMap<String, Object>();
+            op.put("type", "offset");
+            op.put("count", Integer.valueOf(count));
+            ops.add(op);
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder listPluck(String field) {
+            NodeDraft node = requireCurrentNode("LIST_OPERATOR");
+            List<Map<String, Object>> ops = (List<Map<String, Object>>) node.config.get("operations");
+            Map<String, Object> op = new LinkedHashMap<String, Object>();
+            op.put("type", "pluck");
+            op.put("field", requireText(field, "pluck field"));
+            ops.add(op);
+            return this;
+        }
+
+        public Builder documentExtract(String id, String sourceExpression, String format) {
+            currentNode = addNode(id, "DOCUMENT_EXTRACT");
+            currentNode.config.put("sourceExpression", requireText(sourceExpression, "document sourceExpression"));
+            currentNode.config.put("format", textOr(format, "text").toLowerCase(Locale.ROOT));
+            currentNode.config.put("fields", new ArrayList<Map<String, Object>>());
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder extractDocField(String name, String type, String sourcePatternOrPath) {
+            NodeDraft node = requireCurrentNode("DOCUMENT_EXTRACT");
+            List<Map<String, Object>> fields = (List<Map<String, Object>>) node.config.get("fields");
+            if (fields == null) {
+                fields = new ArrayList<Map<String, Object>>();
+                node.config.put("fields", fields);
+            }
+            Map<String, Object> field = new LinkedHashMap<String, Object>();
+            field.put("name", requireText(name, "document extract field name"));
+            field.put("type", textOr(type, "string"));
+            if (hasText(sourcePatternOrPath)) {
+                field.put("source", sourcePatternOrPath.trim());
+            }
+            fields.add(field);
+            return this;
+        }
+
+        public Builder maxChars(int maxChars) {
+            requireCurrentNode("DOCUMENT_EXTRACT").config.put("maxChars", Integer.valueOf(maxChars));
+            return this;
+        }
+
+        public Builder loopForEach(String id, String collection, String bodyEntry, String bodyExit, String... bodyNodeIds) {
+            currentNode = addNode(id, "LOOP");
+            currentNode.config.put("mode", "FOREACH");
+            currentNode.config.put("collection", requireText(collection, "loop collection"));
+            currentNode.config.put("itemAlias", "item");
+            currentNode.config.put("indexAlias", "index");
+            currentNode.config.put("outputAlias", id.trim() + "_results");
+            currentNode.config.put("bodyOutput", "lastOutput");
+            currentNode.config.put("maxIterations", Integer.valueOf(100));
+            currentNode.config.put("parallelism", Integer.valueOf(1));
+            currentNode.config.put("errorMode", "TERMINATE");
+            currentNode.config.put("bodyEntry", requireText(bodyEntry, "loop bodyEntry"));
+            currentNode.config.put("bodyExit", requireText(bodyExit, "loop bodyExit"));
+            currentNode.config.put("bodyNodeIds", normalizeBodyIds(bodyEntry, bodyExit, bodyNodeIds));
+            return this;
+        }
+
+        public Builder loopWhile(String id, String bodyEntry, String bodyExit, String... bodyNodeIds) {
+            currentNode = addNode(id, "LOOP");
+            currentNode.config.put("mode", "WHILE");
+            currentNode.config.put("itemAlias", "item");
+            currentNode.config.put("indexAlias", "index");
+            currentNode.config.put("outputAlias", id.trim() + "_results");
+            currentNode.config.put("bodyOutput", "lastOutput");
+            currentNode.config.put("maxIterations", Integer.valueOf(10));
+            currentNode.config.put("breakLogic", "AND");
+            currentNode.config.put("breakConditions", new ArrayList<Map<String, Object>>());
+            currentNode.config.put("bodyEntry", requireText(bodyEntry, "loop bodyEntry"));
+            currentNode.config.put("bodyExit", requireText(bodyExit, "loop bodyExit"));
+            currentNode.config.put("bodyNodeIds", normalizeBodyIds(bodyEntry, bodyExit, bodyNodeIds));
+            return this;
+        }
+
+        public Builder itemAlias(String alias) {
+            requireCurrentNode("LOOP").config.put("itemAlias", requireText(alias, "itemAlias"));
+            return this;
+        }
+
+        public Builder indexAlias(String alias) {
+            requireCurrentNode("LOOP").config.put("indexAlias", requireText(alias, "indexAlias"));
+            return this;
+        }
+
+        public Builder bodyOutput(String expression) {
+            requireCurrentNode("LOOP").config.put("bodyOutput", requireText(expression, "bodyOutput"));
+            return this;
+        }
+
+        public Builder maxIterations(int maxIterations) {
+            requireCurrentNode("LOOP").config.put("maxIterations", Integer.valueOf(maxIterations));
+            return this;
+        }
+
+        public Builder parallelism(int parallelism) {
+            requireCurrentNode("LOOP").config.put("parallelism", Integer.valueOf(parallelism));
+            return this;
+        }
+
+        public Builder loopErrorMode(String errorMode) {
+            requireCurrentNode("LOOP").config.put(
+                    "errorMode", requireText(errorMode, "loop errorMode").toUpperCase(Locale.ROOT));
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder breakCondition(String left, String operator, Object right) {
+            NodeDraft node = requireCurrentNode("LOOP");
+            List<Map<String, Object>> conditions = (List<Map<String, Object>>) node.config.get("breakConditions");
+            if (conditions == null) {
+                conditions = new ArrayList<Map<String, Object>>();
+                node.config.put("breakConditions", conditions);
+            }
+            conditions.add(cond(left, operator, right));
+            return this;
+        }
+
+        public Builder breakLogic(String logic) {
+            requireCurrentNode("LOOP").config.put("breakLogic", textOr(logic, "AND").toUpperCase(Locale.ROOT));
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder loopVariable(String name, Object initialValue) {
+            NodeDraft node = requireCurrentNode("LOOP");
+            List<Map<String, Object>> vars = (List<Map<String, Object>>) node.config.get("loopVariables");
+            if (vars == null) {
+                vars = new ArrayList<Map<String, Object>>();
+                node.config.put("loopVariables", vars);
+            }
+            Map<String, Object> item = new LinkedHashMap<String, Object>();
+            item.put("name", requireText(name, "loop variable name"));
+            item.put("value", initialValue);
+            vars.add(item);
+            return this;
+        }
+
+        public Builder parallel(String id, int maxConcurrency, String failureMode) {
+            currentNode = addNode(id, "PARALLEL");
+            currentNode.config.put("maxConcurrency", Integer.valueOf(maxConcurrency));
+            currentNode.config.put("failureMode", textOr(failureMode, "FAIL_FAST").toUpperCase(Locale.ROOT));
+            return this;
+        }
+
+        public Builder subWorkflow(String id, String workflowId, long versionId) {
+            currentNode = addNode(id, "SUB_WORKFLOW");
+            currentNode.config.put("workflowId", requireText(workflowId, "subWorkflow workflowId"));
+            currentNode.config.put("versionId", Long.valueOf(versionId));
+            return this;
+        }
+
+        public Builder humanApproval(String id, String title, String prompt) {
+            currentNode = addNode(id, "HUMAN_APPROVAL");
+            currentNode.config.put("title", requireText(title, "approval title"));
+            currentNode.config.put("prompt", requireText(prompt, "approval prompt"));
+            currentNode.config.put("timeoutSeconds", Long.valueOf(3600L));
+            return this;
+        }
+
+        public Builder timeoutSeconds(long seconds) {
+            requireCurrentNode("HUMAN_APPROVAL").config.put("timeoutSeconds", Long.valueOf(seconds));
+            return this;
+        }
+
+        public Builder approverMode(String mode) {
+            requireCurrentNode("HUMAN_APPROVAL").config.put(
+                    "approverMode", requireText(mode, "approverMode").toUpperCase(Locale.ROOT));
+            return this;
+        }
+
+        public Builder approverUsers(String... usernames) {
+            NodeDraft node = requireCurrentNode("HUMAN_APPROVAL");
+            node.config.put("approverMode", "ASSIGNED");
+            node.config.put("approverUsers", nonBlankList(usernames));
+            return this;
+        }
+
+        public Builder approverRoles(String... roleCodes) {
+            NodeDraft node = requireCurrentNode("HUMAN_APPROVAL");
+            node.config.put("approverMode", "ASSIGNED");
+            node.config.put("approverRoles", nonBlankList(roleCodes));
+            return this;
+        }
+
+        public Builder allowRunnerApprove(boolean allow) {
+            requireCurrentNode("HUMAN_APPROVAL").config.put("allowRunnerApprove", Boolean.valueOf(allow));
+            return this;
+        }
+
+        public Builder onTimeout(String policy) {
+            requireCurrentNode("HUMAN_APPROVAL").config.put("onTimeout", requireText(policy, "onTimeout"));
+            return this;
+        }
+
+        public Builder notifyWebhookFormat(String format) {
+            requireCurrentNode("HUMAN_APPROVAL").config.put(
+                    "notifyWebhookFormat", requireText(format, "notifyWebhookFormat").toLowerCase(Locale.ROOT));
+            return this;
+        }
+
+        public Builder notifyWebhookUrl(String url) {
+            requireCurrentNode("HUMAN_APPROVAL").config.put("notifyWebhookUrl", requireText(url, "notifyWebhookUrl"));
+            return this;
+        }
+
+        public Builder assigneeMode(String mode) {
+            return approverMode(mode);
+        }
+
+        public Builder approverUserIds(String... userIds) {
+            return approverUsers(userIds);
+        }
+
+        public Builder approverRoleCodes(String... roleCodes) {
+            return approverRoles(roleCodes);
+        }
+
+        public Builder interaction(String id, String interactionType, String title) {
+            currentNode = addNode(id, "INTERACTION");
+            currentNode.config.put("interactionType", requireText(interactionType, "interactionType").toUpperCase(Locale.ROOT));
+            if (hasText(title)) {
+                currentNode.config.put("title", title.trim());
+            }
+            return this;
+        }
+
+        public Builder interactionMessage(String message) {
+            requireCurrentNode("INTERACTION").config.put("message", requireText(message, "interaction message"));
+            return this;
+        }
+
+        public Builder interactionData(String dataExpression) {
+            requireCurrentNode("INTERACTION").config.put("dataExpression", requireText(dataExpression, "dataExpression"));
+            return this;
+        }
+
+        public Builder interactionComponent(String component) {
+            requireCurrentNode("INTERACTION").config.put("component", requireText(component, "component"));
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder interactionField(String name, String type, boolean required, String description) {
+            NodeDraft node = requireCurrentNode("INTERACTION");
+            List<Map<String, Object>> fields = (List<Map<String, Object>>) node.config.get("fields");
+            if (fields == null) {
+                fields = new ArrayList<Map<String, Object>>();
+                node.config.put("fields", fields);
+            }
+            Map<String, Object> field = new LinkedHashMap<String, Object>();
+            field.put("name", requireText(name, "interaction field name"));
+            field.put("type", textOr(type, "string"));
+            field.put("required", Boolean.valueOf(required));
+            if (hasText(description)) {
+                field.put("description", description.trim());
+            }
+            fields.add(field);
+            return this;
+        }
+
+        public Builder interactionOption(String value, String label) {
+            return interactionOption(value, label, null);
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder interactionOption(String value, String label, String route) {
+            NodeDraft node = requireCurrentNode("INTERACTION");
+            List<Map<String, Object>> options = (List<Map<String, Object>>) node.config.get("options");
+            if (options == null) {
+                options = new ArrayList<Map<String, Object>>();
+                node.config.put("options", options);
+            }
+            Map<String, Object> opt = new LinkedHashMap<String, Object>();
+            String val = requireText(value, "interaction option value");
+            opt.put("value", val);
+            opt.put("label", textOr(label, val));
+            if (hasText(route)) {
+                opt.put("route", route.trim());
+            }
+            options.add(opt);
+            return this;
+        }
+
+        public Builder renderSchema(Map<String, Object> renderSchema) {
+            NodeDraft node = requireCurrentNode("INTERACTION");
+            if (renderSchema != null) {
+                node.config.put("renderSchema", new LinkedHashMap<String, Object>(renderSchema));
+            }
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder interactionBlocking(boolean blocking) {
+            NodeDraft node = requireCurrentNode("INTERACTION");
+            Map<String, Object> behavior = (Map<String, Object>) node.config.get("behavior");
+            if (behavior == null) {
+                behavior = new LinkedHashMap<String, Object>();
+                node.config.put("behavior", behavior);
+            }
+            behavior.put("blocking", Boolean.valueOf(blocking));
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder interactionPresentationMode(String mode) {
+            NodeDraft node = requireCurrentNode("INTERACTION");
+            Map<String, Object> presentation = (Map<String, Object>) node.config.get("presentation");
+            if (presentation == null) {
+                presentation = new LinkedHashMap<String, Object>();
+                node.config.put("presentation", presentation);
+            }
+            presentation.put("mode", requireText(mode, "presentation mode"));
+            return this;
+        }
+
         public Builder answer(String id) {
             currentNode = addNode(id, "ANSWER");
             return this;
         }
+
+        public Builder answer(String id, String templateText) {
+            answer(id);
+            currentNode.config.put("template", requireText(templateText, "answer template"));
+            return this;
+        }
+
+        public Builder directAnswer(boolean direct) {
+            requireCurrentNode("ANSWER").config.put("directAnswer", Boolean.valueOf(direct));
+            return this;
+        }
+
+        /** When true, streams/emits an intermediate reply and continues executing downstream nodes. */
+        public Builder continueAfterAnswer(boolean continueAfter) {
+            requireCurrentNode("ANSWER").config.put("continueAfterAnswer", Boolean.valueOf(continueAfter));
+            return this;
+        }
+
+        // ---------------- Node-level common modifiers & policies ----------------
 
         public Builder nodeName(String name) {
             requireCurrentNode().name = trimToNull(name);
@@ -173,11 +1338,21 @@ public final class ReachGraph {
             return this;
         }
 
+        @SuppressWarnings("unchecked")
         public Builder input(String name, String expression) {
             NodeDraft node = requireCurrentNode();
             String inputName = requireText(name, "input name");
             String inputExpression = requireText(expression, "input expression");
-            node.inputMapping.put(inputName, inputExpression);
+            if ("SUB_WORKFLOW".equals(node.type) || "CODE".equals(node.type)) {
+                Map<String, Object> inputs = (Map<String, Object>) node.config.get("inputs");
+                if (inputs == null) {
+                    inputs = new LinkedHashMap<String, Object>();
+                    node.config.put("inputs", inputs);
+                }
+                inputs.put(inputName, inputExpression);
+            } else {
+                node.inputMapping.put(inputName, inputExpression);
+            }
             return this;
         }
 
@@ -194,26 +1369,144 @@ public final class ReachGraph {
             return this;
         }
 
-        public Builder edge(String from, String to) {
-            edges.add(new EdgeDraft(requireText(from, "edge source"), requireText(to, "edge target")));
+        public Builder config(String key, Object value) {
+            requireCurrentNode().config.put(requireText(key, "config key"), value);
             return this;
         }
+
+        public Builder retry(int maxAttempts, long backoffMs) {
+            NodeDraft node = requireCurrentNode();
+            ReachGraphSpec.RetryPolicy retry = new ReachGraphSpec.RetryPolicy();
+            retry.setEnabled(Boolean.TRUE);
+            retry.setMaxAttempts(Integer.valueOf(maxAttempts));
+            retry.setBackoffMs(Long.valueOf(backoffMs));
+            node.retry = retry;
+            return this;
+        }
+
+        public Builder timeoutMs(long timeoutMs) {
+            NodeDraft node = requireCurrentNode();
+            if (node.errorPolicy == null) {
+                node.errorPolicy = new ReachGraphSpec.ErrorPolicy();
+            }
+            node.errorPolicy.setTimeoutMs(Long.valueOf(timeoutMs));
+            return this;
+        }
+
+        public Builder errorPolicy(String strategy, String fallbackNodeId, Map<String, Object> defaultOutput) {
+            NodeDraft node = requireCurrentNode();
+            if (node.errorPolicy == null) {
+                node.errorPolicy = new ReachGraphSpec.ErrorPolicy();
+            }
+            node.errorPolicy.setStrategy(requireText(strategy, "errorPolicy strategy").toUpperCase(Locale.ROOT));
+            if (hasText(fallbackNodeId)) {
+                node.errorPolicy.setFallbackNodeId(fallbackNodeId.trim());
+            }
+            if (defaultOutput != null) {
+                node.errorPolicy.setDefaultOutput(new LinkedHashMap<String, Object>(defaultOutput));
+            }
+            return this;
+        }
+
+        public Builder errorContinue(Map<String, Object> defaultOutput) {
+            return errorPolicy("CONTINUE", null, defaultOutput);
+        }
+
+        public Builder errorFallback(String fallbackNodeId) {
+            return errorPolicy("FALLBACK", requireText(fallbackNodeId, "fallbackNodeId"), null);
+        }
+
+        public Builder nodeInput(String id, String name, String type) {
+            ReachGraphSpec.Port port = new ReachGraphSpec.Port();
+            port.setId(requireText(id, "port id"));
+            port.setName(textOr(name, id));
+            port.setType(textOr(type, "any"));
+            requireCurrentNode().inputs.add(port);
+            return this;
+        }
+
+        public Builder nodeOutput(String id, String name, String type) {
+            ReachGraphSpec.Port port = new ReachGraphSpec.Port();
+            port.setId(requireText(id, "port id"));
+            port.setName(textOr(name, id));
+            port.setType(textOr(type, "any"));
+            requireCurrentNode().outputs.add(port);
+            return this;
+        }
+
+        // ---------------- Edges ----------------
+
+        public Builder edge(String from, String to) {
+            return edge(from, to, "always", null);
+        }
+
+        public Builder edge(String from, String to, String condition) {
+            return edge(from, to, condition, null);
+        }
+
+        public Builder edge(String from, String to, String condition, String sourceHandle) {
+            edges.add(new EdgeDraft(
+                    requireText(from, "edge source"),
+                    requireText(to, "edge target"),
+                    textOr(condition, "always"),
+                    trimToNull(sourceHandle)));
+            return this;
+        }
+
+        public Builder routeEdge(String from, String routeId, String to) {
+            String route = requireText(routeId, "routeId");
+            String cond = route.startsWith("route:") ? route : "route:" + route;
+            String handle = route.startsWith("route:") ? route.substring("route:".length()) : route;
+            return edge(from, to, cond, handle);
+        }
+
+        public Builder elseEdge(String from, String to) {
+            return routeEdge(from, "else", to);
+        }
+
+        public Builder errorEdge(String from, String to) {
+            return edge(from, to, "error", null);
+        }
+
+        // ---------------- Build ----------------
 
         public ReachAgentGraph build() {
             validate();
             ReachGraphSpec spec = new ReachGraphSpec();
+            if (!env.isEmpty()) {
+                spec.setEnv(new LinkedHashMap<String, Object>(env));
+            }
+            if (!conversationVariables.isEmpty()) {
+                List<Map<String, Object>> copiedVars = new ArrayList<Map<String, Object>>(conversationVariables.size());
+                for (Map<String, Object> cv : conversationVariables) {
+                    copiedVars.add(new LinkedHashMap<String, Object>(cv));
+                }
+                spec.setConversationVariables(copiedVars);
+            }
+            if (inputSchema != null) {
+                spec.setInputSchema(new LinkedHashMap<String, Object>(inputSchema));
+            }
             spec.setNodes(toNodes());
             spec.setEdges(toEdges(spec));
+            if (hasText(explicitEntryNodeId)) {
+                spec.setEntryNodeId(explicitEntryNodeId);
+            }
+            if (!explicitExitNodeIds.isEmpty()) {
+                Set<String> mergedExits = new LinkedHashSet<String>(spec.getExitNodeIds());
+                mergedExits.addAll(explicitExitNodeIds);
+                spec.setExitNodeIds(new ArrayList<String>(mergedExits));
+            }
+            Set<String> loopBodies = collectLoopBodyNodeIds();
             if (!hasText(spec.getEntryNodeId())) {
-                spec.setEntryNodeId(firstExecutableNodeId());
+                spec.setEntryNodeId(firstExecutableNodeId(loopBodies));
             }
             if (spec.getExitNodeIds().isEmpty()) {
-                spec.getExitNodeIds().add(lastExecutableNodeId());
+                spec.getExitNodeIds().add(lastExecutableNodeId(loopBodies));
             }
             return definition(spec);
         }
 
-        /** Use the native GraphSpec document for conditional edges, loops and other Runtime node types. */
+        /** Use the native GraphSpec document directly when importing or mutating an existing spec. */
         public ReachAgentGraph definition(ReachGraphSpec spec) {
             if (spec == null || spec.getNodes() == null || spec.getNodes().isEmpty()) {
                 throw new IllegalArgumentException("workflow graph must declare at least one node");
@@ -242,6 +1535,14 @@ public final class ReachGraph {
                 if (hasRef(draft.ref)) {
                     node.setRef(draft.ref);
                 }
+                if (!draft.inputs.isEmpty()) {
+                    node.setInputs(new ArrayList<ReachGraphSpec.Port>(draft.inputs));
+                }
+                if (!draft.outputs.isEmpty()) {
+                    node.setOutputs(new ArrayList<ReachGraphSpec.Port>(draft.outputs));
+                }
+                node.setRetry(draft.retry);
+                node.setErrorPolicy(draft.errorPolicy);
                 node.setConfig(draft.config.isEmpty() ? null : new LinkedHashMap<String, Object>(draft.config));
                 result.add(node);
             }
@@ -250,20 +1551,25 @@ public final class ReachGraph {
 
         private List<ReachGraphSpec.Edge> toEdges(ReachGraphSpec spec) {
             List<ReachGraphSpec.Edge> result = new ArrayList<ReachGraphSpec.Edge>();
+            Set<String> exits = new LinkedHashSet<String>();
             for (EdgeDraft draft : edges) {
                 if (START.equals(draft.from)) {
                     spec.setEntryNodeId(draft.to);
                     continue;
                 }
                 if (END.equals(draft.to)) {
-                    spec.getExitNodeIds().add(draft.from);
+                    exits.add(draft.from);
                     continue;
                 }
                 ReachGraphSpec.Edge edge = new ReachGraphSpec.Edge();
                 edge.setFrom(draft.from);
                 edge.setTo(draft.to);
-                edge.setCondition("always");
+                edge.setCondition(draft.condition);
+                edge.setSourceHandle(draft.sourceHandle);
                 result.add(edge);
+            }
+            if (!exits.isEmpty()) {
+                spec.setExitNodeIds(new ArrayList<String>(exits));
             }
             return result;
         }
@@ -282,6 +1588,12 @@ public final class ReachGraph {
             }
             if (requireLlm && !hasLlm) {
                 throw new IllegalArgumentException("agent graph must declare at least one LLM node");
+            }
+            if (hasText(explicitEntryNodeId)) {
+                requireEndpoint(ids, explicitEntryNodeId);
+            }
+            for (String exitId : explicitExitNodeIds) {
+                requireEndpoint(ids, exitId);
             }
             for (EdgeDraft edge : edges) {
                 requireEndpoint(ids, edge.from);
@@ -305,6 +1617,23 @@ public final class ReachGraph {
             return currentNode;
         }
 
+        private NodeDraft requireCurrentNode(String... expectedTypes) {
+            NodeDraft node = requireCurrentNode();
+            if (expectedTypes != null && expectedTypes.length > 0) {
+                for (String expectedType : expectedTypes) {
+                    if (expectedType != null && expectedType.equals(node.type)) {
+                        return node;
+                    }
+                }
+                String expectedLabel = expectedTypes.length == 1
+                        ? expectedTypes[0]
+                        : Arrays.toString(expectedTypes);
+                throw new IllegalStateException("Current node '" + node.id + "' has type " + node.type
+                        + ", expected " + expectedLabel);
+            }
+            return node;
+        }
+
         private NodeDraft findNode(String id) {
             for (NodeDraft node : nodes) {
                 if (node.id.equals(id)) {
@@ -314,11 +1643,40 @@ public final class ReachGraph {
             throw new IllegalArgumentException("unknown graph node: " + id);
         }
 
-        private String firstExecutableNodeId() {
+        @SuppressWarnings("unchecked")
+        private Set<String> collectLoopBodyNodeIds() {
+            Set<String> bodyIds = new LinkedHashSet<String>();
+            for (NodeDraft node : nodes) {
+                if (!"LOOP".equals(node.type)) {
+                    continue;
+                }
+                Object raw = node.config.get("bodyNodeIds");
+                if (raw instanceof List<?>) {
+                    for (Object item : (List<Object>) raw) {
+                        if (item != null && hasText(String.valueOf(item))) {
+                            bodyIds.add(String.valueOf(item).trim());
+                        }
+                    }
+                }
+            }
+            return bodyIds;
+        }
+
+        private String firstExecutableNodeId(Set<String> loopBodies) {
+            for (NodeDraft node : nodes) {
+                if (!loopBodies.contains(node.id)) {
+                    return node.id;
+                }
+            }
             return nodes.get(0).id;
         }
 
-        private String lastExecutableNodeId() {
+        private String lastExecutableNodeId(Set<String> loopBodies) {
+            for (int i = nodes.size() - 1; i >= 0; i--) {
+                if (!loopBodies.contains(nodes.get(i).id)) {
+                    return nodes.get(i).id;
+                }
+            }
             return nodes.get(nodes.size() - 1).id;
         }
     }
@@ -329,8 +1687,12 @@ public final class ReachGraph {
         private String name;
         private String description;
         private final ReachGraphSpec.CapabilityRef ref = new ReachGraphSpec.CapabilityRef();
+        private final List<ReachGraphSpec.Port> inputs = new ArrayList<ReachGraphSpec.Port>();
+        private final List<ReachGraphSpec.Port> outputs = new ArrayList<ReachGraphSpec.Port>();
+        private ReachGraphSpec.RetryPolicy retry;
+        private ReachGraphSpec.ErrorPolicy errorPolicy;
         private final Map<String, Object> config = new LinkedHashMap<String, Object>();
-        private final Map<String, String> inputMapping = new LinkedHashMap<String, String>();
+        private final Map<String, Object> inputMapping = new LinkedHashMap<String, Object>();
 
         private NodeDraft(String id, String type) {
             this.id = id;
@@ -342,11 +1704,41 @@ public final class ReachGraph {
     private static class EdgeDraft {
         private final String from;
         private final String to;
+        private final String condition;
+        private final String sourceHandle;
 
-        private EdgeDraft(String from, String to) {
+        private EdgeDraft(String from, String to, String condition, String sourceHandle) {
             this.from = normalizeEndpoint(from);
             this.to = normalizeEndpoint(to);
+            this.condition = condition;
+            this.sourceHandle = sourceHandle;
         }
+    }
+
+    private static List<String> normalizeBodyIds(String bodyEntry, String bodyExit, String... bodyNodeIds) {
+        Set<String> set = new LinkedHashSet<String>();
+        set.add(requireText(bodyEntry, "loop bodyEntry"));
+        if (bodyNodeIds != null) {
+            for (String item : bodyNodeIds) {
+                if (hasText(item)) {
+                    set.add(item.trim());
+                }
+            }
+        }
+        set.add(requireText(bodyExit, "loop bodyExit"));
+        return new ArrayList<String>(set);
+    }
+
+    private static List<String> nonBlankList(String... values) {
+        List<String> list = new ArrayList<String>();
+        if (values != null) {
+            for (String value : values) {
+                if (hasText(value)) {
+                    list.add(value.trim());
+                }
+            }
+        }
+        return list;
     }
 
     private static boolean hasRef(ReachGraphSpec.CapabilityRef ref) {

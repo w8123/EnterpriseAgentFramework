@@ -15,6 +15,7 @@
         </div>
       </template>
       <template #actions>
+        <AiHandoffButton scenario="run-diagnose" :context="{ projectCode: appliedFilters.projectCode }" />
         <LiquidGlassButton
           source="wallpaper"
           :icon="Refresh"
@@ -435,6 +436,7 @@ import type {
   VersionComparison,
 } from '@/types/runops'
 import PageHeader from '@/components/common/PageHeader.vue'
+import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import { formatDateTime } from '@/utils/dateTime'
 import MetricStrip from '@/components/common/MetricStrip.vue'
 import type { MetricStripItem } from '@/components/common/glassWorkbench'

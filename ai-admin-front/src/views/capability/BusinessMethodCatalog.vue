@@ -24,9 +24,18 @@
       @retry="retryBusinessScope"
     />
 
-    <BusinessCapabilityCatalogList
-      v-else
-      :current-page="currentPage"
+    <template v-else>
+      <div v-if="businessScopeReady && currentProject" class="method-catalog-actions">
+        <span class="method-catalog-actions-label">{{ currentProject.name }}</span>
+        <AiHandoffButton
+          scenario="business-method-try"
+          :context="{ projectCode: currentProject.projectCode }"
+          missing-hint="当前项目还没有设置项目编码。"
+        />
+      </div>
+
+      <BusinessCapabilityCatalogList
+        :current-page="currentPage"
       :page-size="pageSize"
       :loading="loading"
       :composing="composing"
@@ -183,9 +192,9 @@
       <template #empty-actions>
         <el-button type="primary" @click="router.push('/registry/projects')">接入业务项目</el-button>
         <el-button v-if="currentProject" @click="openProject">查看项目接入与同步</el-button>
-        <AiHandoffButton v-if="currentProject" scenario="business-method-try" size="small" :context="{ projectCode: currentProject.projectCode }" />
       </template>
     </BusinessCapabilityCatalogList>
+    </template>
 
     <BusinessMethodDetailDialog
       v-model="detailVisible"
@@ -577,6 +586,9 @@ async function retryBusinessScope() {
 
 <style scoped lang="scss">
 .capability-catalog-page { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; gap: var(--layout-page-gap); }
+.method-catalog-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.method-catalog-actions-label { margin-right: auto; color: var(--text-secondary); font-size: 13px; }
+.method-catalog-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .catalog-load-alert { margin: 0; }
 .catalog-load-diagnostic { margin: 0 0 6px; color: var(--text-secondary); font-size: 12px; }
 

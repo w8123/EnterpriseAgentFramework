@@ -104,12 +104,18 @@
               <el-input v-model="row.name" placeholder="参数名" aria-label="动作参数名" @change="syncArgRows" />
               <span class="page-action-arg-type">{{ row.type || 'any' }}<em v-if="row.required">必填</em></span>
               <small v-if="row.description">{{ row.description }}</small>
-              <el-input
-                v-model="row.expression"
-                placeholder="取值表达式，如 lastOutput.teamName"
-                aria-label="动作参数来源"
-                @change="syncArgRows"
-              />
+              <div class="page-action-arg-value">
+                <StudioVariableSelect
+                  :model-value="row.expression"
+                  :variable-options="variableOptions"
+                  placeholder="取值表达式，如 lastOutput.teamName"
+                  @update:model-value="(val: string) => setArgRowExpression(index, val)"
+                />
+                <StudioVariableInsertButton
+                  :variable-options="variableOptions"
+                  @insert="(token: string) => insertArgRowVariable(index, token)"
+                />
+              </div>
             </div>
             <div v-if="!argRows.length" class="panel-empty-row">选择动作后自动生成参数，也可以手动添加。</div>
           </div>
@@ -119,12 +125,17 @@
           </div>
         </el-form-item>
         <ConfigSection title="参数 JSON" description="直接编辑动作参数映射" collapsible :default-open="!!argsError">
-          <el-form-item label="高级 JSON">
+          <div class="field-table-head">
+            <strong>高级 JSON</strong>
+            <StudioVariableInsertButton :variable-options="variableOptions" @insert="insertIntoArgsJson" />
+          </div>
+          <el-form-item>
             <el-input
               v-model="argsText"
               type="textarea"
               :rows="4"
               placeholder='例如 { "teamId": "lastOutput.id" }'
+              @blur="syncArgs"
               @change="syncArgs"
             />
           </el-form-item>
@@ -142,6 +153,8 @@
 
 <script setup lang="ts">
 import ConfigSection from './ConfigSection.vue'
+import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
+import StudioVariableSelect from './StudioVariableSelect.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
@@ -151,11 +164,17 @@ import {
   type PageRegistryView,
 } from '@/api/embedOps'
 import { useProjectStore } from '@/store/project'
-import type { CanvasNodeData, PageActionNodeConfig } from '@/types/studio'
+import type { CanvasNodeData, PageActionNodeConfig, StudioVariableOption } from '@/types/studio'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 
 const props = defineProps<{
   data: CanvasNodeData
+  nodeId?: string
+  variableOptions?: Array<string | StudioVariableOption>
+}>()
+
+const emit = defineEmits<{
+  'validation-change': [payload: { nodeId?: string; valid: boolean; message?: string }]
 }>()
 
 const projectStore = useProjectStore()
@@ -308,6 +327,38 @@ function applyCatalogAction(actionKey: string) {
   sync()
 }
 
+function setArgRowExpression(index: number, value: string) {
+  const row = argRows.value[index]
+  if (!row) return
+  row.expression = value
+  syncArgRows()
+}
+
+function insertArgRowVariable(index: number, token: string) {
+  const row = argRows.value[index]
+  if (!row) return
+  row.expression = row.expression ? `${row.expression}${token}` : token
+  syncArgRows()
+}
+
+function insertIntoArgsJson(token: string) {
+  try {
+    const parsed = JSON.parse(argsText.value || '{}')
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>
+      const key = `arg${Object.keys(record).length + 1}`
+      record[key] = token
+      argsText.value = JSON.stringify(record, null, 2)
+      syncArgs()
+      return
+    }
+  } catch {
+    // When JSON is currently incomplete, append token directly so user can finish editing.
+  }
+  argsText.value = `${argsText.value}${token}`
+  syncArgs()
+}
+
 function syncArgRows() {
   const next: Record<string, string> = {}
   argRows.value.forEach((row) => {
@@ -318,7 +369,10 @@ function syncArgRows() {
   })
   config.value.args = next
   argsText.value = JSON.stringify(next, null, 2)
-  argsError.value = ''
+  if (argsError.value) {
+    argsError.value = ''
+    emit('validation-change', { nodeId: props.nodeId, valid: true })
+  }
   sync()
 }
 
@@ -408,9 +462,11 @@ function syncArgs() {
     config.value.args = next
     rebuildArgRows(undefined, next)
     argsError.value = ''
+    emit('validation-change', { nodeId: props.nodeId, valid: true })
     sync()
   } catch (error) {
     argsError.value = error instanceof Error ? error.message : '动作参数 JSON 格式不正确'
+    emit('validation-change', { nodeId: props.nodeId, valid: false, message: argsError.value })
   }
 }
 </script>
@@ -429,6 +485,13 @@ function syncArgs() {
 
 .arg-mapping-table {
   width: 100%;
+}
+
+.page-action-arg-value {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
 }
 
 .mapping-actions {

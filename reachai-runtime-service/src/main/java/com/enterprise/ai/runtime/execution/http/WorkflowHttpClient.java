@@ -5,16 +5,20 @@ import com.enterprise.ai.runtime.credential.RuntimeWorkflowCredentialService;
 import com.enterprise.ai.runtime.credential.WorkflowCredentialTypes;
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
 import org.apache.hc.client5.http.DnsResolver;
 import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
 import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
+import org.apache.hc.core5.io.CloseMode;
+import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -47,6 +51,7 @@ public class WorkflowHttpClient {
     public static final int MIN_TIMEOUT_MS = 1_000;
     public static final int MAX_TIMEOUT_MS = 120_000;
     public static final int MAX_RESPONSE_BYTES = 1_048_576;
+    public static final int MAX_MULTIPART_BODY_BYTES = 16 * 1024 * 1024;
 
     private static final Set<Integer> RETRYABLE_STATUS = Set.of(408, 429, 500, 502, 503, 504);
     private static final Set<String> TRANSPORT_FAILURE_CODES = Set.of(
@@ -67,12 +72,24 @@ public class WorkflowHttpClient {
             "te",
             "trailer");
 
+    private static final int MAX_PINNED_POOLS = 64;
+    private static final long PINNED_POOL_IDLE_MS = 120_000L;
+
     private final ObjectMapper objectMapper;
     private final WorkflowHttpEgressPolicy egressPolicy;
     private final RuntimeWorkflowCredentialService credentialService;
     private final EmployeeBusinessTokenSource employeeTokens;
     private final Map<String, LoginToken> loginTokens = new java.util.concurrent.ConcurrentHashMap<>();
-    private final Map<String, Object> loginLocks = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<PinnedPoolKey, PooledPinnedClient> pinnedPools = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Object[] loginLocks = initStripedLocks(64);
+
+    private static Object[] initStripedLocks(int count) {
+        Object[] locks = new Object[count];
+        for (int i = 0; i < count; i++) {
+            locks[i] = new Object();
+        }
+        return locks;
+    }
 
     public WorkflowHttpClient(ObjectMapper objectMapper,
                               WorkflowHttpEgressPolicy egressPolicy,
@@ -92,34 +109,53 @@ public class WorkflowHttpClient {
     }
 
     public HttpExecutionResult execute(HttpExecutionRequest request) {
-        // [0] the shared sign-in whose token was sent, [1] set when the employee's own token was sent
-        String[] loginKey = new String[2];
+        // [0] shared sign-in cache key, [1] non-null when employee's own token was sent, [2] exact shared token used
+        String[] loginKey = new String[3];
         HttpExecutionResult result = executeOnce(request, loginKey);
         if (loginKey[1] != null && loginExpired(result)) {
-            // The business system no longer accepts the employee's own token. Forget it and decide again:
-            // a system that insists on own tokens then asks the employee to sign in, others use the shared
-            // credential. The rejected call did nothing there, so repeating it is safe for writes too.
+            // The business system no longer accepts the employee's own token. Forget it first.
             employeeTokens.expired(request.identity());
-            result = executeOnce(request, new String[2]);
+            String method = normalizeMethod(request.method());
+            boolean safeRead = "GET".equals(method) || "HEAD".equals(method);
+            if (!safeRead) {
+                // Never silently escalate a rejected employee write to the shared project credential.
+                return new HttpExecutionResult(false, "RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED", 0, Map.of(),
+                        "你的业务系统登录已失效，为避免越权写入，已阻止改用共用凭据重试；请到 ReachAI 登录页用业务账号重新登录后再试",
+                        null, null, result.durationMs(), 0, 0, request.url(), false);
+            }
+            result = executeOnce(request, new String[3]);
         } else if (loginKey[0] != null && loginExpired(result)) {
-            // The business system no longer accepts the cached token: sign in again and repeat once.
-            // The rejected call did nothing there, so repeating it is safe for writes too.
-            loginTokens.remove(loginKey[0]);
-            result = executeOnce(request, new String[2]);
+            // Compare-and-remove the exact failed token so concurrent 401s never evict a freshly refreshed token.
+            String failedToken = loginKey[2];
+            loginTokens.computeIfPresent(loginKey[0], (k, existing) ->
+                    failedToken == null || java.util.Objects.equals(existing.token(), failedToken) ? null : existing);
+            result = executeOnce(request, new String[3]);
         }
         return result;
     }
 
-    /** HTTP 401, or the same thing said inside a 200 body by systems that always answer 200. */
+    /** HTTP 401, or an explicit auth failure inside a 200 envelope with no business payload. */
     static boolean loginExpired(HttpExecutionResult result) {
         if (result == null) return false;
         if (result.statusCode() == 401) return true;
         if (result.statusCode() < 200 || result.statusCode() >= 300 || !(result.parsedBody() instanceof Map<?, ?> body)) {
             return false;
         }
+        Object rawCode = body.get("code");
+        if (rawCode != null) {
+            String codeText = String.valueOf(rawCode).trim();
+            if ("0".equals(codeText) || "200".equals(codeText)) {
+                return false;
+            }
+        }
+        for (String dataKey : List.of("data", "result", "rows", "list", "records", "items", "content")) {
+            if (body.get(dataKey) != null) {
+                return false;
+            }
+        }
         for (String key : List.of("code", "resultCode", "errcode", "errorCode", "errCode", "status")) {
             Object value = body.get(key);
-            String text = value == null ? "" : String.valueOf(value);
+            String text = value == null ? "" : String.valueOf(value).trim();
             if ("401".equals(text) || "419".equals(text)) return true;
         }
         return false;
@@ -150,15 +186,23 @@ public class WorkflowHttpClient {
                     }
                 });
             }
+            // Validate outbound target egress before invoking any external credential login or Control token RPC.
+            String callerProjectCode = request.identity() == null ? null : request.identity().projectCode();
+            ResolvedTarget initialTarget = resolveAndValidate(appendQuery(request.url(), queryParams), false, callerProjectCode);
             CredentialInjection credential = injectCredential(headers, queryParams, request, loginKey);
             String url = appendQuery(request.url(), queryParams);
-            ResolvedTarget target = resolveAndValidate(url, false);
+            ResolvedTarget target = new ResolvedTarget(URI.create(url), initialTarget.address());
 
             int redirects = 0;
             String currentUrl = url;
             ResolvedTarget currentTarget = target;
             Map<String, String> currentHeaders = new LinkedHashMap<>(headers);
-            byte[] bodyBytes = encodeBody(request.bodyType(), request.body());
+            EncodedBody encodedBody = encodeBody(request.bodyType(), request.body());
+            byte[] bodyBytes = encodedBody == null ? null : encodedBody.bytes();
+            if (encodedBody != null && StringUtils.hasText(encodedBody.contentType())) {
+                applyDefaultContentType(currentHeaders, encodedBody.contentType(), encodedBody.forceContentType());
+                applyDefaultContentType(headers, encodedBody.contentType(), encodedBody.forceContentType());
+            }
             while (true) {
                 PinnedHttpResponse response = executePinnedRequest(
                         currentTarget, method, currentHeaders, bodyBytes, timeoutMs);
@@ -184,7 +228,7 @@ public class WorkflowHttpClient {
                                 "RUNTIME_HTTP_REDIRECT_DOWNGRADE_DENIED",
                                 "HTTPS to HTTP redirect is denied");
                     }
-                    ResolvedTarget nextTarget = resolveAndValidate(nextUrl, true);
+                    ResolvedTarget nextTarget = resolveAndValidate(nextUrl, true, callerProjectCode);
                     currentUrl = nextUrl;
                     currentTarget = nextTarget;
                     if (credentialed) {
@@ -203,10 +247,23 @@ public class WorkflowHttpClient {
                 }
                 byte[] responseBytes = response.body();
                 String contentType = response.contentType();
-                String bodyText = responseBytes == null
-                        ? ""
-                        : new String(responseBytes, StandardCharsets.UTF_8);
-                Object parsedBody = tryParseJson(contentType, bodyText);
+                boolean binary = responseBytes != null && responseBytes.length > 0 && isBinaryContentType(contentType);
+                String bodyText;
+                Object parsedBody;
+                String base64 = null;
+                String dataUri = null;
+                if (binary) {
+                    String mime = stripContentTypeParams(contentType);
+                    base64 = java.util.Base64.getEncoder().encodeToString(responseBytes);
+                    dataUri = "data:" + mime + ";base64," + base64;
+                    bodyText = "[binary " + mime + ", " + responseBytes.length + " bytes]";
+                    parsedBody = null;
+                } else {
+                    bodyText = responseBytes == null
+                            ? ""
+                            : new String(responseBytes, StandardCharsets.UTF_8);
+                    parsedBody = tryParseJson(contentType, bodyText);
+                }
                 Map<String, List<String>> responseHeaders = redactHeaders(
                         response.headers(), credential.sensitiveHeaderNames());
                 boolean success = status >= 200 && status < 300;
@@ -225,7 +282,11 @@ public class WorkflowHttpClient {
                         responseBytes == null ? 0 : responseBytes.length,
                         redirects,
                         safeUrlSummary(currentUrl),
-                        request.followRedirects() && isRetryableStatus(status));
+                        request.followRedirects() && isRetryableStatus(status),
+                        null,
+                        binary,
+                        base64,
+                        dataUri);
             }
         } catch (WorkflowHttpEgressPolicy.WorkflowHttpEgressException ex) {
             return failure(ex.code(), ex.getMessage(), started, request == null ? null : request.url(), false);
@@ -304,6 +365,7 @@ public class WorkflowHttpClient {
             String key = credential.credentialRef() + ":" + credential.revision() + ":" + login.hashCode();
             loginToken = loginToken(key, login, identity);
             loginKey[0] = key;
+            if (loginKey.length > 2) loginKey[2] = loginToken;
         }
         switch (type) {
             case WorkflowCredentialTypes.BEARER -> {
@@ -359,7 +421,8 @@ public class WorkflowHttpClient {
     private String employeeToken(WorkflowExecutionIdentity identity, String url, String type) {
         if (employeeTokens == null || identity == null || !identity.userTrusted()
                 || !(identity.source() == WorkflowExecutionIdentity.Source.MCP_EMPLOYEE
-                || identity.source() == WorkflowExecutionIdentity.Source.AUTOMATION_EMPLOYEE)
+                || identity.source() == WorkflowExecutionIdentity.Source.AUTOMATION_EMPLOYEE
+                || identity.source() == WorkflowExecutionIdentity.Source.EMBED_SESSION)
                 || !StringUtils.hasText(identity.projectCode()) || !StringUtils.hasText(identity.userId())) {
             return null;
         }
@@ -401,7 +464,7 @@ public class WorkflowHttpClient {
      * which could lock the account in the business system.
      */
     private String loginToken(String key, Map<String, Object> login, WorkflowExecutionIdentity identity) {
-        Object lock = loginLocks.computeIfAbsent(key, ignored -> new Object());
+        Object lock = loginLocks[Math.floorMod(key.hashCode(), loginLocks.length)];
         synchronized (lock) {
             long now = System.currentTimeMillis();
             LoginToken cached = loginTokens.get(key);
@@ -418,7 +481,10 @@ public class WorkflowHttpClient {
                 loginTokens.put(key, new LoginToken(token, null, now + ttlMs));
                 return token;
             } catch (WorkflowHttpExecutionException failed) {
-                loginTokens.put(key, new LoginToken(null, failed.getMessage(), now + 60_000L));
+                // Never negative-cache egress denials so newly allowlisted hosts work immediately.
+                if (failed.code() == null || !failed.code().startsWith("RUNTIME_HTTP_EGRESS_")) {
+                    loginTokens.put(key, new LoginToken(null, failed.getMessage(), now + 60_000L));
+                }
                 throw failed;
             }
         }
@@ -433,7 +499,7 @@ public class WorkflowHttpClient {
         if (sendsBody) headers.put("Content-Type", String.valueOf(login.get("contentType")));
         HttpExecutionResult response = executeOnce(new HttpExecutionRequest(method, String.valueOf(login.get("url")),
                 null, headers, sendsBody ? "raw" : "none", sendsBody ? body : null, 15_000, null, identity, null,
-                false), new String[2]);
+                false), new String[3]);
         if (response.code() != null && response.code().startsWith("RUNTIME_HTTP_EGRESS_")) {
             throw new WorkflowHttpExecutionException(response.code(), "登录地址被 HTTP 出站策略拒绝");
         }
@@ -441,6 +507,7 @@ public class WorkflowHttpClient {
             throw new WorkflowHttpExecutionException("RUNTIME_HTTP_LOGIN_FAILED", "登录业务系统换取令牌失败："
                     + (response.statusCode() > 0 ? "登录接口返回 HTTP " + response.statusCode() : "登录接口连不上"));
         }
+        rejectWrappedLoginFailure(response.parsedBody());
         String token = extractLoginToken(response.parsedBody(), String.valueOf(login.getOrDefault("tokenPath", "")));
         if (token == null) {
             String said = loginMessage(response.parsedBody());
@@ -448,6 +515,52 @@ public class WorkflowHttpClient {
                     + (said != null ? "登录接口说「" + said + "」" : "登录接口的返回里没有找到令牌，请核对令牌位置"));
         }
         return token;
+    }
+
+    /** Rejects HTTP 200 wrapped business failures before looking for a token in login responses. */
+    static void rejectWrappedLoginFailure(Object parsedBody) {
+        if (!(parsedBody instanceof Map<?, ?> body)) {
+            return;
+        }
+        if (isExplicitFalse(body.get("success")) || isExplicitFalse(body.get("ok"))) {
+            String said = loginMessage(body);
+            throw new WorkflowHttpExecutionException("RUNTIME_HTTP_LOGIN_FAILED", "登录业务系统换取令牌失败："
+                    + (said != null ? "登录接口说「" + said + "」" : "登录接口返回失败"));
+        }
+        if (body.containsKey("access_token")) {
+            return;
+        }
+        for (String key : List.of("code", "resultCode", "errcode", "status")) {
+            Object raw = body.get(key);
+            if (raw == null) {
+                continue;
+            }
+            if (!isSuccessCode(raw)) {
+                String said = loginMessage(body);
+                throw new WorkflowHttpExecutionException("RUNTIME_HTTP_LOGIN_FAILED", "登录业务系统换取令牌失败："
+                        + (said != null ? "登录接口说「" + said + "」" : "登录接口返回错误码 " + raw));
+            }
+        }
+    }
+
+    private static boolean isExplicitFalse(Object value) {
+        if (value instanceof Boolean b) {
+            return !b;
+        }
+        return value instanceof String s && "false".equalsIgnoreCase(s.trim());
+    }
+
+    private static boolean isSuccessCode(Object raw) {
+        if (raw instanceof Number n) {
+            int v = n.intValue();
+            return n.doubleValue() == v && (v == 0 || v == 200);
+        }
+        if (raw instanceof String s) {
+            String trimmed = s.trim().toLowerCase(Locale.ROOT);
+            return trimmed.isEmpty() || "0".equals(trimmed) || "200".equals(trimmed)
+                    || "ok".equals(trimmed) || "success".equals(trimmed);
+        }
+        return true;
     }
 
     /** The token at the configured dotted path, or at the places login APIs most often put it. */
@@ -460,9 +573,13 @@ public class WorkflowHttpClient {
             for (String part : path.split("\\.")) {
                 current = current instanceof Map<?, ?> map ? map.get(part) : null;
             }
-            if (current instanceof String || current instanceof Number) {
-                String token = String.valueOf(current).trim();
-                if (!token.isEmpty() && token.length() <= 4096 && !token.contains("\r") && !token.contains("\n")) {
+            if (current instanceof String text) {
+                String token = text.trim();
+                String lower = token.toLowerCase(Locale.ROOT);
+                if (!token.isEmpty() && token.length() <= 4096
+                        && !token.contains("\r") && !token.contains("\n")
+                        && !"null".equals(lower) && !"undefined".equals(lower)
+                        && !"true".equals(lower) && !"false".equals(lower)) {
                     return token;
                 }
             }
@@ -483,11 +600,107 @@ public class WorkflowHttpClient {
     private record LoginToken(String token, String failure, long expiresAt) {
     }
 
-    private ResolvedTarget resolveAndValidate(String rawUri, boolean redirect) {
+    private record PinnedPoolKey(String host, String ipAddress) {
+    }
+
+    private record PooledPinnedClient(CloseableHttpClient client,
+                                      PoolingHttpClientConnectionManager connectionManager,
+                                      java.util.concurrent.atomic.AtomicLong lastUsedMs) {
+    }
+
+    @PreDestroy
+    public void close() {
+        for (Map.Entry<PinnedPoolKey, PooledPinnedClient> entry : pinnedPools.entrySet()) {
+            if (pinnedPools.remove(entry.getKey(), entry.getValue())) {
+                closeQuietly(entry.getValue());
+            }
+        }
+    }
+
+    int pinnedPoolCount() {
+        return pinnedPools.size();
+    }
+
+    private PooledPinnedClient pooledPinnedClient(URI uri, InetAddress pinnedAddress) {
+        String normalizedHost = uri.getHost().trim().toLowerCase(Locale.ROOT);
+        PinnedPoolKey key = new PinnedPoolKey(normalizedHost, pinnedAddress.getHostAddress());
+        long now = System.currentTimeMillis();
+        PooledPinnedClient existing = pinnedPools.get(key);
+        if (existing != null) {
+            existing.lastUsedMs().set(now);
+            return existing;
+        }
+        PooledPinnedClient created = pinnedPools.computeIfAbsent(key, ignored -> {
+            ConnectionConfig connectionConfig = ConnectionConfig.custom()
+                    .setConnectTimeout(Timeout.ofMilliseconds(10_000))
+                    .setSocketTimeout(Timeout.ofMilliseconds(DEFAULT_TIMEOUT_MS))
+                    .setTimeToLive(TimeValue.ofMinutes(2))
+                    .setValidateAfterInactivity(TimeValue.ZERO_MILLISECONDS)
+                    .build();
+            PoolingHttpClientConnectionManager cm = PoolingHttpClientConnectionManagerBuilder.create()
+                    .setDnsResolver(new PinnedDnsResolver(normalizedHost, pinnedAddress))
+                    .setMaxConnTotal(16)
+                    .setMaxConnPerRoute(8)
+                    .setDefaultConnectionConfig(connectionConfig)
+                    .build();
+            CloseableHttpClient client = HttpClients.custom()
+                    .setConnectionManager(cm)
+                    .disableAutomaticRetries()
+                    .disableContentCompression()
+                    .disableCookieManagement()
+                    .disableRedirectHandling()
+                    .build();
+            return new PooledPinnedClient(client, cm, new java.util.concurrent.atomic.AtomicLong(now));
+        });
+        created.lastUsedMs().set(now);
+        evictIdlePinnedPoolsIfNeeded(now, key);
+        return created;
+    }
+
+    private void evictIdlePinnedPoolsIfNeeded(long now, PinnedPoolKey keepKey) {
+        if (pinnedPools.size() <= MAX_PINNED_POOLS) {
+            return;
+        }
+        for (Map.Entry<PinnedPoolKey, PooledPinnedClient> entry : pinnedPools.entrySet()) {
+            if (entry.getKey().equals(keepKey)) {
+                continue;
+            }
+            if (now - entry.getValue().lastUsedMs().get() > PINNED_POOL_IDLE_MS) {
+                if (pinnedPools.remove(entry.getKey(), entry.getValue())) {
+                    closeQuietly(entry.getValue());
+                }
+            }
+        }
+        if (pinnedPools.size() > MAX_PINNED_POOLS) {
+            pinnedPools.entrySet().stream()
+                    .filter(e -> !e.getKey().equals(keepKey))
+                    .sorted(java.util.Comparator.comparingLong(e -> e.getValue().lastUsedMs().get()))
+                    .limit(Math.max(1, pinnedPools.size() - MAX_PINNED_POOLS))
+                    .toList()
+                    .forEach(entry -> {
+                        if (pinnedPools.remove(entry.getKey(), entry.getValue())) {
+                            closeQuietly(entry.getValue());
+                        }
+                    });
+        }
+    }
+
+    private static void closeQuietly(PooledPinnedClient pooled) {
+        if (pooled == null) {
+            return;
+        }
+        try {
+            pooled.client().close(CloseMode.GRACEFUL);
+        } catch (Exception ignored) {
+            // graceful shutdown best-effort
+        }
+    }
+
+    private ResolvedTarget resolveAndValidate(String rawUri, boolean redirect, String projectCode) {
         // Single DNS resolution per hop: egress validation returns the pinned address set.
         WorkflowHttpEgressPolicy.ResolvedHost resolved = redirect
-                ? egressPolicy.validateRedirectTarget(rawUri)
-                : egressPolicy.validateUri(rawUri);
+                ? egressPolicy.validateRedirectTarget(rawUri, projectCode)
+                : egressPolicy.validateUri(rawUri, projectCode);
         return new ResolvedTarget(resolved.uri(), resolved.primaryAddress());
     }
 
@@ -498,48 +711,32 @@ public class WorkflowHttpClient {
                                                     int timeoutMs) throws Exception {
         URI uri = target.uri();
         Timeout timeout = Timeout.ofMilliseconds(timeoutMs);
-        ConnectionConfig connectionConfig = ConnectionConfig.custom()
-                .setConnectTimeout(timeout)
-                .setSocketTimeout(timeout)
-                .build();
         RequestConfig requestConfig = RequestConfig.custom()
                 .setConnectionRequestTimeout(timeout)
                 .setResponseTimeout(timeout)
                 .build();
-        PinnedDnsResolver resolver = new PinnedDnsResolver(uri.getHost(), target.address());
-        var connectionManager = PoolingHttpClientConnectionManagerBuilder.create()
-                .setDnsResolver(resolver)
-                .setDefaultConnectionConfig(connectionConfig)
-                .build();
-        try (CloseableHttpClient client = HttpClients.custom()
-                .setConnectionManager(connectionManager)
-                .disableAutomaticRetries()
-                .disableContentCompression()
-                .disableCookieManagement()
-                .disableRedirectHandling()
-                .build()) {
-            HttpUriRequestBase outbound = new HttpUriRequestBase(method, uri);
-            outbound.setConfig(requestConfig);
-            headers.forEach(outbound::setHeader);
-            if (bodyBytes != null && bodyBytes.length > 0
-                    && !"GET".equals(method) && !"HEAD".equals(method)) {
-                outbound.setEntity(new ByteArrayEntity(bodyBytes, null));
-            }
-            return client.execute(outbound, response -> {
-                int status = response.getCode();
-                Header locationHeader = response.getFirstHeader("Location");
-                String location = locationHeader == null ? null : locationHeader.getValue();
-                Map<String, List<String>> responseHeaders = new LinkedHashMap<>();
-                for (Header header : response.getHeaders()) {
-                    responseHeaders.computeIfAbsent(header.getName(), ignored -> new ArrayList<>())
-                            .add(header.getValue());
-                }
-                HttpEntity entity = response.getEntity();
-                String contentType = entity == null ? null : entity.getContentType();
-                byte[] responseBody = entity == null ? new byte[0] : readBounded(entity.getContent());
-                return new PinnedHttpResponse(status, responseHeaders, responseBody, contentType, location);
-            });
+        PooledPinnedClient pooled = pooledPinnedClient(uri, target.address());
+        HttpUriRequestBase outbound = new HttpUriRequestBase(method, uri);
+        outbound.setConfig(requestConfig);
+        headers.forEach(outbound::setHeader);
+        if (bodyBytes != null && bodyBytes.length > 0
+                && !"GET".equals(method) && !"HEAD".equals(method)) {
+            outbound.setEntity(new ByteArrayEntity(bodyBytes, null));
         }
+        return pooled.client().execute(outbound, response -> {
+            int status = response.getCode();
+            Header locationHeader = response.getFirstHeader("Location");
+            String location = locationHeader == null ? null : locationHeader.getValue();
+            Map<String, List<String>> responseHeaders = new LinkedHashMap<>();
+            for (Header header : response.getHeaders()) {
+                responseHeaders.computeIfAbsent(header.getName(), ignored -> new ArrayList<>())
+                        .add(header.getValue());
+            }
+            HttpEntity entity = response.getEntity();
+            String contentType = entity == null ? null : entity.getContentType();
+            byte[] responseBody = entity == null ? new byte[0] : readBounded(entity.getContent());
+            return new PinnedHttpResponse(status, responseHeaders, responseBody, contentType, location);
+        });
     }
 
     private String appendQuery(String url, Map<String, String> queryParams) {
@@ -588,12 +785,268 @@ public class WorkflowHttpClient {
         }
     }
 
-    private byte[] encodeBody(String bodyType, String body) {
+    private record EncodedBody(byte[] bytes, String contentType, boolean forceContentType) {
+    }
+
+    private EncodedBody encodeBody(String bodyType, String body) {
         String type = bodyType == null ? "none" : bodyType.trim().toLowerCase(Locale.ROOT);
         if ("none".equals(type) || body == null) {
             return null;
         }
-        return body.getBytes(StandardCharsets.UTF_8);
+        return switch (type) {
+            case "json" -> new EncodedBody(body.getBytes(StandardCharsets.UTF_8), "application/json; charset=UTF-8", false);
+            case "text" -> new EncodedBody(body.getBytes(StandardCharsets.UTF_8), "text/plain; charset=UTF-8", false);
+            case "form-urlencoded", "x-www-form-urlencoded" -> encodeUrlEncodedBody(body);
+            case "form-data", "multipart", "multipart/form-data" -> encodeMultipartBody(body);
+            default -> new EncodedBody(body.getBytes(StandardCharsets.UTF_8), null, false);
+        };
+    }
+
+    private EncodedBody encodeUrlEncodedBody(String body) {
+        String trimmed = body.trim();
+        if (trimmed.isEmpty()) {
+            return new EncodedBody(new byte[0], "application/x-www-form-urlencoded; charset=UTF-8", false);
+        }
+        Map<String, Object> fields = parseFormFields(trimmed);
+        if (fields == null) {
+            // Treat as pre-encoded query string, e.g. a=1&b=2
+            return new EncodedBody(trimmed.getBytes(StandardCharsets.UTF_8),
+                    "application/x-www-form-urlencoded; charset=UTF-8", false);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, Object> entry : fields.entrySet()) {
+            if (!StringUtils.hasText(entry.getKey())) continue;
+            if (!sb.isEmpty()) sb.append('&');
+            sb.append(URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8));
+            sb.append('=');
+            String val = entry.getValue() == null ? "" : String.valueOf(entry.getValue());
+            sb.append(URLEncoder.encode(val, StandardCharsets.UTF_8));
+        }
+        return new EncodedBody(sb.toString().getBytes(StandardCharsets.UTF_8),
+                "application/x-www-form-urlencoded; charset=UTF-8", false);
+    }
+
+    private EncodedBody encodeMultipartBody(String body) {
+        Map<String, Object> fields = parseFormFields(body == null ? "" : body.trim());
+        if (fields == null) {
+            throw new WorkflowHttpExecutionException(
+                    "RUNTIME_HTTP_MULTIPART_INVALID",
+                    "form-data body must be a JSON object or key=value lines");
+        }
+        String boundary = "----ReachAiFormBoundary" + java.util.UUID.randomUUID().toString().replace("-", "");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            for (Map.Entry<String, Object> entry : fields.entrySet()) {
+                String name = sanitizeMultipartToken(entry.getKey());
+                if (!StringUtils.hasText(name)) continue;
+                Object val = entry.getValue();
+                MultipartFilePart filePart = tryExtractFilePart(val);
+                writeBoundedMultipart(out, ("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
+                if (filePart != null) {
+                    String safeFile = sanitizeMultipartToken(filePart.fileName());
+                    String rawMime = filePart.contentType();
+                    if (rawMime != null && (rawMime.contains("\r") || rawMime.contains("\n"))) {
+                        throw new WorkflowHttpExecutionException(
+                                "RUNTIME_HTTP_MULTIPART_INVALID",
+                                "Multipart part Content-Type must not contain CRLF");
+                    }
+                    String mime = StringUtils.hasText(rawMime)
+                            ? sanitizeMultipartToken(rawMime) : "application/octet-stream";
+                    writeBoundedMultipart(out,
+                            ("Content-Disposition: form-data; name=\"" + name + "\"; filename=\"" + safeFile + "\"\r\n")
+                                    .getBytes(StandardCharsets.UTF_8));
+                    writeBoundedMultipart(out, ("Content-Type: " + mime + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                    writeBoundedMultipart(out, filePart.bytes());
+                    writeBoundedMultipart(out, "\r\n".getBytes(StandardCharsets.UTF_8));
+                } else {
+                    String textVal = val == null ? ""
+                            : (val instanceof String s ? s : objectMapper.writeValueAsString(val));
+                    writeBoundedMultipart(out, ("Content-Disposition: form-data; name=\"" + name + "\"\r\n\r\n")
+                            .getBytes(StandardCharsets.UTF_8));
+                    writeBoundedMultipart(out, textVal.getBytes(StandardCharsets.UTF_8));
+                    writeBoundedMultipart(out, "\r\n".getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            writeBoundedMultipart(out, ("--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+        } catch (WorkflowHttpExecutionException ex) {
+            throw ex;
+        } catch (IOException ex) {
+            throw new WorkflowHttpExecutionException("RUNTIME_HTTP_MULTIPART_FAILED", "Failed to build multipart body");
+        }
+        return new EncodedBody(out.toByteArray(), "multipart/form-data; boundary=" + boundary, true);
+    }
+
+    private static void writeBoundedMultipart(ByteArrayOutputStream out, byte[] chunk) throws IOException {
+        if (chunk == null || chunk.length == 0) {
+            return;
+        }
+        if ((long) out.size() + chunk.length > MAX_MULTIPART_BODY_BYTES) {
+            throw new WorkflowHttpExecutionException(
+                    "RUNTIME_HTTP_MULTIPART_TOO_LARGE",
+                    "Multipart request body exceeds " + MAX_MULTIPART_BODY_BYTES + " bytes limit");
+        }
+        out.write(chunk);
+    }
+
+    private record MultipartFilePart(String fileName, String contentType, byte[] bytes) {
+    }
+
+    private MultipartFilePart tryExtractFilePart(Object raw) {
+        if (raw instanceof String s) {
+            return parseDataUriFilePart(s.trim(), "upload.bin");
+        }
+        if (raw instanceof Map<?, ?> map) {
+            Object dataUriVal = map.get("dataUri");
+            if (dataUriVal instanceof String s && s.trim().toLowerCase(Locale.ROOT).startsWith("data:")) {
+                String name = firstTextFromRaw(map, "fileName", "filename", "name");
+                String overrideMime = firstTextFromRaw(map, "contentType", "mimeType", "mime_type");
+                MultipartFilePart parsed = parseDataUriFilePart(s.trim(), name == null ? "upload.bin" : name);
+                if (parsed != null) {
+                    return overrideMime != null
+                            ? new MultipartFilePart(parsed.fileName(), overrideMime, parsed.bytes())
+                            : parsed;
+                }
+            }
+            Object base64Val = map.get("base64") != null ? map.get("base64") : map.get("data");
+            if (base64Val instanceof String b64 && StringUtils.hasText(b64)) {
+                String trimmed = b64.trim();
+                String name = firstTextFromRaw(map, "fileName", "filename", "name");
+                MultipartFilePart uriPart = parseDataUriFilePart(trimmed, name == null ? "upload.bin" : name);
+                if (uriPart != null) return uriPart;
+                String mime = firstTextFromRaw(map, "contentType", "mimeType", "mime_type");
+                String compact = trimmed.replaceAll("\\s+", "");
+                long maxBase64 = ((long) MAX_MULTIPART_BODY_BYTES / 3L + 2L) * 4L;
+                if (compact.length() > maxBase64) {
+                    throw new WorkflowHttpExecutionException(
+                            "RUNTIME_HTTP_MULTIPART_TOO_LARGE",
+                            "Multipart request body exceeds " + MAX_MULTIPART_BODY_BYTES + " bytes limit");
+                }
+                try {
+                    byte[] decoded = java.util.Base64.getDecoder().decode(compact);
+                    if (decoded.length > MAX_MULTIPART_BODY_BYTES) {
+                        throw new WorkflowHttpExecutionException(
+                                "RUNTIME_HTTP_MULTIPART_TOO_LARGE",
+                                "Multipart request body exceeds " + MAX_MULTIPART_BODY_BYTES + " bytes limit");
+                    }
+                    return new MultipartFilePart(name == null ? "upload.bin" : name,
+                            mime == null ? "application/octet-stream" : mime, decoded);
+                } catch (IllegalArgumentException ignored) {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static MultipartFilePart parseDataUriFilePart(String raw, String defaultFileName) {
+        if (raw == null || !raw.regionMatches(true, 0, "data:", 0, 5)) {
+            return null;
+        }
+        int comma = raw.indexOf(',');
+        if (comma < 0) return null;
+        String meta = raw.substring(5, comma);
+        if (!meta.toLowerCase(Locale.ROOT).contains(";base64")) return null;
+        String mime = meta.split(";")[0].trim();
+        if (!StringUtils.hasText(mime)) mime = "application/octet-stream";
+        String payload = raw.substring(comma + 1).replaceAll("\\s+", "");
+        long maxBase64 = ((long) MAX_MULTIPART_BODY_BYTES / 3L + 2L) * 4L;
+        if (payload.length() > maxBase64) {
+            throw new WorkflowHttpExecutionException(
+                    "RUNTIME_HTTP_MULTIPART_TOO_LARGE",
+                    "Multipart request body exceeds " + MAX_MULTIPART_BODY_BYTES + " bytes limit");
+        }
+        try {
+            byte[] decoded = java.util.Base64.getDecoder().decode(payload);
+            if (decoded.length > MAX_MULTIPART_BODY_BYTES) {
+                throw new WorkflowHttpExecutionException(
+                        "RUNTIME_HTTP_MULTIPART_TOO_LARGE",
+                        "Multipart request body exceeds " + MAX_MULTIPART_BODY_BYTES + " bytes limit");
+            }
+            return new MultipartFilePart(defaultFileName, mime, decoded);
+        } catch (IllegalArgumentException ex) {
+            throw new WorkflowHttpExecutionException("RUNTIME_HTTP_MULTIPART_INVALID", "Invalid base64 data URI in form-data");
+        }
+    }
+
+    private Map<String, Object> parseFormFields(String trimmed) {
+        if (!StringUtils.hasText(trimmed)) {
+            return new LinkedHashMap<>();
+        }
+        if (trimmed.startsWith("{")) {
+            try {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> parsed = objectMapper.readValue(trimmed, LinkedHashMap.class);
+                return parsed;
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+        if (!trimmed.contains("\n") && trimmed.contains("&") && trimmed.contains("=")) {
+            return null;
+        }
+        Map<String, Object> map = new LinkedHashMap<>();
+        for (String line : trimmed.split("\\r?\\n")) {
+            String row = line.trim();
+            if (row.isEmpty()) continue;
+            int idx = row.indexOf('=');
+            if (idx <= 0) return null;
+            String k = row.substring(0, idx).trim();
+            String v = row.substring(idx + 1).trim();
+            if (StringUtils.hasText(k)) map.put(k, v);
+        }
+        return map;
+    }
+
+    private static void applyDefaultContentType(Map<String, String> headers, String contentType, boolean force) {
+        String existingKey = null;
+        for (String key : headers.keySet()) {
+            if ("content-type".equalsIgnoreCase(key)) {
+                existingKey = key;
+                break;
+            }
+        }
+        if (existingKey == null) {
+            headers.put("Content-Type", contentType);
+        } else if (force) {
+            headers.remove(existingKey);
+            headers.put("Content-Type", contentType);
+        }
+    }
+
+    private static String sanitizeMultipartToken(String raw) {
+        if (raw == null) return "";
+        return raw.replace("\r", "").replace("\n", "").replace("\"", "_").trim();
+    }
+
+    private static String firstTextFromRaw(Map<?, ?> map, String... keys) {
+        for (String key : keys) {
+            Object value = map.get(key);
+            if (value != null && StringUtils.hasText(String.valueOf(value))) {
+                return String.valueOf(value).trim();
+            }
+        }
+        return null;
+    }
+
+    static boolean isBinaryContentType(String contentType) {
+        if (!StringUtils.hasText(contentType)) return false;
+        String mime = stripContentTypeParams(contentType).toLowerCase(Locale.ROOT);
+        if (mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/") || mime.startsWith("font/")) {
+            return true;
+        }
+        return mime.equals("application/pdf")
+                || mime.equals("application/octet-stream")
+                || mime.equals("application/zip")
+                || mime.equals("application/gzip")
+                || mime.equals("application/msword")
+                || mime.startsWith("application/vnd.");
+    }
+
+    private static String stripContentTypeParams(String contentType) {
+        if (!StringUtils.hasText(contentType)) return "application/octet-stream";
+        int semi = contentType.indexOf(';');
+        String mime = (semi >= 0 ? contentType.substring(0, semi) : contentType).trim();
+        return StringUtils.hasText(mime) ? mime : "application/octet-stream";
     }
 
     private byte[] readBounded(InputStream inputStream) throws IOException {
@@ -869,14 +1322,26 @@ public class WorkflowHttpClient {
             int redirectCount,
             String urlSummary,
             boolean retryableFailure,
-            String transportExceptionClass
+            String transportExceptionClass,
+            boolean binary,
+            String base64,
+            String dataUri
     ) {
+        public HttpExecutionResult(boolean success, String code, int statusCode,
+                                   Map<String, List<String>> headers, String body, Object parsedBody,
+                                   String contentType, long durationMs, int bodyBytes, int redirectCount,
+                                   String urlSummary, boolean retryableFailure, String transportExceptionClass) {
+            this(success, code, statusCode, headers, body, parsedBody, contentType, durationMs,
+                    bodyBytes, redirectCount, urlSummary, retryableFailure, transportExceptionClass,
+                    false, null, null);
+        }
+
         public HttpExecutionResult(boolean success, String code, int statusCode,
                                    Map<String, List<String>> headers, String body, Object parsedBody,
                                    String contentType, long durationMs, int bodyBytes, int redirectCount,
                                    String urlSummary, boolean retryableFailure) {
             this(success, code, statusCode, headers, body, parsedBody, contentType, durationMs,
-                    bodyBytes, redirectCount, urlSummary, retryableFailure, null);
+                    bodyBytes, redirectCount, urlSummary, retryableFailure, null, false, null, null);
         }
 
         public HttpExecutionResult(boolean success,
@@ -891,7 +1356,7 @@ public class WorkflowHttpClient {
                                    int redirectCount,
                                    String urlSummary) {
             this(success, code, statusCode, headers, body, parsedBody, contentType,
-                    durationMs, bodyBytes, redirectCount, urlSummary, false);
+                    durationMs, bodyBytes, redirectCount, urlSummary, false, null, false, null, null);
         }
 
         public Map<String, Object> structuredOutput() {
@@ -901,6 +1366,12 @@ public class WorkflowHttpClient {
             output.put("body", body);
             if (parsedBody != null) {
                 output.put("parsedBody", parsedBody);
+            }
+            if (binary) {
+                output.put("isBinary", true);
+                output.put("mimeType", stripContentTypeParams(contentType));
+                if (base64 != null) output.put("base64", base64);
+                if (dataUri != null) output.put("dataUri", dataUri);
             }
             output.put("contentType", contentType);
             output.put("durationMs", durationMs);

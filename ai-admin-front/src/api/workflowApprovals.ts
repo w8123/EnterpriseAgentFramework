@@ -5,8 +5,10 @@ export type WorkflowApprovalStatus =
   | 'PENDING'
   | 'APPROVED'
   | 'REJECTED'
+  | 'TIMED_OUT'
   | 'CONTINUED_APPROVED'
   | 'CONTINUED_REJECTED'
+  | 'CONTINUED_TIMEOUT'
   | 'WITHDRAWN'
   | 'EXPIRED'
   | 'COMPLETED'
@@ -14,7 +16,7 @@ export type WorkflowApprovalStatus =
   | 'UNKNOWN'
 
 export interface WorkflowApprovalDecision {
-  decision: 'approved' | 'rejected'
+  decision: 'approved' | 'rejected' | 'timeout'
   approverName?: string
   comment?: string
   decidedAt?: string
@@ -75,8 +77,10 @@ export const WORKFLOW_APPROVAL_STATUS_LABEL: Record<string, string> = {
   PENDING: '待审批',
   APPROVED: '已批准，等发起人继续',
   REJECTED: '已拒绝，等发起人继续',
+  TIMED_OUT: '已超时，等进入超时分支',
   CONTINUED_APPROVED: '已批准',
   CONTINUED_REJECTED: '已拒绝',
+  CONTINUED_TIMEOUT: '超时自动路由',
   WITHDRAWN: '发起人已撤回',
   EXPIRED: '已超时',
   COMPLETED: '已结束',

@@ -1459,7 +1459,8 @@ CREATE TABLE IF NOT EXISTS `runtime_trace_span` (
     KEY `idx_trace` (`trace_id`, `created_at`),
     KEY `idx_parent` (`trace_id`, `parent_span_id`),
     KEY `idx_trace_object` (`trace_id`, `agent_id`, `node_id`, `created_at`),
-    KEY `idx_trace_embed_user` (`app_id`, `external_user_id`, `created_at`)
+    KEY `idx_trace_embed_user` (`app_id`, `external_user_id`, `created_at`),
+    KEY `idx_runtime_trace_span_agent_cap` (`agent_id`, `span_type`, `status`, `started_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Runtime 通用执行 Trace Span 子事件';
 
 
@@ -1970,14 +1971,16 @@ CREATE TABLE IF NOT EXISTS `runtime_project_eval_setting` (
 
 -- 平台管理员允许调用的内网主机（upgrade-20261112-http-egress-host.sql）
 CREATE TABLE IF NOT EXISTS `runtime_http_egress_host` (
-    `id`          BIGINT       NOT NULL AUTO_INCREMENT,
-    `host`        VARCHAR(253) NOT NULL COMMENT '主机名或 IP，小写，不带协议和端口',
-    `note`        VARCHAR(200) DEFAULT NULL COMMENT '备注：这是哪个系统',
-    `created_by`  VARCHAR(128) DEFAULT NULL,
-    `created_at`  DATETIME     DEFAULT CURRENT_TIMESTAMP,
+    `id`           BIGINT       NOT NULL AUTO_INCREMENT,
+    `host`         VARCHAR(253) NOT NULL COMMENT '主机名或 IP，小写，不带协议和端口',
+    `port`         INT          NOT NULL DEFAULT 0 COMMENT '0 表示不限端口（始终拦截 ReachAI 自身端口）；1-65535 限定端口',
+    `project_code` VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '空字符串表示全局；非空仅限该业务系统使用',
+    `note`         VARCHAR(200) DEFAULT NULL COMMENT '备注：这是哪个系统',
+    `created_by`   VARCHAR(128) DEFAULT NULL,
+    `created_at`   DATETIME     DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_http_egress_host` (`host`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台管理员允许调用的内网主机';
+    UNIQUE KEY `uk_http_egress_host` (`host`, `port`, `project_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台管理员允许调用的内网主机（支持按端口与业务系统细粒度限定）';
 
 
 CREATE TABLE IF NOT EXISTS `runtime_managed_execution` (
@@ -2108,6 +2111,58 @@ CREATE TABLE IF NOT EXISTS `control_sdk_agent_registration_attempt` (
   PRIMARY KEY (`project_id`, `agent_code`),
   KEY `idx_control_sdk_agent_attempt_project` (`project_id`, `project_code`, `attempted_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `control_project_resource_grant` (
+  `project_id` BIGINT NOT NULL,
+  `project_code` VARCHAR(96) NOT NULL,
+  `workspace_id` VARCHAR(128) DEFAULT NULL,
+  `models_json` LONGTEXT DEFAULT NULL,
+  `executors_json` LONGTEXT DEFAULT NULL,
+  `knowledge_json` LONGTEXT DEFAULT NULL,
+  `updated_by` VARCHAR(128) DEFAULT NULL,
+  `updated_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`project_id`),
+  UNIQUE KEY `uk_control_project_resource_grant_code` (`project_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Control-managed dynamic project model, executor and knowledge alias grants overlaying YAML baseline';
+
+CREATE TABLE IF NOT EXISTS `control_workflow_api_access` (
+  `workflow_id` VARCHAR(96) NOT NULL,
+  `project_id` BIGINT DEFAULT NULL,
+  `project_code` VARCHAR(96) DEFAULT NULL,
+  `enabled` TINYINT(1) NOT NULL DEFAULT 0,
+  `secret_hash` VARCHAR(64) DEFAULT NULL,
+  `secret_hint` VARCHAR(24) DEFAULT NULL,
+  `secret_version` INT NOT NULL DEFAULT 0,
+  `created_by_user_id` BIGINT DEFAULT NULL,
+  `updated_by_user_id` BIGINT DEFAULT NULL,
+  `secret_rotated_at` DATETIME(6) DEFAULT NULL,
+  `last_used_at` DATETIME(6) DEFAULT NULL,
+  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`workflow_id`),
+  KEY `idx_cwaa_project_enabled` (`project_code`, `enabled`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Control-owned per-workflow external API toggle and single SHA-256 secret credential';
+
+CREATE TABLE IF NOT EXISTS `control_workflow_api_key` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `key_id` VARCHAR(32) NOT NULL COMMENT '稳定对外标识 wfk_<24hex>',
+  `workflow_id` VARCHAR(96) NOT NULL,
+  `name` VARCHAR(64) NOT NULL,
+  `secret_hash` VARCHAR(64) NOT NULL COMMENT 'SHA-256 摘要，不存明文',
+  `secret_hint` VARCHAR(24) NOT NULL,
+  `rate_limit_per_minute` INT DEFAULT NULL COMMENT '可选单 Key 每分钟限流覆盖，NULL 表示沿用默认',
+  `expires_at` DATETIME(6) DEFAULT NULL COMMENT '可选过期时刻，NULL 表示永不过期',
+  `revoked_at` DATETIME(6) DEFAULT NULL,
+  `last_used_at` DATETIME(6) DEFAULT NULL,
+  `created_by_user_id` BIGINT DEFAULT NULL,
+  `revoked_by_user_id` BIGINT DEFAULT NULL,
+  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_cwak_key_id` (`key_id`),
+  UNIQUE KEY `uk_cwak_wf_hash` (`workflow_id`, `secret_hash`),
+  KEY `idx_cwak_wf_created` (`workflow_id`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Control-owned per-workflow named API keys with expiry, per-key rate limit, and individual revocation';
 
 CREATE TABLE IF NOT EXISTS `control_managed_execution_inbox` (
   `event_id` VARCHAR(64) NOT NULL,
@@ -3995,6 +4050,7 @@ CREATE TABLE IF NOT EXISTS `control_activity_setting` (
 CREATE TABLE IF NOT EXISTS `control_activity_insight` (
     `id`                BIGINT        NOT NULL AUTO_INCREMENT,
     `project_code`      VARCHAR(96)   NOT NULL,
+    `tenant_id`         VARCHAR(96)   NOT NULL DEFAULT '' COMMENT '租户隔离（空字符串表示默认/单租户）',
     `kind`              VARCHAR(16)   NOT NULL COMMENT 'FLOW 常用流程 / PITFALL 易错步骤',
     `fingerprint`       VARCHAR(64)   NOT NULL COMMENT '同一组操作步骤的指纹，重新归纳时保留管理者的选择',
     `title`             VARCHAR(200)  NOT NULL,
@@ -4012,9 +4068,23 @@ CREATE TABLE IF NOT EXISTS `control_activity_insight` (
     `created_at`        DATETIME      DEFAULT CURRENT_TIMESTAMP,
     `updated_at`        DATETIME      DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_activity_insight_fingerprint` (`project_code`, `kind`, `fingerprint`),
-    KEY `idx_activity_insight_status` (`project_code`, `status`)
+    UNIQUE KEY `uk_activity_insight_fingerprint` (`project_code`, `tenant_id`, `kind`, `fingerprint`),
+    KEY `idx_activity_insight_status` (`project_code`, `tenant_id`, `status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='主动感知：AI 归纳的常用流程、易错步骤和快捷操作';
+
+CREATE TABLE IF NOT EXISTS `control_employee_business_token` (
+    `token_key`        VARCHAR(64)  NOT NULL COMMENT 'SHA-256(tenant|project|externalUserId)',
+    `tenant_id`        VARCHAR(96)  NOT NULL DEFAULT 'default',
+    `project_code`     VARCHAR(64)  NOT NULL,
+    `external_user_id` VARCHAR(128) NOT NULL,
+    `provider_code`    VARCHAR(64)  NOT NULL,
+    `token_ciphertext` TEXT         NOT NULL COMMENT 'AES-GCM 加密的员工业务令牌（AAD 绑定租户/项目/用户/认证源）',
+    `expires_at`       DATETIME     NOT NULL,
+    `updated_at`       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`token_key`),
+    KEY `idx_employee_biz_token_user` (`tenant_id`, `external_user_id`),
+    KEY `idx_employee_biz_token_expires` (`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='员工登录业务系统后托管的加密业务令牌（支持多实例 Control 共享与重启保留）';
 
 -- ============================================================================
 -- 个人长期记忆（Control 所有）
@@ -5157,10 +5227,15 @@ CREATE TABLE IF NOT EXISTS `runtime_automation_version` (
     `target_id`                VARCHAR(64)  NOT NULL,
     `target_version_id`        BIGINT       NOT NULL COMMENT '固定发布版本；绝不漂移到 latest',
     `target_snapshot_json`     MEDIUMTEXT   NOT NULL COMMENT '目标元数据与指纹；不复制秘密',
-    `trigger_type`             VARCHAR(16)  NOT NULL COMMENT 'CRON / ONCE',
+    `trigger_type`             VARCHAR(16)  NOT NULL COMMENT 'CRON / ONCE / WEBHOOK',
     `cron_expression`          VARCHAR(128) DEFAULT NULL COMMENT 'Spring 六段 cron',
     `fire_at`                  DATETIME(6)  DEFAULT NULL COMMENT 'ONCE 的 UTC 时刻',
     `time_zone`                VARCHAR(64)  NOT NULL COMMENT 'IANA time zone',
+    `webhook_auth_mode`        VARCHAR(24)  DEFAULT NULL COMMENT 'WEBHOOK 鉴权模式：BEARER / HMAC_SHA256',
+    `webhook_secret_hash`      VARCHAR(64)  DEFAULT NULL COMMENT 'WEBHOOK 秘钥 SHA-256 摘要',
+    `webhook_secret_ciphertext` TEXT        DEFAULT NULL COMMENT 'WEBHOOK 秘钥 AES-GCM 密文（HMAC_SHA256 验签用）',
+    `webhook_secret_hint`      VARCHAR(24)  DEFAULT NULL COMMENT 'WEBHOOK 秘钥脱敏提示',
+    `webhook_payload_mapping_json` MEDIUMTEXT DEFAULT NULL COMMENT 'WEBHOOK 入站 JSON 字段映射规则',
     `misfire_policy`           VARCHAR(24)  NOT NULL COMMENT 'SKIP / FIRE_ONCE / CATCH_UP',
     `misfire_grace_seconds`    INT          NOT NULL DEFAULT 60,
     `max_catch_up`             INT          NOT NULL DEFAULT 10,
@@ -5188,7 +5263,7 @@ CREATE TABLE IF NOT EXISTS `runtime_automation_occurrence` (
     `occurrence_key`          VARCHAR(160) NOT NULL COMMENT '跨副本幂等键',
     `automation_id`           BIGINT       NOT NULL,
     `automation_version_id`   BIGINT       NOT NULL,
-    `source_type`             VARCHAR(24)  NOT NULL COMMENT 'SCHEDULE / MANUAL / RETRY',
+    `source_type`             VARCHAR(24)  NOT NULL COMMENT 'SCHEDULE / MANUAL / RETRY / WEBHOOK',
     `scheduled_at`            DATETIME(6)  NOT NULL COMMENT '名义调度 UTC 时刻',
     `available_at`            DATETIME(6)  NOT NULL,
     `status`                  VARCHAR(24)  NOT NULL COMMENT 'PENDING / RETRY / LEASED / RUNNING / SUCCEEDED / FAILED / DEAD / CANCELLED / SKIPPED',
@@ -5302,6 +5377,53 @@ CREATE TABLE IF NOT EXISTS `runtime_scheduler_task` (
     KEY `idx_runtime_scheduler_execution_time` (`execution_time`),
     KEY `idx_runtime_scheduler_last_heartbeat` (`last_heartbeat`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='db-scheduler 持久集群时钟；不承载业务执行结果';
+
+CREATE TABLE IF NOT EXISTS `runtime_project_workflow_execution` (
+  `execution_id` VARCHAR(96) NOT NULL,
+  `trace_id` VARCHAR(96) NOT NULL,
+  `project_id` BIGINT DEFAULT NULL,
+  `project_code` VARCHAR(96) NOT NULL,
+  `workflow_id` VARCHAR(96) NOT NULL,
+  `workflow_code` VARCHAR(128) DEFAULT NULL,
+  `version_id` BIGINT DEFAULT NULL,
+  `status` VARCHAR(32) NOT NULL,
+  `success` TINYINT(1) NOT NULL DEFAULT 0,
+  `waiting` TINYINT(1) NOT NULL DEFAULT 0,
+  `code` VARCHAR(128) DEFAULT NULL,
+  `answer` LONGTEXT DEFAULT NULL,
+  `structured_output_json` LONGTEXT DEFAULT NULL,
+  `node_id` VARCHAR(128) DEFAULT NULL,
+  `node_type` VARCHAR(64) DEFAULT NULL,
+  `interaction_id` VARCHAR(128) DEFAULT NULL,
+  `ui_request_json` LONGTEXT DEFAULT NULL,
+  `error_message` LONGTEXT DEFAULT NULL,
+  `idempotency_key` VARCHAR(128) DEFAULT NULL,
+  `request_fingerprint` VARCHAR(128) DEFAULT NULL,
+  `business_key` VARCHAR(128) DEFAULT NULL,
+  `otel_trace_json` LONGTEXT DEFAULT NULL,
+  `started_at` DATETIME(6) NOT NULL,
+  `updated_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`execution_id`),
+  UNIQUE KEY `uk_rpwe_project_idem` (`project_code`, `idempotency_key`),
+  KEY `idx_rpwe_project_biz` (`project_code`, `business_key`, `updated_at`),
+  KEY `idx_rpwe_project_updated` (`project_code`, `updated_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Runtime-owned cross-instance project workflow executions, idempotency records and OTLP trace snapshots';
+
+CREATE TABLE IF NOT EXISTS `runtime_workflow_conversation` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `scope_key` VARCHAR(96) NOT NULL,
+  `workflow_id` VARCHAR(96) NOT NULL,
+  `conversation_id` VARCHAR(60) NOT NULL,
+  `variables_json` LONGTEXT DEFAULT NULL,
+  `messages_json` LONGTEXT DEFAULT NULL,
+  `turn_count` INT NOT NULL DEFAULT 0,
+  `created_at` DATETIME(6) NOT NULL,
+  `updated_at` DATETIME(6) NOT NULL,
+  `expires_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_wf_conv_scope_wf_conv` (`scope_key`, `workflow_id`, `conversation_id`),
+  KEY `idx_wf_conv_expires` (`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Runtime-owned multi-turn workflow conversation variables and bounded turn history';
 
 -- ============================================================================
 -- 清理：删除为本次脚本创建的临时存储过程

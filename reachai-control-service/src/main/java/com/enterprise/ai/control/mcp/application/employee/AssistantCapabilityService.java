@@ -119,8 +119,13 @@ public class AssistantCapabilityService {
         }
         Map<String, Object> exactArguments = arguments == null ? Map.of() : arguments;
         long startedAt = System.nanoTime();
-        SystemSession system = session.get().exposed().get(name) == null
-                ? null : session.get().exposed().get(name).system();
+        var exposedTool = session.get().exposed().get(name);
+        SystemSession system = exposedTool == null ? null : exposedTool.system();
+        String rawRisk = exposedTool == null || exposedTool.tool() == null ? null : exposedTool.tool().riskLevel();
+        String riskLevel = rawRisk == null || rawRisk.isBlank() ? "WRITE" : rawRisk.trim().toUpperCase(Locale.ROOT);
+        String sourceKind = exposedTool == null || exposedTool.tool() == null || exposedTool.tool().sourceKind() == null
+                ? null : exposedTool.tool().sourceKind().name();
+        String sourceRef = exposedTool == null || exposedTool.tool() == null ? null : exposedTool.tool().sourceRef();
         try {
             EmployeeCallResult called = employees.callTool(session.get(), name, exactArguments);
             McpToolCallResult result = called.result();
@@ -132,7 +137,7 @@ public class AssistantCapabilityService {
                     result.traceId(), result.runId(), startedAt);
             return new CallResult(result.success(), approvalPending,
                     result.output() == null ? Map.of() : result.output(), result.errorCode(), null,
-                    result.runId(), result.traceId());
+                    result.runId(), result.traceId(), riskLevel, sourceKind, sourceRef);
         } catch (McpDomainException refused) {
             audit(session.get(), system, name, exactArguments, false, "POLICY", Map.of(), refused.code(),
                     null, null, startedAt);
@@ -245,9 +250,15 @@ public class AssistantCapabilityService {
     }
 
     public record CallResult(boolean success, boolean approvalPending, Map<String, Object> output,
-                             String errorCode, String message, String runId, String traceId) {
+                             String errorCode, String message, String runId, String traceId,
+                             String riskLevel, String sourceKind, String sourceRef) {
+        public CallResult(boolean success, boolean approvalPending, Map<String, Object> output,
+                          String errorCode, String message, String runId, String traceId) {
+            this(success, approvalPending, output, errorCode, message, runId, traceId, null, null, null);
+        }
+
         static CallResult refused(String code, String message) {
-            return new CallResult(false, false, Map.of(), code, message, null, null);
+            return new CallResult(false, false, Map.of(), code, message, null, null, null, null, null);
         }
     }
 }

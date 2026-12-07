@@ -29,4 +29,6 @@ public class KnowledgeRetrievalCoreRequest {
     private String userId;
     private List<String> accessibleFileIds;
     private String fileIdFilterExpression;
+    private List<KnowledgeMetadataFilter> metadataFilters;
+    private String metadataFilterLogic;
 }

@@ -37,6 +37,12 @@ public class RuntimeHttpApiFlowNamingService {
     private final RuntimeAgentConfigService agentConfigs;
     private final RuntimeModelServiceClient models;
     private final ObjectMapper objectMapper;
+    private com.enterprise.ai.runtime.trace.usage.RuntimeModelUsageRecorder usageRecorder;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setUsageRecorder(com.enterprise.ai.runtime.trace.usage.RuntimeModelUsageRecorder usageRecorder) {
+        this.usageRecorder = usageRecorder;
+    }
 
     public Map<Long, String> suggest(NamingRequest request) {
         if (request == null || !StringUtils.hasText(request.projectCode())) {
@@ -65,7 +71,7 @@ public class RuntimeHttpApiFlowNamingService {
         String model = StringUtils.hasText(request.modelInstanceId()) ? request.modelInstanceId().trim()
                 : projectModel(projectCode);
         if (!StringUtils.hasText(model)) {
-            throw new IllegalArgumentException("平台上还没有配置好模型的助手，请先在模型中心添加模型并创建一个助手");
+            throw new IllegalArgumentException("当前业务系统还没有配置好模型的助手，请先在模型中心配置并绑定本系统的助手模型");
         }
         ModelChatResult result = models.chat(ModelChatRequest.builder()
                 .modelInstanceId(model)
@@ -79,6 +85,11 @@ public class RuntimeHttpApiFlowNamingService {
                         ChatMessage.builder().role("user").content("接口列表：\n" + list).build()))
                 .options(Map.of("temperature", 0.2))
                 .build());
+        if (result != null && result.getData() != null && result.getData().getUsage() != null && usageRecorder != null) {
+            usageRecorder.record(null, "HTTP_API_NAMING", model,
+                    result.getData().getUsage().getPromptTokens(),
+                    result.getData().getUsage().getCompletionTokens());
+        }
         if (result == null || result.getData() == null || !StringUtils.hasText(result.getData().getContent())) {
             throw new IllegalArgumentException("模型没有返回名称，请稍后再试");
         }
@@ -87,37 +98,48 @@ public class RuntimeHttpApiFlowNamingService {
 
     Map<Long, String> parse(String content, List<Long> allowed) {
         Map<Long, String> names = new LinkedHashMap<>();
-        int start = content == null ? -1 : content.indexOf('{');
-        int end = content == null ? -1 : content.lastIndexOf('}');
-        if (start < 0 || end <= start) return names;
+        String candidate = extractJsonObject(content);
+        if (candidate == null) {
+            throw new IllegalArgumentException("模型返回的名称格式不是有效 JSON，请重试");
+        }
         try {
-            for (JsonNode item : objectMapper.readTree(content.substring(start, end + 1)).path("names")) {
+            JsonNode root = objectMapper.readTree(candidate);
+            JsonNode items = root.path("names");
+            if (!items.isArray()) {
+                throw new IllegalArgumentException("模型返回的 JSON 缺少 names 列表，请重试");
+            }
+            for (JsonNode item : items) {
                 long id = item.path("id").asLong(-1);
                 String name = item.path("name").asText("").trim();
                 if (allowed.contains(id) && name.length() >= 2 && name.length() <= 30) names.put(id, name);
             }
+        } catch (IllegalArgumentException invalid) {
+            throw invalid;
         } catch (Exception invalid) {
-            return Map.of();
+            throw new IllegalArgumentException("模型返回的名称 JSON 解析失败，请重试");
         }
         return names;
     }
 
-    /**
-     * The model of the system's assistant, which is what the admin already chose and pays for. A system
-     * connected only through HTTP APIs has no assistant yet, so it borrows the model most assistants on
-     * the platform already use.
-     */
+    private static String extractJsonObject(String content) {
+        if (!StringUtils.hasText(content)) return null;
+        java.util.regex.Matcher fenced = java.util.regex.Pattern
+                .compile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```").matcher(content);
+        if (fenced.find()) {
+            return fenced.group(1);
+        }
+        int start = content.indexOf('{');
+        int end = content.lastIndexOf('}');
+        return (start >= 0 && end > start) ? content.substring(start, end + 1) : null;
+    }
+
+    /** Only use an active assistant model belonging to this project; never borrow another project's paid model. */
     private String projectModel(String projectCode) {
         for (RuntimeAgentView agent : agents.list(null, projectCode)) {
             String model = activeModel(agent);
             if (StringUtils.hasText(model)) return model;
         }
-        Map<String, Integer> counts = new LinkedHashMap<>();
-        for (RuntimeAgentView agent : agents.list(null, null)) {
-            String model = activeModel(agent);
-            if (StringUtils.hasText(model)) counts.merge(model, 1, Integer::sum);
-        }
-        return counts.entrySet().stream().max(Map.Entry.comparingByValue()).map(Map.Entry::getKey).orElse(null);
+        return null;
     }
 
     private String activeModel(RuntimeAgentView agent) {

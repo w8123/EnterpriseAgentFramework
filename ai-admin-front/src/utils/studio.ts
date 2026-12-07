@@ -10,13 +10,25 @@ import type {
 } from '@/types/studio'
 import { canvasKindValue, defaultUserInputConfig } from './studio/defaults'
 import { arrayValue, fieldTypeValue, isSdkDefinition, objectRecordValue, stringValue } from './studio/values'
-import { portValue, syncDynamicPorts, userInputOutputPorts } from './studio/ports'
+import {
+  interactionChoiceRouteItems,
+  isMultiSelectUserChoice,
+  portValue,
+  syncDynamicPorts,
+  userInputOutputPorts,
+} from './studio/ports'
 import { createDefaultNodeData } from './studio/defaultNode'
 import { canvasNodeToGraphNode } from './studio/toGraphNode'
 import { graphConfigToNodeData } from './studio/fromGraphNode'
 import { canvasLayoutFromSnapshot, overlayCanvasLayout, parseCanvasLayout } from './studio/canvasLayout'
 export { knowledgeRetrievalOverrides } from './studio/defaults'
-export { classifierOutputPorts, interactionOutputPorts, userInputOutputPorts } from './studio/ports'
+export {
+  classifierOutputPorts,
+  interactionChoiceRouteItems,
+  interactionOutputPorts,
+  isMultiSelectUserChoice,
+  userInputOutputPorts,
+} from './studio/ports'
 export { createDefaultNodeData } from './studio/defaultNode'
 
 export function canvasToDefinition(base: AgentForm, snapshot: CanvasSnapshot): AgentForm {
@@ -38,6 +50,7 @@ export function canvasToDefinition(base: AgentForm, snapshot: CanvasSnapshot): A
     version: 2,
     nodes: snapshot.nodes.map((node) => normalizeCanvasNodeData(node, base)),
     edges: snapshot.edges,
+    ...(snapshot.notes?.length ? { notes: snapshot.notes } : {}),
   })
 
   return {
@@ -96,6 +109,7 @@ function canvasToGraphSpec(base: AgentForm, snapshot: CanvasSnapshot): WorkflowG
     inputSchema: userInputSchema || base.graphSpec?.inputSchema,
     stateSchema: base.graphSpec?.stateSchema,
     ...(base.graphSpec?.env && Object.keys(base.graphSpec.env).length ? { env: base.graphSpec.env } : {}),
+    ...(base.graphSpec?.conversationVariables?.length ? { conversationVariables: base.graphSpec.conversationVariables } : {}),
     nodes: graphNodes,
     edges: graphEdges,
     entryNodeId,
@@ -123,7 +137,7 @@ function userInputSchemaFromCanvas(nodes: CanvasNode[]): WorkflowGraphSpec['inpu
       property.default = field.defaultValue
     }
     const choices = (field.options || []).map((option) => option.value).filter((value) => value !== '' && value != null)
-    if (choices.length && (field.type === 'string' || field.type === 'number' || field.type === 'integer')) {
+    if (choices.length && ['string', 'number', 'integer', 'select', 'enum'].includes(field.type || 'string')) {
       property.enum = choices
     }
     properties[name] = property
@@ -138,7 +152,9 @@ function userInputSchemaFromCanvas(nodes: CanvasNode[]): WorkflowGraphSpec['inpu
 }
 
 function jsonSchemaFieldType(type: StudioFieldSchema['type'] | undefined): string {
-  return type === 'file' ? 'string' : (type || 'string')
+  if (type === 'file' || type === 'select' || type === 'enum') return 'string'
+  if (type === 'multi_select') return 'array'
+  return type || 'string'
 }
 
 export function definitionToCanvas(def: WorkflowCanvasSource): CanvasSnapshot {
@@ -151,14 +167,93 @@ export function definitionToCanvas(def: WorkflowCanvasSource): CanvasSnapshot {
     : semantic
 }
 
+function computeDefaultLayeredPositions(graphSpec: WorkflowGraphSpec): Map<string, { x: number; y: number }> {
+  const LAYER_GAP_X = 340
+  const ROW_GAP_Y = 230
+  const CENTER_Y = 260
+  const START_X = 60
+
+  const specNodes = graphSpec.nodes || []
+  const validIds = new Set<string>()
+  const orderedIds: string[] = []
+  for (const n of specNodes) {
+    const id = n?.id?.trim()
+    if (id && !validIds.has(id)) {
+      validIds.add(id)
+      orderedIds.push(id)
+    }
+  }
+  const outgoing = new Map<string, string[]>()
+  for (const id of orderedIds) outgoing.set(id, [])
+  for (const e of graphSpec.edges || []) {
+    const from = e?.from?.trim()
+    const to = e?.to?.trim()
+    if (from && to && validIds.has(from) && validIds.has(to) && from !== to) {
+      outgoing.get(from)!.push(to)
+    }
+  }
+
+  const layers = new Map<string, number>()
+  const queue: string[] = []
+  const entry = graphSpec.entryNodeId?.trim() && validIds.has(graphSpec.entryNodeId.trim())
+    ? graphSpec.entryNodeId.trim()
+    : orderedIds[0]
+  if (entry) {
+    layers.set(entry, 0)
+    queue.push(entry)
+  }
+  const cap = Math.max(orderedIds.length, 1)
+  while (queue.length) {
+    const cur = queue.shift()!
+    const curLayer = layers.get(cur) ?? 0
+    for (const next of outgoing.get(cur) || []) {
+      const cand = curLayer + 1
+      if (cand >= cap) continue
+      const prev = layers.get(next)
+      if (prev === undefined || cand > prev) {
+        layers.set(next, cand)
+        queue.push(next)
+      }
+    }
+  }
+  let maxLayer = 0
+  for (const v of layers.values()) maxLayer = Math.max(maxLayer, v)
+  for (const id of orderedIds) {
+    if (!layers.has(id)) {
+      maxLayer += 1
+      layers.set(id, maxLayer)
+    }
+  }
+
+  const byLayer = new Map<number, string[]>()
+  for (const id of orderedIds) {
+    const layer = layers.get(id) ?? 0
+    if (!byLayer.has(layer)) byLayer.set(layer, [])
+    byLayer.get(layer)!.push(id)
+  }
+
+  const positions = new Map<string, { x: number; y: number }>()
+  positions.set('start', { x: START_X, y: CENTER_Y })
+  for (const [layer, ids] of byLayer.entries()) {
+    const x = START_X + (layer + 1) * LAYER_GAP_X
+    const span = (ids.length - 1) * ROW_GAP_Y
+    ids.forEach((id, row) => {
+      positions.set(id, { x, y: Math.round(CENTER_Y - span / 2 + row * ROW_GAP_Y) })
+    })
+  }
+  positions.set('end', { x: START_X + (maxLayer + 2) * LAYER_GAP_X, y: CENTER_Y })
+  return positions
+}
+
 function graphSpecToCanvas(graphSpec: WorkflowGraphSpec, def: WorkflowCanvasSource): CanvasSnapshot {
+  const layered = computeDefaultLayeredPositions(graphSpec)
   const nodes: CanvasNode[] = [
-    { id: 'start', type: 'start', position: { x: 60, y: 220 }, data: { label: '开始', kind: 'start', configVersion: 2 } },
+    { id: 'start', type: 'start', position: layered.get('start') || { x: 60, y: 260 }, data: { label: '开始', kind: 'start', configVersion: 2 } },
   ]
   ;(graphSpec.nodes || []).forEach((node, idx) => {
     const kind = graphNodeKindToCanvas(node.type)
     const config = node.config || {}
-    const position = { x: 260 + idx * 240, y: 220 }
+    const position = layered.get(node.id) || { x: 400 + idx * 340, y: 260 }
     const data: CanvasNodeData = graphConfigToNodeData(kind, node.name || node.id, config, def, node.ref)
     if (kind === 'userInput' && !data.userInputConfig?.fields.length) {
       const fields = jsonSchemaInputFields(graphSpec.inputSchema)
@@ -182,7 +277,7 @@ function graphSpecToCanvas(graphSpec: WorkflowGraphSpec, def: WorkflowCanvasSour
   nodes.push({
     id: 'end',
     type: 'end',
-    position: { x: 260 + Math.max(graphSpec.nodes?.length || 1, 1) * 240, y: 220 },
+    position: layered.get('end') || { x: 400 + Math.max(graphSpec.nodes?.length || 1, 1) * 340, y: 260 },
     data: { label: '结束', kind: 'end', configVersion: 2 },
   })
   return {
@@ -299,7 +394,20 @@ function emptyCanvas(): CanvasSnapshot {
   }
 }
 
-const CANVAS_BRANCH_SOURCE_NODE_KINDS = new Set<CanvasNodeKind>(['classifier', 'condition', 'approval', 'knowledge'])
+export const ERROR_BRANCH_HANDLE_ID = '__error__'
+
+export function isErrorEdgeCondition(condition?: string | null): boolean {
+  const normalized = (condition || '').trim().toLowerCase()
+  return normalized === 'error' || normalized === 'failure'
+}
+
+const CANVAS_BRANCH_SOURCE_NODE_KINDS = new Set<CanvasNodeKind>([
+  'classifier',
+  'condition',
+  'approval',
+  'knowledge',
+  'interaction',
+])
 
 export function normalizeCanvasEdgeHandles(
   edge: CanvasEdge,
@@ -307,6 +415,17 @@ export function normalizeCanvasEdgeHandles(
 ): CanvasEdge {
   const source = nodesById.get(edge.source)
   const sourceKind = source?.data?.kind
+  const condition = (edge.condition || edge.label || '').trim()
+
+  if (edge.sourceHandle === ERROR_BRANCH_HANDLE_ID || isErrorEdgeCondition(condition)) {
+    const canAttachErrorHandle = Boolean(sourceKind && sourceKind !== 'start' && sourceKind !== 'end')
+    return {
+      ...edge,
+      sourceHandle: canAttachErrorHandle ? ERROR_BRANCH_HANDLE_ID : undefined,
+      targetHandle: undefined,
+    }
+  }
+
   let sourceHandle = edge.sourceHandle || resolveCanvasSourceHandle(edge, source)
   let targetHandle = edge.targetHandle
 
@@ -334,6 +453,7 @@ export function normalizeCanvasSnapshot(snapshot: CanvasSnapshot): CanvasSnapsho
     edges: (snapshot.edges || []).map((edge) =>
       decorateSerializableEdge(normalizeCanvasEdgeHandles(edge, nodesById)),
     ),
+    ...(Array.isArray(snapshot.notes) && snapshot.notes.length ? { notes: snapshot.notes } : {}),
   }
 }
 
@@ -350,6 +470,16 @@ function isValidBranchSourceHandle(node: CanvasNode, handle: string): boolean {
   if (node.data.kind === 'knowledge') {
     return node.data.knowledgeConfig?.evidencePolicy === 'REQUIRED'
       && ['evidence', 'no_evidence'].includes(handle)
+  }
+  if (node.data.kind === 'interaction') {
+    const config = node.data.interactionConfig
+    if (config?.interactionType === 'CONFIRM_ACTION') {
+      return ['confirm', 'approve', 'reject', 'cancel', 'deny'].includes(handle)
+    }
+    if (config?.interactionType === 'USER_CHOICE' && !isMultiSelectUserChoice(config)) {
+      return interactionChoiceRouteItems(config).some((item) => item.routeId === handle)
+    }
+    return false
   }
   if (node.data.kind === 'loop') {
     // FOREACH v1 is linear: one success outgoing edge (always), no continue/done routes.
@@ -377,6 +507,13 @@ function conditionSourceHandleIds(node: CanvasNode): Set<string> {
   return ids
 }
 
+function canonicalConfirmHandle(route: string): string {
+  const lower = route.toLowerCase()
+  if (lower === 'confirm' || lower === 'approve') return 'confirm'
+  if (lower === 'reject' || lower === 'cancel' || lower === 'deny') return 'reject'
+  return route
+}
+
 function resolveCanvasSourceHandle(edge: CanvasEdge, source?: CanvasNode): string | undefined {
   if (!source) return undefined
   const kind = source.data.kind
@@ -386,7 +523,15 @@ function resolveCanvasSourceHandle(edge: CanvasEdge, source?: CanvasNode): strin
   if (condition === 'else' || condition === 'default') return 'else'
   if (condition.startsWith('route:')) {
     const route = condition.slice('route:'.length).trim()
-    return route || undefined
+    if (!route) return undefined
+    if (kind === 'interaction' && source.data.interactionConfig?.interactionType === 'CONFIRM_ACTION') {
+      return canonicalConfirmHandle(route)
+    }
+    return route
+  }
+  if (kind === 'interaction' && source.data.interactionConfig?.interactionType === 'CONFIRM_ACTION') {
+    const mapped = canonicalConfirmHandle(condition)
+    if (isValidBranchSourceHandle(source, mapped)) return mapped
   }
   if (isValidBranchSourceHandle(source, condition)) return condition
   return undefined

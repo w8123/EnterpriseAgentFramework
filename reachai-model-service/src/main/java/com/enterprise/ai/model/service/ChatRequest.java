@@ -46,5 +46,8 @@ public class ChatRequest {
         private String toolCallId;
 
         private String name;
+
+        @JsonAlias("image_urls")
+        private List<String> imageUrls;
     }
 }

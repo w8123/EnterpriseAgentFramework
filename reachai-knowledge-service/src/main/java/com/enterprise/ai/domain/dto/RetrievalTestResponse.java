@@ -41,7 +41,11 @@ public class RetrievalTestResponse {
         private Float keywordScore;
         private Float rerankScore;
         private String fileName;
+        private String fileType;
         private String fileId;
+        private String title;
+        private String elementType;
+        private String sectionPath;
         private String knowledgeBaseCode;
         private Integer chunkIndex;
         private Integer hitCount;

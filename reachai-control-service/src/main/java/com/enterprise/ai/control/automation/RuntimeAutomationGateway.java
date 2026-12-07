@@ -22,7 +22,7 @@ import java.util.List;
 import java.util.Map;
 
 @Service
-final class RuntimeAutomationGateway {
+class RuntimeAutomationGateway {
 
     private static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 
@@ -57,18 +57,43 @@ final class RuntimeAutomationGateway {
         return request("DELETE", path, query, null, actorId);
     }
 
+    ResponseEntity<Object> postWebhook(String path, Object body, String automationKey) {
+        return requestWithIdentity(
+                "POST",
+                path,
+                Map.of(),
+                body,
+                InternalServiceAuthHeaders.IDENTITY_SOURCE_WORKFLOW_API_KEY,
+                "webhook:" + automationKey);
+    }
+
     private ResponseEntity<Object> request(String method,
                                            String path,
                                            Map<String, ?> query,
                                            Object body,
                                            String actorId) {
+        return requestWithIdentity(
+                method,
+                path,
+                query,
+                body,
+                InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION,
+                actorId);
+    }
+
+    private ResponseEntity<Object> requestWithIdentity(String method,
+                                                       String path,
+                                                       Map<String, ?> query,
+                                                       Object body,
+                                                       String identitySource,
+                                                       String identityUserId) {
         byte[] payload = write(body);
         Map<String, String> headers = signer.sign(
                 method,
                 path,
-                InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION,
+                identitySource,
                 "default",
-                actorId,
+                identityUserId,
                 payload);
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(runtimeBaseUrl + path + query(query)))

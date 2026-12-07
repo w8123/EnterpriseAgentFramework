@@ -13,7 +13,6 @@ import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionCancellation
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.enterprise.ai.runtime.execution.RuntimeHttpApiToolExecutionPort;
-import com.enterprise.ai.runtime.execution.interaction.WorkflowApprovalAssignment;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionNodeHandler;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionType;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
@@ -35,6 +34,7 @@ import java.util.UUID;
 /** Executes governed interaction, Capability, and Page Bridge GraphSpec nodes. */
 final class RuntimeActionNodeHandlers {
 
+    static final String LITERAL_TOOL_ARGS_CONTEXT_KEY = "__reachaiLiteralToolArgs";
     private static final int DEFAULT_PAGE_BRIDGE_CONFIRMATION_TIMEOUT_MS = 90_000;
     private static final int DEFAULT_PAGE_BRIDGE_EXECUTION_TIMEOUT_MS = 30_000;
     private static final long DEFAULT_CAPABILITY_TIMEOUT_MS = 30_000L;
@@ -69,8 +69,13 @@ final class RuntimeActionNodeHandlers {
                                                        RuntimeNodeExecutionContext execution) {
         Map<String, Object> context = execution.variables();
         RuntimeEvalExecutionContext evaluation = RuntimeTrustedExecutionContexts.evaluation(context);
-        Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
-        WorkflowInteractionType interactionType = WorkflowInteractionType.from(config.get("interactionType"));
+        Map<String, Object> config = WorkflowInteractionUiRequestFactory.configOf(node);
+        WorkflowInteractionType interactionType = WorkflowInteractionType.resolve(config);
+        if (!interactionType.enabledForExecution()) {
+            return failure(WorkflowInteractionCodes.VARIANT_DISABLED,
+                    "INTERACTION variant is not enabled: " + interactionType.name(),
+                    node.getId(), "INTERACTION");
+        }
         WorkflowExecutionIdentity identity = RuntimeTrustedExecutionContexts.identity(context);
         if ((identity.source() == WorkflowExecutionIdentity.Source.AUTOMATION
                 || identity.source() == WorkflowExecutionIdentity.Source.AUTOMATION_EMPLOYEE)
@@ -86,96 +91,27 @@ final class RuntimeActionNodeHandlers {
                     "MCP tools/call cannot suspend for human interaction at node: " + node.getId(),
                     node.getId(), "INTERACTION");
         }
+        if (identity.source() == WorkflowExecutionIdentity.Source.WORKFLOW_EXTERNAL_API && interactionType.blocking()) {
+            return failure("WORKFLOW_EXTERNAL_API_INTERACTION_UNSUPPORTED",
+                    "外部 API 调用不能暂停等待人工交互：" + node.getId(), node.getId(), "INTERACTION");
+        }
         if (evaluation.isEvaluation() && interactionType.blocking()) {
             return evalSideEffectBlocked(node, "INTERACTION",
                     "Eval execution blocks stateful INTERACTION nodes because resumable sessions are not sandboxed",
                     evaluation);
         }
-        return WorkflowInteractionNodeHandler.execute(node, context);
+        boolean hasExplicitContinueRoute = execution.graph() != null
+                && RuntimeGraphEdgeRouter.hasExactRouteEdge(execution.graph(), node.getId(), "continue");
+        return WorkflowInteractionNodeHandler.execute(node, context, hasExplicitContinueRoute);
     }
 
     /**
      * HUMAN_APPROVAL pauses the run until the person running it approves or rejects, reusing the
-     * INTERACTION pause/resume state. Routes: approved / rejected. Automation, MCP and evaluation runs
-     * cannot pause and fail closed.
+     * INTERACTION pause/resume state. Routes: approved / rejected / timeout. Automation, MCP and
+     * evaluation runs cannot pause and fail closed.
      */
     RuntimeGraphSpecExecutionResult executeHumanApproval(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
-        Map<String, Object> context = execution.variables();
-        Map<String, Object> raw = node.getConfig() == null ? Map.of() : node.getConfig();
-        Map<String, Object> config = new LinkedHashMap<>();
-        if (raw.get("approvalConfig") instanceof Map<?, ?> nested) {
-            nested.forEach((key, value) -> config.put(String.valueOf(key), value));
-        }
-        raw.forEach((key, value) -> {
-            if (!"approvalConfig".equals(key) && value != null) config.put(key, value);
-        });
-        WorkflowExecutionIdentity identity = RuntimeTrustedExecutionContexts.identity(context);
-        if (identity.source() == WorkflowExecutionIdentity.Source.AUTOMATION) {
-            return failure("AUTOMATION_INTERACTION_REQUIRED",
-                    "定时自动化不能等待人工确认：" + node.getId(), node.getId(), "HUMAN_APPROVAL");
-        }
-        if (identity.source() == WorkflowExecutionIdentity.Source.MCP_REMOTE_CLIENT
-                || identity.source() == WorkflowExecutionIdentity.Source.MCP_EMPLOYEE) {
-            return failure("MCP_WORKFLOW_INTERACTION_UNSUPPORTED",
-                    "通过 MCP 调用时不能暂停等待人工确认：" + node.getId(), node.getId(), "HUMAN_APPROVAL");
-        }
-        RuntimeEvalExecutionContext evaluation = RuntimeTrustedExecutionContexts.evaluation(context);
-        if (evaluation.isEvaluation()) {
-            return evalSideEffectBlocked(node, "HUMAN_APPROVAL",
-                    "Eval execution blocks HUMAN_APPROVAL because resumable sessions are not sandboxed", evaluation);
-        }
-        Map<String, Object> interactionConfig = new LinkedHashMap<>();
-        interactionConfig.put("interactionType", "CONFIRM_ACTION");
-        interactionConfig.put("title", firstNonBlank(text(config.get("title")), node.getName(), "人工确认"));
-        String prompt = text(config.get("prompt"));
-        interactionConfig.put("message", valueResolver.renderTemplate(
-                prompt == null || prompt.isBlank() ? "{{ lastOutput }}" : prompt, context));
-        interactionConfig.put("outputAlias", firstNonBlank(text(config.get("outputAlias")), "approval_result"));
-        WorkflowApprovalAssignment assignment = WorkflowApprovalAssignment.fromNodeConfig(config);
-        if (assignment != null && assignment.isEmpty()) {
-            return failure("WORKFLOW_APPROVAL_ASSIGNEE_REQUIRED",
-                    "人工确认节点选择了指定审批人，但没有配置人员或角色：" + node.getId(), node.getId(), "HUMAN_APPROVAL");
-        }
-        Object timeout = config.get("timeoutSeconds");
-        if (timeout != null) {
-            interactionConfig.put("ttlSeconds", timeout);
-        } else if (assignment != null) {
-            interactionConfig.put("ttlSeconds", WorkflowApprovalAssignment.DEFAULT_TTL_SECONDS);
-        }
-        GraphSpec.Node synthetic = new GraphSpec.Node();
-        synthetic.setId(node.getId());
-        synthetic.setName(node.getName());
-        synthetic.setType("INTERACTION");
-        synthetic.setConfig(interactionConfig);
-        RuntimeGraphSpecExecutionResult result = WorkflowInteractionNodeHandler.execute(synthetic, context);
-        Map<String, Object> metadata = result.metadata() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(result.metadata());
-        metadata.put("nodeType", "HUMAN_APPROVAL");
-        // Only the Agent/Embed persistence path turns this into a named-approver wait; debug keeps the confirm card.
-        if (assignment != null && !result.success()) metadata.put(WorkflowApprovalAssignment.METADATA_KEY, assignment.toMap());
-        if (result.success()) {
-            String route = "confirm".equalsIgnoreCase(String.valueOf(metadata.get("route"))) ? "approved" : "rejected";
-            metadata.put("route", route);
-            metadata.put("lastRoute", route);
-            context.put("route", route);
-            context.put("lastRoute", route);
-            Map<String, Object> structured = new LinkedHashMap<>();
-            structured.put("approved", "approved".equals(route));
-            structured.put("decision", route);
-            WorkflowApprovalAssignment.copyDecisionFields(metadata.get("submittedPayload"), structured);
-            WorkflowApprovalAssignment.mergeOutput(context, firstNonBlank(text(config.get("outputAlias")), "approval_result"), structured);
-            metadata.put("structuredOutput", structured);
-            return new RuntimeGraphSpecExecutionResult(true, result.code(), "approved".equals(route) ? "已批准" : "已拒绝",
-                    node.getId(), "HUMAN_APPROVAL", result.steps(), metadata);
-        }
-        return new RuntimeGraphSpecExecutionResult(false, result.code(), result.answer(), node.getId(), "HUMAN_APPROVAL",
-                result.steps(), metadata);
-    }
-
-    private static String firstNonBlank(String... values) {
-        for (String value : values) {
-            if (value != null && !value.isBlank()) return value.trim();
-        }
-        return null;
+        return RuntimeHumanApprovalSupport.execute(node, execution, valueResolver, this);
     }
 
     RuntimeGraphSpecExecutionResult executeTool(GraphSpec.Node node,
@@ -325,14 +261,20 @@ final class RuntimeActionNodeHandlers {
         }
         if (invocation.httpStatus() != null) metadata.put("httpStatus", invocation.httpStatus());
         if (invocation.inputField() != null) metadata.put("inputField", invocation.inputField());
-        if (!invocation.success()) return new RuntimeGraphSpecExecutionResult(false, invocation.code(),
-                // A business system's own failure text (HTTP 200 with an error inside) is what the user needs to hear.
-                "HTTP_API_BUSINESS_ERROR".equals(invocation.code()) && invocation.output() instanceof String reason
-                        ? "业务系统返回失败：" + reason
-                        : "RUNTIME_HTTP_LOGIN_FAILED".equals(invocation.code())
-                                && invocation.output() instanceof String loginFailure
-                                ? loginFailure + "。请管理员在「接口鉴权」里核对登录凭据" : invocation.code(),
-                node.getId(), "TOOL", List.of(step("execute-node", node.getId())), metadata);
+        if (!invocation.success()) {
+            String errorText = invocation.code();
+            if ("HTTP_API_BUSINESS_ERROR".equals(invocation.code()) && invocation.output() instanceof String reason) {
+                errorText = "业务系统返回失败：" + reason;
+            } else if ("RUNTIME_HTTP_LOGIN_FAILED".equals(invocation.code())
+                    && invocation.output() instanceof String loginFailure) {
+                errorText = loginFailure + "。请管理员在「接口鉴权」里核对登录凭据";
+            } else if (invocation.code() != null && invocation.code().startsWith("RUNTIME_HTTP_EMPLOYEE_")
+                    && invocation.output() instanceof String employeeReason) {
+                errorText = employeeReason;
+            }
+            return new RuntimeGraphSpecExecutionResult(false, invocation.code(), errorText,
+                    node.getId(), "TOOL", List.of(step("execute-node", node.getId())), metadata);
+        }
         metadata.put("confirmedBusinessData", invocation.output() != null);
         if (invocation.output() != null) metadata.put("structuredOutput", invocation.output());
         return success(node, "TOOL", String.valueOf(invocation.output()), metadata, "execute-node");
@@ -665,6 +607,10 @@ final class RuntimeActionNodeHandlers {
             String input = firstText(text(context.get("lastOutput")), text(context.get("input")));
             return Map.of("input", input == null ? "" : input);
         }
+        if (Boolean.TRUE.equals(context.get(LITERAL_TOOL_ARGS_CONTEXT_KEY))) {
+            // Arguments generated by an LLM tool call are literal values and must not expand template syntax.
+            return new LinkedHashMap<>(mapping);
+        }
         Map<String, Object> input = new LinkedHashMap<>();
         for (Map.Entry<String, Object> entry : mapping.entrySet()) {
             input.put(entry.getKey(), valueResolver.renderInputValue(entry.getValue(), context));
@@ -703,17 +649,17 @@ final class RuntimeActionNodeHandlers {
         return failure("RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled", nodeId, nodeType);
     }
 
-    private RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId, String nodeType) {
+    RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId, String nodeType) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         if (StringUtils.hasText(nodeId)) metadata.put("nodeId", nodeId);
         if (StringUtils.hasText(nodeType)) metadata.put("nodeType", nodeType);
         return new RuntimeGraphSpecExecutionResult(false, code, answer, nodeId, nodeType, List.of(), metadata);
     }
 
-    private RuntimeGraphSpecExecutionResult evalSideEffectBlocked(GraphSpec.Node node,
-                                                                  String nodeType,
-                                                                  String message,
-                                                                  RuntimeEvalExecutionContext evaluation) {
+    RuntimeGraphSpecExecutionResult evalSideEffectBlocked(GraphSpec.Node node,
+                                                          String nodeType,
+                                                          String message,
+                                                          RuntimeEvalExecutionContext evaluation) {
         Map<String, Object> metadata = nodeMetadata(node, nodeType);
         metadata.put("evalMode", evaluation.mode().name());
         putIfPresent(metadata, "experimentId", evaluation.experimentId());
@@ -754,23 +700,14 @@ final class RuntimeActionNodeHandlers {
     private int intValue(Object value, int fallback) {
         if (value instanceof Number number) return number.intValue();
         if (value != null) {
-            try {
-                return Integer.parseInt(String.valueOf(value));
-            } catch (NumberFormatException ignored) {
-                // Use fallback.
-            }
+            try { return Integer.parseInt(String.valueOf(value)); } catch (NumberFormatException ignored) { }
         }
         return fallback;
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Object> mapValue(Object value) {
-        return value instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
-    }
-
-    private Object firstPresent(Object first, Object fallback) {
-        return first != null ? first : fallback;
-    }
+    private Map<String, Object> mapValue(Object value) { return value instanceof Map<?, ?> map ? (Map<String, Object>) map : null; }
+    private Object firstPresent(Object first, Object fallback) { return first != null ? first : fallback; }
 
     private String text(Object value) {
         if (value == null) return null;
@@ -779,14 +716,9 @@ final class RuntimeActionNodeHandlers {
     }
 
     private String firstText(String... values) {
-        for (String value : values) {
-            if (StringUtils.hasText(value)) return value.trim();
-        }
+        for (String value : values) { if (StringUtils.hasText(value)) return value.trim(); }
         return null;
     }
 
-    private record CapabilityInvocationControl(String invocationId,
-                                               String idempotencyKey,
-                                               long deadlineEpochMs) {
-    }
+    private record CapabilityInvocationControl(String invocationId, String idempotencyKey, long deadlineEpochMs) { }
 }

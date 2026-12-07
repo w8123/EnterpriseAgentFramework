@@ -175,6 +175,48 @@
               </span>
             </template>
           </el-table-column>
+          <el-table-column label="操作" width="224" fixed="right">
+            <template #default="{ row }">
+              <div class="row-actions" @click.stop>
+                <el-button
+                  v-if="canWriteWorkflow(row)"
+                  link
+                  type="primary"
+                  size="small"
+                  @click.stop="openWorkflow(row)"
+                >
+                  编排
+                </el-button>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  @click.stop="openWorkflowApp(row)"
+                >
+                  运行页
+                </el-button>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  @click.stop="openExternalApi(row)"
+                >
+                  API
+                </el-button>
+                <el-button
+                  v-if="canDeleteWorkflow(row)"
+                  link
+                  type="danger"
+                  size="small"
+                  :loading="deletingWorkflowId === row.id"
+                  :disabled="Boolean(deletingWorkflowId && deletingWorkflowId !== row.id)"
+                  @click.stop="handleDeleteWorkflow(row)"
+                >
+                  删除
+                </el-button>
+              </div>
+            </template>
+          </el-table-column>
 
           <template #empty>
             <div v-if="workflowListStatus === 'success'" class="workflow-table-empty-state">
@@ -355,6 +397,14 @@
         </LiquidGlassButton>
       </template>
     </AppDialog>
+
+    <WorkflowStudioExternalApiDrawer
+      v-if="externalApiTarget"
+      v-model:open="externalApiDrawerOpen"
+      :workflow-id="externalApiTarget.id"
+      :workflow-name="externalApiTarget.name || ''"
+      :can-manage="externalApiCanManage"
+    />
   </LiquidGlassPage>
 </template>
 
@@ -363,7 +413,7 @@ import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import AppDialog from '@/components/common/AppDialog.vue'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Upload } from '@element-plus/icons-vue'
 import { WORKFLOW_TEMPLATES, templateDocuments } from '@/utils/workflowTemplates'
 import { WORKFLOW_FILE_FORMAT, WORKFLOW_FILE_VERSION, parseWorkflowFile, stripEnvironmentBindings, workflowDependencies, type WorkflowFile } from '@/utils/workflowExchange'
@@ -374,7 +424,7 @@ import type { MetricStripItem } from '@/components/common/glassWorkbench'
 import { LiquidGlassButton, LiquidGlassFilterBar, LiquidGlassInput, LiquidGlassSelect, LiquidGlassTable, LiquidGlassPage } from '@/components/common/liquid-glass'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ProjectScopeState from '@/components/common/ProjectScopeState.vue'
-import { createWorkflow, listWorkflows } from '@/api/workflow'
+import { createWorkflow, deleteWorkflow, listWorkflows } from '@/api/workflow'
 import type { WorkflowWorkingCopy, WorkflowWorkingCopyInput } from '@/types/workflow'
 import type { ScanProject } from '@/types/scanProject'
 import { useAppStore } from '@/store/app'
@@ -392,8 +442,10 @@ import {
 import {
   hasPlatformGlobalPermissionGrant,
   hasPlatformResourcePermission,
+  PLATFORM_PERMISSION_WORKFLOW_PUBLISH,
   PLATFORM_PERMISSION_WORKFLOW_WRITE,
 } from '@/auth/platformAccess'
+import WorkflowStudioExternalApiDrawer from '@/views/workflow/studio-overlays/WorkflowStudioExternalApiDrawer.vue'
 import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
 import type {
   ProjectScopeQueryReference,
@@ -476,10 +528,30 @@ function canWriteWorkflow(row: WorkflowWorkingCopy) {
   return canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_WRITE, row.projectCode)
 }
 
+function canDeleteWorkflow(row: WorkflowWorkingCopy) {
+  return row.deletable === true && canWriteWorkflow(row)
+}
+
+function canPublishWorkflow(row: WorkflowWorkingCopy) {
+  return canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_PUBLISH, row.projectCode)
+}
+
+const externalApiDrawerOpen = ref(false)
+const externalApiTarget = ref<WorkflowWorkingCopy | null>(null)
+const externalApiCanManage = computed(() => (
+  externalApiTarget.value ? canPublishWorkflow(externalApiTarget.value) : false
+))
+
+function openExternalApi(row: WorkflowWorkingCopy) {
+  externalApiTarget.value = row
+  externalApiDrawerOpen.value = true
+}
+
 const workflowListStatus = ref<WorkflowListStatus>('idle')
 const loading = computed(() => workflowListStatus.value === 'loading')
 const workflowErrorMessage = ref('')
 const creating = ref(false)
+const deletingWorkflowId = ref('')
 const createDialogVisible = ref(false)
 const workflows = ref<WorkflowWorkingCopy[]>([])
 const keyword = ref('')
@@ -897,6 +969,61 @@ function openStudio(id: string) {
 
 function openWorkflow(row: WorkflowWorkingCopy) {
   openStudio(row.id)
+}
+
+function openWorkflowApp(row: WorkflowWorkingCopy) {
+  if (!scopeCanLoadData.value) return
+  void router.push(`/workflows/${encodeURIComponent(row.id)}/app`)
+}
+
+function extractWorkflowErrorMessage(error: unknown, fallback: string) {
+  const responseMessage = (error as { response?: { data?: { message?: unknown } } })?.response?.data?.message
+  if (typeof responseMessage === 'string' && responseMessage.trim()) return responseMessage.trim()
+  if (error instanceof Error && error.message.trim()) return error.message.trim()
+  return fallback
+}
+
+async function handleDeleteWorkflow(row: WorkflowWorkingCopy) {
+  if (!scopeCanLoadData.value || !canDeleteWorkflow(row) || deletingWorkflowId.value) return
+  const generation = workflowDataGeneration
+  const scopeKey = pageProjectScope.requestKey.value
+  const sessionId = platformSessionId.value
+  try {
+    await ElMessageBox.confirm(
+      `确认删除草稿「${row.name}」？删除后无法恢复。`,
+      '删除 Workflow 草稿',
+      {
+        type: 'warning',
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger',
+      },
+    )
+  } catch {
+    return
+  }
+
+  if (
+    !isCurrentWorkflowRequest(generation, scopeKey)
+    || platformSessionId.value !== sessionId
+    || !canDeleteWorkflow(row)
+  ) return
+
+  deletingWorkflowId.value = row.id
+  try {
+    await deleteWorkflow(row.id)
+    if (!isCurrentWorkflowRequest(generation, scopeKey) || platformSessionId.value !== sessionId) return
+    ElMessage.success('Workflow 草稿已删除')
+    await loadWorkflows()
+  } catch (error) {
+    if (isCurrentWorkflowRequest(generation, scopeKey) && platformSessionId.value === sessionId) {
+      ElMessage.error(extractWorkflowErrorMessage(error, '删除 Workflow 草稿失败'))
+    }
+  } finally {
+    if (!isUnmounted && deletingWorkflowId.value === row.id) {
+      deletingWorkflowId.value = ''
+    }
+  }
 }
 
 function backToProject() {
@@ -1333,8 +1460,8 @@ async function submitCreateWorkflow() {
 }
 
 function workflowInitial(value?: string | null) {
-  const trimmed = (value || 'W').trim()
-  return trimmed.slice(0, 1).toUpperCase()
+  const cleaned = (value || 'W').trim().replace(/^[\[\]【】()（）「」『』《》〈〉\-_#\s]+/, '')
+  return (cleaned || 'W').slice(0, 1).toUpperCase()
 }
 
 function workflowKindKey(value?: string | null) {
@@ -1719,6 +1846,12 @@ function workflowStatusClass(status?: string | null) {
 }
 .workflow-import-input {
   display: none;
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .create-template-grid {

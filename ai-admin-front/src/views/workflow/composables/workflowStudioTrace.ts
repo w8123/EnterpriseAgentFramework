@@ -4,6 +4,7 @@ export interface WorkflowNodeTraceState {
   nodeId: string
   status: 'success' | 'error' | 'waiting' | 'running'
   elapsedMs?: number
+  tokenCost?: number
   spanType?: string
   toolName?: string
   input?: string

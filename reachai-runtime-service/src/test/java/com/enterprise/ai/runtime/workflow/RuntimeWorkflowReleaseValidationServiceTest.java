@@ -285,23 +285,33 @@ class RuntimeWorkflowReleaseValidationServiceTest {
     }
 
     @Test
-    void knownNodeTypeWithoutRuntimeExecutorFailsPublishing() {
+    void mcpCallNodeValidatesRequiredServerUrlAndToolNameBeforePublishing() {
         RuntimeWorkflowReleaseValidationService service = service(mock(RuntimeControlCatalogClient.class));
-        RuntimeWorkflowDefinitionEntity workflow = workflow("""
+        RuntimeWorkflowDefinitionEntity invalidWorkflow = workflow("""
                 {
-                  "nodes":[{"id":"code","type":"DOCUMENT_EXTRACT","config":{"code":"return 1"}}],
+                  "nodes":[{"id":"mcp_1","type":"MCP_CALL","config":{"serverUrl":"ftp://invalid","toolName":""}}],
                   "edges":[],
-                  "entryNodeId":"code",
-                  "exitNodeIds":["code"]
+                  "entryNodeId":"mcp_1",
+                  "exitNodeIds":["mcp_1"]
                 }
                 """);
 
-        RuntimeWorkflowReleaseValidationResult result = service.validate(workflow);
+        RuntimeWorkflowReleaseValidationResult invalid = service.validate(invalidWorkflow);
 
-        assertFalse(result.valid());
-        assertTrue(hasError(result, "GRAPH_NODE_RUNTIME_UNSUPPORTED"));
-        assertFalse(hasError(result, "GRAPH_NODE_TYPE_UNSUPPORTED"));
-        assertFalse(hasError(result, "GRAPH_NODE_NOT_PUBLISHABLE"));
+        assertFalse(invalid.valid());
+        assertTrue(hasError(invalid, "GRAPH_MCP_SERVER_URL_INVALID"));
+        assertTrue(hasError(invalid, "GRAPH_MCP_TOOL_NAME_REQUIRED"));
+
+        RuntimeWorkflowDefinitionEntity validWorkflow = workflow("""
+                {
+                  "nodes":[{"id":"mcp_1","type":"MCP_CALL","config":{"serverUrl":"https://mcp.example.com/v1","toolName":"inventory.query"}}],
+                  "edges":[],
+                  "entryNodeId":"mcp_1",
+                  "exitNodeIds":["mcp_1"]
+                }
+                """);
+        RuntimeWorkflowReleaseValidationResult valid = service.validate(validWorkflow);
+        assertTrue(valid.valid());
     }
 
     @Test
@@ -809,8 +819,26 @@ class RuntimeWorkflowReleaseValidationServiceTest {
         RuntimeWorkflowReleaseValidationResult result = service.validate(workflow);
 
         assertTrue(result.valid());
-        assertTrue(hasWarning(result, "GRAPH_NODE_BETA"));
+        assertFalse(hasWarning(result, "GRAPH_NODE_BETA"));
         assertFalse(hasError(result, "GRAPH_NODE_NOT_PUBLISHABLE"));
+    }
+
+    @Test
+    void hypotheticalBetaNodeInCustomRegistryStillEmitsGraphNodeBetaWarning() {
+        RuntimeWorkflowReleaseValidationService service = openInteractionService();
+        RuntimeWorkflowDefinitionEntity wf = workflow("""
+                {
+                  "nodes":[{"id":"show","type":"INTERACTION","config":{"interactionType":"PRESENT_OUTPUT","component":"detail"}}],
+                  "edges":[],
+                  "entryNodeId":"show",
+                  "exitNodeIds":["show"]
+                }
+                """);
+
+        RuntimeWorkflowReleaseValidationResult result = service.validate(wf);
+
+        assertTrue(result.valid());
+        assertTrue(hasWarning(result, "GRAPH_NODE_BETA"));
     }
 
     @Test

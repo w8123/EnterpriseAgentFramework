@@ -31,13 +31,14 @@ public class BusinessSsoController {
 
     @GetMapping("/api/platform/auth/sso/{code}/start")
     public ResponseEntity<Void> start(@PathVariable String code, HttpServletRequest request) {
-        String location;
         try {
-            location = service.start(code, PlatformPublicOrigin.resolve(properties, request));
+            BusinessSsoService.StartOutcome started = service.startFlow(
+                    code, PlatformPublicOrigin.resolve(properties, request));
+            return redirect(started.location(), started.cookies());
         } catch (BusinessSsoException failure) {
-            location = "/login?sso_error=" + URLEncoder.encode(failure.getMessage(), StandardCharsets.UTF_8);
+            String location = "/login?sso_error=" + URLEncoder.encode(failure.getMessage(), StandardCharsets.UTF_8);
+            return redirect(location, List.of());
         }
-        return redirect(location, List.of());
     }
 
     @GetMapping("/api/platform/auth/sso/callback")

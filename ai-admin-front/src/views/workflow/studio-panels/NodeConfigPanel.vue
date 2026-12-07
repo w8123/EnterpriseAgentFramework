@@ -7,6 +7,7 @@
         :data="data"
         :node-id="nodeId"
         :canvas-nodes="canvasNodes"
+        :canvas-edges="canvasEdges"
         :model-options="modelOptions"
         :model-options-loading="modelOptionsLoading"
         :model-options-load-error="modelOptionsLoadError"
@@ -47,7 +48,7 @@
             <strong>输入字段</strong>
             <el-button size="small" type="primary" plain @click="addInputPort">添加输入</el-button>
           </div>
-          <div v-for="(port, index) in editableInputs" :key="port.id || index" class="contract-row input-contract-row">
+          <div v-for="(port, index) in editableInputs" :key="`in-${index}`" class="contract-row input-contract-row">
             <el-input v-model="port.id" placeholder="目标字段，如 query" @change="syncInputs" />
             <el-select v-model="port.type" placeholder="类型" @change="syncInputs">
               <el-option label="string" value="string" />
@@ -73,6 +74,7 @@
               :filter-method="filterVariableOptions"
               placeholder="选择变量来源"
               popper-class="studio-variable-select"
+              @visible-change="handleVariableVisibleChange"
               @change="(value: string) => bindInput(port.id || port.name || '', value)"
             >
               <el-option-group v-for="group in groupedVariableOptions" :key="group.group" :label="group.group">
@@ -110,7 +112,7 @@
             <strong>输出变量</strong>
             <el-button size="small" type="primary" plain @click="addOutputPort">添加输出</el-button>
           </div>
-          <div v-for="(port, index) in editableOutputs" :key="port.id || index" class="contract-row output-row">
+          <div v-for="(port, index) in editableOutputs" :key="`out-${index}`" class="contract-row output-row">
             <el-input v-model="port.id" placeholder="输出字段，如 answer" @change="syncOutputs" />
             <el-select v-model="port.type" placeholder="类型" @change="syncOutputs">
               <el-option label="string" value="string" />
@@ -133,6 +135,7 @@
         :data="data"
         :node-id="nodeId"
         :canvas-nodes="canvasNodes"
+        @validation-change="$emit('validationChange', $event)"
       />
       <ConfigSection title="高级" description="查看变量契约 JSON" collapsible>
         <pre class="contract-json">{{ contractJson }}</pre>
@@ -175,11 +178,13 @@ import KnowledgeWriteConfigPanel from './KnowledgeWriteConfigPanel.vue'
 import DocumentExtractConfigPanel from './DocumentExtractConfigPanel.vue'
 import McpConfigPanel from './McpConfigPanel.vue'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
+import { groupStudioVariableOptions } from './variableOptions'
 
 const props = defineProps<{
   data: CanvasNodeData
   nodeId?: string
   canvasNodes?: import('@/types/studio').CanvasNode[]
+  canvasEdges?: import('@/types/studio').CanvasEdge[]
   modelOptions: ModelInstance[]
   modelOptionsLoading: boolean
   modelOptionsLoadError: boolean
@@ -239,122 +244,17 @@ const editableInputs = ref<StudioPort[]>([])
 const editableOutputs = ref<StudioPort[]>([])
 
 const variableKeyword = ref('')
-const fallbackVariableOptions: StudioVariableOption[] = [
-  { value: 'params', label: '用户输入 · 全部参数', group: '用户输入', description: '用户输入节点写入的 params 对象' },
-  { value: 'params.question', label: '用户输入 · 用户问题', group: '用户输入', description: '用户输入节点的 question 字段' },
-  { value: 'sys.userId', label: '系统变量 · 当前用户 ID', group: '系统变量', description: '运行上下文中的用户标识' },
-  { value: 'sys.tenantId', label: '系统变量 · 租户 ID', group: '系统变量', description: '运行上下文中的租户标识' },
-  { value: 'sys.roles', label: '系统变量 · 用户角色', group: '系统变量', description: '当前用户角色列表' },
-  { value: 'input', label: '运行态 · 原始输入消息', group: '运行态变量', description: '本次运行的原始消息' },
-  { value: 'answer', label: '运行态 · 最终回答', group: '运行态变量', description: '当前已生成的 answer' },
-  { value: 'lastOutput', label: '运行态 · 上一步输出', group: '运行态变量', description: '便捷变量，适合快速串联原型' },
-  { value: 'lastRoute', label: '运行态 · 命中分支', group: '运行态变量', description: '条件或意图分类节点最近一次路由' },
-]
 
-const normalizedVariableOptions = computed<StudioVariableOption[]>(() => {
-  const map = new Map<string, StudioVariableOption>()
-  for (const item of fallbackVariableOptions) map.set(item.value, item)
-  for (const item of props.variableOptions) {
-    const option = normalizeVariableOption(item)
-    if (option.value) map.set(option.value, option)
-  }
-  return Array.from(map.values())
-})
-
-const groupedVariableOptions = computed(() => {
-  const keyword = variableKeyword.value.trim().toLowerCase()
-  const filtered = normalizedVariableOptions.value.filter((item) => {
-    if (!keyword) return true
-    return [item.label, item.value, item.group, item.description, item.source]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase()
-      .includes(keyword)
-  })
-  const groups = ['用户输入', '系统变量', '节点输出', '运行态变量', '高级表达式']
-  return groups
-    .map((group) => ({
-      group,
-      options: filtered.filter((item) => item.group === group),
-    }))
-    .filter((group) => group.options.length)
-})
+const groupedVariableOptions = computed(() =>
+  groupStudioVariableOptions(props.variableOptions, variableKeyword.value),
+)
 
 function filterVariableOptions(keyword: string) {
-  variableKeyword.value = keyword
+  variableKeyword.value = keyword || ''
 }
 
-function normalizeVariableOption(item: string | StudioVariableOption): StudioVariableOption {
-  if (typeof item !== 'string') {
-    return item
-  }
-  if (item.startsWith('sys.')) {
-    return {
-      value: item,
-      label: systemVariableLabel(item),
-      group: '系统变量',
-      description: item,
-    }
-  }
-  if (item.startsWith('nodeOutput.')) {
-    return {
-      value: item,
-      label: `节点输出 · ${item.replace('nodeOutput.', '')}`,
-      group: '节点输出',
-      description: item,
-    }
-  }
-  if (item.startsWith('var.')) {
-    return {
-      value: item,
-      label: `业务别名 · ${item.replace('var.', '')}`,
-      group: '节点输出',
-      description: item,
-    }
-  }
-  if (['input', 'answer', 'lastOutput', 'lastRoute', 'lastSuccess', 'lastError'].includes(item)) {
-    return {
-      value: item,
-      label: runtimeVariableLabel(item),
-      group: '运行态变量',
-      description: item,
-    }
-  }
-  if (item.startsWith('params')) {
-    return {
-      value: item,
-      label: item === 'params' ? '用户输入 · 全部参数' : `用户输入 · ${item.replace('params.', '')}`,
-      group: '用户输入',
-      description: item,
-    }
-  }
-  return {
-    value: item,
-    label: `表达式 · ${item}`,
-    group: '高级表达式',
-    description: item,
-  }
-}
-
-function systemVariableLabel(value: string) {
-  const labels: Record<string, string> = {
-    'sys.userId': '系统变量 · 当前用户 ID',
-    'sys.tenantId': '系统变量 · 租户 ID',
-    'sys.roles': '系统变量 · 用户角色',
-  }
-  return labels[value] || `系统变量 · ${value.replace('sys.', '')}`
-}
-
-function runtimeVariableLabel(value: string) {
-  const labels: Record<string, string> = {
-    input: '运行态 · 原始输入消息',
-    answer: '运行态 · 最终回答',
-    lastOutput: '运行态 · 上一步输出',
-    lastRoute: '运行态 · 命中分支',
-    lastSuccess: '运行态 · 上一步是否成功',
-    lastError: '运行态 · 上一步错误',
-  }
-  return labels[value] || `运行态 · ${value}`
+function handleVariableVisibleChange(visible: boolean) {
+  if (!visible) variableKeyword.value = ''
 }
 
 const inputMapping = computed(() => {

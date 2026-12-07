@@ -29,7 +29,12 @@
             <strong>{{ item.title }}</strong>
             <el-tag size="small" :type="statusTone(item.status)" effect="plain">{{ statusLabel(item.status) }}</el-tag>
           </div>
-          <p v-if="item.message" class="approval-message">{{ item.message }}</p>
+          <div
+            v-if="item.message"
+            class="approval-message approval-markdown"
+            data-testid="approval-markdown-body"
+            v-html="renderSafeMarkdown(item.message)"
+          />
           <small>
             {{ item.workflowName || '工作流' }}<template v-if="item.agentName"> · {{ item.agentName }}</template>
             · 发起人 {{ item.runnerName || '未知' }} · 发起于 {{ formatTime(item.createdAt) }}
@@ -38,7 +43,7 @@
           <small v-if="item.assignees" class="muted">审批人：{{ item.assignees }}</small>
           <small v-if="item.decision" class="approval-decision">
             {{ item.decision.approverName }}{{ item.decision.onBehalf ? '（代为处理）' : '' }}
-            {{ item.decision.decision === 'approved' ? '批准' : '拒绝' }}于 {{ formatTime(item.decision.decidedAt) }}
+            {{ item.decision.decision === 'approved' ? '批准' : item.decision.decision === 'timeout' ? '超时路由' : '拒绝' }}于 {{ formatTime(item.decision.decidedAt) }}
             <template v-if="item.decision.comment">：{{ item.decision.comment }}</template>
           </small>
         </div>
@@ -62,7 +67,11 @@
     >
       <div v-if="target" class="decision-body">
         <p><strong>{{ target.title }}</strong></p>
-        <p v-if="target.message" class="approval-message">{{ target.message }}</p>
+        <div
+          v-if="target.message"
+          class="approval-message approval-markdown"
+          v-html="renderSafeMarkdown(target.message)"
+        />
         <p class="muted">
           {{ target.workflowName || '工作流' }} · 发起人 {{ target.runnerName || '未知' }}
           <template v-if="!target.assignedToMe"> · 你是平台管理员，将代为处理</template>
@@ -102,6 +111,7 @@ import {
 } from '@/api/workflowApprovals'
 import { platformSessionUser } from '@/auth/platformSession'
 import { refreshWorkflowApprovalCount } from '@/composables/useWorkflowApprovalCount'
+import { renderSafeMarkdown } from '@/utils/safeMarkdown'
 
 const emit = defineEmits<{ pendingCount: [count: number] }>()
 
@@ -278,8 +288,30 @@ onMounted(() => { void load() })
   margin: 0;
   color: var(--text-primary);
   font-size: 13px;
-  white-space: pre-wrap;
   word-break: break-word;
+}
+
+.approval-markdown :deep(p) { margin: 0 0 6px; }
+.approval-markdown :deep(p:last-child) { margin-bottom: 0; }
+.approval-markdown :deep(ul),
+.approval-markdown :deep(ol) { margin: 4px 0 6px; padding-left: 18px; }
+.approval-markdown :deep(code) {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 12px;
+  background: var(--bg-muted, rgba(148, 163, 184, 0.16));
+}
+.approval-markdown :deep(table) {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 6px 0;
+  font-size: 12px;
+}
+.approval-markdown :deep(th),
+.approval-markdown :deep(td) {
+  border: 1px solid var(--border-subtle);
+  padding: 4px 8px;
+  text-align: left;
 }
 
 .approval-decision {

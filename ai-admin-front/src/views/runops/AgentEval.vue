@@ -5,9 +5,11 @@
       presentation="plain"
       action-presentation="inline"
       domain="agent"
-      eyebrow="运行中心 · 评测"
-      :title="`${agentName || agentId} · 对比实验`"
-      description="固定数据集版本、评分器版本与服务端目标指纹，对 DRAFT 候选和 ACTIVE 基线执行可恢复的只读回归实验。"
+      :eyebrow="isWorkflowTarget ? '运行中心 · 工作流评测' : '运行中心 · 评测'"
+      :title="`${targetName || targetId} · ${isWorkflowTarget ? '工作流评测' : '对比实验'}`"
+      :description="isWorkflowTarget
+        ? '直接对工作流已发布版本或草稿快照执行只读批量评测，支持确定性断言与 LLM-as-a-Judge 评分。'
+        : '固定数据集版本、评分器版本与服务端目标指纹，对 DRAFT 候选和 ACTIVE 基线执行可恢复的只读回归实验。'"
       show-back
       back-label="返回评测"
       @back="router.push('/runops/evals')"
@@ -16,13 +18,19 @@
         <RunCenterNav />
       </template>
       <template #tags>
-        <el-tag effect="light">服务端快照</el-tag>
+        <el-tag effect="light">{{ isWorkflowTarget ? 'Workflow 快照' : '服务端快照' }}</el-tag>
         <el-tag type="success" effect="light">异步可恢复</el-tag>
         <el-tag type="warning" effect="light">副作用阻断</el-tag>
       </template>
       <template #actions>
-        <LiquidGlassButton source="wallpaper" @click="router.push(`/agent/${agentId}/debug`)">调试</LiquidGlassButton>
-        <LiquidGlassButton source="wallpaper" :disabled="!selectedDatasetId" @click="openTraceDialog">从 Trace 反哺</LiquidGlassButton>
+        <LiquidGlassButton
+          source="wallpaper"
+          @click="router.push(isWorkflowTarget ? `/workflow/${targetId}/studio` : `/agent/${targetId}/debug`)"
+        >
+          {{ isWorkflowTarget ? '打开 Studio' : '调试' }}
+        </LiquidGlassButton>
+        <LiquidGlassButton v-if="!isWorkflowTarget" source="wallpaper" :disabled="!selectedDatasetId" @click="openTraceDialog">从 Trace 反哺</LiquidGlassButton>
+        <LiquidGlassButton source="wallpaper" @click="openSuiteDialog">新建 LLM 裁判套件</LiquidGlassButton>
         <LiquidGlassButton source="wallpaper" type="primary" @click="openDatasetDialog(false)">新建数据集</LiquidGlassButton>
       </template>
     </PageHeader>
@@ -109,7 +117,7 @@
           </template>
         </WorkbenchPanel>
 
-        <WorkbenchPanel class="glass-workspace-adaptive" title="实验设置" description="同一数据集版本、同一评分器套件下比较精确配置版本。">
+        <WorkbenchPanel class="glass-workspace-adaptive" title="实验设置" description="同一数据集版本、同一评分器套件（含确定性断言或 LLM-as-a-Judge）下比较精确版本。">
           <template #actions>
             <el-button
               type="primary"
@@ -121,25 +129,47 @@
             </el-button>
           </template>
           <div class="experiment-form-grid">
-            <el-form-item label="ACTIVE 基线">
+            <el-form-item :label="isWorkflowTarget ? '基线版本' : 'ACTIVE 基线'">
               <el-select v-model="experimentForm.baselineConfigVersionId" placeholder="选择基线版本">
                 <el-option
-                  v-for="config in configVersions"
-                  :key="config.id"
-                  :label="configLabel(config)"
-                  :value="config.id"
+                  v-for="item in versionOptions"
+                  :key="item.id"
+                  :label="item.label"
+                  :value="item.id"
                 />
               </el-select>
             </el-form-item>
-            <el-form-item label="候选版本（支持 DRAFT）">
+            <el-form-item v-if="!experimentForm.singleVariant" label="候选版本（支持 DRAFT）">
               <el-select v-model="experimentForm.candidateConfigVersionId" placeholder="选择候选版本">
                 <el-option
-                  v-for="config in configVersions"
-                  :key="config.id"
-                  :label="configLabel(config)"
-                  :value="config.id"
+                  v-for="item in versionOptions"
+                  :key="item.id"
+                  :label="item.label"
+                  :value="item.id"
                 />
               </el-select>
+            </el-form-item>
+            <el-form-item label="评分器套件">
+              <el-select
+                v-model="experimentForm.evaluatorSuiteVersionId"
+                clearable
+                placeholder="默认（确定性断言套件）"
+                data-testid="eval-suite-select"
+              >
+                <el-option
+                  v-for="suite in evaluatorSuites"
+                  :key="suite.id"
+                  :label="suiteOptionLabel(suite)"
+                  :value="suite.id"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item v-if="isWorkflowTarget" label="评测模式">
+              <el-switch
+                v-model="experimentForm.singleVariant"
+                active-text="单版本基准"
+                inactive-text="双版本对比"
+              />
             </el-form-item>
             <el-form-item label="重复次数">
               <el-input-number v-model="experimentForm.repeatCount" :min="1" :max="20" />
@@ -288,6 +318,9 @@
               </el-table-column>
               <el-table-column prop="elapsedMs" label="耗时(ms)" width="100" />
               <el-table-column prop="answer" label="回答" min-width="230" show-overflow-tooltip />
+              <el-table-column label="评分依据" min-width="220" show-overflow-tooltip>
+                <template #default="{ row }">{{ itemScoreSummary(row.id) }}</template>
+              </el-table-column>
               <el-table-column prop="errorCode" label="错误码" min-width="180" show-overflow-tooltip />
               <el-table-column label="Trace" width="90">
                 <template #default="{ row }">
@@ -353,6 +386,53 @@
         <LiquidGlassButton type="primary" :loading="importingTrace" @click="importTrace">生成新版本</LiquidGlassButton>
       </template>
     </AppDialog>
+
+    <AppDialog
+      v-model="suiteDialogVisible"
+      title="新建 LLM-as-a-Judge 评分套件"
+      description="配置裁判大模型与评分标准（Rubric），可单独使用或与确定性断言加权组合。"
+      width="680px"
+    >
+      <el-form label-position="top">
+        <el-form-item label="套件名称">
+          <el-input v-model="suiteForm.name" placeholder="例如：答案准确度与规范性 LLM 裁判" data-testid="llm-judge-suite-name" />
+        </el-form-item>
+        <el-form-item label="裁判模型实例（LLM）">
+          <el-select v-model="suiteForm.modelInstanceId" filterable placeholder="选择用于打分的模型" style="width: 100%">
+            <el-option
+              v-for="model in judgeModelOptions"
+              :key="model.id"
+              :label="`${model.name} / ${model.modelName}`"
+              :value="model.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="评分标准（Rubric）">
+          <el-input
+            v-model="suiteForm.rubric"
+            type="textarea"
+            :rows="5"
+            placeholder="例如：1. 回答准确命中预期事实；2. 无编造数据；3. 语言简洁结构清晰。"
+            data-testid="llm-judge-rubric"
+          />
+        </el-form-item>
+        <div class="experiment-form-grid">
+          <el-form-item label="LLM 裁判通过阈值">
+            <el-input-number v-model="suiteForm.passScore" :min="0" :max="1" :step="0.05" :precision="2" />
+          </el-form-item>
+          <el-form-item label="综合通过阈值">
+            <el-input-number v-model="suiteForm.passThreshold" :min="0" :max="1" :step="0.05" :precision="2" />
+          </el-form-item>
+        </div>
+        <el-form-item>
+          <el-checkbox v-model="suiteForm.includeDeterministic">同时保留确定性断言（运行时成功 + 断言检查 + LLM 裁判加权）</el-checkbox>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <LiquidGlassButton @click="suiteDialogVisible = false">取消</LiquidGlassButton>
+        <LiquidGlassButton type="primary" :loading="savingSuite" @click="saveLlmJudgeSuite">保存套件</LiquidGlassButton>
+      </template>
+    </AppDialog>
   </WorkbenchPage>
 </template>
 
@@ -366,37 +446,56 @@ import { LiquidGlassButton, LiquidGlassNotice } from '@/components/common/liquid
 import PageHeader from '@/components/common/PageHeader.vue'
 import AppDialog from '@/components/common/AppDialog.vue'
 import { getAgent } from '@/api/agent'
+import { getModelInstances } from '@/api/model'
+import { normalizeActiveModelInstances } from '@/utils/modelSelection'
 import RunCenterNav from '@/views/runops/components/RunCenterNav.vue'
 import EvalWorkerNotice from '@/views/runops/components/EvalWorkerNotice.vue'
-import { listAgentConfigVersions } from '@/api/workflow'
+import { getWorkflow, listAgentConfigVersions, listWorkflowVersions } from '@/api/workflow'
 import {
   cancelEvalOpsExperiment,
   createEvalOpsDataset,
   createEvalOpsDatasetVersion,
   createEvalOpsDatasetVersionFromTrace,
+  createEvalOpsEvaluatorSuite,
   createEvalOpsExperiment,
   getEvalOpsDataset,
   getEvalOpsExperiment,
   listEvalOpsDatasets,
+  listEvalOpsEvaluatorSuites,
   listEvalOpsExperiments,
 } from '@/api/agentEval'
 import type { AgentConfigVersion } from '@/types/agent'
+import type { ModelInstance } from '@/types/model'
 import type {
   EvalOpsDatasetDetail,
   EvalOpsDatasetItemInput,
   EvalOpsDatasetSummary,
+  EvalOpsEvaluatorConfig,
+  EvalOpsEvaluatorSuiteVersion,
   EvalOpsExperimentDetail,
   EvalOpsExperimentItem,
   EvalOpsExperimentSummary,
+  EvalTargetType,
 } from '@/types/agentEval'
+
+interface TargetVersionOption {
+  id: number
+  label: string
+  status: string
+}
 
 const route = useRoute()
 const router = useRouter()
-const agentId = String(route.params.id)
-const agentName = ref('')
+const targetId = String(route.params.id)
+const isWorkflowTarget = computed(() => route.meta?.targetType === 'WORKFLOW' || route.query.targetType === 'WORKFLOW')
+const targetType = computed<EvalTargetType>(() => (isWorkflowTarget.value ? 'WORKFLOW' : 'AGENT'))
+const targetName = ref('')
 const evalWorkerEnabled = ref<boolean>()
 const projectCode = ref('')
 const configVersions = ref<AgentConfigVersion[]>([])
+const versionOptions = ref<TargetVersionOption[]>([])
+const evaluatorSuites = ref<EvalOpsEvaluatorSuiteVersion[]>([])
+const judgeModelOptions = ref<ModelInstance[]>([])
 const datasets = ref<EvalOpsDatasetSummary[]>([])
 const experiments = ref<EvalOpsExperimentSummary[]>([])
 const selectedDatasetId = ref<number>()
@@ -407,10 +506,22 @@ const savingDataset = ref(false)
 const creatingExperiment = ref(false)
 const refreshingExperiment = ref(false)
 const importingTrace = ref(false)
+const savingSuite = ref(false)
 const datasetDialogVisible = ref(false)
 const traceDialogVisible = ref(false)
+const suiteDialogVisible = ref(false)
 const editingVersion = ref(false)
 let pollTimer: number | undefined
+
+const defaultWorkflowItems: EvalOpsDatasetItemInput[] = [
+  {
+    itemKey: 'wf-case-1',
+    message: '测试输入示例 1',
+    input: { query: '测试输入示例 1' },
+    expected: { success: true },
+    tags: ['workflow', 'smoke'],
+  },
+]
 
 const defaultItems: EvalOpsDatasetItemInput[] = [
   {
@@ -473,23 +584,36 @@ const traceForm = reactive({
 const experimentForm = reactive({
   baselineConfigVersionId: undefined as number | undefined,
   candidateConfigVersionId: undefined as number | undefined,
+  evaluatorSuiteVersionId: undefined as number | undefined,
+  singleVariant: false,
   repeatCount: 1,
   minCandidateScore: 0.8,
   maxScoreRegression: 0,
   maxLatencyRegressionRatio: 0.25,
 })
 
+const suiteForm = reactive({
+  name: '',
+  modelInstanceId: '',
+  rubric: '1. 回答内容准确完整，符合业务要求；\n2. 不编造数据，逻辑清晰简洁。',
+  passScore: 0.7,
+  passThreshold: 0.75,
+  includeDeterministic: true,
+})
+
 const sameConfigSelected = computed(() => Boolean(
-  experimentForm.baselineConfigVersionId
+  !experimentForm.singleVariant
+  && experimentForm.baselineConfigVersionId !== undefined
+  && experimentForm.candidateConfigVersionId !== undefined
   && experimentForm.baselineConfigVersionId === experimentForm.candidateConfigVersionId,
 ))
 
-const canStartExperiment = computed(() => Boolean(
-  datasetDetail.value?.currentVersion.id
-  && experimentForm.baselineConfigVersionId
-  && experimentForm.candidateConfigVersionId
-  && !sameConfigSelected.value,
-))
+const canStartExperiment = computed(() => {
+  if (!datasetDetail.value?.currentVersion.id) return false
+  if (experimentForm.baselineConfigVersionId === undefined) return false
+  if (experimentForm.singleVariant) return true
+  return experimentForm.candidateConfigVersionId !== undefined && !sameConfigSelected.value
+})
 
 const datasetDescription = computed(() => {
   if (!datasetDetail.value) return '选择数据集后查看当前不可变版本。'
@@ -512,14 +636,41 @@ const experimentStatusDescription = computed(() => {
   return `${value.completedTaskCount}/${value.taskCount} 已完成，${value.failedTaskCount} 个任务耗尽重试；刷新页面不会丢失队列状态。`
 })
 
-async function loadAgentAndConfigs() {
+async function loadTargetAndVersions() {
+  if (isWorkflowTarget.value) {
+    const [{ data: wf }, { data: versions }] = await Promise.all([
+      getWorkflow(targetId),
+      listWorkflowVersions(targetId),
+    ])
+    targetName.value = wf?.name || wf?.keySlug || targetId
+    projectCode.value = wf?.projectCode || ''
+    const list = Array.isArray(versions) ? versions : []
+    const options: TargetVersionOption[] = list.map((v) => ({
+      id: v.id,
+      label: `${v.version || `v${v.id}`} · ${v.status || 'UNKNOWN'} · #${v.id}`,
+      status: v.status || 'UNKNOWN',
+    }))
+    options.push({ id: 0, label: '当前草稿 (DRAFT)', status: 'DRAFT' })
+    versionOptions.value = options
+    const active = options.find((item) => item.status === 'ACTIVE') ?? options[0]
+    experimentForm.baselineConfigVersionId = active?.id
+    const candidate = options.find((item) => item.id !== active?.id)
+    experimentForm.candidateConfigVersionId = candidate?.id
+    if (options.length < 2) experimentForm.singleVariant = true
+    return
+  }
   const [{ data: agent }, { data: versions }] = await Promise.all([
-    getAgent(agentId),
-    listAgentConfigVersions(agentId),
+    getAgent(targetId),
+    listAgentConfigVersions(targetId),
   ])
-  agentName.value = agent.name || agent.keySlug || agentId
+  targetName.value = agent.name || agent.keySlug || targetId
   projectCode.value = agent.projectCode || ''
   configVersions.value = Array.isArray(versions) ? versions : []
+  versionOptions.value = configVersions.value.map((c) => ({
+    id: c.id,
+    label: configLabel(c),
+    status: c.status,
+  }))
   const active = configVersions.value.find((item) => item.status === 'ACTIVE')
     || configVersions.value.find((item) => item.id === agent.activeConfigVersionId)
   const draft = configVersions.value.find((item) => item.status === 'DRAFT')
@@ -528,14 +679,23 @@ async function loadAgentAndConfigs() {
     || configVersions.value.find((item) => item.id !== experimentForm.baselineConfigVersionId)?.id
 }
 
+async function loadEvaluatorSuites() {
+  try {
+    const { data } = await listEvalOpsEvaluatorSuites()
+    evaluatorSuites.value = Array.isArray(data) ? data : []
+  } catch {
+    evaluatorSuites.value = []
+  }
+}
+
 async function loadDatasets() {
-  const { data } = await listEvalOpsDatasets({ targetId: agentId })
+  const { data } = await listEvalOpsDatasets({ targetId, targetType: targetType.value })
   datasets.value = Array.isArray(data) ? data : []
   if (!selectedDatasetId.value && datasets.value.length) await selectDataset(datasets.value[0].id)
 }
 
 async function loadExperiments() {
-  const { data } = await listEvalOpsExperiments({ targetId: agentId })
+  const { data } = await listEvalOpsExperiments({ targetId, targetType: targetType.value })
   experiments.value = Array.isArray(data) ? data : []
 }
 
@@ -567,9 +727,78 @@ function openDatasetDialog(version: boolean) {
       enabled: item.enabled,
     })), null, 2)
   } else {
-    datasetForm.itemsJson = JSON.stringify(defaultItems, null, 2)
+    datasetForm.name = isWorkflowTarget.value ? `${targetName.value || 'Workflow'} 评测集` : 'Supervisor 核心回归'
+    datasetForm.description = isWorkflowTarget.value ? '工作流输入输出与 LLM 裁判回归' : 'zero/single/multi/replan/side-effect/policy-deny'
+    datasetForm.itemsJson = JSON.stringify(isWorkflowTarget.value ? defaultWorkflowItems : defaultItems, null, 2)
   }
   datasetDialogVisible.value = true
+}
+
+async function openSuiteDialog() {
+  suiteForm.name = ''
+  suiteDialogVisible.value = true
+  if (!judgeModelOptions.value.length) {
+    try {
+      const { data } = await getModelInstances({ modelType: 'LLM' })
+      judgeModelOptions.value = normalizeActiveModelInstances(data, 'LLM')
+      if (!suiteForm.modelInstanceId && judgeModelOptions.value.length) {
+        suiteForm.modelInstanceId = judgeModelOptions.value[0].id
+      }
+    } catch {
+      judgeModelOptions.value = []
+    }
+  }
+}
+
+async function saveLlmJudgeSuite() {
+  if (!suiteForm.name.trim()) return ElMessage.warning('请输入套件名称')
+  if (!suiteForm.modelInstanceId) return ElMessage.warning('请选择裁判模型实例')
+  if (!suiteForm.rubric.trim()) return ElMessage.warning('请填写评分标准（Rubric）')
+  const evaluators: EvalOpsEvaluatorConfig[] = []
+  if (suiteForm.includeDeterministic) {
+    evaluators.push(
+      { key: 'runtime_success', type: 'RUNTIME_SUCCESS', weight: 0.2, required: true },
+      { key: 'assertions', type: 'DETERMINISTIC_ASSERTIONS', weight: 0.3, required: false },
+      {
+        key: 'llm_judge',
+        type: 'LLM_JUDGE',
+        modelInstanceId: suiteForm.modelInstanceId,
+        rubric: suiteForm.rubric.trim(),
+        passScore: suiteForm.passScore,
+        weight: 0.5,
+        required: true,
+      },
+    )
+  } else {
+    evaluators.push({
+      key: 'llm_judge',
+      type: 'LLM_JUDGE',
+      modelInstanceId: suiteForm.modelInstanceId,
+      rubric: suiteForm.rubric.trim(),
+      passScore: suiteForm.passScore,
+      weight: 1.0,
+      required: true,
+    })
+  }
+  savingSuite.value = true
+  try {
+    const { data } = await createEvalOpsEvaluatorSuite({
+      name: suiteForm.name.trim(),
+      config: {
+        schemaVersion: 1,
+        passThreshold: suiteForm.passThreshold,
+        evaluators,
+      },
+    })
+    await loadEvaluatorSuites()
+    experimentForm.evaluatorSuiteVersionId = data.id
+    suiteDialogVisible.value = false
+    ElMessage.success(`评分套件「${data.name}」v${data.versionNo} 已保存`)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '创建评分套件失败'))
+  } finally {
+    savingSuite.value = false
+  }
 }
 
 async function saveDataset() {
@@ -592,8 +821,8 @@ async function saveDataset() {
       ElMessage.success('数据集新版本已发布')
     } else {
       const { data } = await createEvalOpsDataset({
-        targetType: 'AGENT',
-        targetId: agentId,
+        targetType: targetType.value,
+        targetId,
         projectCode: projectCode.value || undefined,
         name: datasetForm.name.trim(),
         description: datasetForm.description.trim(),
@@ -656,14 +885,22 @@ async function startExperiment() {
       ? crypto.randomUUID()
       : `eval-${Date.now()}-${Math.random().toString(16).slice(2)}`
     const { data } = await createEvalOpsExperiment({
-      targetType: 'AGENT',
-      targetId: agentId,
+      targetType: targetType.value,
+      targetId,
       projectCode: projectCode.value || undefined,
-      name: `${agentName.value || agentId} · v${datasetDetail.value.currentVersion.versionNo} 对比`,
+      name: `${targetName.value || targetId} · v${datasetDetail.value.currentVersion.versionNo} ${experimentForm.singleVariant ? '基准' : '对比'}`,
       datasetVersionId: datasetDetail.value.currentVersion.id,
+      ...(experimentForm.evaluatorSuiteVersionId ? { evaluatorSuiteVersionId: experimentForm.evaluatorSuiteVersionId } : {}),
+      ...(experimentForm.singleVariant ? { singleVariant: true } : {}),
       repeatCount: experimentForm.repeatCount,
-      baselineConfigVersionId: experimentForm.baselineConfigVersionId!,
-      candidateConfigVersionId: experimentForm.candidateConfigVersionId!,
+      baselineConfigVersionId: experimentForm.baselineConfigVersionId,
+      ...(experimentForm.singleVariant ? {} : { candidateConfigVersionId: experimentForm.candidateConfigVersionId }),
+      ...(isWorkflowTarget.value
+        ? {
+            baselineWorkflowVersionId: experimentForm.baselineConfigVersionId,
+            ...(experimentForm.singleVariant ? {} : { candidateWorkflowVersionId: experimentForm.candidateConfigVersionId }),
+          }
+        : {}),
       idempotencyKey,
       gateConfig: {
         minCandidateScore: experimentForm.minCandidateScore,
@@ -736,6 +973,17 @@ function configLabel(config: AgentConfigVersion) {
   return `v${config.versionNo} · ${config.status} · #${config.id}`
 }
 
+function suiteOptionLabel(suite: EvalOpsEvaluatorSuiteVersion) {
+  const hasLlmJudge = (suite.config?.evaluators || []).some((item) => item.type === 'LLM_JUDGE')
+  return `${suite.name} v${suite.versionNo}${hasLlmJudge ? ' · LLM 裁判' : ''}`
+}
+
+function itemScoreSummary(experimentItemId: number) {
+  const rows = (currentExperiment.value?.scores || []).filter((s) => s.experimentItemId === experimentItemId)
+  if (!rows.length) return '-'
+  return rows.map((s) => `${s.evaluatorKey}:${(s.score * 100).toFixed(0)}%${s.reason ? ` (${s.reason})` : ''}`).join('；')
+}
+
 function datasetItemName(itemId: number) {
   return currentExperiment.value?.datasetVersion.items.find((item) => item.id === itemId)?.itemKey || `#${itemId}`
 }
@@ -800,7 +1048,7 @@ function errorMessage(error: unknown, fallback: string) {
 onMounted(async () => {
   loading.value = true
   try {
-    await loadAgentAndConfigs()
+    await Promise.all([loadTargetAndVersions(), loadEvaluatorSuites()])
     await Promise.all([loadDatasets(), loadExperiments()])
     const requestedExperimentId = Number(route.query.experimentId)
     const initialExperiment = experiments.value.find(item => item.id === requestedExperimentId) ?? experiments.value[0]

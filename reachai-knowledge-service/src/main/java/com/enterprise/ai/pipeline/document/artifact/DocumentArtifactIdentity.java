@@ -25,7 +25,9 @@ final class DocumentArtifactIdentity {
     }
 
     static String key(String key) {
-        if (key == null || !key.startsWith("knowledge-document-import/") || key.length() > 768 || key.indexOf('\\') >= 0
+        if (key == null
+                || (!key.startsWith("knowledge-document-import/") && !key.startsWith("workflow-files/"))
+                || key.length() > 768 || key.indexOf('\\') >= 0
                 || key.chars().anyMatch(Character::isISOControl)) {
             throw new IllegalArgumentException("无效的文档工件 key");
         }

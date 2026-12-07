@@ -231,4 +231,41 @@ describe('knowledge evidence branch conditions', () => {
     knowledge.data.knowledgeConfig.evidencePolicy = 'OPTIONAL'
     expect(connectionCondition(knowledge, 'no_evidence')).toBe('always')
   })
+
+  it('resolves route conditions for HUMAN_APPROVAL timeout and INTERACTION CONFIRM_ACTION / USER_CHOICE handles', () => {
+    const approval = canvasNode('approval')
+    approval.data.approvalConfig = {
+      title: '确认',
+      prompt: '确认执行',
+      approvers: [],
+      timeoutSeconds: 1800,
+      onTimeout: 'route_timeout',
+    }
+    expect(connectionCondition(approval, 'timeout')).toBe('route:timeout')
+
+    const confirmIx = canvasNode('interaction')
+    confirmIx.data.interactionConfig = {
+      interactionType: 'CONFIRM_ACTION',
+      title: '确认',
+      component: 'CONFIRM',
+      fields: [],
+      outputAlias: 'confirm_out',
+    }
+    expect(connectionCondition(confirmIx, 'confirm')).toBe('route:confirm')
+    expect(connectionCondition(confirmIx, 'reject')).toBe('route:reject')
+
+    const choiceIx = canvasNode('interaction')
+    choiceIx.data.interactionConfig = {
+      interactionType: 'USER_CHOICE',
+      title: '选择',
+      component: 'CHOICE',
+      fields: [],
+      options: [{ value: 'opt_1', label: '选项1', route: 'custom_1' }],
+      outputAlias: 'choice_out',
+    }
+    expect(connectionCondition(choiceIx, 'custom_1')).toBe('route:custom_1')
+
+    choiceIx.data.interactionConfig.component = 'MULTI_SELECT'
+    expect(connectionCondition(choiceIx, 'custom_1')).toBe('always')
+  })
 })

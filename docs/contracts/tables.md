@@ -7,6 +7,9 @@
 | Table | Owner service | Additional direct access | Notes |
 | --- | --- | --- | --- |
 | `control_page_action_effect_generation` | `reachai-control-service` | - | 页面动作审核失效的单调版本 |
+| `control_project_resource_grant` | `reachai-control-service` | - | Control 动态维护的项目模型/知识库/执行器别名授权（叠加在 YAML 基线之上） |
+| `control_workflow_api_access` | `reachai-control-service` | - | 单个 Workflow 对外暴露 API 的开关、单秘钥 SHA-256 摘要、轮换版本与最近使用时间 |
+| `control_workflow_api_key` | `reachai-control-service` | - | 单个 Workflow 的命名多 API Key（SHA-256 摘要、有效期、单 Key 每分钟限流与单独吊销） |
 | `control_sdk_agent_registration_attempt` | `reachai-control-service` | - | 已验签项目中各代码 Agent 最近修订的登记结果及脱敏诊断 |
 | `control_page_action_effect_review` | `reachai-control-service` | - | 项目发布者对动作效应作出的不可变审核与撤销历史 |
 | `control_ai_tool_connection` | `reachai-control-service` | - | Employee's personal connection from their own AI tool (Claude Code, Codex…); key stored only as SHA-256 |
@@ -14,6 +17,7 @@
 | `control_activity_event` | `reachai-control-service` | - | 主动感知：业务系统 SDK 上报的员工操作和搜索（不含请求内容，已脱敏） |
 | `control_activity_setting` | `reachai-control-service` | - | 主动感知：每个业务系统的采集开关、搜索词、隐藏姓名和保留天数 |
 | `control_activity_insight` | `reachai-control-service` | - | 主动感知：归纳出的常用流程、易错步骤，以及推荐给员工的快捷操作 |
+| `control_employee_business_token` | `reachai-control-service` | - | 员工登录业务系统后托管的 AES-GCM 加密业务令牌（支持多实例 Control 共享与重启保留） |
 | `control_a2a_publication` | `reachai-control-service` | - | A2A Hub local Agent publication aggregate and current immutable revision |
 | `control_a2a_publication_revision` | `reachai-control-service` | - | Immutable A2A 1.0 Agent Card publication snapshot and conformance evidence |
 | `control_a2a_remote_agent` | `reachai-control-service` | - | Stable remote Agent catalog identity, trust and health state |
@@ -33,7 +37,7 @@
 | `control_a2a_conformance_run` | `reachai-control-service` | - | A2A TCK and publication preflight evidence |
 | `control_a2a_outbox` | `reachai-control-service` | - | Durable A2A dispatch and notification outbox without content bodies |
 | `runtime_automation` | `reachai-runtime-service` | - | Automation aggregate and current immutable-version projection |
-| `runtime_automation_version` | `reachai-runtime-service` | - | Exact Agent/Workflow target, schedule, policy, principal and input snapshot |
+| `runtime_automation_version` | `reachai-runtime-service` | - | Exact Agent/Workflow target, schedule or inbound Webhook trigger (auth/secret/mapping), policy, principal and input snapshot |
 | `runtime_automation_occurrence` | `reachai-runtime-service` | - | Idempotent nominal trigger occurrence and recoverable execution lease |
 | `runtime_automation_attempt` | `reachai-runtime-service` | - | Per-lease Automation execution attempt and bounded result evidence |
 | `runtime_automation_event` | `reachai-runtime-service` | - | Metadata-only Automation lifecycle and operator audit ledger |
@@ -163,6 +167,8 @@
 | `runtime_guard_decision_log` | `reachai-runtime-service` | - | Runtime guard decision log |
 | `runtime_interaction_event` | `reachai-runtime-service` | - | Runtime interaction event |
 | `runtime_interaction_session` | `reachai-runtime-service` | - | Runtime interaction session |
+| `runtime_project_workflow_execution` | `reachai-runtime-service` | - | Runtime project workflow executions, cross-instance idempotency keys, businessKey index, and OTLP trace snapshots |
+| `runtime_workflow_conversation` | `reachai-runtime-service` | - | Runtime multi-turn workflow conversation variables (`conversation.*`) and bounded turn history scoped by `(scope_key, workflow_id, conversation_id)` |
 | `knowledge_base` | `reachai-knowledge-service` | - | Knowledge base |
 | `knowledge_hit_log` | `reachai-knowledge-service` | - | Knowledge retrieval hit log |
 | `control_market_item` | `reachai-control-service` | - | Control marketplace item |

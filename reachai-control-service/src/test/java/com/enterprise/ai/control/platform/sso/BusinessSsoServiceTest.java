@@ -214,7 +214,7 @@ class BusinessSsoServiceTest {
         when(http.getJson(eq("https://mall.example.com/profile"), anyMap()))
                 .thenReturn(Map.of("data", Map.of("adminUserId", 3, "nickName", "店长")));
         when(userSync.syncKeepingRoles(any())).thenReturn(new SyncedBusinessUser(21L, "default", "local:m", "店长",
-                "mall", "3", "店长", List.of()));
+                "mall", "3", "店长", List.of(), true));
         when(userSync.sync(any())).thenReturn(new SyncedBusinessUser(21L, "default", "local:m", "店长",
                 "mall", "3", "店长", List.of("employee")));
 
@@ -257,17 +257,17 @@ class BusinessSsoServiceTest {
         passwordProvider(null, null, null);
         when(http.postBody(anyString(), anyString(), anyString(), anyMap())).thenReturn(Map.of());
 
-        for (int attempt = 0; attempt <= BusinessSsoService.MAX_PASSWORD_FAILURES; attempt++) {
+        for (int attempt = 0; attempt <= BusinessSsoService.MAX_IP_PASSWORD_FAILURES; attempt++) {
             MockHttpServletRequest request = new MockHttpServletRequest();
             request.setRemoteAddr("192.0.2.10");
             request.addHeader(header, "198.51.100." + attempt
                     + ("X-Forwarded-For".equals(header) ? ", 192.0.2.10" : ""));
             var outcome = service.passwordLogin("mall", "account-" + attempt, "guess", request);
-            assertThat(outcome.error()).contains(attempt < BusinessSsoService.MAX_PASSWORD_FAILURES
+            assertThat(outcome.error()).contains(attempt < BusinessSsoService.MAX_IP_PASSWORD_FAILURES
                     ? "账号或密码不对" : "试错次数太多");
         }
 
-        verify(http, org.mockito.Mockito.times(BusinessSsoService.MAX_PASSWORD_FAILURES))
+        verify(http, org.mockito.Mockito.times(BusinessSsoService.MAX_IP_PASSWORD_FAILURES))
                 .postBody(anyString(), anyString(), anyString(), anyMap());
     }
 
@@ -340,5 +340,59 @@ class BusinessSsoServiceTest {
                 .isEqualTo("{\"u\":\"a\\\"b\",\"p\":\"c\\\\d\"}");
         assertThat(BusinessSsoService.render("u={{username}}&p={{password}}", "a&b", "c=d", true))
                 .isEqualTo("u=a%26b&p=c%3Dd");
+        // Single-pass rendering: a username containing {{password}} must never expand the password into the body.
+        assertThat(BusinessSsoService.render("{\"u\":\"{{username}}\",\"p\":\"{{password}}\"}", "{{password}}", "top-secret", false))
+                .isEqualTo("{\"u\":\"{{password}}\",\"p\":\"top-secret\"}");
+    }
+
+    @Test
+    void rejectsWrappedSuccessFalseAndErrorProseOrNumericTokens() {
+        passwordProvider(null, null, null);
+        for (Map<String, Object> bad : List.of(
+                Map.<String, Object>of("success", false, "data", "tok-fake"),
+                Map.<String, Object>of("resultCode", 200, "data", "密码错误"),
+                Map.<String, Object>of("resultCode", 200, "data", 0),
+                Map.<String, Object>of("resultCode", 200, "data", "invalid token with spaces"))) {
+            when(http.postBody(anyString(), anyString(), anyString(), anyMap())).thenReturn(bad);
+            assertThat(service.passwordLogin("mall", "u-" + bad.hashCode(), "pw", new MockHttpServletRequest()).error())
+                    .isEqualTo("账号或密码不对");
+        }
+        verify(userSync, never()).syncKeepingRoles(any());
+    }
+
+    @Test
+    void defaultRoleIsNotRegrantedToExistingUsersWhoseRolesWereCleared() {
+        passwordProvider(null, null, "employee");
+        when(http.postBody(anyString(), anyString(), anyString(), anyMap()))
+                .thenReturn(Map.of("resultCode", 200, "data", "tok-existing"));
+        when(userSync.syncKeepingRoles(any())).thenReturn(new SyncedBusinessUser(22L, "default", "local:e", "老员工",
+                "mall", "old-emp", "老员工", List.of(), false));
+
+        assertThat(service.passwordLogin("mall", "old-emp", "pw", new MockHttpServletRequest()).error()).isNull();
+        verify(userSync, never()).sync(any());
+    }
+
+    @Test
+    void oauthStartFlowBindsStateToBrowserCookieAgainstLoginCsrf() {
+        BusinessSsoService.StartOutcome started = service.startFlow("yudao", "https://reachai.example.com");
+        String st = state(started.location());
+        assertThat(started.cookies()).isNotEmpty();
+
+        MockHttpServletRequest wrongCookieReq = new MockHttpServletRequest();
+        wrongCookieReq.setCookies(new jakarta.servlet.http.Cookie(BusinessSsoService.STATE_COOKIE_NAME, "wrong-nonce"));
+        BusinessSsoService.Outcome rejected = service.callback("code-1", st, null, wrongCookieReq);
+        assertThat(rejected.location()).contains("sso_error=");
+        verify(userSync, never()).syncKeepingRoles(any());
+
+        BusinessSsoService.StartOutcome started2 = service.startFlow("yudao", "https://reachai.example.com");
+        String st2 = state(started2.location());
+        String cookieHeader = started2.cookies().get(0);
+        String cookieVal = cookieHeader.substring(cookieHeader.indexOf('=') + 1, cookieHeader.indexOf(';'));
+        when(userSync.syncKeepingRoles(any())).thenReturn(new SyncedBusinessUser(11L, "default", "local:x", "张三",
+                "yudao-erp", "7", "张三", List.of("sales")));
+        MockHttpServletRequest validReq = new MockHttpServletRequest();
+        validReq.setCookies(new jakarta.servlet.http.Cookie(BusinessSsoService.STATE_COOKIE_NAME, cookieVal));
+        BusinessSsoService.Outcome accepted = service.callback("code-1", st2, null, validReq);
+        assertThat(accepted.location()).startsWith("/my/ai-tools#ticket=");
     }
 }

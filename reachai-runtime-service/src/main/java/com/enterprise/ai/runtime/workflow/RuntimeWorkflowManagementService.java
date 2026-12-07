@@ -75,6 +75,14 @@ public class RuntimeWorkflowManagementService {
     }
 
     @Transactional
+    public RuntimeWorkflowDefinitionView applySdkParamOverrides(String workflowId,
+                                                                java.util.Map<String, java.util.Map<String, Object>> overrides,
+                                                                String baseRevision) {
+        return RuntimeWorkflowDefinitionView.fromEntity(
+                definitions.applySdkParamOverrides(workflowId, overrides, baseRevision));
+    }
+
+    @Transactional
     public void delete(String workflowId) {
         definitions.delete(workflowId);
     }

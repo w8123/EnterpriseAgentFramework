@@ -46,6 +46,7 @@
     <slot name="composer">
       <ConversationComposer
         v-if="!hideComposer"
+        ref="composerRef"
         :disabled="composerDisabled"
         :show-stop="showStop"
         :placeholder="placeholder"
@@ -118,6 +119,7 @@ provide(APPROVAL_STATUS_FETCHER, () => props.fetchApprovalStatus)
 
 const AVATAR_HIDE_MAX_WIDTH = 480
 const conversationEl = ref<HTMLElement | null>(null)
+const composerRef = ref<InstanceType<typeof ConversationComposer> | null>(null)
 const narrow = ref(false)
 let conversationResizeObserver: ResizeObserver | null = null
 
@@ -183,6 +185,13 @@ onBeforeUnmount(() => {
   conversationResizeObserver?.disconnect()
   conversationResizeObserver = null
   window.removeEventListener('resize', measureConversation)
+})
+
+defineExpose({
+  fillDraft(value: string) {
+    composerRef.value?.setValue(value)
+    composerRef.value?.focus()
+  },
 })
 </script>
 

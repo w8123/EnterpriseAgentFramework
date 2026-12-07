@@ -37,6 +37,8 @@ public class RuntimeWorkflowApprovalInternalController {
 
     public record DecisionRequest(String decision, String comment, ApproverEnvelope approver) { }
 
+    public record WebhookDecisionRequest(String rawBody, Map<String, String> headers) { }
+
     @PostMapping("/internal/runtime/workflow-approvals/query")
     public ResponseEntity<?> query(HttpServletRequest httpRequest, @RequestBody QueryRequest request) {
         RuntimeWorkflowApprovalService.Approver approver = approver(httpRequest, request == null ? null : request.approver());
@@ -59,6 +61,18 @@ public class RuntimeWorkflowApprovalInternalController {
         RuntimeWorkflowApprovalService.Approver approver = approver(httpRequest, request == null ? null : request.approver());
         if (approver == null) return unauthorized();
         return ResponseEntity.ok(approvalService.decide(interactionId, approver, request.decision(), request.comment()));
+    }
+
+    @PostMapping("/internal/runtime/workflow-approvals/{interactionId}/webhook-decision")
+    public ResponseEntity<?> decideByWebhook(HttpServletRequest httpRequest,
+                                             @PathVariable String interactionId,
+                                             @RequestBody(required = false) WebhookDecisionRequest request) {
+        if (!verifiedApprovalWebhook(httpRequest, interactionId)) {
+            return unauthorized();
+        }
+        String rawBody = request == null ? "" : request.rawBody();
+        Map<String, String> headers = request == null || request.headers() == null ? Map.of() : request.headers();
+        return ResponseEntity.ok(approvalService.decideByWebhook(interactionId, headers, rawBody));
     }
 
     @GetMapping("/internal/runtime/workflow-approvals/{interactionId}/runner-status")
@@ -85,6 +99,18 @@ public class RuntimeWorkflowApprovalInternalController {
         }
         return new RuntimeWorkflowApprovalService.Approver(verified.identityUserId(), envelope.username().trim(),
                 envelope.displayName(), envelope.roles(), envelope.projectScope(), Boolean.TRUE.equals(envelope.admin()));
+    }
+
+    private static boolean verifiedApprovalWebhook(HttpServletRequest httpRequest, String interactionId) {
+        if (!StringUtils.hasText(interactionId)) return false;
+        Object attribute = httpRequest.getAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR);
+        if (!(attribute instanceof VerifiedInternalServiceAuth verified)
+                || !InternalServiceAuthHeaders.CALLER_CONTROL.equals(verified.caller())
+                || !InternalServiceAuthHeaders.IDENTITY_SOURCE_WORKFLOW_API_KEY.equals(verified.identitySource())
+                || !StringUtils.hasText(verified.identityUserId())) {
+            return false;
+        }
+        return ("wf-approval:" + interactionId.trim()).equals(verified.identityUserId().trim());
     }
 
     private static ResponseEntity<Map<String, Object>> unauthorized() {

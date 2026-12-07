@@ -50,4 +50,6 @@ process.on('SIGTERM', () => { void reach.stop().finally(() => server.close()) })
 
 业务索引写入使用 `indexUpsert`、`indexBatch`、`indexDelete`。回源能力必须声明 `businessIndexResolver: true` 和业务身份，输入为唯一必需的 `request` 对象，包含三个必需字符串 `resourceType`、`resourceId`、`expectedSourceVersion`。宿主查询真实行并验证用户可见性后，以 `BusinessIndexAccessScope.authorizeRow` 创建作用域，再由 `BusinessIndexResolution.createAuthorized` 返回；SDK 会核对已验证用户、租户、项目和请求对象。宿主负责真实数据权限判断。
 
+工作流侧提供 `ReachWorkflowClient`（基于项目精确正文签名，支持 `run`、`stream`、`start`、`awaitCompletion`、`signal`/`approve`/`reject`、`cancel`、`listByBusinessKey`、`getTrace`、`runBatch` 及 `verifyWebhookSignature`）与 `ReachGraph.workflow(...)` 流式 GraphSpec v2 构建器。
+
 开发时在此目录执行 `npm ci`、`npm test`、`npm run build`。共享签名向量和隔离测试不能代替真实业务系统与目标部署环境验收。

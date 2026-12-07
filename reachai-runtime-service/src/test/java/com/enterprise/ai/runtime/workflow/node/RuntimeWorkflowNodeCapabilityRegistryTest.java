@@ -28,10 +28,10 @@ class RuntimeWorkflowNodeCapabilityRegistryTest {
     }
 
     @Test
-    void knowledgeAndHttpAreBetaOpenAfterSecurityScopeClosed() {
+    void knowledgeAndHttpAreStableOpen() {
         for (String type : List.of("KNOWLEDGE_RETRIEVAL", "HTTP_REQUEST")) {
             RuntimeWorkflowNodeCapabilityDescriptor item = registry.find(type).orElseThrow();
-            assertEquals(WorkflowNodeMaturity.BETA, item.maturity());
+            assertEquals(WorkflowNodeMaturity.STABLE, item.maturity());
             assertTrue(item.runtimeExecutable());
             assertTrue(item.publishable());
             assertTrue(item.studioEnabled());
@@ -40,9 +40,9 @@ class RuntimeWorkflowNodeCapabilityRegistryTest {
     }
 
     @Test
-    void loopIsTemporarilyOpenForBrowserLiveE2E() {
+    void loopIsStableOpen() {
         RuntimeWorkflowNodeCapabilityDescriptor item = registry.find("LOOP").orElseThrow();
-        assertEquals(WorkflowNodeMaturity.BETA, item.maturity());
+        assertEquals(WorkflowNodeMaturity.STABLE, item.maturity());
         assertTrue(item.runtimeExecutable());
         assertTrue(item.publishable());
         assertTrue(item.studioEnabled());
@@ -50,11 +50,17 @@ class RuntimeWorkflowNodeCapabilityRegistryTest {
     }
 
     @Test
-    void plannedNodesStayClosed() {
+    void mcpCallIsStableOpenAndAnyPlannedNodesStayClosed() {
+        RuntimeWorkflowNodeCapabilityDescriptor mcp = registry.find("MCP_CALL").orElseThrow();
+        assertEquals(WorkflowNodeMaturity.STABLE, mcp.maturity());
+        assertTrue(mcp.runtimeExecutable());
+        assertTrue(mcp.publishable());
+        assertTrue(mcp.studioEnabled());
+        assertTrue(mcp.aiAuthoringEnabled());
+
         List<RuntimeWorkflowNodeCapabilityDescriptor> planned = registry.allCatalog().stream()
                 .filter(item -> item.maturity() == WorkflowNodeMaturity.PLANNED)
                 .toList();
-        assertFalse(planned.isEmpty());
         for (RuntimeWorkflowNodeCapabilityDescriptor item : planned) {
             assertFalse(item.runtimeExecutable(), item.type());
             assertFalse(item.publishable(), item.type());
@@ -65,9 +71,9 @@ class RuntimeWorkflowNodeCapabilityRegistryTest {
     }
 
     @Test
-    void interactionExposesOnlyDisplayOnlyPresentOutputVariant() {
+    void interactionExposesEnabledVariantsAsStableAndKeepsClosedVariantsBlocked() {
         RuntimeWorkflowNodeCapabilityDescriptor item = registry.find("INTERACTION").orElseThrow();
-        assertEquals(WorkflowNodeMaturity.BETA, item.maturity());
+        assertEquals(WorkflowNodeMaturity.STABLE, item.maturity());
         assertTrue(item.runtimeExecutable());
         assertFalse(item.publishable());
         assertTrue(item.studioEnabled());
@@ -88,13 +94,23 @@ class RuntimeWorkflowNodeCapabilityRegistryTest {
     }
 
     @Test
-    void pageActionIsPublishableBeta() {
+    void pageActionIsPublishableStable() {
         RuntimeWorkflowNodeCapabilityDescriptor item = registry.find("PAGE_ACTION").orElseThrow();
-        assertEquals(WorkflowNodeMaturity.BETA, item.maturity());
+        assertEquals(WorkflowNodeMaturity.STABLE, item.maturity());
         assertTrue(item.runtimeExecutable());
         assertTrue(item.publishable());
         assertTrue(item.studioEnabled());
         assertTrue(item.aiAuthoringEnabled());
+    }
+
+    @Test
+    void allTwentyThreeStudioCatalogNodesAreStable() {
+        List<RuntimeWorkflowNodeCapabilityDescriptor> studioNodes = registry.studioCatalog();
+        assertEquals(23, studioNodes.size());
+        for (RuntimeWorkflowNodeCapabilityDescriptor descriptor : studioNodes) {
+            assertEquals(WorkflowNodeMaturity.STABLE, descriptor.maturity(),
+                    "Expected STABLE maturity for studio node: " + descriptor.type());
+        }
     }
 
     @Test
@@ -123,7 +139,8 @@ class RuntimeWorkflowNodeCapabilityRegistryTest {
         assertTrue(studio.contains("PARALLEL"));
         assertTrue(studio.contains("LIST_OPERATOR"));
         assertTrue(studio.contains("SUB_WORKFLOW"));
-        assertEquals(21, studio.size());
+        assertTrue(studio.contains("MCP_CALL"));
+        assertEquals(23, studio.size());
     }
 
     @Test

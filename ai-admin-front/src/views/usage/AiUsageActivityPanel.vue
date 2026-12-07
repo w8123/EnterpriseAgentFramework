@@ -13,6 +13,7 @@ import {
   LiquidGlassTabs,
 } from '@/components/common/liquid-glass'
 import {
+  deleteActivityInsight,
   generateActivityInsights,
   getActivityInsights,
   getActivityReport,
@@ -63,7 +64,11 @@ const generationNotice = ref('')
 const models = ref<ModelInstance[]>([])
 const modelId = ref('')
 const drafts = ref<Record<number, string>>({})
+const titleDrafts = ref<Record<number, string>>({})
+const adviceDrafts = ref<Record<number, string>>({})
+const editingTextId = ref<number | null>(null)
 const savingId = ref<number | null>(null)
+const deletingId = ref<number | null>(null)
 
 const settingsOpen = ref(false)
 const settingDraft = ref<ActivitySetting | null>(null)
@@ -75,7 +80,7 @@ const systemName = (code: string) => props.systems.find((system) => system.proje
 const flows = computed(() => insights.value.filter((item) => item.kind === 'FLOW'))
 const pitfalls = computed(() => insights.value.filter((item) => item.kind === 'PITFALL'))
 const recommendedCount = computed(() => insights.value.filter((item) => item.status === 'RECOMMENDED').length)
-const retentionOptions = [30, 90, 180, 365]
+const retentionOptions = [7, 30, 90, 180, 365]
 
 async function load() {
   const current = ++sequence
@@ -136,6 +141,17 @@ async function loadModels() {
 
 function resetDrafts() {
   drafts.value = Object.fromEntries(insights.value.map((item) => [item.id, item.shortcutPrompt ?? '']))
+  titleDrafts.value = Object.fromEntries(insights.value.map((item) => [item.id, item.title ?? '']))
+  adviceDrafts.value = Object.fromEntries(insights.value.map((item) => [item.id, item.advice ?? '']))
+  editingTextId.value = null
+}
+
+function hasTextEdits(item: ActivityInsight) {
+  return (
+    (drafts.value[item.id] ?? '') !== (item.shortcutPrompt ?? '') ||
+    (titleDrafts.value[item.id] ?? '') !== (item.title ?? '') ||
+    (adviceDrafts.value[item.id] ?? '') !== (item.advice ?? '')
+  )
 }
 
 async function generate() {
@@ -151,11 +167,14 @@ async function generate() {
     if (current !== insightSequence) return
     insights.value = data.insights
     resetDrafts()
-    generationNotice.value =
+    const baseNotice =
       data.notice ||
       (data.flows + data.pitfalls
         ? `分析了 ${formatCount(data.events)} 条操作、${formatCount(data.sessions)} 段使用过程，找到 ${data.flows} 个常用流程、${data.pitfalls} 个易错步骤。`
         : '操作记录还不够多，没有找到重复出现的流程或经常失败的步骤。')
+    generationNotice.value = data.truncated
+      ? `${baseNotice}（记录过多，仅分析了最近的 ${formatCount(data.events)} 条）`
+      : baseNotice
   } catch (error) {
     if (current === insightSequence) insightError.value = message(error)
   } finally {
@@ -168,13 +187,25 @@ async function setStatus(item: ActivityInsight, status: ActivityInsightStatus) {
   const project = props.projectCode
   savingId.value = item.id
   try {
-    const { data } = await updateActivityInsight(project, item.id, {
+    const payload: { status: ActivityInsightStatus; shortcutPrompt: string; title?: string; advice?: string } = {
       status,
       shortcutPrompt: drafts.value[item.id] ?? item.shortcutPrompt ?? '',
-    })
+    }
+    const editedTitle = titleDrafts.value[item.id]
+    if (editedTitle !== undefined && editedTitle !== (item.title ?? '')) {
+      payload.title = editedTitle
+    }
+    const editedAdvice = adviceDrafts.value[item.id]
+    if (editedAdvice !== undefined && editedAdvice !== (item.advice ?? '')) {
+      payload.advice = editedAdvice
+    }
+    const { data } = await updateActivityInsight(project, item.id, payload)
     if (project !== props.projectCode) return
     insights.value = insights.value.map((row) => (row.id === item.id ? data : row))
     drafts.value[item.id] = data.shortcutPrompt ?? ''
+    titleDrafts.value[item.id] = data.title ?? ''
+    adviceDrafts.value[item.id] = data.advice ?? ''
+    if (editingTextId.value === item.id) editingTextId.value = null
     ElMessage.success(
       status === 'RECOMMENDED' ? '已推荐给员工，员工在对应页面打开 AI 助手就能看到' : '已更新',
     )
@@ -185,9 +216,34 @@ async function setStatus(item: ActivityInsight, status: ActivityInsightStatus) {
   }
 }
 
+async function removeInsight(item: ActivityInsight) {
+  if (!props.projectCode) return
+  const project = props.projectCode
+  deletingId.value = item.id
+  try {
+    await deleteActivityInsight(project, item.id)
+    if (project !== props.projectCode) return
+    insights.value = insights.value.filter((row) => row.id !== item.id)
+    ElMessage.success('已删除该条归纳')
+  } catch (error) {
+    ElMessage.error(message(error))
+  } finally {
+    deletingId.value = null
+  }
+}
+
 function openSettings() {
-  const setting = report.value?.setting
-  if (!setting) return
+  if (!props.projectCode) return
+  const setting = report.value?.setting ?? {
+    projectCode: props.projectCode,
+    enabled: true,
+    captureSearch: true,
+    hideUserNames: false,
+    retentionDays: 90,
+    updatedBy: null,
+    updatedAt: null,
+    saved: false,
+  }
   settingDraft.value = { ...setting }
   settingsOpen.value = true
 }
@@ -240,7 +296,7 @@ onBeforeUnmount(() => {
         员工在已接入的业务系统里做了哪些操作、搜了什么、在哪一步出错。只记录接口路径、搜索词和错误信息，不记录填写的内容。
       </p>
       <LiquidGlassButton
-        v-if="projectCode && report?.setting"
+        v-if="projectCode"
         :icon="Setting"
         :disabled="!canManage"
         :title="canManage ? '' : '需要管理人员权限'"
@@ -368,14 +424,36 @@ onBeforeUnmount(() => {
                 ><template v-if="item.status === 'RECOMMENDED'"> · 员工点过 {{ item.usedCount }} 次</template>
               </p>
               <label class="insight-prompt">
-                <span>员工点快捷操作时发给助手的话</span>
+                <span>员工点快捷操作时填入输入框的话（点击不会直接发送）</span>
                 <LiquidGlassInput
                   v-model="drafts[item.id]"
+                  type="textarea"
+                  :rows="2"
                   :disabled="!canManage || savingId === item.id"
                   maxlength="200"
                   placeholder="例如：帮我新增一个客户（填写客户名称）"
                 />
               </label>
+              <div v-if="editingTextId === item.id" class="insight-edit-fields">
+                <label class="insight-prompt">
+                  <span>标题</span>
+                  <LiquidGlassInput
+                    v-model="titleDrafts[item.id]"
+                    :disabled="!canManage || savingId === item.id"
+                    maxlength="120"
+                  />
+                </label>
+                <label class="insight-prompt">
+                  <span>给员工的提醒 / 建议</span>
+                  <LiquidGlassInput
+                    v-model="adviceDrafts[item.id]"
+                    type="textarea"
+                    :rows="2"
+                    :disabled="!canManage || savingId === item.id"
+                    maxlength="400"
+                  />
+                </label>
+              </div>
               <div v-if="canManage" class="insight-actions">
                 <LiquidGlassButton
                   v-if="item.status !== 'RECOMMENDED'"
@@ -385,11 +463,16 @@ onBeforeUnmount(() => {
                   >推荐给员工</LiquidGlassButton
                 >
                 <LiquidGlassButton
-                  v-else-if="drafts[item.id] !== (item.shortcutPrompt ?? '')"
+                  v-else-if="hasTextEdits(item)"
                   type="primary"
                   :loading="savingId === item.id"
                   @click="setStatus(item, 'RECOMMENDED')"
                   >保存修改</LiquidGlassButton
+                >
+                <LiquidGlassButton
+                  :disabled="savingId === item.id"
+                  @click="editingTextId = editingTextId === item.id ? null : item.id"
+                  >{{ editingTextId === item.id ? '收起文案编辑' : '编辑文案' }}</LiquidGlassButton
                 >
                 <LiquidGlassButton
                   v-if="item.status !== 'DISMISSED'"
@@ -402,6 +485,12 @@ onBeforeUnmount(() => {
                   :loading="savingId === item.id"
                   @click="setStatus(item, 'SUGGESTED')"
                   >恢复待定</LiquidGlassButton
+                >
+                <LiquidGlassButton
+                  :loading="deletingId === item.id"
+                  :disabled="savingId === item.id"
+                  @click="removeInsight(item)"
+                  >删除</LiquidGlassButton
                 >
               </div>
             </article>
@@ -441,7 +530,12 @@ onBeforeUnmount(() => {
         presentation="collection"
         class="usage-data-table"
       >
-        <el-table v-if="view === 'operations'" :data="report.operations" empty-text="暂无" row-key="operationKey">
+        <el-table
+          v-if="view === 'operations'"
+          :data="report.operations"
+          empty-text="暂无"
+          :row-key="(row: any) => `${row.projectCode}:${row.operationKey}`"
+        >
           <el-table-column label="操作" min-width="240"
             ><template #default="{ row }"
               ><div class="cell-stack">
@@ -465,7 +559,12 @@ onBeforeUnmount(() => {
             ><template #default="{ row }">{{ row.avgDurationMs == null ? '—' : `${formatCount(row.avgDurationMs)} ms` }}</template></el-table-column
           >
         </el-table>
-        <el-table v-else-if="view === 'keywords'" :data="report.keywords" empty-text="暂无搜索记录" row-key="keyword">
+        <el-table
+          v-else-if="view === 'keywords'"
+          :data="report.keywords"
+          empty-text="暂无搜索记录"
+          :row-key="(row: any) => `${row.projectCode}:${row.keyword}`"
+        >
           <el-table-column label="搜索词" min-width="200"
             ><template #default="{ row }"
               ><div class="cell-stack">
@@ -484,7 +583,12 @@ onBeforeUnmount(() => {
             ><template #default="{ row }">{{ formatDateTime(row.lastAt) }}</template></el-table-column
           >
         </el-table>
-        <el-table v-else-if="view === 'problems'" :data="report.problems" empty-text="最近没有失败的操作" row-key="operationKey">
+        <el-table
+          v-else-if="view === 'problems'"
+          :data="report.problems"
+          empty-text="最近没有失败的操作"
+          :row-key="(row: any) => `${row.projectCode}:${row.operationKey}:${row.errorMessage || ''}:${row.pagePath || ''}`"
+        >
           <el-table-column label="哪一步出错" min-width="200"
             ><template #default="{ row }"
               ><div class="cell-stack">
@@ -503,7 +607,12 @@ onBeforeUnmount(() => {
             ><template #default="{ row }">{{ formatCount(row.people) }}</template></el-table-column
           >
         </el-table>
-        <el-table v-else :data="report.people" empty-text="暂无" row-key="userId">
+        <el-table
+          v-else
+          :data="report.people"
+          empty-text="暂无"
+          :row-key="(row: any) => `${row.projectCode}:${row.userId}`"
+        >
           <el-table-column label="员工" min-width="180"
             ><template #default="{ row }"
               ><div class="cell-stack">
@@ -771,6 +880,10 @@ onBeforeUnmount(() => {
     font-size: 12px;
     color: var(--text-muted);
   }
+}
+.insight-edit-fields {
+  display: grid;
+  gap: 8px;
 }
 .insight-actions {
   display: flex;

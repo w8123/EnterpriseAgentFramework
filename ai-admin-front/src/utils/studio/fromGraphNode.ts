@@ -48,6 +48,51 @@ import {
 import { classifierOutputPorts, defaultPorts, interactionOutputPorts, userInputOutputPorts } from './ports'
 import { toolNestedConfigExtras, toolRuntimeConfigExtras } from './toolConfig'
 
+function mergeNestedConfig(config: Record<string, unknown>, nestedKey: string): Record<string, unknown> {
+  const nested = objectRecordValue(config[nestedKey])
+  const merged: Record<string, unknown> = { ...nested }
+  for (const [key, value] of Object.entries(config)) {
+    if (key === nestedKey || value === undefined || value === null) continue
+    if (typeof value === 'string' && value === '' && typeof nested[key] === 'string' && nested[key] !== '') continue
+    if (Array.isArray(value) && value.length === 0 && Array.isArray(nested[key]) && (nested[key] as unknown[]).length > 0) continue
+    merged[key] = value
+  }
+  return merged
+}
+
+function normalizeInteractionOptions(raw: unknown): InteractionNodeConfig['options'] {
+  if (!Array.isArray(raw)) return undefined
+  const normalized: NonNullable<InteractionNodeConfig['options']> = []
+  for (const item of raw) {
+    if (typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean') {
+      const val = String(item).trim()
+      if (val) normalized.push({ value: val, label: val })
+    } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const rec = item as Record<string, unknown>
+      const value = firstNonEmptyText(rec.value, rec.id, rec.key, rec.label)
+      if (!value) continue
+      const label = firstNonEmptyText(rec.label, rec.title, rec.name, value) || value
+      const description = stringValue(rec.description).trim()
+      const route = stringValue(rec.route).trim()
+      normalized.push({
+        value,
+        label,
+        ...(description ? { description } : {}),
+        ...(route ? { route } : {}),
+      })
+    }
+  }
+  return normalized.length ? normalized : undefined
+}
+
+function normalizeInteractionActions(raw: unknown): InteractionNodeConfig['actions'] {
+  if (!Array.isArray(raw)) return undefined
+  const actions = raw
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item))
+    .map((item) => ({ ...item }))
+  return actions.length ? actions : undefined
+}
+
 /** Restores Studio node configuration from GraphSpec, including legacy fields. */
 export function graphConfigToNodeData(
   kind: CanvasNodeKind,
@@ -94,21 +139,31 @@ export function graphConfigToNodeData(
     }
   }
   if (kind === 'interaction') {
-    const fields = schemaValue(config.fields)
-    const outputAlias = stringValue(config.outputAlias) || 'interaction_output'
+    const merged = mergeNestedConfig(config, 'interactionConfig')
+    const fields = schemaValue(merged.fields)
+    const outputAlias = stringValue(merged.outputAlias) || 'interaction_output'
+    const message = stringValue(merged.message)
+    const options = normalizeInteractionOptions(merged.options)
+    const actions = normalizeInteractionActions(merged.actions)
+    const protectedAction = stringValue(merged.protectedAction).trim()
+    const interactionType = interactionTypeValue(merged.interactionType)
     const interactionConfig = {
-      interactionType: interactionTypeValue(config.interactionType),
-      qualifiedName: stringValue(config.qualifiedName),
-      binding: interactionBindingValue(config.binding),
-      title: stringValue(config.title) || label,
-      component: interactionComponentValue(config.component),
+      interactionType,
+      qualifiedName: stringValue(merged.qualifiedName),
+      binding: interactionBindingValue(merged.binding),
+      title: stringValue(merged.title) || label,
+      ...(message ? { message } : {}),
+      component: interactionComponentValue(merged.component, interactionType),
       fields,
-      dataExpression: stringValue(config.dataExpression),
+      ...(options ? { options } : {}),
+      ...(actions ? { actions } : {}),
+      ...(protectedAction ? { protectedAction } : {}),
+      dataExpression: stringValue(merged.dataExpression),
       outputAlias,
-      dataSources: objectRecordValue(config.dataSources),
-      behavior: objectRecordValue(config.behavior),
-      presentation: objectRecordValue(config.presentation),
-      renderSchema: objectRecordValue(config.renderSchema),
+      dataSources: objectRecordValue(merged.dataSources),
+      behavior: objectRecordValue(merged.behavior),
+      presentation: objectRecordValue(merged.presentation),
+      renderSchema: objectRecordValue(merged.renderSchema),
     } satisfies InteractionNodeConfig
     return {
       ...common,
@@ -118,17 +173,18 @@ export function graphConfigToNodeData(
     }
   }
   if (kind === 'pageAction') {
-    const outputAlias = stringValue(config.outputAlias) || 'page_action_result'
+    const merged = mergeNestedConfig(config, 'pageActionConfig')
+    const outputAlias = stringValue(merged.outputAlias) || 'page_action_result'
     const pageActionConfig = {
-      projectCode: stringValue(config.projectCode),
-      pageKey: stringValue(config.pageKey),
-      routePattern: stringValue(config.routePattern) || stringValue(config.route),
-      actionKey: stringValue(config.actionKey),
-      title: stringValue(config.title) || label,
-      confirm: config.confirm === true,
-      args: stringRecord(config.args || config.inputMapping),
+      projectCode: stringValue(merged.projectCode),
+      pageKey: stringValue(merged.pageKey),
+      routePattern: stringValue(merged.routePattern) || stringValue(merged.route),
+      actionKey: stringValue(merged.actionKey),
+      title: stringValue(merged.title) || label,
+      confirm: merged.confirm === true,
+      args: stringRecord(merged.args || merged.inputMapping),
       outputAlias,
-      metadata: objectRecordValue(config.metadata),
+      metadata: objectRecordValue(merged.metadata),
     } satisfies PageActionNodeConfig
     return {
       ...common,
@@ -138,24 +194,32 @@ export function graphConfigToNodeData(
     }
   }
   if (kind === 'llm') {
-    const systemPrompt = firstNonEmptyText(config.systemPrompt, config.prompt, def.systemPrompt)
-    const userPrompt = firstNonEmptyText(config.userPrompt, '{{ input }}')
+    const nested = objectRecordValue(config.llmConfig)
+    const merged = { ...nested, ...config }
+    const systemPrompt = firstNonEmptyText(merged.systemPrompt, merged.prompt, def.systemPrompt)
+    const userPrompt = firstNonEmptyText(merged.userPrompt, '{{ input }}')
     return {
       ...common,
       llmConfig: {
-        modelInstanceId: stringValue(config.modelInstanceId) || def.modelInstanceId,
+        modelInstanceId: stringValue(merged.modelInstanceId) || def.modelInstanceId,
         systemPrompt,
         userPrompt,
-        messages: llmMessagesValue(config.messages, systemPrompt, userPrompt),
-        contextVariables: arrayValue(config.contextVariables),
-        modelParams: firstRecordValue(config.modelParams, config.options),
-        outputFormat: stringValue(config.outputFormat) === 'json' ? 'json' : 'text',
-        structuredOutput: config.structuredOutput === true || stringValue(config.outputFormat) === 'json',
-        strictJsonSchema: config.strictJsonSchema !== false,
-        outputSchema: schemaValue(config.outputSchema),
-        visionEnabled: config.visionEnabled === true,
-        visionInputs: arrayValue(config.visionInputs),
-        promptTemplateMode: stringValue(config.promptTemplateMode) === 'simple' ? 'simple' : 'messages',
+        messages: llmMessagesValue(merged.messages, systemPrompt, userPrompt),
+        contextVariables: arrayValue(merged.contextVariables),
+        modelParams: firstRecordValue(config.modelParams, config.options, nested.modelParams, nested.options),
+        outputFormat: stringValue(merged.outputFormat) === 'json' ? 'json' : 'text',
+        structuredOutput: merged.structuredOutput === true || stringValue(merged.outputFormat) === 'json',
+        strictJsonSchema: merged.strictJsonSchema !== false,
+        outputSchema: schemaValue(merged.outputSchema),
+        visionEnabled: merged.visionEnabled === true,
+        visionInputs: arrayValue(merged.visionInputs),
+        memoryEnabled: merged.memoryEnabled === true,
+        memoryWindowSize: typeof merged.memoryWindowSize === 'number'
+          ? Math.max(1, Math.min(20, Math.round(merged.memoryWindowSize)))
+          : undefined,
+        agentTools: arrayValue(merged.agentTools),
+        maxToolIterations: typeof merged.maxToolIterations === 'number' ? merged.maxToolIterations : undefined,
+        promptTemplateMode: stringValue(merged.promptTemplateMode) === 'simple' ? 'simple' : 'messages',
       } satisfies LlmNodeConfig,
     }
   }
@@ -212,25 +276,50 @@ export function graphConfigToNodeData(
     const nested = objectRecordValue(config.conditionConfig)
     const merged = { ...nested, ...config }
     delete merged.conditionConfig
-    const rawGroups = merged.conditionGroups ?? merged.groups
+    const rawGroups = merged.conditionGroups ?? merged.groups ?? merged.cases
+    const groups = Array.isArray(rawGroups)
+      ? rawGroups
+          .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
+          .map((group) => ({
+            ...group,
+            id: stringValue(group.id),
+            label: stringValue(group.label || group.name),
+            logic: (stringValue(group.logic || group.logicalOperator).toUpperCase() === 'OR' ? 'OR' : 'AND') as 'AND' | 'OR',
+            conditions: Array.isArray(group.conditions)
+              ? group.conditions
+                  .filter((c): c is Record<string, unknown> => !!c && typeof c === 'object')
+                  .map((c) => ({
+                    ...c,
+                    left: stringValue(c.left || c.variable),
+                    operator: stringValue(c.operator) || 'equals',
+                    right: c.right !== undefined ? c.right : c.value,
+                  }))
+              : [],
+          })) as ConditionNodeConfig['groups']
+      : []
     return {
       ...common,
       conditionConfig: {
-        groups: Array.isArray(rawGroups) ? rawGroups as ConditionNodeConfig['groups'] : [],
+        groups,
         defaultRoute: stringValue(merged.defaultRoute) || 'else',
       } satisfies ConditionNodeConfig,
     }
   }
   if (kind === 'parameter') {
     const nested = objectRecordValue(config.parameterConfig)
-    const mode = firstNonEmptyText(config.extractMode, config.mode, nested.extractMode, nested.mode)
+    const explicitMode = firstNonEmptyText(config.extractMode, config.mode, nested.extractMode, nested.mode)
+    const modelId = firstNonEmptyText(config.modelInstanceId, nested.modelInstanceId)
+    const instruction = firstNonEmptyText(config.instruction, nested.instruction)
+    const isLlm = explicitMode
+      ? explicitMode.toLowerCase() === 'llm'
+      : Boolean(modelId || instruction)
     return {
       ...common,
       parameterConfig: {
-        mode: mode.toLowerCase() === 'llm' ? 'llm' : 'expression',
-        modelInstanceId: firstNonEmptyText(config.modelInstanceId, nested.modelInstanceId),
-        inputExpression: firstNonEmptyText(config.inputExpression, nested.inputExpression),
-        systemPrompt: firstNonEmptyText(config.systemPrompt, nested.systemPrompt),
+        mode: isLlm ? 'llm' : 'expression',
+        modelInstanceId: modelId,
+        inputExpression: firstNonEmptyText(config.inputExpression, config.input, nested.inputExpression, nested.input),
+        systemPrompt: firstNonEmptyText(config.systemPrompt, nested.systemPrompt, instruction),
         userPrompt: firstNonEmptyText(config.userPrompt, nested.userPrompt),
         modelParams: firstRecordValue(
           config.modelParams,
@@ -238,19 +327,23 @@ export function graphConfigToNodeData(
           nested.modelParams,
           nested.options,
         ),
-        fields: schemaValue(config.fields || nested.fields),
+        fields: schemaValue(config.fields || config.parameters || nested.fields || nested.parameters),
       } satisfies ParameterNodeConfig,
     }
   }
   if (kind === 'answer') {
     const template = firstNonEmptyText(config.template, config.answer, config.content, config.message)
       || '{{ lastOutput }}'
+    const nestedAnswer = objectRecordValue(config.answerConfig)
     return {
       ...common,
       answerConfig: {
         template,
-        ...(config.directAnswer === true || objectRecordValue(config.answerConfig).directAnswer === true
+        ...(config.directAnswer === true || nestedAnswer.directAnswer === true
           ? { directAnswer: true }
+          : {}),
+        ...(config.continueAfterAnswer === true || nestedAnswer.continueAfterAnswer === true
+          ? { continueAfterAnswer: true }
           : {}),
       },
       template,
@@ -260,27 +353,61 @@ export function graphConfigToNodeData(
   if (kind === 'code') {
     const nested = objectRecordValue(config.codeConfig)
     const merged = { ...nested, ...config }
-    const javascript = stringValue(merged.language) === 'javascript'
+    const rawLang = stringValue(merged.language).toLowerCase()
+    const isJs = rawLang === 'javascript' || rawLang === 'js'
+    const isPy = rawLang === 'python' || rawLang === 'python3' || rawLang === 'py'
+    const scripted = isJs || isPy
+    const language = isPy ? 'python' as const : (isJs ? 'javascript' as const : 'expression' as const)
     const timeout = numberValue(merged.timeoutMs, 0)
     return {
       ...common,
       codeConfig: {
-        language: javascript ? 'javascript' as const : 'expression' as const,
+        language,
         code: stringValue(merged.code),
-        ...(javascript ? { inputs: stringRecord(merged.inputs) } : {}),
+        ...(scripted ? { inputs: stringRecord(merged.inputs) } : {}),
         outputs: stringRecord(merged.outputs),
-        ...(javascript && timeout > 0 ? { timeoutMs: timeout } : {}),
+        ...(scripted && timeout > 0 ? { timeoutMs: timeout } : {}),
       },
     }
   }
   if (kind === 'listOperator') {
     const nested = objectRecordValue(config.listConfig)
     const merged = { ...nested, ...config }
+    const operations: ListOperation[] = Array.isArray(merged.operations)
+      ? merged.operations
+          .filter((op): op is Record<string, unknown> => !!op && typeof op === 'object')
+          .map((op) => {
+            if (op.type === 'filter' && Array.isArray(op.conditions)) {
+              return {
+                ...op,
+                logic: (stringValue(op.logic || op.logicalOperator).toUpperCase() === 'OR' ? 'OR' : 'AND') as 'AND' | 'OR',
+                conditions: op.conditions
+                  .filter((c): c is Record<string, unknown> => !!c && typeof c === 'object')
+                  .map((c) => {
+                    const fieldName = stringValue(c.field)
+                    const fallbackLeft = fieldName
+                      ? (fieldName.startsWith('item.') || fieldName === 'item' ? fieldName : `item.${fieldName}`)
+                      : ''
+                    return {
+                      ...c,
+                      left: stringValue(c.left || c.variable) || fallbackLeft,
+                      operator: stringValue(c.operator) || 'equals',
+                      right: c.right !== undefined ? c.right : c.value,
+                    }
+                  }),
+              } as unknown as ListOperation
+            }
+            if (op.type === 'sort' && !op.order && op.direction) {
+              return { ...op, order: stringValue(op.direction).toLowerCase() === 'desc' ? 'desc' : 'asc' } as unknown as ListOperation
+            }
+            return op as unknown as ListOperation
+          })
+      : []
     return {
       ...common,
       listConfig: {
-        source: stringValue(merged.source),
-        operations: Array.isArray(merged.operations) ? merged.operations as ListOperation[] : [],
+        source: stringValue(merged.source || merged.input),
+        operations,
       },
     }
   }
@@ -292,9 +419,9 @@ export function graphConfigToNodeData(
       ...common,
       subWorkflowConfig: {
         workflowId: stringValue(merged.workflowId),
-        ...(stringValue(nested.workflowName) ? { workflowName: stringValue(nested.workflowName) } : {}),
+        ...(stringValue(merged.workflowName) ? { workflowName: stringValue(merged.workflowName) } : {}),
         ...(versionId > 0 ? { versionId } : {}),
-        ...(stringValue(nested.versionLabel) ? { versionLabel: stringValue(nested.versionLabel) } : {}),
+        ...(stringValue(merged.versionLabel) ? { versionLabel: stringValue(merged.versionLabel) } : {}),
         inputs: stringRecord(merged.inputs),
       },
     }
@@ -303,12 +430,14 @@ export function graphConfigToNodeData(
     const nested = objectRecordValue(config.classifierConfig)
     const merged = { ...nested, ...config }
     delete merged.classifierConfig
+    const modelInstanceId = stringValue(merged.modelInstanceId)
+    const rawStrategy = stringValue(merged.strategy) || (modelInstanceId ? 'HYBRID' : 'KEYWORD')
     const classifierConfig = {
-      inputExpression: stringValue(merged.inputExpression) || 'input',
-      strategy: classifierStrategyValue(merged.strategy),
-      classes: classifierClassesValue(merged.classes),
+      inputExpression: firstNonEmptyText(merged.inputExpression, merged.input) || 'input',
+      strategy: classifierStrategyValue(rawStrategy),
+      classes: classifierClassesValue(merged.classes ?? merged.categories),
       defaultRoute: stringValue(merged.defaultRoute) || 'else',
-      modelInstanceId: stringValue(merged.modelInstanceId),
+      modelInstanceId,
       confidenceThreshold: numberValue(merged.confidenceThreshold, 0.7),
       llmPrompt: stringValue(merged.llmPrompt),
       modelParams: firstRecordValue(
@@ -325,37 +454,52 @@ export function graphConfigToNodeData(
     }
   }
   if (kind === 'aggregate') {
+    const nested = objectRecordValue(config.aggregateConfig)
+    const merged = { ...nested, ...config }
     return {
       ...common,
       aggregateConfig: {
-        mode: aggregateModeValue(config.aggregateMode),
-        items: aggregateItemsValue(config.items),
-        template: stringValue(config.template),
+        mode: aggregateModeValue(merged.aggregateMode || merged.mode),
+        items: aggregateItemsValue(merged.items),
+        template: stringValue(merged.template),
       },
     }
   }
   if (kind === 'approval') {
+    const nested = objectRecordValue(config.approvalConfig)
+    const merged = { ...nested, ...config }
+    const outputAlias = stringValue(merged.outputAlias) || 'approval_result'
+    const onTimeout = (stringValue(merged.onTimeout) === 'route_timeout' ? 'route_timeout' : 'fail') as 'fail' | 'route_timeout'
+    const approvalConfig = {
+      title: stringValue(merged.title) || '人工确认',
+      prompt: stringValue(merged.prompt) || '{{ lastOutput }}',
+      approvers: arrayValue(merged.approvers),
+      timeoutSeconds: numberValue(merged.timeoutSeconds, 3600),
+      defaultRoute: stringValue(merged.defaultRoute) || 'approved',
+      approverMode: (stringValue(merged.approverMode).toUpperCase() === 'ASSIGNED' ? 'ASSIGNED' : 'RUNNER') as 'ASSIGNED' | 'RUNNER',
+      approverUsers: (Array.isArray(merged.approverUsers) ? merged.approverUsers : [])
+        .map((item: unknown) => {
+          if (item && typeof item === 'object') {
+            const record = item as Record<string, unknown>
+            return { username: stringValue(record.username), displayName: stringValue(record.displayName) || undefined }
+          }
+          return { username: stringValue(item), displayName: undefined }
+        })
+        .filter((item) => item.username),
+      approverRoles: arrayValue(merged.approverRoles).map((role) => stringValue(role)).filter(Boolean),
+      allowRunnerApprove: merged.allowRunnerApprove === true,
+      onTimeout,
+      notifyWebhookFormat: (['standard', 'feishu', 'dingtalk', 'wecom'].includes(stringValue(merged.notifyWebhookFormat))
+        ? stringValue(merged.notifyWebhookFormat)
+        : (stringValue(merged.notifyWebhookUrl) ? 'standard' : '')) as '' | 'standard' | 'feishu' | 'dingtalk' | 'wecom',
+      notifyWebhookUrl: stringValue(merged.notifyWebhookUrl) || '',
+      notifyWebhookSecret: stringValue(merged.notifyWebhookSecret) || '',
+    }
     return {
       ...common,
-      approvalConfig: {
-        title: stringValue(config.title) || '人工确认',
-        prompt: stringValue(config.prompt) || '{{ lastOutput }}',
-        approvers: arrayValue(config.approvers),
-        timeoutSeconds: numberValue(config.timeoutSeconds, 3600),
-        defaultRoute: stringValue(config.defaultRoute) || 'approved',
-        approverMode: (stringValue(config.approverMode).toUpperCase() === 'ASSIGNED' ? 'ASSIGNED' : 'RUNNER') as 'ASSIGNED' | 'RUNNER',
-        approverUsers: (Array.isArray(config.approverUsers) ? config.approverUsers : [])
-          .map((item: unknown) => {
-            if (item && typeof item === 'object') {
-              const record = item as Record<string, unknown>
-              return { username: stringValue(record.username), displayName: stringValue(record.displayName) || undefined }
-            }
-            return { username: stringValue(item), displayName: undefined }
-          })
-          .filter((item) => item.username),
-        approverRoles: arrayValue(config.approverRoles).map((role) => stringValue(role)).filter(Boolean),
-        allowRunnerApprove: config.allowRunnerApprove === true,
-      },
+      outputAlias,
+      outputs: defaultPorts('approval', 'output', outputAlias, { approvalConfig }),
+      approvalConfig,
     }
   }
   if (kind === 'loop') {
@@ -385,58 +529,81 @@ export function graphConfigToNodeData(
     }
   }
   if (kind === 'parallel') {
+    const nested = objectRecordValue(config.parallelConfig)
+    const merged = { ...nested, ...config }
     return {
       ...common,
       parallelConfig: normalizeParallelConfig({
-        maxConcurrency: numberValue(config.maxConcurrency, 4),
-        failureMode: stringValue(config.failureMode) === 'CONTINUE' ? 'CONTINUE' : 'FAIL_FAST',
+        maxConcurrency: numberValue(merged.maxConcurrency, 4),
+        failureMode: stringValue(merged.failureMode) === 'CONTINUE' ? 'CONTINUE' : 'FAIL_FAST',
       }),
     }
   }
   if (kind === 'knowledgeWrite') {
+    const nested = objectRecordValue(config.knowledgeWriteConfig)
+    const merged = { ...nested, ...config }
     return {
       ...common,
       knowledgeWriteConfig: {
-        knowledgeBaseCode: stringValue(config.knowledgeBaseCode || config.knowledgeBaseGroupId),
-        titleExpression: stringValue(config.titleExpression) || 'const:工作流写入',
-        contentExpression: stringValue(config.contentExpression) || 'lastOutput',
-        tags: arrayValue(config.tags),
-        mode: knowledgeWriteModeValue(config.writeMode),
+        knowledgeBaseCode: firstNonEmptyText(merged.knowledgeBaseCode, merged.knowledgeBaseGroupId),
+        titleExpression: firstNonEmptyText(merged.title, merged.titleExpression) || '工作流写入',
+        contentExpression: firstNonEmptyText(merged.content, merged.contentExpression) || 'lastOutput',
+        tags: arrayValue(merged.tags),
+        mode: knowledgeWriteModeValue(merged.writeMode || merged.mode),
       },
     }
   }
   if (kind === 'documentExtract') {
+    const merged = mergeNestedConfig(config, 'documentExtractConfig')
+    const maxChars = numberValue(merged.maxChars, 0)
     return {
       ...common,
       documentExtractConfig: {
-        sourceExpression: stringValue(config.sourceExpression) || 'lastOutput',
-        format: documentFormatValue(config.format),
-        fields: schemaValue(config.fields),
+        sourceExpression: firstNonEmptyText(merged.sourceExpression, merged.source, merged.fileRef) || 'lastOutput',
+        format: documentFormatValue(merged.format),
+        fields: schemaValue(merged.fields),
+        ...(maxChars > 0 ? { maxChars } : {}),
       },
     }
   }
   if (kind === 'mcp') {
+    const nested = objectRecordValue(config.mcpConfig)
+    const merged = { ...nested, ...config }
     return {
       ...common,
       mcpConfig: {
-        serverRef: stringValue(config.serverRef),
-        toolName: stringValue(config.toolName),
-        inputMapping: stringRecord(config.inputMapping),
+        serverUrl: stringValue(merged.serverUrl),
+        serverRef: stringValue(merged.serverRef),
+        toolName: stringValue(merged.toolName),
+        credentialRef: stringValue(merged.credentialRef),
+        timeoutMs: numberValue(merged.timeoutMs, 30000),
+        headers: stringRecord(merged.headers),
+        inputMapping: stringRecord(merged.inputMapping),
       },
     }
   }
   if (kind === 'http') {
+    const nested = objectRecordValue(config.httpConfig)
+    const merged = { ...nested, ...config }
     return {
       ...common,
       httpConfig: {
-        method: stringValue(config.method) || 'GET',
-        url: stringValue(config.url),
-        queryParams: stringRecord(config.queryParams),
-        headers: stringRecord(config.headers),
-        bodyType: ['json', 'text'].includes(stringValue(config.bodyType)) ? stringValue(config.bodyType) as 'json' | 'text' : 'none',
-        body: stringValue(config.body),
-        timeoutMs: numberValue(config.timeoutMs, 30000),
-        credentialRef: stringValue(config.credentialRef),
+        method: stringValue(merged.method) || 'GET',
+        url: stringValue(merged.url),
+        queryParams: stringRecord(merged.queryParams),
+        headers: stringRecord(merged.headers),
+        bodyType: (() => {
+          const raw = stringValue(merged.bodyType).toLowerCase()
+          if (raw === 'x-www-form-urlencoded') return 'form-urlencoded'
+          if (['json', 'text', 'form-urlencoded', 'form-data'].includes(raw)) {
+            return raw as 'json' | 'text' | 'form-urlencoded' | 'form-data'
+          }
+          return 'none'
+        })(),
+        body: stringValue(merged.body),
+        timeoutMs: numberValue(merged.timeoutMs, 30000),
+        credentialRef: stringValue(merged.credentialRef),
+        ...(merged.retryAllowNonIdempotent === true ? { retryAllowNonIdempotent: true } : {}),
       } satisfies HttpNodeConfig,
     }
   }
@@ -458,13 +625,35 @@ export function graphConfigToNodeData(
         }),
         // Missing means a legacy graph. Keep its historical linear fallback semantics.
         evidencePolicy: rawEvidencePolicy === 'REQUIRED' ? 'REQUIRED' : 'OPTIONAL',
+        ...(Array.isArray(merged.metadataFilters) && merged.metadataFilters.length
+          ? {
+              metadataFilters: merged.metadataFilters
+                .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+                .map((item) => ({
+                  field: (stringValue(item.field) || 'fileName') as import('@/types/studio').KnowledgeMetadataFilterField,
+                  operator: (stringValue(item.operator) || 'equals') as import('@/types/studio').KnowledgeMetadataFilterOperator,
+                  value: stringValue(item.value),
+                })),
+              metadataFilterLogic: stringValue(merged.metadataFilterLogic).toUpperCase() === 'OR' ? 'OR' as const : 'AND' as const,
+            }
+          : {}),
       } satisfies KnowledgeNodeConfig,
     }
   }
   if (kind === 'variable') {
+    const rawOps = Array.isArray(config.operations) ? config.operations : []
+    const variableOperations = rawOps
+      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+      .map((item) => ({
+        target: stringValue(item.target),
+        operator: (stringValue(item.operator) || 'set') as import('@/types/studio').VariableAssignOperator,
+        ...('value' in item ? { value: item.value } : {}),
+      }))
+      .filter((item) => Boolean(item.target))
     return {
       ...common,
       assignments: jsonValueRecord(config.assignments),
+      ...(variableOperations.length ? { variableOperations } : {}),
     }
   }
   return {

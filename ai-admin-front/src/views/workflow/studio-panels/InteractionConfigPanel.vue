@@ -120,13 +120,12 @@
         />
         <el-form-item label="渲染组件">
           <el-select v-model="config.component" :teleported="false">
-            <el-option label="表单" value="FORM" />
-            <el-option label="详情" value="DETAIL" />
-            <el-option label="列表" value="TABLE" />
-            <el-option label="列表卡片" value="LIST_CARD" />
-            <el-option label="卡片" value="CARD" />
-            <el-option label="报告" value="REPORT" />
-            <el-option label="自定义" value="CUSTOM" />
+            <el-option
+              v-for="item in availableComponentOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
           </el-select>
         </el-form-item>
         <el-form-item v-if="config.interactionType === 'PRESENT_OUTPUT'" label="回复展示">
@@ -144,6 +143,21 @@
         </el-form-item>
         <el-form-item label="输出别名">
           <el-input v-model="config.outputAlias" placeholder="interaction_output" />
+        </el-form-item>
+        <el-form-item
+          v-if="['CONFIRM_ACTION', 'USER_CHOICE', 'COLLECT_INPUT'].includes(config.interactionType)"
+          class="interaction-span-2"
+          label="提示文案"
+        >
+          <el-input
+            v-model="config.message"
+            type="textarea"
+            :rows="2"
+            placeholder="向用户展示的提示说明（支持 {{ 变量 }} 模板）"
+          />
+        </el-form-item>
+        <el-form-item v-if="config.interactionType === 'CONFIRM_ACTION'" label="受保护动作标识">
+          <el-input v-model="config.protectedAction" placeholder="可选，如 order.cancel" />
         </el-form-item>
         <el-form-item label="数据表达式">
           <el-select
@@ -165,6 +179,49 @@
         <el-form-item label="交互资产">
           <el-input v-model="config.qualifiedName" placeholder="可选，如 system.profile_collect" />
         </el-form-item>
+      </div>
+    </section>
+
+    <section v-if="config.interactionType === 'USER_CHOICE'" class="interaction-section options-section">
+      <div class="interaction-section-head">
+        <div>
+          <strong>候选项配置</strong>
+          <span>{{ (config.options || []).length }} 个选项，单选时每个选项生成独立分支句柄</span>
+        </div>
+        <el-button size="small" type="primary" plain @click="addChoiceOption">添加选项</el-button>
+      </div>
+      <el-empty v-if="!(config.options || []).length" description="暂无候选项" :image-size="72" />
+      <div v-else class="interaction-field-list">
+        <article
+          v-for="(option, optIndex) in config.options || []"
+          :key="optIndex"
+          class="interaction-field-card choice-option-card"
+        >
+          <header class="interaction-field-card-head">
+            <div class="field-title">
+              <span>{{ optIndex + 1 }}</span>
+              <strong>{{ option.label || option.value || '未命名选项' }}</strong>
+              <em>route:{{ option.route || option.value || '-' }}</em>
+            </div>
+            <div class="field-actions">
+              <el-button text type="danger" @click="removeChoiceOption(optIndex)">删除</el-button>
+            </div>
+          </header>
+          <div class="choice-option-grid">
+            <el-form-item label="选项值 (value)">
+              <el-input v-model="option.value" placeholder="option_1" />
+            </el-form-item>
+            <el-form-item label="展示文案 (label)">
+              <el-input v-model="option.label" placeholder="选项 1" />
+            </el-form-item>
+            <el-form-item label="路由标识 (可选)">
+              <el-input v-model="option.route" placeholder="默认使用 value" />
+            </el-form-item>
+            <el-form-item label="说明 (可选)">
+              <el-input v-model="option.description" placeholder="选项补充说明" />
+            </el-form-item>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -204,11 +261,14 @@
               <el-input v-model="field.description" placeholder="班组名称" />
             </el-form-item>
             <el-form-item label="类型">
-              <el-select v-model="field.type" :teleported="false">
+              <el-select v-model="field.type" :teleported="false" @change="handleFieldTypeChange(field)">
                 <el-option label="string" value="string" />
                 <el-option label="number" value="number" />
                 <el-option label="integer" value="integer" />
                 <el-option label="boolean" value="boolean" />
+                <el-option label="select" value="select" />
+                <el-option label="enum" value="enum" />
+                <el-option label="multi_select" value="multi_select" />
                 <el-option label="object" value="object" />
                 <el-option label="array" value="array" />
                 <el-option label="file" value="file" />
@@ -230,6 +290,29 @@
             <el-form-item label="数据源">
               <el-input v-model="field.datasource" placeholder="数据源 key / URL" />
             </el-form-item>
+          </div>
+
+          <div v-if="isChoiceField(field)" class="field-options-box">
+            <div class="field-options-head">
+              <strong>枚举候选项（options）</strong>
+              <el-button size="small" text type="primary" @click="addFieldOption(field)">添加候选项</el-button>
+            </div>
+            <div v-if="(field.options || []).length" class="field-options-list">
+              <div
+                v-for="(opt, optIdx) in field.options || []"
+                :key="optIdx"
+                class="field-option-row"
+              >
+                <el-input
+                  :model-value="String(opt.value ?? '')"
+                  placeholder="选项值 (value)"
+                  @update:model-value="(val: string) => { opt.value = val }"
+                />
+                <el-input v-model="opt.label" placeholder="展示文案 (label)" />
+                <el-button text type="danger" @click="removeFieldOption(field, optIdx)">删除</el-button>
+              </div>
+            </div>
+            <p v-else class="field-options-empty">尚未配置候选项，点击右上角「添加候选项」补充</p>
           </div>
 
           <div class="field-collect-row" :class="{ 'is-slot-enabled': field.slotFilling?.enabled }">
@@ -308,25 +391,29 @@
     <el-collapse class="interaction-advanced">
       <el-collapse-item title="数据源协议" name="dataSources">
         <el-input v-model="dataSourcesText" type="textarea" :rows="4" @change="syncJson('dataSources')" />
+        <p v-if="jsonErrors.dataSources" class="interaction-json-error" role="alert">{{ jsonErrors.dataSources }}</p>
       </el-collapse-item>
       <el-collapse-item title="多轮追问策略" name="behavior">
         <el-input v-model="behaviorText" type="textarea" :rows="4" @change="syncJson('behavior')" />
+        <p v-if="jsonErrors.behavior" class="interaction-json-error" role="alert">{{ jsonErrors.behavior }}</p>
       </el-collapse-item>
       <el-collapse-item title="渲染协议" name="renderSchema">
         <el-input v-model="renderSchemaText" type="textarea" :rows="4" @change="syncJson('renderSchema')" />
+        <p v-if="jsonErrors.renderSchema" class="interaction-json-error" role="alert">{{ jsonErrors.renderSchema }}</p>
       </el-collapse-item>
     </el-collapse>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, useFormDisabled } from 'element-plus'
 import type {
   CanvasNodeData,
   InteractionCallNodeRequest,
   InteractionBindingConfig,
   InteractionBindingSourceKind,
+  InteractionComponentType,
   InteractionNodeConfig,
   InteractionNodeType,
   InteractionPresentationMode,
@@ -345,6 +432,7 @@ const formDisabled = useFormDisabled()
 
 const props = defineProps<{
   data: CanvasNodeData
+  nodeId?: string
   variableOptions?: Array<string | StudioVariableOption>
   toolOptions?: BusinessMethodInfo[]
   toolOptionsLoading?: boolean
@@ -357,6 +445,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   createCallNode: [request: InteractionCallNodeRequest]
   retryMethods: []
+  'validation-change': [payload: { nodeId?: string; valid: boolean; message?: string }]
 }>()
 
 const bindingSourceOptions: Array<{ label: string; value: InteractionBindingSourceKind }> = [
@@ -417,8 +506,47 @@ const selectedBindingAsset = computed<BusinessMethodInfo | undefined>(() => {
 const dataSourcesText = ref('')
 const behaviorText = ref('')
 const renderSchemaText = ref('')
+const jsonErrors = reactive<Record<'dataSources' | 'behavior' | 'renderSchema', string>>({
+  dataSources: '',
+  behavior: '',
+  renderSchema: '',
+})
 
-const needsFields = computed(() => ['COLLECT_INPUT', 'USER_CHOICE', 'CONFIRM_ACTION', 'REVIEW_EDIT'].includes(config.value.interactionType))
+const PRESENT_OUTPUT_COMPONENTS: Array<{ label: string; value: InteractionComponentType }> = [
+  { label: '详情', value: 'DETAIL' },
+  { label: '卡片', value: 'CARD' },
+  { label: '列表', value: 'TABLE' },
+  { label: '列表卡片', value: 'LIST_CARD' },
+  { label: 'Markdown 文本', value: 'MARKDOWN' },
+]
+
+const availableComponentOptions = computed<Array<{ label: string; value: InteractionComponentType }>>(() => {
+  if (config.value.interactionType === 'PRESENT_OUTPUT') {
+    return PRESENT_OUTPUT_COMPONENTS
+  }
+  if (config.value.interactionType === 'USER_CHOICE') {
+    return [
+      { label: '单选列表', value: 'CHOICE' },
+      { label: '多选列表', value: 'MULTI_SELECT' },
+      { label: '自定义', value: 'CUSTOM' },
+    ]
+  }
+  if (config.value.interactionType === 'CONFIRM_ACTION') {
+    return [
+      { label: '确认卡片', value: 'CONFIRM' },
+      { label: '自定义', value: 'CUSTOM' },
+    ]
+  }
+  return [
+    { label: '表单', value: 'FORM' },
+    { label: '自定义', value: 'CUSTOM' },
+  ]
+})
+
+const needsFields = computed(() =>
+  ['COLLECT_INPUT', 'REVIEW_EDIT'].includes(config.value.interactionType)
+  || (config.value.fields?.length || 0) > 0,
+)
 
 const slotEnabledCount = computed(() => (config.value.fields || []).filter((field) => field.slotFilling?.enabled).length)
 
@@ -475,16 +603,79 @@ function selectInteractionType(value: InteractionNodeType) {
     return
   }
   config.value.interactionType = value
-  if (value === 'PRESENT_OUTPUT' && !config.value.component) {
-    config.value.component = 'DETAIL'
+  const prevBehavior = { ...(config.value.behavior || {}) }
+  if (value === 'PRESENT_OUTPUT') {
+    const allowed = new Set<InteractionComponentType>(['DETAIL', 'CARD', 'TABLE', 'LIST_CARD', 'MARKDOWN'])
+    if (!config.value.component || !allowed.has(config.value.component)) {
+      config.value.component = 'DETAIL'
+    }
+    config.value.behavior = {
+      ...prevBehavior,
+      blocking: false,
+      readonly: true,
+      skippable: false,
+    }
+    if (!config.value.presentation?.mode) {
+      config.value.presentation = { mode: 'card_only' }
+    }
+    return
   }
-  if (value === 'PRESENT_OUTPUT' && !config.value.presentation?.mode) {
-    config.value.presentation = { mode: 'card_only' }
+
+  if (config.value.presentation?.mode === 'text_only') {
+    config.value.presentation = { ...config.value.presentation, mode: 'text_and_card' }
   }
-  if (value !== 'PRESENT_OUTPUT' && !config.value.component) {
+
+  if (value === 'COLLECT_INPUT') {
+    config.value.component = 'FORM'
+    config.value.behavior = {
+      ...prevBehavior,
+      blocking: true,
+      readonly: false,
+    }
+    return
+  }
+
+  if (value === 'USER_CHOICE') {
+    if (config.value.component !== 'CHOICE' && config.value.component !== 'MULTI_SELECT') {
+      config.value.component = 'CHOICE'
+    }
+    config.value.behavior = {
+      ...prevBehavior,
+      blocking: true,
+      readonly: false,
+    }
+    if (!(config.value.options || []).length) {
+      config.value.options = [
+        { value: 'option_1', label: '选项 1' },
+        { value: 'option_2', label: '选项 2' },
+      ]
+    }
+    return
+  }
+
+  if (value === 'CONFIRM_ACTION') {
+    config.value.component = 'CONFIRM'
+    config.value.behavior = {
+      ...prevBehavior,
+      blocking: true,
+      readonly: false,
+    }
+    return
+  }
+
+  if (!config.value.component) {
     config.value.component = 'FORM'
   }
 }
+
+watch(
+  () => props.nodeId,
+  () => {
+    jsonErrors.dataSources = ''
+    jsonErrors.behavior = ''
+    jsonErrors.renderSchema = ''
+  },
+)
 
 watch(
   config,
@@ -495,9 +686,15 @@ watch(
     if (!samePorts(props.data.outputs, outputs)) {
       props.data.outputs = outputs
     }
-    dataSourcesText.value = JSON.stringify(value.dataSources || {}, null, 2)
-    behaviorText.value = JSON.stringify(value.behavior || {}, null, 2)
-    renderSchemaText.value = JSON.stringify(value.renderSchema || {}, null, 2)
+    if (!jsonErrors.dataSources) {
+      dataSourcesText.value = JSON.stringify(value.dataSources || {}, null, 2)
+    }
+    if (!jsonErrors.behavior) {
+      behaviorText.value = JSON.stringify(value.behavior || {}, null, 2)
+    }
+    if (!jsonErrors.renderSchema) {
+      renderSchemaText.value = JSON.stringify(value.renderSchema || {}, null, 2)
+    }
   },
   { deep: true, immediate: true },
 )
@@ -749,6 +946,48 @@ function removeField(index: number) {
   config.value.fields.splice(index, 1)
 }
 
+function addChoiceOption() {
+  config.value.options ||= []
+  const idx = config.value.options.length + 1
+  config.value.options.push({
+    value: `option_${idx}`,
+    label: `选项 ${idx}`,
+  })
+}
+
+function removeChoiceOption(index: number) {
+  config.value.options?.splice(index, 1)
+}
+
+function isChoiceField(field: StudioFieldSchema) {
+  return ['select', 'enum', 'multi_select'].includes((field.type || '').toLowerCase())
+    || ['select', 'radio', 'checkbox'].includes((field.component || '').toLowerCase())
+}
+
+function handleFieldTypeChange(field: StudioFieldSchema) {
+  if (['select', 'enum', 'multi_select'].includes(field.type)) {
+    if (!field.component || field.component === 'input') {
+      field.component = 'select'
+    }
+    if (!(field.options || []).length) {
+      field.options = [{ value: 'option_1', label: '选项 1' }]
+    }
+  }
+}
+
+function addFieldOption(field: StudioFieldSchema) {
+  field.options ||= []
+  const idx = field.options.length + 1
+  field.options.push({
+    value: `option_${idx}`,
+    label: `选项 ${idx}`,
+  })
+}
+
+function removeFieldOption(field: StudioFieldSchema, optIndex: number) {
+  field.options?.splice(optIndex, 1)
+}
+
 function syncFieldKey(field: StudioFieldSchema) {
   field.key = field.name
   if (!field.targetPath) {
@@ -758,9 +997,32 @@ function syncFieldKey(field: StudioFieldSchema) {
 
 function syncJson(field: 'dataSources' | 'behavior' | 'renderSchema') {
   const text = field === 'dataSources' ? dataSourcesText.value : field === 'behavior' ? behaviorText.value : renderSchemaText.value
+  const labelMap: Record<'dataSources' | 'behavior' | 'renderSchema', string> = {
+    dataSources: '数据源协议',
+    behavior: '多轮追问策略',
+    renderSchema: '渲染协议',
+  }
   try {
-    config.value[field] = JSON.parse(text || '{}')
+    const parsed = JSON.parse(text || '{}')
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      const msg = `${labelMap[field]}必须是 JSON 对象`
+      jsonErrors[field] = msg
+      emit('validation-change', { nodeId: props.nodeId, valid: false, message: msg })
+      ElMessage.error(msg)
+      return
+    }
+    jsonErrors[field] = ''
+    config.value[field] = parsed as Record<string, unknown>
+    const remainingError = jsonErrors.renderSchema || jsonErrors.behavior || jsonErrors.dataSources
+    if (remainingError) {
+      emit('validation-change', { nodeId: props.nodeId, valid: false, message: remainingError })
+    } else {
+      emit('validation-change', { nodeId: props.nodeId, valid: true })
+    }
   } catch {
+    const msg = `${labelMap[field]} JSON 格式不正确`
+    jsonErrors[field] = msg
+    emit('validation-change', { nodeId: props.nodeId, valid: false, message: msg })
     ElMessage.error('JSON 格式不正确')
   }
 }
@@ -943,6 +1205,10 @@ function assetLabel(item: BusinessMethodInfo) {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+
+  .interaction-span-2 {
+    grid-column: 1 / -1;
+  }
 
   :deep(.el-form-item) {
     display: grid;
@@ -1213,6 +1479,73 @@ function assetLabel(item: BusinessMethodInfo) {
 
 .field-slot-grid {
   padding-top: 2px;
+}
+
+.choice-option-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+
+  :deep(.el-form-item) {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+  }
+
+  :deep(.el-form-item__label) {
+    justify-content: flex-start;
+    height: auto;
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 1;
+  }
+}
+
+.field-options-box {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px dashed var(--border-subtle);
+  border-radius: 12px;
+  background: var(--surface-solid-disabled);
+}
+
+.field-options-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+
+  strong {
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 650;
+  }
+}
+
+.field-options-list {
+  display: grid;
+  gap: 8px;
+}
+
+.field-option-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.field-options-empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.interaction-json-error {
+  margin: 8px 0 0;
+  color: var(--status-danger);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .interaction-advanced {

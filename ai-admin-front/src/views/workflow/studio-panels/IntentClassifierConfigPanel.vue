@@ -5,7 +5,11 @@
         <el-segmented v-model="config.strategy" :options="strategyOptions" />
       </el-form-item>
       <el-form-item label="输入表达式">
-        <el-input v-model="config.inputExpression" placeholder="input / lastOutput / params.question" />
+        <StudioVariableSelect
+          v-model="config.inputExpression"
+          :variable-options="variableOptions"
+          placeholder="input / lastOutput / params.question"
+        />
       </el-form-item>
       <template v-if="showLlmSettings">
         <el-form-item label="模型实例">
@@ -43,7 +47,11 @@
           collapsible
           :default-open="!!config.llmPrompt"
         >
-          <el-form-item label="LLM Prompt">
+          <div class="field-table-head">
+            <strong>LLM Prompt</strong>
+            <StudioVariableInsertButton :variable-options="variableOptions" @insert="insertIntoPrompt" />
+          </div>
+          <el-form-item>
             <el-input
               v-model="config.llmPrompt"
               type="textarea"
@@ -65,11 +73,12 @@
         <el-input v-model="item.description" placeholder="语义描述（LLM/HYBRID 推荐填写）" />
         <el-input
           v-if="showKeywordSettings"
-          :model-value="item.keywords.join(', ')"
-          placeholder="关键词，逗号分隔"
-          @update:model-value="item.keywords = splitKeywords($event)"
+          v-model="keywordDrafts[index]"
+          placeholder="关键词，支持中英文逗号分隔"
+          @blur="commitKeywords(index)"
+          @change="commitKeywords(index)"
         />
-        <el-button text type="danger" @click="config.classes.splice(index, 1)">删除</el-button>
+        <el-button text type="danger" @click="removeClass(index)">删除</el-button>
       </div>
       <el-form-item label="默认分支">
         <el-input v-model="config.defaultRoute" placeholder="else" />
@@ -80,8 +89,10 @@
 
 <script setup lang="ts">
 import ConfigSection from './ConfigSection.vue'
-import { computed, watch } from 'vue'
-import type { CanvasNodeData, IntentClassifierNodeConfig } from '@/types/studio'
+import StudioVariableSelect from './StudioVariableSelect.vue'
+import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
+import { computed, ref, watch } from 'vue'
+import type { CanvasNodeData, IntentClassifierNodeConfig, StudioVariableOption } from '@/types/studio'
 import type { ModelInstance } from '@/types/model'
 import ModelSelectEmptyState from '@/components/model/ModelSelectEmptyState.vue'
 import { classifierOutputPorts } from '@/utils/studio'
@@ -91,6 +102,7 @@ const props = defineProps<{
   modelOptions: ModelInstance[]
   modelOptionsLoading: boolean
   modelOptionsLoadError: boolean
+  variableOptions?: Array<string | StudioVariableOption>
 }>()
 
 const emit = defineEmits<{
@@ -122,18 +134,49 @@ const config = computed<IntentClassifierNodeConfig>(() => {
 
 const showKeywordSettings = computed(() => config.value.strategy !== 'LLM')
 const showLlmSettings = computed(() => config.value.strategy === 'LLM' || config.value.strategy === 'HYBRID')
+const keywordDrafts = ref<string[]>([])
+
+function syncKeywordDrafts() {
+  keywordDrafts.value = (config.value.classes || []).map((item) => (item.keywords || []).join(', '))
+}
+
+watch(
+  () => [props.data, config.value.classes.length],
+  () => syncKeywordDrafts(),
+  { immediate: true },
+)
 
 function handleModelSelectVisible(visible: boolean) {
   if (visible) emit('reloadModelOptions')
 }
 
 function addClass() {
+  const used = new Set(config.value.classes.map((c) => c.id))
+  let idx = config.value.classes.length + 1
+  while (used.has(`route_${idx}`)) idx += 1
   config.value.classes.push({
-    id: `route_${config.value.classes.length + 1}`,
-    label: `分支 ${config.value.classes.length + 1}`,
+    id: `route_${idx}`,
+    label: `分支 ${idx}`,
     description: '',
     keywords: [],
   })
+  keywordDrafts.value.push('')
+}
+
+function removeClass(index: number) {
+  config.value.classes.splice(index, 1)
+  keywordDrafts.value.splice(index, 1)
+}
+
+function commitKeywords(index: number) {
+  const item = config.value.classes[index]
+  if (!item) return
+  item.keywords = splitKeywords(keywordDrafts.value[index] || '')
+  keywordDrafts.value[index] = item.keywords.join(', ')
+}
+
+function insertIntoPrompt(token: string) {
+  config.value.llmPrompt = `${config.value.llmPrompt || ''}${token}`
 }
 
 watch(config, (value) => {
@@ -142,7 +185,7 @@ watch(config, (value) => {
 
 function splitKeywords(value: string) {
   return (value || '')
-    .split(',')
+    .split(/[,，]/)
     .map((item) => item.trim())
     .filter(Boolean)
 }

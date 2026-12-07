@@ -5,11 +5,15 @@ import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.agent.graph.GraphSpecLoopConfig;
 import com.enterprise.ai.agent.graph.GraphSpecParallelPlan;
 import com.enterprise.ai.runtime.execution.context.WorkflowVariableNamespaces;
+import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionType;
+import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionUiRequestFactory;
 import com.enterprise.ai.runtime.execution.kernel.EdgeConditions;
+import com.enterprise.ai.runtime.execution.kernel.RuntimeDagFanOutCoordinator;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -90,6 +94,16 @@ final class RuntimeWorkflowGraphValidator {
             if (loop.breakConditions().isEmpty()) {
                 report.error("GRAPH_LOOP_BREAK_CONDITION_REQUIRED", node.getId(),
                         "LOOP WHILE requires at least one break condition");
+            } else {
+                for (Object rawCond : loop.breakConditions()) {
+                    Map<String, Object> cond = RuntimeWorkflowValidationSupport.mapValue(rawCond);
+                    String op = text(cond.get("operator"));
+                    if (StringUtils.hasText(op)
+                            && !RuntimeWorkflowNodeConfigValidator.CONDITION_OPERATORS.contains(op.toLowerCase(java.util.Locale.ROOT))) {
+                        report.error("GRAPH_LOOP_BREAK_OPERATOR_INVALID", node.getId(),
+                                "LOOP WHILE break condition uses unsupported operator: " + op);
+                    }
+                }
             }
             if (!"AND".equals(loop.breakLogic()) && !"OR".equals(loop.breakLogic())) {
                 report.error("GRAPH_LOOP_BREAK_LOGIC_INVALID", node.getId(), "LOOP breakLogic must be AND or OR");
@@ -371,6 +385,181 @@ final class RuntimeWorkflowGraphValidator {
                                 + " (" + String.join(", ", entry.getValue()) + ")");
             }
         }
+    }
+
+    private static final int MAX_IMPLICIT_FANOUT_BRANCHES = 8;
+
+    /**
+     * Mirrors RuntimeDagFanOutCoordinator's runtime guards at release-validation time so invalid
+     * implicit DAG fan-outs fail before publish rather than at production execution time.
+     */
+    void validateImplicitDagFanOut(Map<String, GraphSpec.Node> byId,
+                                   List<GraphSpec.Edge> edges,
+                                   RuntimeWorkflowReleaseValidationResult.Builder report) {
+        validateImplicitDagFanOut(byId, edges, List.of(), report);
+    }
+
+    void validateImplicitDagFanOut(Map<String, GraphSpec.Node> byId,
+                                   List<GraphSpec.Edge> edges,
+                                   List<String> exitNodeIds,
+                                   RuntimeWorkflowReleaseValidationResult.Builder report) {
+        if (byId.isEmpty() || edges.isEmpty()) {
+            return;
+        }
+        Set<String> exits = new LinkedHashSet<>();
+        if (exitNodeIds != null) {
+            for (String exitId : exitNodeIds) {
+                if (StringUtils.hasText(exitId)) {
+                    exits.add(exitId.trim());
+                }
+            }
+        }
+        Set<String> allLoopBodyNodes = new LinkedHashSet<>();
+        for (GraphSpec.Node node : byId.values()) {
+            if ("LOOP".equals(AgentGraphNodeType.normalize(node.getType()))) {
+                allLoopBodyNodes.addAll(GraphSpecLoopConfig.from(node).bodyNodeIds());
+            }
+        }
+        Map<String, List<String>> adjacency = new LinkedHashMap<>();
+        for (GraphSpec.Edge edge : edges) {
+            if (edge == null || !StringUtils.hasText(edge.getFrom()) || !StringUtils.hasText(edge.getTo())) {
+                continue;
+            }
+            String from = edge.getFrom().trim();
+            String to = edge.getTo().trim();
+            if (byId.containsKey(from) && byId.containsKey(to)) {
+                adjacency.computeIfAbsent(from, k -> new ArrayList<>()).add(to);
+            }
+        }
+        for (GraphSpec.Node source : byId.values()) {
+            String sourceType = AgentGraphNodeType.normalize(source.getType());
+            if ("PARALLEL".equals(sourceType)
+                    || isRouteEmittingForFanOut(source, sourceType, edges)
+                    || allLoopBodyNodes.contains(source.getId())) {
+                continue;
+            }
+            List<GraphSpec.Edge> matching = new ArrayList<>();
+            for (GraphSpec.Edge edge : edges) {
+                if (edge == null || !source.getId().equals(text(edge.getFrom())) || !StringUtils.hasText(edge.getTo())) {
+                    continue;
+                }
+                String condition = text(edge.getCondition());
+                boolean unconditional = !StringUtils.hasText(condition)
+                        || "always".equalsIgnoreCase(condition)
+                        || "success".equalsIgnoreCase(condition);
+                if (unconditional && byId.containsKey(edge.getTo().trim())) {
+                    matching.add(edge);
+                }
+            }
+            matching.sort(Comparator.comparingInt(e -> e.getPriority() == null ? Integer.MAX_VALUE : e.getPriority()));
+            LinkedHashSet<String> targetsSet = new LinkedHashSet<>();
+            for (GraphSpec.Edge edge : matching) {
+                targetsSet.add(edge.getTo().trim());
+            }
+            if (targetsSet.size() < 2) {
+                continue;
+            }
+            List<String> targets = new ArrayList<>(targetsSet);
+            if (targets.size() > MAX_IMPLICIT_FANOUT_BRANCHES) {
+                report.error("GRAPH_DAG_FANOUT_LIMIT_EXCEEDED", source.getId(),
+                        "隐式 DAG 并发扇出分支数超过上限（最多 " + MAX_IMPLICIT_FANOUT_BRANCHES + " 路）：" + targets.size());
+                continue;
+            }
+            List<Map<String, Integer>> distances = new ArrayList<>();
+            for (String target : targets) {
+                distances.add(bfsDistances(target, adjacency));
+            }
+            String joinNodeId = RuntimeDagFanOutCoordinator.findEarliestCommonJoin(distances, targets);
+            Set<String> seenAcrossBranches = new LinkedHashSet<>();
+            for (String target : targets) {
+                Set<String> members = collectBranchMembers(target, joinNodeId, adjacency);
+                for (String member : members) {
+                    if (!seenAcrossBranches.add(member)) {
+                        report.error("GRAPH_DAG_FANOUT_OVERLAP", source.getId(),
+                                "隐式 DAG 并发分支在汇合节点前发生重叠：" + member);
+                        continue;
+                    }
+                    GraphSpec.Node memberNode = byId.get(member);
+                    String memberType = memberNode == null ? "" : AgentGraphNodeType.normalize(memberNode.getType());
+                    if (PARALLEL_FORBIDDEN_BRANCH_TYPES.contains(memberType)
+                            && !("ANSWER".equals(memberType) && joinNodeId == null)) {
+                        report.error("GRAPH_DAG_FANOUT_BRANCH_FORBIDDEN", member,
+                                "隐式 DAG 并发分支内不允许包含 " + memberType + " 节点，请移到汇合节点之后");
+                    }
+                    if (joinNodeId != null) {
+                        if (exits.contains(member)) {
+                            report.error("GRAPH_DAG_FANOUT_BRANCH_EXIT", member,
+                                    "隐式 DAG 并发分支在汇合节点前不能包含流程出口节点：" + member);
+                        }
+                        if (adjacency.getOrDefault(member, List.of()).isEmpty()) {
+                            report.error("GRAPH_DAG_FANOUT_BRANCH_DEAD_END", member,
+                                    "隐式 DAG 并发分支节点未连接到汇合节点 " + joinNodeId + "：" + member);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isRouteEmittingForFanOut(GraphSpec.Node source,
+                                                    String sourceType,
+                                                    List<GraphSpec.Edge> edges) {
+        if (!ROUTE_EMITTING_NODE_TYPES.contains(sourceType)) {
+            return false;
+        }
+        if ("INTERACTION".equals(sourceType)) {
+            Map<String, Object> config = WorkflowInteractionUiRequestFactory.configOf(source);
+            WorkflowInteractionType type = WorkflowInteractionType.resolve(config);
+            if (type == WorkflowInteractionType.PRESENT_OUTPUT) {
+                return RuntimeWorkflowValidationSupport.hasRouteEdge(edges, source.getId(), "continue");
+            }
+            if (type == WorkflowInteractionType.USER_CHOICE) {
+                boolean multiple = "multi_select".equals(
+                        WorkflowInteractionUiRequestFactory.resolveComponent(type, config))
+                        || Boolean.TRUE.equals(config.get("multiple"))
+                        || "true".equalsIgnoreCase(text(config.get("multiple")));
+                if (multiple) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static Map<String, Integer> bfsDistances(String start, Map<String, List<String>> adjacency) {
+        Map<String, Integer> dist = new LinkedHashMap<>();
+        Deque<String> queue = new ArrayDeque<>();
+        dist.put(start, 0);
+        queue.add(start);
+        while (!queue.isEmpty()) {
+            String cur = queue.removeFirst();
+            int d = dist.get(cur);
+            for (String next : adjacency.getOrDefault(cur, List.of())) {
+                if (!dist.containsKey(next)) {
+                    dist.put(next, d + 1);
+                    queue.addLast(next);
+                }
+            }
+        }
+        return dist;
+    }
+
+    private static Set<String> collectBranchMembers(String entry, String joinNodeId, Map<String, List<String>> adjacency) {
+        Set<String> members = new LinkedHashSet<>();
+        Deque<String> queue = new ArrayDeque<>();
+        queue.add(entry);
+        while (!queue.isEmpty()) {
+            String cur = queue.removeFirst();
+            if (cur.equals(joinNodeId) || !members.add(cur)) {
+                continue;
+            }
+            for (String next : adjacency.getOrDefault(cur, List.of())) {
+                if (!next.equals(joinNodeId) && !members.contains(next)) {
+                    queue.addLast(next);
+                }
+            }
+        }
+        return members;
     }
 
     private Map<String, String> bodyOwnerIndex(Map<String, GraphSpec.Node> byId) {

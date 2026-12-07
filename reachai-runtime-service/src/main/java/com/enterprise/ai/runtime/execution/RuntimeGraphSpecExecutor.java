@@ -103,9 +103,27 @@ public final class RuntimeGraphSpecExecutor {
     }
 
     @Autowired(required = false)
+    public void setModelStreamClient(
+            com.enterprise.ai.runtime.client.model.RuntimeModelStreamHttpClient streamClient) {
+        engine.setModelStreamClient(streamClient);
+    }
+
+    @Autowired(required = false)
     public void setKnowledgeWriteClient(
             com.enterprise.ai.runtime.client.knowledge.RuntimeKnowledgeWriteClient knowledgeWriteClient) {
         engine.setKnowledgeWriteClient(knowledgeWriteClient);
+    }
+
+    @Autowired(required = false)
+    public void setKnowledgeDocumentParseClient(
+            com.enterprise.ai.runtime.client.knowledge.RuntimeKnowledgeDocumentParseClient parseClient) {
+        engine.setKnowledgeDocumentParseClient(parseClient);
+    }
+
+    @Autowired(required = false)
+    public void setKnowledgeWorkflowFileClient(
+            com.enterprise.ai.runtime.client.knowledge.RuntimeKnowledgeWorkflowFileClient fileClient) {
+        engine.setKnowledgeWorkflowFileClient(fileClient);
     }
 
     public static Set<String> handledNodeTypes() {

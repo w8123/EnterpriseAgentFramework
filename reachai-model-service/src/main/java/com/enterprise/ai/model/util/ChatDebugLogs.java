@@ -47,9 +47,10 @@ public final class ChatDebugLogs {
             }
             int contentLen = m.getContent() == null ? 0 : m.getContent().length();
             int reasoningLen = m.getReasoningContent() == null ? 0 : m.getReasoningContent().length();
-            log.debug("{} message[{}/{}] role={}, contentLength={}, reasoningLength={}, toolCallCount={}",
+            int imageCount = m.getImageUrls() == null ? 0 : m.getImageUrls().size();
+            log.debug("{} message[{}/{}] role={}, contentLength={}, reasoningLength={}, toolCallCount={}, imageCount={}",
                     prefix, i + 1, messages.size(),
-                    safeRole(m.getRole()), contentLen, reasoningLen, arraySize(m.getToolCalls()));
+                    safeRole(m.getRole()), contentLen, reasoningLen, arraySize(m.getToolCalls()), imageCount);
         }
     }
 

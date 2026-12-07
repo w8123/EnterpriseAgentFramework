@@ -411,6 +411,69 @@ public class SupervisorToolPolicyService {
         return null;
     }
 
+    /**
+     * Enforces Agent-level allowedRolesJson, allowedTenantIds, and project match before opening
+     * the {@code PROJECT_CAPABILITIES} toolbox, recording Guard decisions just like explicit tools.
+     */
+    public PolicyDecision evaluateProjectCapabilityAccess(RuntimeAgentView agent,
+                                                          RuntimeAgentConfigSnapshot config,
+                                                          Map<String, Object> input,
+                                                          WorkflowExecutionIdentity trustedIdentity,
+                                                          SupervisorExecutionTraceService.TraceHandle trace) {
+        Map<String, Object> safeInput = input == null ? Map.of() : input;
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("targetKind", "PROJECT_CAPABILITIES");
+        PolicyDecision decision = checkProjectCapabilityAccess(agent, config, safeInput, trustedIdentity, metadata);
+        if (decision == null) {
+            decision = new PolicyDecision(true, false, "ALLOW",
+                    "Project capability toolbox access satisfied Agent policy", null, null);
+        }
+        recordDecision(trace, agent, safeInput, "PROJECT_CAPABILITIES",
+                decision.decision(), decision.reason(), metadata, "PROJECT_CAPABILITIES", trustedIdentity);
+        return decision;
+    }
+
+    private PolicyDecision checkProjectCapabilityAccess(RuntimeAgentView agent,
+                                                        RuntimeAgentConfigSnapshot config,
+                                                        Map<String, Object> input,
+                                                        WorkflowExecutionIdentity trustedIdentity,
+                                                        Map<String, Object> metadata) {
+        if (agent == null || config == null) {
+            return deny("Agent or configuration is missing");
+        }
+        String profile = firstText(config.getPolicyProfile(), "STANDARD").toUpperCase(Locale.ROOT);
+        metadata.put("policyProfile", profile);
+        ParsedPolicy parsedPolicy = policy(config.getConfigJson());
+        if (!parsedPolicy.valid()) {
+            return deny("Supervisor policy configuration is invalid");
+        }
+        Map<String, Object> policy = parsedPolicy.values();
+        String requestProject = trustedIdentity != null && StringUtils.hasText(trustedIdentity.projectCode())
+                ? trustedIdentity.projectCode() : contextText(input, "projectCode");
+        if (StringUtils.hasText(agent.projectCode()) && StringUtils.hasText(requestProject)
+                && !agent.projectCode().equalsIgnoreCase(requestProject)) {
+            return deny("Project capability toolbox project does not match the Agent project");
+        }
+        List<String> roles = trustedIdentity != null && trustedIdentity.roles() != null && !trustedIdentity.roles().isEmpty()
+                ? trustedIdentity.roles() : stringList(input.get("roles"));
+        List<String> agentRoles = jsonStringList(agent.allowedRolesJson());
+        if (!agentRoles.isEmpty() && disjoint(roles, agentRoles)) {
+            return deny("Caller roles do not satisfy the Agent allowed role set");
+        }
+        if (!"DEV_ALLOW_ALL".equals(profile)) {
+            String tenantId = trustedIdentity != null && StringUtils.hasText(trustedIdentity.tenantId())
+                    ? trustedIdentity.tenantId() : contextText(input, "tenantId");
+            if (!StringUtils.hasText(tenantId)) {
+                return deny("tenantId is required by the active policy profile");
+            }
+            List<String> allowedTenantIds = stringList(policy.get("allowedTenantIds"));
+            if (!allowedTenantIds.isEmpty() && !containsIgnoreCase(allowedTenantIds, tenantId)) {
+                return deny("tenantId is outside the Agent policy allowlist");
+            }
+        }
+        return null;
+    }
+
     private void trace(PolicyDecision decision,
                        SupervisorExecutionTraceService.TraceHandle trace,
                        RuntimeAgentView agent,

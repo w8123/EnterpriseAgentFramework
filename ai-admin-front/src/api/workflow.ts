@@ -26,6 +26,11 @@ import type {
   SaveWorkflowWorkingCopyRequest,
   WorkflowWorkingCopyState,
   WorkflowVersion,
+  WorkflowExternalApiAccess,
+  WorkflowExternalApiKey,
+  WorkflowExternalApiKeyCreateRequest,
+  WorkflowExternalApiKeyCreationResult,
+  WorkflowExternalApiMutationResult,
 } from '@/types/workflow'
 import type { AgentConfigDraft, AgentConfigVersion } from '@/types/agent'
 
@@ -144,6 +149,10 @@ export function createWorkflow(data: WorkflowWorkingCopyInput) {
   return controlRequest.post<WorkflowWorkingCopy>('/api/workflows', normalizeWorkingCopyInput(data))
 }
 
+export function deleteWorkflow(id: string) {
+  return controlRequest.delete(`/api/workflows/${encodeURIComponent(id)}`, { errorFeedback: 'local' })
+}
+
 export function saveWorkflowWorkingCopy(id: string, data: SaveWorkflowWorkingCopyRequest) {
   return controlRequest.put<WorkflowWorkingCopyState>(
     `/api/workflows/${encodeURIComponent(id)}/working-copy`,
@@ -255,6 +264,54 @@ export function attachPageAssistantWorkflowTool(workflowId: string, data: PageAs
 export function getWorkflowDebugSessionByCreationKey(key: string) {
   return controlRequest.get<WorkflowDebugSessionView>(
     `/api/runtime/debug-sessions/by-creation-key/${encodeURIComponent(key)}`,
+  )
+}
+
+export function getWorkflowExternalApiAccess(workflowId: string) {
+  return controlRequest.get<WorkflowExternalApiAccess>(
+    `/api/workflows/${encodeURIComponent(workflowId)}/external-api`,
+    { errorFeedback: 'local' },
+  )
+}
+
+export function updateWorkflowExternalApiEnabled(workflowId: string, enabled: boolean) {
+  return controlRequest.put<WorkflowExternalApiMutationResult>(
+    `/api/workflows/${encodeURIComponent(workflowId)}/external-api`,
+    { enabled },
+    { errorFeedback: 'local' },
+  )
+}
+
+export function rotateWorkflowExternalApiSecret(workflowId: string) {
+  return controlRequest.post<WorkflowExternalApiMutationResult>(
+    `/api/workflows/${encodeURIComponent(workflowId)}/external-api/rotate-secret`,
+    {},
+    { errorFeedback: 'local' },
+  )
+}
+
+export function listWorkflowExternalApiKeys(workflowId: string) {
+  return controlRequest.get<WorkflowExternalApiKey[]>(
+    `/api/workflows/${encodeURIComponent(workflowId)}/external-api/keys`,
+    { errorFeedback: 'local' },
+  )
+}
+
+export function createWorkflowExternalApiKey(
+  workflowId: string,
+  data: WorkflowExternalApiKeyCreateRequest,
+) {
+  return controlRequest.post<WorkflowExternalApiKeyCreationResult>(
+    `/api/workflows/${encodeURIComponent(workflowId)}/external-api/keys`,
+    data,
+    { errorFeedback: 'local' },
+  )
+}
+
+export function revokeWorkflowExternalApiKey(workflowId: string, keyId: string) {
+  return controlRequest.delete<WorkflowExternalApiKey>(
+    `/api/workflows/${encodeURIComponent(workflowId)}/external-api/keys/${encodeURIComponent(keyId)}`,
+    { errorFeedback: 'local' },
   )
 }
 

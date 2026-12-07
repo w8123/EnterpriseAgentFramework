@@ -2,22 +2,32 @@
   <div class="node-specific-panel">
     <ConfigSection title="循环方式" description="逐项处理列表，或重复执行直到满足退出条件">
       <el-form-item label="方式">
-        <el-radio-group v-model="loopMode">
-          <el-radio value="FOREACH">逐项处理列表</el-radio>
-          <el-radio value="WHILE">按条件重复</el-radio>
-        </el-radio-group>
+        <el-segmented
+          v-model="loopMode"
+          :options="[
+            { label: '逐项处理列表', value: 'FOREACH' },
+            { label: '按条件重复', value: 'WHILE' },
+          ]"
+        />
       </el-form-item>
       <el-form-item v-if="config.mode !== 'WHILE'" label="集合表达式">
-        <el-input v-model="config.collection" placeholder="例如：var.items / nodeOutput.assign" />
+        <StudioVariableSelect
+          :model-value="config.collection"
+          :variable-options="variableOptions"
+          :preferred-types="['array']"
+          placeholder="例如：var.items / params.list"
+          @update:model-value="write({ collection: $event })"
+        />
       </el-form-item>
       <el-form-item label="循环体节点">
         <el-select
-          v-model="config.bodyNodeIds"
+          :model-value="config.bodyNodeIds"
           multiple
           filterable
           clearable
           placeholder="选择属于本循环的画布节点"
           style="width: 100%"
+          @update:model-value="updateBodyNodes($event as string[])"
         >
           <el-option v-for="item in candidateNodes" :key="item.id" :label="item.label" :value="item.id" />
         </el-select>
@@ -26,12 +36,26 @@
         </div>
       </el-form-item>
       <el-form-item label="循环体入口">
-        <el-select v-model="config.bodyEntry" clearable filterable placeholder="从循环体节点中选择" style="width: 100%">
+        <el-select
+          :model-value="config.bodyEntry"
+          clearable
+          filterable
+          placeholder="从循环体节点中选择"
+          style="width: 100%"
+          @update:model-value="write({ bodyEntry: String($event || '') })"
+        >
           <el-option v-for="item in selectedBodyOptions" :key="item.id" :label="item.label" :value="item.id" />
         </el-select>
       </el-form-item>
       <el-form-item label="循环体出口">
-        <el-select v-model="config.bodyExit" clearable filterable placeholder="从循环体节点中选择" style="width: 100%">
+        <el-select
+          :model-value="config.bodyExit"
+          clearable
+          filterable
+          placeholder="从循环体节点中选择"
+          style="width: 100%"
+          @update:model-value="write({ bodyExit: String($event || '') })"
+        >
           <el-option v-for="item in selectedBodyOptions" :key="item.id" :label="item.label" :value="item.id" />
         </el-select>
       </el-form-item>
@@ -45,36 +69,67 @@
         <strong>循环变量</strong>
         <el-button size="small" type="primary" plain @click="addVariable">添加变量</el-button>
       </div>
-      <div v-for="(item, index) in config.loopVariables" :key="index" class="condition-row">
-        <el-input v-model="item.name" placeholder="变量名，如 page（写入 var.page）" />
-        <el-input v-model="item.value" placeholder="初始值，如 1 或 {{ params.start }}" />
-        <el-button text type="danger" @click="config.loopVariables!.splice(index, 1)">删除</el-button>
+      <div v-for="(item, index) in config.loopVariables || []" :key="`lv-${index}`" class="condition-row">
+        <el-input
+          :model-value="item.name"
+          placeholder="变量名，如 page（写入 var.page）"
+          @update:model-value="patchVariable(index, { name: String($event || '') })"
+        />
+        <StudioVariableSelect
+          :model-value="item.value"
+          :variable-options="variableOptions"
+          placeholder="初始值，如 1 或 params.start"
+          @update:model-value="patchVariable(index, { value: $event })"
+        />
+        <el-button text type="danger" @click="removeVariable(index)">删除</el-button>
       </div>
-      <div class="hint">循环体里用「变量赋值」节点更新这些变量（目标写 var.变量名），每轮结束后再检查退出条件。</div>
+      <div class="hint">循环体里用「变量赋值」节点更新这些变量（目标写 <code>var.变量名</code>），每轮结束后再检查退出条件。</div>
       <div class="field-table-head">
         <strong>退出条件</strong>
-        <el-select v-model="breakLogic" style="width: 120px">
-          <el-option label="全部满足" value="AND" />
-          <el-option label="任一满足" value="OR" />
-        </el-select>
-        <el-button size="small" type="primary" plain @click="addBreakCondition">添加条件</el-button>
+        <div class="break-head-actions">
+          <el-select v-model="breakLogic" style="width: 110px">
+            <el-option label="全部满足" value="AND" />
+            <el-option label="任一满足" value="OR" />
+          </el-select>
+          <el-button size="small" type="primary" plain @click="addBreakCondition">添加条件</el-button>
+        </div>
       </div>
-      <div v-for="(item, index) in config.breakConditions" :key="`b-${index}`" class="condition-row">
-        <el-input v-model="item.left" placeholder="左值：var.done" />
-        <el-select v-model="item.operator" style="width: 150px">
+      <div v-for="(item, index) in config.breakConditions || []" :key="`b-${index}`" class="condition-row">
+        <StudioVariableSelect
+          :model-value="item.left"
+          :variable-options="variableOptions"
+          :extra-options="loopScopedOptions"
+          placeholder="左值：var.done"
+          @update:model-value="patchBreakCondition(index, { left: $event })"
+        />
+        <el-select
+          :model-value="item.operator"
+          style="width: 150px"
+          @update:model-value="patchBreakCondition(index, { operator: $event })"
+        >
           <el-option v-for="op in operators" :key="op.value" :label="op.label" :value="op.value" />
         </el-select>
-        <el-input v-model="item.right" placeholder="右值" />
-        <el-button text type="danger" @click="config.breakConditions!.splice(index, 1)">删除</el-button>
+        <StudioVariableSelect
+          v-if="!isUnaryOperator(item.operator)"
+          :model-value="item.right == null ? '' : String(item.right)"
+          :variable-options="variableOptions"
+          :extra-options="loopScopedOptions"
+          :placeholder="operatorPlaceholder(item.operator)"
+          @update:model-value="patchBreakCondition(index, { right: $event })"
+        />
+        <el-input v-else model-value="" disabled placeholder="无需右值" />
+        <el-button text type="danger" @click="removeBreakCondition(index)">删除</el-button>
       </div>
       <div v-if="!config.breakConditions?.length" class="panel-empty-row">
-        还没有退出条件。按条件重复必须至少有一个退出条件，否则只会跑满最大轮数。
+        按条件重复必须至少配置 1 个退出条件，否则无法发布或运行。
       </div>
     </ConfigSection>
     <ConfigSection title="执行与结果" description="设置并行、出错处理、输出和次数上限" collapsible>
       <el-form-item v-if="config.mode !== 'WHILE'" label="同时处理">
-        <el-input-number v-model="parallelism" :min="1" :max="4" />
-        <span class="hint-inline">项（1 为逐项串行，最多 4）</span>
+        <div class="inline-field">
+          <el-input-number v-model="parallelism" :min="1" :max="4" />
+          <span class="hint-inline">项（1 为逐项串行，最多 4）</span>
+        </div>
       </el-form-item>
       <el-form-item v-if="config.mode !== 'WHILE'" label="某项出错时">
         <el-radio-group v-model="errorMode">
@@ -84,19 +139,42 @@
         </el-radio-group>
       </el-form-item>
       <el-form-item v-if="config.mode !== 'WHILE'" label="当前项变量名">
-        <el-input v-model="config.itemAlias" placeholder="item" />
+        <el-input
+          :model-value="config.itemAlias"
+          placeholder="item"
+          @update:model-value="write({ itemAlias: String($event || '') })"
+        />
       </el-form-item>
       <el-form-item :label="config.mode === 'WHILE' ? '轮次变量名' : '索引变量名'">
-        <el-input v-model="config.indexAlias" placeholder="index" />
+        <el-input
+          :model-value="config.indexAlias"
+          placeholder="index"
+          @update:model-value="write({ indexAlias: String($event || '') })"
+        />
       </el-form-item>
       <el-form-item label="输出别名">
-        <el-input v-model="config.outputAlias" placeholder="loop_results → var.loop_results" />
+        <el-input
+          :model-value="config.outputAlias"
+          placeholder="loop_results → var.loop_results"
+          @update:model-value="updateOutputAlias(String($event || ''))"
+        />
       </el-form-item>
       <el-form-item label="循环体输出">
-        <el-input v-model="config.bodyOutput" placeholder="lastOutput / var.rendered" />
+        <StudioVariableSelect
+          :model-value="config.bodyOutput"
+          :variable-options="variableOptions"
+          :extra-options="bodyOutputOptions"
+          placeholder="lastOutput / var.rendered"
+          @update:model-value="write({ bodyOutput: $event })"
+        />
       </el-form-item>
       <el-form-item :label="config.mode === 'WHILE' ? '最多轮数' : '最大次数'">
-        <el-input-number v-model="config.maxIterations" :min="1" :max="config.mode === 'WHILE' ? 50 : 1000" />
+        <el-input-number
+          :model-value="config.maxIterations"
+          :min="1"
+          :max="config.mode === 'WHILE' ? 50 : 1000"
+          @update:model-value="write({ maxIterations: Number($event || 1) })"
+        />
       </el-form-item>
     </ConfigSection>
   </div>
@@ -104,47 +182,43 @@
 
 <script setup lang="ts">
 import ConfigSection from './ConfigSection.vue'
+import StudioVariableSelect from './StudioVariableSelect.vue'
 import { computed, watch } from 'vue'
-import type { CanvasNode, CanvasNodeData, LoopNodeConfig } from '@/types/studio'
+import type { CanvasNode, CanvasNodeData, LoopNodeConfig, LoopVariable, StudioCondition, StudioVariableOption } from '@/types/studio'
 import { listLoopBodyCandidates, syncLoopBodyMembership } from '@/utils/studioLoop'
-import { CONDITION_OPERATORS } from './conditionOperators'
+import { normalizeLoopConfig } from '@/utils/studio/defaults'
+import { CONDITION_OPERATORS, isUnaryOperator, operatorPlaceholder } from './conditionOperators'
 
 const props = defineProps<{
   data: CanvasNodeData
   nodeId?: string
   canvasNodes?: CanvasNode[]
+  variableOptions?: Array<string | StudioVariableOption>
 }>()
 
 const operators = CONDITION_OPERATORS
 
-const config = computed<LoopNodeConfig>(() => {
-  props.data.loopConfig ||= {
-    mode: 'FOREACH',
-    collection: '',
-    itemAlias: 'item',
-    indexAlias: 'index',
-    outputAlias: 'loop_results',
-    bodyOutput: 'lastOutput',
-    maxIterations: 100,
-    bodyEntry: '',
-    bodyExit: '',
-    bodyNodeIds: [],
-  }
-  const loop = props.data.loopConfig
-  if (loop.mode !== 'WHILE') loop.mode = 'FOREACH'
-  loop.itemAlias ||= 'item'
-  loop.indexAlias ||= 'index'
-  loop.outputAlias ||= 'loop_results'
-  loop.bodyOutput ||= 'lastOutput'
-  const ceiling = loop.mode === 'WHILE' ? 50 : 1000
-  if (!loop.maxIterations || loop.maxIterations < 1) loop.maxIterations = loop.mode === 'WHILE' ? 10 : 100
-  if (loop.maxIterations > ceiling) loop.maxIterations = ceiling
-  if (!Array.isArray(loop.bodyNodeIds)) loop.bodyNodeIds = []
-  if (!loop.collection && loop.itemExpression) {
-    loop.collection = loop.itemExpression
-  }
-  return loop
-})
+/** Read-only normalized view; opening the panel never mutates the node. */
+const config = computed<LoopNodeConfig>(() => normalizeLoopConfig(props.data.loopConfig))
+
+function write(patch: Partial<LoopNodeConfig>) {
+  props.data.loopConfig = normalizeLoopConfig({ ...config.value, ...patch })
+}
+
+function updateOutputAlias(alias: string) {
+  const trimmed = alias.trim()
+  write({ outputAlias: trimmed || 'loop_results' })
+  props.data.outputAlias = trimmed || 'loop_results'
+}
+
+function updateBodyNodes(bodyNodeIds: string[]) {
+  const synced = syncLoopBodyMembership({
+    loopNodeId: props.nodeId || '',
+    nodes: props.canvasNodes || [],
+    loopConfig: { ...config.value, bodyNodeIds },
+  })
+  props.data.loopConfig = synced
+}
 
 const candidateNodes = computed(() => {
   const base = listLoopBodyCandidates({
@@ -165,41 +239,89 @@ const candidateNodes = computed(() => {
   return Array.from(byId.values())
 })
 
+const loopScopedOptions = computed<StudioVariableOption[]>(() => {
+  const out: StudioVariableOption[] = []
+  const idx = config.value.indexAlias || 'index'
+  out.push({ value: `var.${idx}`, label: `循环轮次 · ${idx}`, group: '业务变量', description: '从 0 开始的轮次编号' })
+  for (const lv of config.value.loopVariables || []) {
+    const clean = lv.name?.trim().replace(/^var\./, '')
+    if (clean) {
+      out.push({ value: `var.${clean}`, label: `循环变量 · ${clean}`, group: '业务变量', description: `循环跨轮变量 var.${clean}` })
+    }
+  }
+  return out
+})
+
+const bodyOutputOptions = computed<StudioVariableOption[]>(() => {
+  const out: StudioVariableOption[] = []
+  for (const id of config.value.bodyNodeIds || []) {
+    const bodyNode = (props.canvasNodes || []).find((n) => n.id === id)
+    const label = bodyNode?.data.label || id
+    out.push({ value: `nodeOutput.${id}`, label: `循环体节点 · ${label}`, group: '节点输出', description: `nodeOutput.${id}` })
+    if (bodyNode?.data.outputAlias) {
+      out.push({ value: `var.${bodyNode.data.outputAlias}`, label: `循环体别名 · ${bodyNode.data.outputAlias}`, group: '业务变量', description: `var.${bodyNode.data.outputAlias}` })
+    }
+  }
+  return out
+})
+
 const loopMode = computed({
-  get: () => config.value.mode,
+  get: () => config.value.mode || 'FOREACH',
   set: (value: LoopNodeConfig['mode']) => {
-    const loop = config.value
-    loop.mode = value
     if (value === 'WHILE') {
-      loop.parallelism = 1
-      loop.errorMode = 'TERMINATE'
-      loop.breakLogic ||= 'AND'
-      if (loop.maxIterations > 50) loop.maxIterations = 10
+      write({
+        mode: 'WHILE',
+        parallelism: 1,
+        errorMode: 'TERMINATE',
+        breakLogic: config.value.breakLogic || 'AND',
+        maxIterations: config.value.maxIterations > 50 ? 10 : config.value.maxIterations,
+      })
+    } else {
+      write({ mode: 'FOREACH' })
     }
   },
 })
+
 const parallelism = computed({
   get: () => config.value.parallelism || 1,
-  set: (value: number | undefined) => { config.value.parallelism = Math.max(1, Math.min(4, value || 1)) },
+  set: (value: number | undefined) => write({ parallelism: Math.max(1, Math.min(4, value || 1)) }),
 })
 const errorMode = computed({
   get: () => config.value.errorMode || 'TERMINATE',
-  set: (value: NonNullable<LoopNodeConfig['errorMode']>) => { config.value.errorMode = value },
+  set: (value: NonNullable<LoopNodeConfig['errorMode']>) => write({ errorMode: value }),
 })
 const breakLogic = computed({
   get: () => config.value.breakLogic || 'AND',
-  set: (value: NonNullable<LoopNodeConfig['breakLogic']>) => { config.value.breakLogic = value },
+  set: (value: NonNullable<LoopNodeConfig['breakLogic']>) => write({ breakLogic: value }),
 })
 
 function addVariable() {
-  config.value.loopVariables = [...(config.value.loopVariables || []), { name: '', value: '' }]
+  write({ loopVariables: [...(config.value.loopVariables || []), { name: '', value: '' }] })
+}
+function patchVariable(index: number, patch: Partial<LoopVariable>) {
+  write({
+    loopVariables: (config.value.loopVariables || []).map((item, i) => (i === index ? { ...item, ...patch } : item)),
+  })
+}
+function removeVariable(index: number) {
+  write({ loopVariables: (config.value.loopVariables || []).filter((_, i) => i !== index) })
 }
 
 function addBreakCondition() {
-  config.value.breakConditions = [
-    ...(config.value.breakConditions || []),
-    { left: 'var.done', operator: 'equals', right: 'true' },
-  ]
+  write({
+    breakConditions: [
+      ...(config.value.breakConditions || []),
+      { left: 'var.done', operator: 'equals', right: 'true' },
+    ],
+  })
+}
+function patchBreakCondition(index: number, patch: Partial<StudioCondition>) {
+  write({
+    breakConditions: (config.value.breakConditions || []).map((item, i) => (i === index ? { ...item, ...patch } : item)),
+  })
+}
+function removeBreakCondition(index: number) {
+  write({ breakConditions: (config.value.breakConditions || []).filter((_, i) => i !== index) })
 }
 
 const selectedBodyOptions = computed(() => {
@@ -208,36 +330,42 @@ const selectedBodyOptions = computed(() => {
 })
 
 watch(
-  () => [props.nodeId, props.canvasNodes, config.value.bodyNodeIds, config.value.bodyEntry, config.value.bodyExit] as const,
+  () => [props.nodeId, props.canvasNodes?.map((n) => n.id).join(',')] as const,
   () => {
+    if (!props.data.loopConfig) return
     const synced = syncLoopBodyMembership({
       loopNodeId: props.nodeId || '',
       nodes: props.canvasNodes || [],
       loopConfig: config.value,
     })
-    const current = config.value
-    current.mode = synced.mode
-    current.maxIterations = synced.maxIterations
-    current.bodyEntry = synced.bodyEntry
-    current.bodyExit = synced.bodyExit
-    if (JSON.stringify(current.bodyNodeIds) !== JSON.stringify(synced.bodyNodeIds)) {
-      current.bodyNodeIds = synced.bodyNodeIds
+    if (
+      JSON.stringify(config.value.bodyNodeIds) !== JSON.stringify(synced.bodyNodeIds)
+      || config.value.bodyEntry !== synced.bodyEntry
+      || config.value.bodyExit !== synced.bodyExit
+    ) {
+      props.data.loopConfig = synced
     }
   },
-  { deep: true, immediate: true },
 )
 </script>
 
-<style scoped>
-.hint-inline {
-  margin-left: 8px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+<style scoped lang="scss">
+.break-head-actions,
+.inline-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
+
+.hint-inline {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 .hint {
   margin-top: 6px;
   font-size: 12px;
-  color: var(--el-text-color-secondary);
-  line-height: 1.4;
+  color: var(--text-muted);
+  line-height: 1.5;
 }
 </style>

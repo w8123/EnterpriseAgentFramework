@@ -16,7 +16,42 @@ public final class RuntimeAutomationViews {
             TargetCommand target,
             ScheduleCommand schedule,
             ExecutionPolicyCommand executionPolicy,
-            Map<String, Object> input) {
+            Map<String, Object> input,
+            WebhookConfigCommand webhook) {
+        public UpsertCommand(
+                String name,
+                String description,
+                String tenantId,
+                Long projectId,
+                String projectCode,
+                Long expectedRevision,
+                Boolean activate,
+                TargetCommand target,
+                ScheduleCommand schedule,
+                ExecutionPolicyCommand executionPolicy,
+                Map<String, Object> input) {
+            this(name, description, tenantId, projectId, projectCode, expectedRevision, activate,
+                    target, schedule, executionPolicy, input, null);
+        }
+    }
+
+    public record WebhookConfigCommand(
+            String authMode,
+            Map<String, String> payloadMapping,
+            Boolean rotateSecret) {
+    }
+
+    public record WebhookConfigView(
+            String endpointPath,
+            String authMode,
+            String secretHint,
+            Map<String, String> payloadMapping) {
+    }
+
+    public record WebhookTriggerRequest(
+            String rawBody,
+            Map<String, String> headers,
+            String deliveryId) {
     }
 
     public record TargetCommand(String type, String id, Long versionId) {
@@ -65,7 +100,15 @@ public final class RuntimeAutomationViews {
             AutomationSummaryView automation,
             AutomationVersionView currentVersion,
             List<AutomationVersionView> versions,
-            List<OccurrenceView> recentOccurrences) {
+            List<OccurrenceView> recentOccurrences,
+            String issuedWebhookSecret) {
+        public AutomationDetailView(
+                AutomationSummaryView automation,
+                AutomationVersionView currentVersion,
+                List<AutomationVersionView> versions,
+                List<OccurrenceView> recentOccurrences) {
+            this(automation, currentVersion, versions, recentOccurrences, null);
+        }
     }
 
     public record AutomationVersionView(
@@ -93,7 +136,40 @@ public final class RuntimeAutomationViews {
             String principalId,
             String fingerprintSha256,
             String createdBy,
-            String createdAt) {
+            String createdAt,
+            WebhookConfigView webhook) {
+        public AutomationVersionView(
+                Long id,
+                int versionNo,
+                String targetType,
+                String targetId,
+                Long targetVersionId,
+                Map<String, Object> targetSnapshot,
+                String triggerType,
+                String cronExpression,
+                String fireAt,
+                String timeZone,
+                String misfirePolicy,
+                int misfireGraceSeconds,
+                int maxCatchUp,
+                String concurrencyPolicy,
+                int maxConcurrentRuns,
+                int timeoutSeconds,
+                int maxAttempts,
+                int initialBackoffSeconds,
+                int maxBackoffSeconds,
+                Map<String, Object> input,
+                String principalType,
+                String principalId,
+                String fingerprintSha256,
+                String createdBy,
+                String createdAt) {
+            this(id, versionNo, targetType, targetId, targetVersionId, targetSnapshot, triggerType,
+                    cronExpression, fireAt, timeZone, misfirePolicy, misfireGraceSeconds, maxCatchUp,
+                    concurrencyPolicy, maxConcurrentRuns, timeoutSeconds, maxAttempts, initialBackoffSeconds,
+                    maxBackoffSeconds, input, principalType, principalId, fingerprintSha256, createdBy,
+                    createdAt, null);
+        }
     }
 
     public record OccurrenceView(

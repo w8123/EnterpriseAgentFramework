@@ -60,6 +60,12 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
     const interaction = node.data.interactionConfig || defaultInteractionConfig()
     const outputAlias = interaction.outputAlias || node.data.outputAlias || 'interaction_output'
     const fields = interactionFieldsForGraph(interaction.fields || [])
+    const extraFields = {
+      ...(interaction.message !== undefined && interaction.message !== '' ? { message: interaction.message } : {}),
+      ...(interaction.options?.length ? { options: interaction.options.map((opt) => ({ ...opt })) } : {}),
+      ...(interaction.actions?.length ? { actions: interaction.actions.map((act) => ({ ...act })) } : {}),
+      ...(interaction.protectedAction ? { protectedAction: interaction.protectedAction } : {}),
+    }
     return {
       id: node.id,
       type: 'INTERACTION',
@@ -77,6 +83,7 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         qualifiedName: interaction.qualifiedName,
         binding: interaction.binding || { sourceKind: 'NONE' },
         title: interaction.title || node.data.label,
+        ...extraFields,
         component: interaction.component || 'FORM',
         fields,
         dataExpression: interaction.dataExpression,
@@ -87,6 +94,7 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         renderSchema: interaction.renderSchema || {},
         interactionConfig: {
           ...interaction,
+          ...extraFields,
           fields,
           outputAlias,
         },
@@ -141,6 +149,8 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         outputSchema: llm.outputSchema || [],
         visionEnabled: llm.visionEnabled === true,
         visionInputs: llm.visionInputs || [],
+        ...(llm.memoryEnabled === true ? { memoryEnabled: true, memoryWindowSize: Math.max(1, Math.min(20, Number(llm.memoryWindowSize || 6))) } : {}),
+        ...(llm.agentTools?.length ? { agentTools: llm.agentTools, ...(llm.maxToolIterations ? { maxToolIterations: llm.maxToolIterations } : {}) } : {}),
         promptTemplateMode: llm.promptTemplateMode || 'messages',
         llmConfig: llm,
       },
@@ -200,6 +210,7 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       config: {
         ...common,
         assignments: node.data.assignments || {},
+        ...(node.data.variableOperations?.length ? { operations: node.data.variableOperations } : {}),
       },
     }
   }
@@ -228,12 +239,27 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         template: node.data.answerConfig?.template || node.data.template || '{{ lastOutput }}',
         writeToAnswer: true,
         ...(node.data.answerConfig?.directAnswer ? { directAnswer: true } : {}),
+        ...(node.data.answerConfig?.continueAfterAnswer ? { continueAfterAnswer: true } : {}),
         answerConfig: node.data.answerConfig,
       },
     }
   }
   if (node.data.kind === 'code') {
     const code = node.data.codeConfig || defaultCodeConfig()
+    const scripted = code.language === 'javascript' || code.language === 'python'
+    const normalizedCodeConfig = scripted
+      ? {
+          language: code.language,
+          code: code.code || '',
+          inputs: code.inputs || {},
+          outputs: code.outputs || {},
+          ...(code.timeoutMs ? { timeoutMs: code.timeoutMs } : {}),
+        }
+      : {
+          language: 'expression' as const,
+          code: '',
+          outputs: code.outputs || {},
+        }
     return {
       id: node.id,
       type: 'CODE',
@@ -241,12 +267,14 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       ...graphNodeChrome(node),
       config: {
         ...common,
-        language: code.language || 'expression',
-        code: code.code || '',
-        inputs: code.language === 'javascript' ? (code.inputs || {}) : undefined,
-        outputs: code.outputs || {},
-        ...(code.language === 'javascript' && code.timeoutMs ? { timeoutMs: code.timeoutMs } : {}),
-        codeConfig: code,
+        language: normalizedCodeConfig.language,
+        code: normalizedCodeConfig.code,
+        ...('inputs' in normalizedCodeConfig ? { inputs: normalizedCodeConfig.inputs } : {}),
+        outputs: normalizedCodeConfig.outputs,
+        ...('timeoutMs' in normalizedCodeConfig && normalizedCodeConfig.timeoutMs
+          ? { timeoutMs: normalizedCodeConfig.timeoutMs }
+          : {}),
+        codeConfig: normalizedCodeConfig,
       },
     }
   }
@@ -289,17 +317,28 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
   }
   if (node.data.kind === 'approval') {
     const approval = node.data.approvalConfig || defaultApprovalConfig()
+    const outputAlias = node.data.outputAlias || 'approval_result'
     return {
       id: node.id,
       type: 'HUMAN_APPROVAL',
       name: node.data.label,
       ...graphNodeChrome(node),
+      outputs: defaultPorts('approval', 'output', outputAlias, { approvalConfig: approval }),
       config: {
         ...common,
+        outputAlias,
         title: approval.title,
         prompt: approval.prompt,
         approvers: approval.approvers,
         timeoutSeconds: approval.timeoutSeconds,
+        ...(approval.onTimeout === 'route_timeout' ? { onTimeout: 'route_timeout' } : {}),
+        ...(approval.notifyWebhookUrl?.trim()
+          ? {
+              notifyWebhookFormat: approval.notifyWebhookFormat || 'standard',
+              notifyWebhookUrl: approval.notifyWebhookUrl.trim(),
+              ...(approval.notifyWebhookSecret?.trim() ? { notifyWebhookSecret: approval.notifyWebhookSecret.trim() } : {}),
+            }
+          : {}),
         approverMode: approval.approverMode === 'ASSIGNED' ? 'ASSIGNED' : 'RUNNER',
         ...(approval.approverMode === 'ASSIGNED'
           ? {
@@ -416,6 +455,9 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         sourceExpression: documentExtract.sourceExpression,
         format: documentExtract.format,
         fields: documentExtract.fields,
+        ...(typeof documentExtract.maxChars === 'number' && documentExtract.maxChars > 0
+          ? { maxChars: documentExtract.maxChars }
+          : {}),
         documentExtractConfig: documentExtract,
       },
     }
@@ -429,8 +471,12 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       ...graphNodeChrome(node),
       config: {
         ...common,
-        serverRef: mcp.serverRef,
+        ...(mcp.serverUrl ? { serverUrl: mcp.serverUrl } : {}),
+        ...(mcp.serverRef ? { serverRef: mcp.serverRef } : {}),
         toolName: mcp.toolName,
+        ...(mcp.credentialRef ? { credentialRef: mcp.credentialRef } : {}),
+        ...(mcp.timeoutMs ? { timeoutMs: mcp.timeoutMs } : {}),
+        ...(mcp.headers && Object.keys(mcp.headers).length ? { headers: mcp.headers } : {}),
         inputMapping: mcp.inputMapping,
         mcpConfig: mcp,
       },
@@ -473,12 +519,15 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         body: http.body || '',
         timeoutMs: http.timeoutMs || 30000,
         credentialRef: http.credentialRef,
+        ...(http.retryAllowNonIdempotent ? { retryAllowNonIdempotent: true } : {}),
         httpConfig: http,
       },
     }
   }
   const knowledge = node.data.knowledgeConfig || defaultKnowledgeConfig()
   const evidencePolicy = knowledge.evidencePolicy === 'REQUIRED' ? 'REQUIRED' : 'OPTIONAL'
+  const metadataFilters = (knowledge.metadataFilters || []).filter((item) => item?.field?.trim())
+  const metadataFilterLogic = knowledge.metadataFilterLogic === 'OR' ? 'OR' : 'AND'
   return {
     id: node.id,
     type: 'KNOWLEDGE_RETRIEVAL',
@@ -491,7 +540,12 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       query: knowledge.query || 'input',
       ...knowledgeRetrievalOverrides(knowledge),
       evidencePolicy,
-      knowledgeConfig: { ...knowledge, evidencePolicy },
+      ...(metadataFilters.length ? { metadataFilters, metadataFilterLogic } : {}),
+      knowledgeConfig: {
+        ...knowledge,
+        evidencePolicy,
+        ...(metadataFilters.length ? { metadataFilters, metadataFilterLogic } : {}),
+      },
     },
   }
 }

@@ -1,10 +1,11 @@
 package com.enterprise.ai.workflowwrite;
 
 import com.enterprise.ai.common.dto.ApiResult;
-import com.enterprise.ai.domain.dto.KnowledgeImportRequest;
+import com.enterprise.ai.domain.KnowledgeBaseSettings;
 import com.enterprise.ai.domain.entity.KnowledgeBase;
 import com.enterprise.ai.repository.KnowledgeBaseLookup;
 import com.enterprise.ai.service.KnowledgeService;
+import com.enterprise.ai.service.impl.KnowledgeIndexWriteService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -23,9 +24,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Runtime workflow KNOWLEDGE_WRITE: appends one text document to a knowledge base of the same project.
- * Authenticated by {@link KnowledgeWorkflowWriteAuthFilter}. The file id is derived from the invocation key.
- * An interrupted replacement has an unknown outcome and must be investigated before any retry.
+ * Runtime workflow KNOWLEDGE_WRITE: upserts one text document to a local knowledge base of the same project.
+ * Authenticated by {@link KnowledgeWorkflowWriteAuthFilter}. The file id is derived from the invocation key,
+ * with content-hash idempotency and staged atomic vector/metadata replacement.
  */
 @RestController
 @RequestMapping(KnowledgeWorkflowWriteAuthFilter.PREFIX)
@@ -53,22 +54,33 @@ public class KnowledgeWorkflowWriteInternalController {
                 || !kb.getProjectCode().equals(request.projectCode() == null ? null : request.projectCode().trim())) {
             return ApiResult.fail("只能写入同一项目的知识库");
         }
-        List<String> chunks = chunk(request.text());
-        if (chunks.isEmpty()) return ApiResult.fail("要写入的内容为空");
-        String fileId = "wf-" + sha256(request.knowledgeBaseCode() + "|" + request.idempotencyKey()).substring(0, 32);
-        String title = StringUtils.hasText(request.title()) ? request.title().trim() : "工作流写入";
-        try {
-            knowledgeService.deleteByFileId(kb.getCode(), fileId);
-        } catch (RuntimeException ignored) {
-            // First delivery: nothing to replace.
+        if (!KnowledgeBaseSettings.isLocal(kb)) {
+            return ApiResult.fail("外部知识库不支持工作流直接写入");
         }
-        KnowledgeImportRequest importRequest = new KnowledgeImportRequest();
-        importRequest.setKnowledgeBaseCode(kb.getCode());
-        importRequest.setFileId(fileId);
-        importRequest.setFileName(title.length() > 120 ? title.substring(0, 120) : title);
-        importRequest.setChunks(chunks);
-        knowledgeService.importChunks(importRequest);
-        return ApiResult.ok(Map.of("fileId", fileId, "chunkCount", chunks.size(), "knowledgeBaseCode", kb.getCode()));
+        String normalizedText = request.text() == null ? "" : request.text().trim();
+        List<String> chunks = chunk(normalizedText);
+        if (chunks.isEmpty()) return ApiResult.fail("要写入的内容为空");
+        String fileId = "wf-" + sha256(kb.getCode() + "|" + request.idempotencyKey()).substring(0, 32);
+        String rawTitle = StringUtils.hasText(request.title()) ? request.title().trim() : "工作流写入";
+        String normalizedTitle = rawTitle.length() > 120 ? rawTitle.substring(0, 120) : rawTitle;
+        String contentHash = sha256(normalizedTitle + "\0" + normalizedText);
+        KnowledgeIndexWriteService.WorkflowUpsertOutcome outcome = knowledgeService.upsertWorkflowText(
+                new KnowledgeIndexWriteService.WorkflowUpsertCommand(
+                        kb.getCode(),
+                        fileId,
+                        normalizedTitle,
+                        normalizedText,
+                        contentHash,
+                        chunks));
+        if (outcome != null && outcome.idempotentReplay()) {
+            return ApiResult.ok(Map.of(
+                    "fileId", outcome.fileId(),
+                    "chunkCount", outcome.chunkCount(),
+                    "knowledgeBaseCode", outcome.knowledgeBaseCode(),
+                    "idempotentReplay", true));
+        }
+        int chunkCount = outcome != null ? outcome.chunkCount() : chunks.size();
+        return ApiResult.ok(Map.of("fileId", fileId, "chunkCount", chunkCount, "knowledgeBaseCode", kb.getCode()));
     }
 
     /** Paragraph-aware split into chunks of at most {@link #CHUNK_SIZE} characters. */

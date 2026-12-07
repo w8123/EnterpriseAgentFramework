@@ -29,12 +29,13 @@
 
     <ProjectOnboardingGuide v-if="scopeReady && projectId && currentProject?.projectCode" :project-id="currentProject.id"
       :project-code="currentProject.projectCode" :can-write="canWriteProject" :refresh-key="onboardingRefresh"
-      @add="addDialog = true" @accept="showUnaccepted" @auth="authDialog = true" @publish="publishFlowsDialog = true" />
+      @add="addDialog = true" @accept="showUnaccepted" @auth="authDialog = true" @publish="publishFlowsDialog = true"
+      @accepted-api="projectAcceptedApiId = $event" />
     <div v-if="scopeReady && projectId && currentProject" class="api-catalog-actions">
       <span class="api-catalog-actions-label">{{ currentProject.name }}</span>
-      <el-button :disabled="!rows.length" @click="authDialog = true">接口鉴权</el-button>
-      <el-button v-if="canWriteProject" :disabled="!rows.length" @click="publishFlowsDialog = true">发布给员工和助手</el-button>
-      <AiHandoffButton scenario="http-api-import" size="small" :context="{ projectCode: currentProject.projectCode }" missing-hint="当前项目还没有设置项目编码。" />
+      <el-button :disabled="!rows.length && projectAcceptedApiId === null" @click="authDialog = true">接口鉴权</el-button>
+      <el-button v-if="canWriteProject" :disabled="!rows.length && projectAcceptedApiId === null" @click="publishFlowsDialog = true">发布给员工和助手</el-button>
+      <AiHandoffButton scenario="http-api-import" :context="{ projectCode: currentProject.projectCode }" missing-hint="当前项目还没有设置项目编码。" />
       <el-button v-if="canWriteProject" type="primary" @click="addDialog = true">添加 API</el-button>
     </div>
     <BusinessCapabilityCatalogList v-if="scopeReady && projectId" :current-page="page" :page-size="size" :total="total"
@@ -158,7 +159,7 @@
     <HttpApiPublishFlowsDialog v-if="currentProject && currentProject.projectCode && publishFlowsDialog" v-model="publishFlowsDialog"
       :project-id="currentProject.id" :project-code="currentProject.projectCode" />
     <ProjectApiAuthDialog v-if="currentProject && currentProject.projectCode" v-model="authDialog" :project-id="currentProject.id"
-      :project-code="currentProject.projectCode" :base-url="currentProject.baseUrl" :sample-api-id="rows[0]?.id ?? null"
+      :project-code="currentProject.projectCode" :base-url="currentProject.baseUrl" :sample-api-id="projectAcceptedApiId ?? rows[0]?.id ?? null"
       :can-write="canWriteProject" :can-manage-credential="canManageCredential" />
   </section>
 </template>
@@ -233,6 +234,8 @@ const allProjects = computed(() => scope?.readableProjects.value || [])
 const addDialog = ref(false)
 const authDialog = ref(false)
 const publishFlowsDialog = ref(false)
+const projectAcceptedApiId = ref<number | null>(null)
+watch(projectId, () => { projectAcceptedApiId.value = null })
 /** 接入进度：加了接口、关掉鉴权或发布弹窗后重新读一遍，因为这些弹窗里都可能做完了一步。 */
 const onboardingRefresh = ref(0)
 watch([addDialog, authDialog, publishFlowsDialog], (now, before) => {

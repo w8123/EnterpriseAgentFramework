@@ -133,7 +133,9 @@ class HttpApiDocumentImportServiceTest {
         var candidates = byKey(service.parse(doc, ""));
         var query = candidates.get("POST /api/orders/query");
         assertNotNull(query, candidates.keySet().toString());
-        assertEquals("READ_ONLY", query.request().sideEffect());
+        // Fail-closed: POST endpoints default to WRITE until manually confirmed read-only, with a review warning.
+        assertEquals("WRITE", query.request().sideEffect());
+        assertTrue(query.warnings().stream().anyMatch(w -> w.contains("只读")), query.warnings().toString());
         assertEquals("array", query.request().responseType());
         assertEquals("API_KEY_HEADER", query.request().authentication().mode());
         assertEquals("X-Api-Key", query.request().authentication().headerName());
@@ -243,8 +245,18 @@ class HttpApiDocumentImportServiceTest {
         assertTrue(fetcher.blocked(InetAddress.getByName("::ffff:169.254.169.254")));
         assertTrue(fetcher.blocked(InetAddress.getByName("100.100.100.200")));
         assertTrue(fetcher.blocked(InetAddress.getByName("0.0.0.0")));
-        assertFalse(fetcher.blocked(InetAddress.getByName("10.1.2.3")), "intranet business systems are allowed");
+        assertTrue(fetcher.blocked(InetAddress.getByName("10.1.2.3")), "RFC1918 private addresses require explicit allowlist");
+        assertTrue(new HttpApiDocumentFetcher(true).blocked(InetAddress.getByName("10.1.2.3")),
+                "allowLoopback alone must not open RFC1918 private addresses");
+        var platformPort = assertThrows(IllegalArgumentException.class,
+                () -> new HttpApiDocumentFetcher(false, () -> List.of("127.0.0.1"))
+                        .fetch("http://127.0.0.1:18601/actuator/health", null));
+        assertTrue(platformPort.getMessage().contains("内部端口"), platformPort.getMessage());
         assertFalse(new HttpApiDocumentFetcher(true).blocked(InetAddress.getByName("127.0.0.1")));
+        assertTrue(new HttpApiDocumentFetcher(true).blocked(InetAddress.getByName("169.254.169.254")),
+                "cloud metadata IP stays blocked even when private/loopback is allowed");
+        assertTrue(new HttpApiDocumentFetcher(true).blocked(InetAddress.getByName("100.100.100.200")),
+                "Alibaba Cloud metadata IP stays blocked even when private/loopback is allowed");
         assertThrows(IllegalArgumentException.class, () -> fetcher.fetch("file:///etc/passwd", null));
         assertThrows(IllegalArgumentException.class, () -> fetcher.fetch("http://user:pw@example.com/v3/api-docs", null));
         assertThrows(IllegalArgumentException.class, () -> fetcher.fetch("http://127.0.0.1:1/v3/api-docs", null));
@@ -252,5 +264,21 @@ class HttpApiDocumentImportServiceTest {
                 HttpApiDocumentFetcher.guesses(java.net.URI.create("https://erp.example.com/admin-api/swagger-ui/index.html"))
                         .stream().map(Object::toString).toList());
         assertEquals("/erp/a/{id}/b/{id2}", HttpApiDocumentImportService.templatePath("/erp/a/12/b/0f8fad5b-d9cb-469f-a165-70867728950e"));
+    }
+
+    @Test
+    void postMutationsWithReadLikeWordsStayWriteWithoutReadOnlySuggestion() throws Exception {
+        String doc = json.writeValueAsString(Map.of(
+                "openapi", "3.0.0", "info", Map.of("title", "Orders", "version", "1"),
+                "paths", Map.of(
+                        "/orders/delete/list", Map.of("post", Map.of("summary", "批量删除订单列表", "responses", Map.of("200", Map.of("description", "ok")))),
+                        "/orders/list", Map.of("post", Map.of("summary", "Create order list", "responses", Map.of("200", Map.of("description", "ok")))))));
+        var candidates = byKey(service.parse(doc, ""));
+        var deleteList = candidates.get("POST /orders/delete/list");
+        assertEquals("WRITE", deleteList.request().sideEffect());
+        assertFalse(deleteList.warnings().stream().anyMatch(w -> w.contains("只读")), deleteList.warnings().toString());
+        var createList = candidates.get("POST /orders/list");
+        assertEquals("WRITE", createList.request().sideEffect());
+        assertFalse(createList.warnings().stream().anyMatch(w -> w.contains("只读")), createList.warnings().toString());
     }
 }

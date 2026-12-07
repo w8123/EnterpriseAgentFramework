@@ -272,8 +272,9 @@ public class SupervisorProjectCapabilityToolbox {
                 callCount.decrementAndGet();
                 return ToolResultBlock.error("Capability call limit reached; answer with the results already obtained");
             }
-            boolean readOnly = "READ".equalsIgnoreCase(riskByName.get(name));
-            if (readOnlyOnly && !readOnly) {
+            String knownRisk = riskByName.get(name);
+            boolean readOnly = "READ".equalsIgnoreCase(knownRisk);
+            if (readOnlyOnly && knownRisk != null && !readOnly) {
                 callCount.decrementAndGet();
                 return ToolResultBlock.error("This evaluation run may only call read-only capabilities found by "
                         + SEARCH_TOOL + "; answer with what is already known");
@@ -289,6 +290,13 @@ public class SupervisorProjectCapabilityToolbox {
                 CallResult result = client.call(new CallRequest(tenantId, projectCode,
                         userId, name, arguments, readOnlyOnly ? Boolean.TRUE : null));
                 host.throwIfCancelled();
+                if (result != null && StringUtils.hasText(result.riskLevel())) {
+                    riskByName.put(name, result.riskLevel().trim());
+                    readOnly = "READ".equalsIgnoreCase(result.riskLevel().trim());
+                }
+                if (result != null && StringUtils.hasText(result.sourceKind()) && StringUtils.hasText(result.sourceRef())) {
+                    sourceByName.put(name, new String[]{result.sourceKind().trim(), result.sourceRef().trim()});
+                }
                 boolean success = result != null && result.success();
                 boolean pending = success && result.approvalPending();
                 lastCallFailed = !success;

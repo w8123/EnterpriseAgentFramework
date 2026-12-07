@@ -109,9 +109,9 @@ public class WorkflowItemContractResolver implements McpItemContractResolver {
         boolean http = false;
         boolean knowledgeWrite = false;
         String childFloor = "READ";
-        Set<String> safe = Set.of("LLM", "USERINPUT", "INTERACTION", "IFELSE", "CONDITION", "VARIABLEASSIGN",
+        Set<String> safe = Set.of("LLM", "USERINPUT", "IFELSE", "CONDITION", "VARIABLEASSIGN",
                 "VARIABLE", "TEMPLATE", "ANSWER", "INTENTCLASSIFIER", "CLASSIFIER", "VARIABLEAGGREGATOR",
-                "AGGREGATE", "HUMANAPPROVAL", "APPROVAL", "LOOP", "DOCUMENTEXTRACT", "PARAMETEREXTRACT",
+                "AGGREGATE", "LOOP", "DOCUMENTEXTRACT", "PARAMETEREXTRACT",
                 "PARAMETER", "KNOWLEDGERETRIEVAL", "KNOWLEDGE", "PARALLEL", "CODE", "LISTOPERATOR");
         for (Object value : nodes) {
             if (!(value instanceof Map<?, ?> node)) throw unclassified(workflowId);
@@ -133,6 +133,23 @@ public class WorkflowItemContractResolver implements McpItemContractResolver {
             } else if ("SUBWORKFLOW".equals(key)) {
                 // A sub-workflow is pinned to one published version; its risk merges upward.
                 childFloor = higherFloor(childFloor, subWorkflowFloor(mapValue(node.get("config")), workflowId, depth));
+            } else if ("INTERACTION".equals(key)) {
+                if (!isDisplayOnlyPresentOutput(node)) {
+                    throw failure("MCP_WORKFLOW_INTERACTION_UNSUPPORTED", workflowId,
+                            "Workflow 包含阻塞交互节点，暂不能发布到 MCP: " + type);
+                }
+            } else if ("HUMANAPPROVAL".equals(key) || "APPROVAL".equals(key)) {
+                throw failure("MCP_WORKFLOW_INTERACTION_UNSUPPORTED", workflowId,
+                        "Workflow 包含人工审批挂起节点，暂不能发布到 MCP: " + type);
+            } else if ("PAGEACTION".equals(key)) {
+                throw failure("MCP_WORKFLOW_PAGE_ACTION_UNSUPPORTED", workflowId,
+                        "Workflow 包含页面动作节点，暂不能发布到 MCP: " + type);
+            } else if ("HTTPREQUEST".equals(key) || "HTTP".equals(key)) {
+                throw failure("MCP_WORKFLOW_HTTP_UNSUPPORTED", workflowId,
+                        "Workflow 包含原始 HTTP 节点，暂不能发布到 MCP: " + type);
+            } else if ("MCPCALL".equals(key) || "MCP".equals(key)) {
+                throw failure("MCP_WORKFLOW_EXTERNAL_MCP_UNSUPPORTED", workflowId,
+                        "Workflow 包含外部 MCP 节点，暂不能发布到 MCP: " + type);
             } else if (!safe.contains(key)) {
                 throw failure("MCP_WORKFLOW_RISK_UNRESOLVABLE", workflowId,
                         "Workflow 包含无法安全分类的节点，暂不能发布到 MCP: " + type);
@@ -162,6 +179,25 @@ public class WorkflowItemContractResolver implements McpItemContractResolver {
         else if (("WRITE".equals(recordedBusinessFloor) || "WRITE".equals(recordedApiFloor))
                 && !"IRREVERSIBLE".equals(floor)) floor = "WRITE";
         return floor;
+    }
+
+    private boolean isDisplayOnlyPresentOutput(Map<?, ?> node) {
+        Map<String, Object> config = new java.util.LinkedHashMap<>(mapValue(node.get("config")));
+        Map<String, Object> nested = mapValue(config.get("interactionConfig"));
+        nested.forEach(config::putIfAbsent);
+        String rawType = firstText(
+                text(config.get("interactionType")),
+                text(config.get("mode")),
+                text(config.get("type")));
+        if (rawType == null) {
+            return false;
+        }
+        String normalized = rawType.trim().replace('-', '_').toUpperCase(Locale.ROOT);
+        if (!"PRESENT_OUTPUT".equals(normalized)) {
+            return false;
+        }
+        Object blocking = mapValue(config.get("behavior")).get("blocking");
+        return !Boolean.TRUE.equals(blocking) && !"true".equalsIgnoreCase(String.valueOf(blocking));
     }
 
     private static final int MAX_SUB_WORKFLOW_DEPTH = 3;

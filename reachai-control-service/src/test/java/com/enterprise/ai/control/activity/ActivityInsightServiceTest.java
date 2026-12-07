@@ -129,6 +129,33 @@ class ActivityInsightServiceTest {
                 .hasMessageContaining("不存在");
     }
 
+    @Test
+    void deletesOwnProjectInsightAndRejectsCrossProjectDelete() {
+        when(insights.delete(any())).thenReturn(1, 0);
+        service.delete("p1", 11L);
+        verify(insights).delete(any());
+        assertThatThrownBy(() -> service.delete("other", 11L)).hasMessageContaining("不存在");
+    }
+
+    @Test
+    void shortcutsDoNotReversePrefixMatchSubpagesOrLeakAdminPagesToRegularEmployees() {
+        ActivityInsightEntity adminTip = insight(21L, ActivityInsightEntity.PITFALL, "[\"/admin/settings\"]", null);
+        adminTip.setAdvice("管理员专属提示");
+        ActivityInsightEntity subpageFlow = insight(22L, ActivityInsightEntity.FLOW, "[\"/erp/customer/delete\"]", "批量删除");
+        when(insights.selectList(any())).thenReturn(List.of(adminTip, subpageFlow));
+
+        ActivityInsightService.Shortcuts employeeView = service.shortcuts("p1", null, "/erp", List.of("sales"));
+        assertThat(employeeView.tips()).isEmpty();
+        assertThat(employeeView.shortcuts()).hasSize(1);
+        assertThat(employeeView.shortcuts().get(0).forThisPage()).isFalse();
+
+        ActivityInsightService.Shortcuts nonAdminOnAdminPath = service.shortcuts("p1", null, "/admin/settings", List.of("sales"));
+        assertThat(nonAdminOnAdminPath.tips()).isEmpty();
+
+        ActivityInsightService.Shortcuts adminView = service.shortcuts("p1", null, "/admin/settings", List.of("admin"));
+        assertThat(adminView.tips()).extracting(ActivityInsightService.Tip::id).containsExactly(21L);
+    }
+
     private static ActivityInsightEntity insight(Long id, String kind, String pages, String prompt) {
         ActivityInsightEntity row = new ActivityInsightEntity();
         row.setId(id);

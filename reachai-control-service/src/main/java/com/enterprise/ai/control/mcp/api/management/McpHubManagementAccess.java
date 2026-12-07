@@ -26,18 +26,59 @@ public class McpHubManagementAccess {
 
     /** Admits a caller holding at least one of {@code permissions}. */
     public PlatformAuthenticatedSession requireAny(HttpServletRequest request, String... permissions) {
-        Object candidate = request == null ? null
-                : request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE);
-        if (!(candidate instanceof PlatformAuthenticatedSession session)) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,
-                    "live ReachAI platform login is required");
-        }
+        PlatformAuthenticatedSession session = requireAuthenticatedSession(request);
         boolean granted = session.permissions() != null
                 && (session.permissions().contains("*")
                 || java.util.Arrays.stream(permissions).anyMatch(session.permissions()::contains));
         if (!granted) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,
                     "platform permission is required: " + String.join(" or ", permissions));
+        }
+        return session;
+    }
+
+    /**
+     * Admits a caller holding {@code permission} at global scope (when {@code projectCode} is blank)
+     * or at {@code PROJECT} scope for the specified {@code projectCode}.
+     */
+    public PlatformAuthenticatedSession requireScoped(HttpServletRequest request, String permission, String projectCode) {
+        return requireAnyScoped(request, projectCode, permission);
+    }
+
+    /**
+     * Enforces project-scoped authorization: global holders may inspect any or all projects,
+     * while project-scoped holders must specify a project they are explicitly granted.
+     */
+    public PlatformAuthenticatedSession requireAnyScoped(HttpServletRequest request, String projectCode,
+                                                         String... permissions) {
+        PlatformAuthenticatedSession session = requireAny(request, permissions);
+        if (session.permissions() != null && session.permissions().contains("*")) {
+            return session;
+        }
+        boolean hasGlobal = java.util.Arrays.stream(permissions).anyMatch(session::hasGlobalPermission);
+        if (hasGlobal) {
+            return session;
+        }
+        if (!StringUtils.hasText(projectCode)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "platform-wide permission is required or specify an authorized projectCode");
+        }
+        String normalizedProject = projectCode.trim();
+        boolean hasProject = java.util.Arrays.stream(permissions)
+                .anyMatch(perm -> session.hasResourcePermission(perm, "PROJECT", null, normalizedProject));
+        if (!hasProject) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "project permission is required for " + normalizedProject + ": " + String.join(" or ", permissions));
+        }
+        return session;
+    }
+
+    private static PlatformAuthenticatedSession requireAuthenticatedSession(HttpServletRequest request) {
+        Object candidate = request == null ? null
+                : request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE);
+        if (!(candidate instanceof PlatformAuthenticatedSession session)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,
+                    "live ReachAI platform login is required");
         }
         return session;
     }

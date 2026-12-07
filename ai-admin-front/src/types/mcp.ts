@@ -208,6 +208,20 @@ export interface McpEmployeeAccessView {
   hiddenToolCount?: number
 }
 
+export interface McpProjectEmployeeAccessView {
+  found: boolean
+  publicationId: number | null
+  publicationName: string | null
+  publicationState: string | null
+  projectId: number | null
+  projectCode: string | null
+  displayName: string | null
+  enabled: boolean
+  writeApprovalRequired: boolean
+  toolCount: number
+  hiddenToolCount: number
+}
+
 export interface McpEmployeeConnectionSystem {
   projectCode: string
   name: string

@@ -16,6 +16,11 @@ import java.util.Locale;
 public class RegistryProjectRequestVerificationService {
 
     private static final String INGRESS_PREFIX = "/api/knowledge-ingress/projects/";
+    private static final String PROJECT_WORKFLOWS_PREFIX = "/api/project-workflows/";
+    private static final java.util.regex.Pattern PROJECT_WORKFLOW_POST_EXEC_SUBPATH =
+            java.util.regex.Pattern.compile("^/executions/[A-Za-z0-9_-]{4,96}/(signal|cancel)$");
+    private static final java.util.regex.Pattern PROJECT_WORKFLOW_GET_EXEC_SUBPATH =
+            java.util.regex.Pattern.compile("^/executions/[A-Za-z0-9_-]{4,96}(/trace)?$");
 
     private final RegistryCredentialMapper credentialMapper;
     private final RegistryProjectRequestNonceStore nonceStore;
@@ -92,15 +97,7 @@ public class RegistryProjectRequestVerificationService {
         String method = request.method().trim().toUpperCase(Locale.ROOT);
         String path = request.path().trim();
         if (!project.matches("[a-z0-9][a-z0-9_-]{0,95}")
-                || !("POST".equals(method) || "DELETE".equals(method))
-                || !(path.startsWith(INGRESS_PREFIX + project + "/biz-index/")
-                    || ("POST".equals(method) && ("/api/embed/token/exchange".equals(path)
-                        || ("/api/project-resources/" + project + "/model/generate").equals(path)
-                        || ("/api/project-resources/" + project + "/knowledge/search").equals(path)
-                        || ("/api/registry/projects/" + project + "/agents/sync").equals(path)
-                        || ("/api/registry/projects/" + project + "/agent-graphs/sync").equals(path)
-                        || ("/api/activity-ingress/projects/" + project + "/events").equals(path)
-                        || "/api/embed/token/business-session/revoke".equals(path))))
+                || !isAllowedProjectEndpoint(method, project, path)
                 || path.contains("?") || path.contains("#") || path.contains("..")
                 || request.appKey().length() > 128 || request.nonce().length() > 128
                 || request.timestamp().length() > 20
@@ -108,6 +105,37 @@ public class RegistryProjectRequestVerificationService {
                 || !request.signature().matches("(?i)[0-9a-f]{64}")) {
             throw invalid();
         }
+    }
+
+    private static boolean isAllowedProjectEndpoint(String method, String project, String path) {
+        if ("POST".equals(method) || "DELETE".equals(method)) {
+            if (path.startsWith(INGRESS_PREFIX + project + "/biz-index/")) {
+                return true;
+            }
+        }
+        String workflowBase = PROJECT_WORKFLOWS_PREFIX + project;
+        if (path.startsWith(workflowBase + "/")) {
+            String sub = path.substring(workflowBase.length());
+            if ("POST".equals(method)) {
+                return "/run".equals(sub)
+                        || "/stream".equals(sub)
+                        || "/start".equals(sub)
+                        || "/executions/query".equals(sub)
+                        || PROJECT_WORKFLOW_POST_EXEC_SUBPATH.matcher(sub).matches();
+            }
+            if ("GET".equals(method)) {
+                return PROJECT_WORKFLOW_GET_EXEC_SUBPATH.matcher(sub).matches();
+            }
+            return false;
+        }
+        return "POST".equals(method) && ("/api/embed/token/exchange".equals(path)
+                || ("/api/project-resources/" + project + "/model/generate").equals(path)
+                || ("/api/project-resources/" + project + "/knowledge/search").equals(path)
+                || ("/api/registry/projects/" + project + "/agents/sync").equals(path)
+                || ("/api/registry/projects/" + project + "/agent-graphs/sync").equals(path)
+                || ("/api/registry/projects/" + project + "/workflow-run-events").equals(path)
+                || ("/api/activity-ingress/projects/" + project + "/events").equals(path)
+                || "/api/embed/token/business-session/revoke".equals(path));
     }
 
     private static boolean constantTimeEquals(String expected, String supplied) {

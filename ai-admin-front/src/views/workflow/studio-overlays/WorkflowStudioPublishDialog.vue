@@ -29,14 +29,28 @@
         <el-collapse-item v-if="releaseErrors.length" title="阻断项" name="errors">
           <div v-for="item in releaseErrors" :key="releaseValidationKey(item)" class="check-item error">
             <el-tag class="check-code" size="small" type="danger">{{ item.code }}</el-tag>
-            <span v-if="item.nodeId" class="check-node">{{ item.nodeId }}</span>
+            <button
+              v-if="item.nodeId"
+              type="button"
+              class="check-node is-clickable"
+              :disabled="publishing"
+              :title="`定位到节点 ${item.nodeId}`"
+              @click="$emit('focus-node', item.nodeId)"
+            >{{ item.nodeId }}</button>
             <span class="check-message">{{ item.message }}</span>
           </div>
         </el-collapse-item>
         <el-collapse-item v-if="releaseWarnings.length" title="提醒项" name="warnings">
           <div v-for="item in releaseWarnings" :key="releaseValidationKey(item)" class="check-item warn">
             <el-tag class="check-code" size="small" type="warning">{{ item.code }}</el-tag>
-            <span v-if="item.nodeId" class="check-node">{{ item.nodeId }}</span>
+            <button
+              v-if="item.nodeId"
+              type="button"
+              class="check-node is-clickable"
+              :disabled="publishing"
+              :title="`定位到节点 ${item.nodeId}`"
+              @click="$emit('focus-node', item.nodeId)"
+            >{{ item.nodeId }}</button>
             <span class="check-message">{{ item.message }}</span>
           </div>
         </el-collapse-item>
@@ -60,6 +74,67 @@
     </LiquidGlassNotice>
     <MethodRevisionCoverage v-if="open && projectId && projectCode && methodGraph"
       :project-id="projectId" :project-code="projectCode" :pins="declaredMethodPins(methodGraph)" />
+    <div v-if="publishDiff" class="release-check-panel publish-diff-panel">
+      <div class="release-check-head">
+        <div>
+          <strong>结构变更摘要（较当前线上 {{ activeVersionLabel }}）</strong>
+          <span>
+            {{ publishDiff.hasChanges
+              ? `新增节点 ${publishDiff.stats.addedNodes} · 删除节点 ${publishDiff.stats.removedNodes} · 修改节点 ${publishDiff.stats.modifiedNodes} · 连线变更 ${publishDiff.stats.addedEdges + publishDiff.stats.removedEdges}`
+              : '与当前线上版本相比，GraphSpec 结构无变化' }}
+          </span>
+        </div>
+        <el-tag :type="publishDiff.hasChanges ? 'warning' : 'info'" size="small">
+          {{ publishDiff.hasChanges ? `${publishDiff.stats.totalChanges} 处变更` : '无变更' }}
+        </el-tag>
+      </div>
+      <el-collapse v-if="publishDiff.hasChanges" class="release-check-collapse">
+        <el-collapse-item title="展开变更明细" name="diff">
+          <div v-for="node in publishDiff.addedNodes" :key="'pa-' + node.id" class="check-item">
+            <el-tag size="small" type="success">新增</el-tag>
+            <button
+              type="button"
+              class="check-node is-clickable"
+              :disabled="publishing"
+              :title="`定位到节点 ${node.id}`"
+              @click="$emit('focus-node', node.id)"
+            >{{ node.id }}</button>
+            <span>{{ node.name }}（{{ formatDiffNodeType(node.type) }}）</span>
+          </div>
+          <div v-for="node in publishDiff.removedNodes" :key="'pr-' + node.id" class="check-item">
+            <el-tag size="small" type="danger">删除</el-tag>
+            <span class="check-node">{{ node.id }}</span>
+            <span>{{ node.name }}（{{ formatDiffNodeType(node.type) }}）</span>
+          </div>
+          <div v-for="node in publishDiff.modifiedNodes" :key="'pm-' + node.id" class="check-item">
+            <el-tag size="small" type="warning">修改</el-tag>
+            <button
+              type="button"
+              class="check-node is-clickable"
+              :disabled="publishing"
+              :title="`定位到节点 ${node.id}`"
+              @click="$emit('focus-node', node.id)"
+            >{{ node.id }}</button>
+            <span>{{ node.name }}：{{ node.changes.join(' · ') }}</span>
+          </div>
+          <div v-for="edge in publishDiff.addedEdges" :key="`pea-${edge.from}-${edge.to}-${edge.condition}`" class="check-item">
+            <el-tag size="small" type="success">连线+</el-tag>
+            <span class="check-node">{{ edge.from }} → {{ edge.to }}</span>
+            <span>{{ edge.condition }}</span>
+          </div>
+          <div v-for="edge in publishDiff.removedEdges" :key="`per-${edge.from}-${edge.to}-${edge.condition}`" class="check-item">
+            <el-tag size="small" type="danger">连线-</el-tag>
+            <span class="check-node">{{ edge.from }} → {{ edge.to }}</span>
+            <span>{{ edge.condition }}</span>
+          </div>
+          <div v-for="envItem in publishDiff.envChanges" :key="'pe-' + envItem.key" class="check-item">
+            <el-tag size="small" type="info">ENV</el-tag>
+            <span class="check-node">env.{{ envItem.key }}</span>
+            <span>{{ envItem.kind === 'added' ? '新增' : envItem.kind === 'removed' ? '删除' : '修改' }}</span>
+          </div>
+        </el-collapse-item>
+      </el-collapse>
+    </div>
     <el-form :model="form" label-width="120px" :disabled="publishing" novalidate>
       <el-form-item label="版本号" required>
         <el-input v-model="form.version" placeholder="v1.0.0" />
@@ -123,9 +198,11 @@
 </template>
 
 <script setup lang="ts">
+import { computed, ref, watch } from 'vue'
 import AppDialog from '@/components/common/AppDialog.vue'
 import MethodRevisionCoverage from '@/views/registry/components/MethodRevisionCoverage.vue'
 import { declaredMethodPins } from '@/views/registry/methodRevisionCoverage'
+import { listWorkflowVersions } from '@/api/workflow'
 import type {
   WorkflowPublishRequest,
   WorkflowReleaseValidationItem,
@@ -133,8 +210,13 @@ import type {
 import { LiquidGlassNotice, LiquidGlassButton } from '@/components/common/liquid-glass'
 import type { McpPublication } from '@/types/mcp'
 import type { EmployeeAiExposureForm, ExposureRiskLevel } from '@/views/workflow/composables/useWorkflowEmployeeAiExposure'
+import { diffWorkflowGraphSpecs, formatDiffNodeType } from '@/utils/workflowGraphDiff'
 
-defineProps<{
+const props = defineProps<{
+  workflowId?: string
+  draftGraphSpecJson?: string | null
+  activeGraphSpecJson?: string | null
+  activeVersionName?: string | null
   projectId?: number | null
   projectCode?: string | null
   methodGraph?: string | null
@@ -155,9 +237,37 @@ defineProps<{
 
 defineEmits<{
   (event: 'publish'): void
+  (event: 'focus-node', nodeId: string): void
 }>()
 
 const open = defineModel<boolean>('open', { required: true })
+
+const loadedActiveSpec = ref<string | null>(null)
+const loadedActiveVersion = ref<string>('')
+
+watch(open, async (isOpen) => {
+  if (!isOpen) return
+  if (props.activeGraphSpecJson?.trim() || !props.workflowId || !props.draftGraphSpecJson?.trim()) {
+    return
+  }
+  try {
+    const res = await listWorkflowVersions(props.workflowId)
+    const active = Array.isArray(res.data) ? res.data.find((v) => v.status === 'ACTIVE') : null
+    loadedActiveSpec.value = active?.graphSpecSnapshotJson || null
+    loadedActiveVersion.value = active?.version || ''
+  } catch {
+    loadedActiveSpec.value = null
+    loadedActiveVersion.value = ''
+  }
+})
+
+const effectiveActiveSpec = computed(() => props.activeGraphSpecJson?.trim() || loadedActiveSpec.value || '')
+const activeVersionLabel = computed(() => props.activeVersionName || loadedActiveVersion.value || 'ACTIVE')
+
+const publishDiff = computed(() => {
+  if (!effectiveActiveSpec.value || !props.draftGraphSpecJson?.trim()) return null
+  return diffWorkflowGraphSpecs(effectiveActiveSpec.value, props.draftGraphSpecJson)
+})
 </script>
 
 <style scoped lang="scss">
@@ -234,10 +344,30 @@ const open = defineModel<boolean>('open', { required: true })
   max-width: 100%;
   overflow-wrap: anywhere;
   padding: 2px 6px;
+  border: 1px solid transparent;
   border-radius: 4px;
   background: var(--surface-glass-inset);
   color: var(--el-text-color-secondary);
   font-family: Consolas, Monaco, 'Courier New', monospace;
+  font-size: inherit;
+  line-height: 1.4;
+}
+
+.check-node.is-clickable {
+  cursor: pointer;
+  color: var(--brand-primary);
+  border-color: color-mix(in srgb, var(--brand-primary) 26%, transparent);
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.check-node.is-clickable:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--brand-primary) 10%, var(--surface-glass-inset));
+  border-color: var(--brand-primary);
+}
+
+.check-node.is-clickable:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .check-message {

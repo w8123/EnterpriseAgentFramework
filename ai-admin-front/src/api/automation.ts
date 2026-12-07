@@ -51,6 +51,13 @@ export function resumeAutomation(automationKey: string, expectedRevision: number
   )
 }
 
+export function rotateAutomationWebhookSecret(automationKey: string, expectedRevision: number) {
+  return controlRequest.post<AutomationDetail>(
+    `/api/automations/${encodeURIComponent(automationKey)}:rotate-webhook-secret`,
+    { expectedRevision },
+  )
+}
+
 export function archiveAutomation(automationKey: string, expectedRevision: number) {
   return controlRequest.delete<AutomationDetail>(
     `/api/automations/${encodeURIComponent(automationKey)}`,

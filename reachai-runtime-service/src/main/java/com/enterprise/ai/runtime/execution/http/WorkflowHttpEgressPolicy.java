@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.execution.http;
 
+import com.enterprise.ai.common.net.EgressIpPolicy;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -31,6 +32,7 @@ public class WorkflowHttpEgressPolicy {
 
     private final boolean allowPrivateNetworks;
     private final Set<String> hostAllowlist;
+    private final java.util.List<EgressIpPolicy.EgressAllowRule> envRules;
     private final int maxRedirects;
     private final WorkflowDnsResolver dnsResolver;
 
@@ -42,20 +44,21 @@ public class WorkflowHttpEgressPolicy {
             @Autowired(required = false) WorkflowDnsResolver dnsResolver) {
         this.allowPrivateNetworks = allowPrivateNetworks;
         this.hostAllowlist = parseAllowlist(hostAllowlist);
+        this.envRules = parseRules(this.hostAllowlist);
         this.maxRedirects = Math.max(0, Math.min(maxRedirects, 10));
         this.dnsResolver = dnsResolver == null ? new JdkWorkflowDnsResolver() : dnsResolver;
     }
 
-    /** Hosts an administrator allowed from the console, read on every check so a change applies at once. */
-    private java.util.function.Supplier<Set<String>> consoleAllowlist = Set::of;
+    /** Scoped allowlist rules configured from the console, read on every check so a change applies at once. */
+    private java.util.function.Supplier<java.util.List<EgressIpPolicy.EgressAllowRule>> consoleRules = java.util.List::of;
 
     @Autowired(required = false)
     public void setConsoleAllowlist(RuntimeHttpEgressHostService hosts) {
-        if (hosts != null) this.consoleAllowlist = hosts::hosts;
+        if (hosts != null) this.consoleRules = hosts::rules;
     }
 
     void setConsoleAllowlist(java.util.function.Supplier<Set<String>> hosts) {
-        this.consoleAllowlist = hosts == null ? Set::of : hosts;
+        this.consoleRules = hosts == null ? java.util.List::of : () -> parseRules(hosts.get());
     }
 
     public boolean allowsPrivateNetworks() {
@@ -87,14 +90,22 @@ public class WorkflowHttpEgressPolicy {
     }
 
     public ResolvedHost validateUri(String rawUri) {
-        return validateUri(rawUri, false);
+        return validateUri(rawUri, null, false);
+    }
+
+    public ResolvedHost validateUri(String rawUri, String projectCode) {
+        return validateUri(rawUri, projectCode, false);
     }
 
     public ResolvedHost validateRedirectTarget(String rawUri) {
-        return validateUri(rawUri, true);
+        return validateUri(rawUri, null, true);
     }
 
-    private ResolvedHost validateUri(String rawUri, boolean redirect) {
+    public ResolvedHost validateRedirectTarget(String rawUri, String projectCode) {
+        return validateUri(rawUri, projectCode, true);
+    }
+
+    private ResolvedHost validateUri(String rawUri, String projectCode, boolean redirect) {
         if (!StringUtils.hasText(rawUri)) {
             throw new WorkflowHttpEgressException(
                     redirect ? ERROR_REDIRECT : ERROR_HOST,
@@ -119,7 +130,7 @@ public class WorkflowHttpEgressPolicy {
                     "HTTP URL host is required");
         }
         String normalizedHost = host.trim().toLowerCase(Locale.ROOT);
-        if (isMetadataHost(normalizedHost)) {
+        if (EgressIpPolicy.isMetadataHost(normalizedHost)) {
             throw new WorkflowHttpEgressException(
                     redirect ? ERROR_REDIRECT : ERROR_HOST,
                     "HTTP target host is denied by egress policy");
@@ -133,87 +144,57 @@ public class WorkflowHttpEgressPolicy {
         if (addresses == null || addresses.length == 0) {
             throw new WorkflowHttpEgressException(ERROR_DNS, "HTTP target host DNS resolution returned empty");
         }
-        if (!hostAllowlist.contains(normalizedHost)) {
-            // A console-allowed host may be private or loopback, but never metadata or link-local.
-            boolean consoleAllowed = consoleAllowlist.get().contains(normalizedHost);
-            for (InetAddress address : addresses) {
-                if (consoleAllowed ? isAlwaysDeniedAddress(address) : isDeniedAddress(address)) {
-                    throw new WorkflowHttpEgressException(
-                            redirect ? ERROR_REDIRECT : ERROR_DNS,
-                            "HTTP target address is denied by egress policy");
-                }
+        int targetPort = EgressIpPolicy.effectivePort(uri);
+        boolean envAllowed = matchesAny(envRules, normalizedHost, targetPort, projectCode);
+        boolean consoleAllowed = !envAllowed && matchesAny(consoleRules.get(), normalizedHost, targetPort, projectCode);
+        boolean allowlisted = envAllowed || consoleAllowed;
+        for (InetAddress address : addresses) {
+            if (EgressIpPolicy.isAlwaysDeniedAddress(address)
+                    || EgressIpPolicy.isDeniedLoopbackPlatformPort(uri, address)
+                    || (!allowlisted && isDeniedAddress(address))) {
+                throw new WorkflowHttpEgressException(
+                        redirect ? ERROR_REDIRECT : ERROR_DNS,
+                        "HTTP target address is denied by egress policy");
             }
         }
         return new ResolvedHost(uri, addresses);
     }
 
-    private static boolean isAlwaysDeniedAddress(InetAddress address) {
-        if (address == null || address.isAnyLocalAddress() || address.isLinkLocalAddress()
-                || address.isMulticastAddress() || address.getHostAddress() == null) {
-            return true;
+    private static boolean matchesAny(java.util.List<EgressIpPolicy.EgressAllowRule> rules,
+                                      String host, int port, String projectCode) {
+        if (rules == null || rules.isEmpty()) {
+            return false;
         }
-        String ip = address.getHostAddress().toLowerCase(Locale.ROOT);
-        return ip.startsWith("169.254.") || ip.startsWith("fe80:") || "0.0.0.0".equals(ip) || "::".equals(ip)
-                || isMetadataIp(ip);
-    }
-
-    private boolean isDeniedAddress(InetAddress address) {
-        if (address == null) {
-            return true;
-        }
-        if (address.isAnyLocalAddress()
-                || address.isLoopbackAddress()
-                || address.isLinkLocalAddress()
-                || address.isMulticastAddress()
-                || address.isSiteLocalAddress() && !allowPrivateNetworks) {
-            return true;
-        }
-        String hostAddress = address.getHostAddress();
-        if (hostAddress == null) {
-            return true;
-        }
-        String ip = hostAddress.toLowerCase(Locale.ROOT);
-        if (ip.startsWith("169.254.") || ip.startsWith("fe80:") || "0.0.0.0".equals(ip) || "::".equals(ip)) {
-            return true;
-        }
-        if (isMetadataIp(ip)) {
-            return true;
-        }
-        if (!allowPrivateNetworks && (ip.startsWith("10.")
-                || ip.startsWith("192.168.")
-                || isIn172Private(ip)
-                || ip.startsWith("fc")
-                || ip.startsWith("fd"))) {
-            return true;
+        for (EgressIpPolicy.EgressAllowRule rule : rules) {
+            if (rule != null && rule.matches(host, port, projectCode)) {
+                return true;
+            }
         }
         return false;
     }
 
-    private static boolean isIn172Private(String ip) {
-        if (!ip.startsWith("172.")) {
-            return false;
+    private static java.util.List<EgressIpPolicy.EgressAllowRule> parseRules(Set<String> rawEntries) {
+        if (rawEntries == null || rawEntries.isEmpty()) {
+            return java.util.List.of();
         }
-        String[] parts = ip.split("\\.");
-        if (parts.length < 2) {
-            return false;
+        java.util.List<EgressIpPolicy.EgressAllowRule> parsed = new java.util.ArrayList<>(rawEntries.size());
+        for (String entry : rawEntries) {
+            EgressIpPolicy.EgressAllowRule rule = EgressIpPolicy.EgressAllowRule.parse(entry);
+            if (rule != null) {
+                parsed.add(rule);
+            }
         }
-        try {
-            int second = Integer.parseInt(parts[1]);
-            return second >= 16 && second <= 31;
-        } catch (NumberFormatException ex) {
-            return false;
-        }
+        return java.util.List.copyOf(parsed);
     }
 
-    private static boolean isMetadataHost(String host) {
-        return "metadata.google.internal".equals(host)
-                || "metadata".equals(host)
-                || "169.254.169.254".equals(host)
-                || "metadata.azure.com".equals(host);
-    }
-
-    private static boolean isMetadataIp(String ip) {
-        return "169.254.169.254".equals(ip) || "fd00:ec2::254".equals(ip);
+    private boolean isDeniedAddress(InetAddress address) {
+        if (EgressIpPolicy.isAlwaysDeniedAddress(address)) {
+            return true;
+        }
+        if (EgressIpPolicy.isLoopbackAddress(address)) {
+            return true;
+        }
+        return !allowPrivateNetworks && EgressIpPolicy.isPrivateOrLoopback(address);
     }
 
     private static Set<String> parseAllowlist(String raw) {

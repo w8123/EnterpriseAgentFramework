@@ -205,7 +205,7 @@ public class RuntimeHttpApiInvocationService {
                 || !Objects.equals(connection.environment(), owner.environment())) {
             throw new Conflict("HTTP_API_CONNECTION_CHANGED", "连接配置已变化，请刷新后重试");
         }
-        connections.origin(connection.origin());
+        connections.origin(connection.origin(), owner.projectCode());
         RuntimeWorkflowCredentialRuntime credential = connections.selectedCredential(
                 connection.authMode(), connection.credentialRef(), owner);
         if (credential != null && !StringUtils.hasText(credential.revision())) {
@@ -438,6 +438,20 @@ public class RuntimeHttpApiInvocationService {
             for (String key : List.of("token", "apiKey", "password")) {
                 Object value = credential.secret().get(key);
                 if (value instanceof String text && !text.isBlank()) secrets.add(text);
+            }
+            if (credential.secret().get("login") instanceof Map<?, ?> login) {
+                Object loginBody = login.get("body");
+                if (loginBody instanceof String text && !text.isBlank()) secrets.add(text);
+                else if (loginBody instanceof Map<?, ?> map) {
+                    map.values().forEach(v -> {
+                        if (v instanceof String text && text.length() >= 4) secrets.add(text);
+                    });
+                }
+            }
+            if (credential.secret().get("headers") instanceof Map<?, ?> customHeaders) {
+                customHeaders.values().forEach(v -> {
+                    if (v instanceof String text && !text.isBlank()) secrets.add(text);
+                });
             }
         }
         Map<String, Object> safe = new LinkedHashMap<>();

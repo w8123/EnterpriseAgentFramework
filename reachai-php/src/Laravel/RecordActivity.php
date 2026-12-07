@@ -43,7 +43,9 @@ class RecordActivity
             $route = $request->route();
             $body = null;
             $contentType = (string) $response->headers->get('Content-Type', '');
-            if (stripos($contentType, 'json') !== false && method_exists($response, 'getContent')) {
+            $contentLength = $response->headers->get('Content-Length');
+            $withinSizeCap = $contentLength === null || !is_numeric($contentLength) || (int) $contentLength <= 65536;
+            if ($withinSizeCap && stripos($contentType, 'json') !== false && method_exists($response, 'getContent')) {
                 $body = $response->getContent();
             }
             $recorder = $this->reach->activity(ActivitySettings::fromConfig($config));

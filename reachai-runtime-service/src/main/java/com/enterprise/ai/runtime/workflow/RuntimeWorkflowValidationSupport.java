@@ -110,6 +110,46 @@ final class RuntimeWorkflowValidationSupport {
         return null;
     }
 
+    static boolean isUnsetNumeric(Object value) {
+        return value == null || (value instanceof CharSequence cs && !StringUtils.hasText(cs));
+    }
+
+    static Integer strictIntValue(Object value) {
+        if (value instanceof Number number) {
+            if (value instanceof Double d && (!Double.isFinite(d) || d != Math.rint(d))) return null;
+            if (value instanceof Float f && (!Float.isFinite(f) || f != Math.rint(f))) return null;
+            try {
+                return new java.math.BigDecimal(number.toString()).intValueExact();
+            } catch (NumberFormatException | ArithmeticException ex) {
+                return null;
+            }
+        }
+        if (value instanceof CharSequence cs && StringUtils.hasText(cs)) {
+            try {
+                return Integer.parseInt(cs.toString().trim());
+            } catch (NumberFormatException ex) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    static Double strictDoubleValue(Object value) {
+        if (value instanceof Number number) {
+            double d = number.doubleValue();
+            return Double.isFinite(d) ? d : null;
+        }
+        if (value instanceof CharSequence cs && StringUtils.hasText(cs)) {
+            try {
+                double d = Double.parseDouble(cs.toString().trim());
+                return Double.isFinite(d) ? d : null;
+            } catch (NumberFormatException ex) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     /** Reads a legacy nested node config, applying top-level editor overrides. */
     static Map<String, Object> effectiveNodeConfig(GraphSpec.Node node, String nestedKey) {
         Map<String, Object> config = node == null || node.getConfig() == null ? Map.of() : node.getConfig();
@@ -117,7 +157,7 @@ final class RuntimeWorkflowValidationSupport {
         if (nested.isEmpty()) return config;
         Map<String, Object> merged = new LinkedHashMap<>(nested);
         config.forEach((key, value) -> {
-            if (!nestedKey.equals(key)) merged.put(key, value);
+            if (!nestedKey.equals(key) && value != null) merged.put(key, value);
         });
         return merged;
     }

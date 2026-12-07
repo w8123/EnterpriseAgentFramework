@@ -1,6 +1,7 @@
 package com.enterprise.ai.runtime.execution.http;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.enterprise.ai.common.net.EgressIpPolicy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -25,25 +26,43 @@ import java.util.regex.Pattern;
 public class RuntimeHttpEgressHostService {
 
     static final int MAX_HOSTS = 200;
-    private static final long CACHE_MS = 15_000;
+    private static final long CACHE_MS = 5_000;
     private static final Pattern HOST = Pattern.compile(
             "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$");
-    private static final Set<String> NEVER = Set.of("metadata", "metadata.google.internal", "metadata.azure.com",
-            "169.254.169.254", "0.0.0.0");
+    private static final Pattern PROJECT_CODE = Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$");
 
     private final RuntimeHttpEgressHostMapper mapper;
+    private volatile List<EgressIpPolicy.EgressAllowRule> cachedRules = List.of();
     private volatile Set<String> cached = Set.of();
     private volatile long cachedAt;
 
-    /** Hosts allowed right now; other instances pick up a change within the cache time. */
+    /** Scoped rules allowed right now; other instances pick up a change within the cache time. */
+    public List<EgressIpPolicy.EgressAllowRule> rules() {
+        refreshCacheIfStale();
+        return cachedRules;
+    }
+
+    /** Canonical rule strings allowed right now (host[:port][@projectCode]) for cross-service sync. */
     public Set<String> hosts() {
+        refreshCacheIfStale();
+        return cached;
+    }
+
+    private void refreshCacheIfStale() {
         long now = System.currentTimeMillis();
         if (now - cachedAt > CACHE_MS) {
             try {
+                List<EgressIpPolicy.EgressAllowRule> freshRules = new java.util.ArrayList<>();
                 Set<String> fresh = new LinkedHashSet<>();
                 for (RuntimeHttpEgressHostEntity row : mapper.selectList(null)) {
-                    if (StringUtils.hasText(row.getHost())) fresh.add(row.getHost());
+                    if (!StringUtils.hasText(row.getHost())) continue;
+                    int port = row.getPort() == null ? 0 : Math.max(0, Math.min(65535, row.getPort()));
+                    String projectCode = row.getProjectCode() == null ? "" : row.getProjectCode().trim();
+                    EgressIpPolicy.EgressAllowRule rule = new EgressIpPolicy.EgressAllowRule(row.getHost(), port, projectCode);
+                    freshRules.add(rule);
+                    fresh.add(rule.format());
                 }
+                cachedRules = List.copyOf(freshRules);
                 cached = Set.copyOf(fresh);
             } catch (RuntimeException unavailable) {
                 // Before the table exists the environment allowlist alone applies.
@@ -51,24 +70,41 @@ public class RuntimeHttpEgressHostService {
             }
             cachedAt = now;
         }
-        return cached;
     }
 
     public List<RuntimeHttpEgressHostEntity> list() {
         return mapper.selectList(Wrappers.<RuntimeHttpEgressHostEntity>lambdaQuery()
-                .orderByAsc(RuntimeHttpEgressHostEntity::getHost));
+                .orderByAsc(RuntimeHttpEgressHostEntity::getHost)
+                .orderByAsc(RuntimeHttpEgressHostEntity::getPort)
+                .orderByAsc(RuntimeHttpEgressHostEntity::getProjectCode));
     }
 
     public RuntimeHttpEgressHostEntity add(String rawHost, String note, String actor) {
-        String host = normalize(rawHost);
+        return add(rawHost, null, null, note, actor);
+    }
+
+    public RuntimeHttpEgressHostEntity add(String rawHost, Integer explicitPort, String rawProjectCode,
+                                           String note, String actor) {
+        ParsedHostPort parsed = parseHostAndPort(rawHost, explicitPort);
+        String host = parsed.host();
+        int port = parsed.port();
+        String projectCode = normalizeProjectCode(rawProjectCode);
+        if (port > 0 && EgressIpPolicy.isReachAiInternalPort(port) && isLoopbackLiteral(host)) {
+            throw new IllegalArgumentException("不能放行 ReachAI 平台自身内部端口（" + port + "）");
+        }
         RuntimeHttpEgressHostEntity existing = mapper.selectOne(Wrappers.<RuntimeHttpEgressHostEntity>lambdaQuery()
-                .eq(RuntimeHttpEgressHostEntity::getHost, host).last("LIMIT 1"));
+                .eq(RuntimeHttpEgressHostEntity::getHost, host)
+                .eq(RuntimeHttpEgressHostEntity::getPort, port)
+                .eq(RuntimeHttpEgressHostEntity::getProjectCode, projectCode)
+                .last("LIMIT 1"));
         if (existing != null) return existing;
         if (mapper.selectCount(null) >= MAX_HOSTS) {
             throw new IllegalArgumentException("白名单最多 " + MAX_HOSTS + " 个地址");
         }
         RuntimeHttpEgressHostEntity row = new RuntimeHttpEgressHostEntity();
         row.setHost(host);
+        row.setPort(port);
+        row.setProjectCode(projectCode);
         row.setNote(StringUtils.hasText(note) ? limit(note.trim(), 200) : null);
         row.setCreatedBy(StringUtils.hasText(actor) ? limit(actor.trim(), 128) : null);
         row.setCreatedAt(LocalDateTime.now());
@@ -84,20 +120,62 @@ public class RuntimeHttpEgressHostService {
 
     /** A bare host name or IPv4 address; a pasted URL is reduced to its host. */
     static String normalize(String rawHost) {
-        String host = rawHost == null ? "" : rawHost.trim().toLowerCase(Locale.ROOT);
-        if (host.contains("://")) host = host.substring(host.indexOf("://") + 3);
-        int slash = host.indexOf('/');
-        if (slash >= 0) host = host.substring(0, slash);
-        if (host.contains("@")) throw new IllegalArgumentException("地址里不要带账号密码");
-        int colon = host.lastIndexOf(':');
-        if (colon > 0 && host.indexOf(':') == colon) host = host.substring(0, colon);
-        if (!HOST.matcher(host).matches()) {
+        return parseHostAndPort(rawHost, null).host();
+    }
+
+    static ParsedHostPort parseHostAndPort(String rawHost, Integer explicitPort) {
+        String candidate = rawHost == null ? "" : rawHost.trim().toLowerCase(Locale.ROOT);
+        if (candidate.contains("://")) candidate = candidate.substring(candidate.indexOf("://") + 3);
+        int slash = candidate.indexOf('/');
+        if (slash >= 0) candidate = candidate.substring(0, slash);
+        if (candidate.contains("@")) throw new IllegalArgumentException("地址里不要带账号密码");
+        Integer extractedPort = null;
+        int colon = candidate.lastIndexOf(':');
+        if (colon > 0 && candidate.indexOf(':') == colon) {
+            String portPart = candidate.substring(colon + 1).trim();
+            if (!portPart.isEmpty()) {
+                try {
+                    extractedPort = Integer.parseInt(portPart);
+                } catch (NumberFormatException invalid) {
+                    throw new IllegalArgumentException("端口号必须是 1–65535 之间的数字");
+                }
+            }
+            candidate = candidate.substring(0, colon);
+        }
+        if (!HOST.matcher(candidate).matches()) {
             throw new IllegalArgumentException("请填写主机名或 IP，例如 erp.corp.local 或 192.168.1.20");
         }
-        if (NEVER.contains(host) || host.startsWith("169.254.")) {
+        if (EgressIpPolicy.isAlwaysDeniedHostLiteral(candidate)) {
             throw new IllegalArgumentException("这个地址是云平台内部地址，不能加入白名单");
         }
-        return host;
+        int port = 0;
+        if (explicitPort != null && explicitPort != 0) {
+            port = explicitPort;
+        } else if (extractedPort != null) {
+            port = extractedPort;
+        }
+        if (port < 0 || port > 65535) {
+            throw new IllegalArgumentException("端口号必须是 1–65535 之间的数字");
+        }
+        return new ParsedHostPort(candidate, port);
+    }
+
+    private static String normalizeProjectCode(String rawProjectCode) {
+        if (!StringUtils.hasText(rawProjectCode)) {
+            return "";
+        }
+        String trimmed = rawProjectCode.trim();
+        if (!PROJECT_CODE.matcher(trimmed).matches()) {
+            throw new IllegalArgumentException("业务系统编码格式无效");
+        }
+        return trimmed;
+    }
+
+    private static boolean isLoopbackLiteral(String host) {
+        return "localhost".equals(host) || host.startsWith("127.");
+    }
+
+    record ParsedHostPort(String host, int port) {
     }
 
     private static String limit(String value, int max) {

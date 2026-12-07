@@ -25,7 +25,7 @@ function formatDateTime(value?: string) {
       <div>
         <strong>任务领取码已生成</strong>
         <p>
-          点击「交给我的 AI」，使用平台 AI 连接领取任务。
+          使用平台 AI 连接领取任务，在下方完成 AI 工具接入并复制任务说明。
           一次性领取码将在 {{ formatDateTime(handoff?.activationExpiresAt) }} 失效。
         </p>
       </div>

@@ -25,7 +25,7 @@ export type CanvasNodeKind =
   | 'documentExtract'
   | 'mcp'
 
-export type FieldType = 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array' | 'file'
+export type FieldType = 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array' | 'file' | 'select' | 'enum' | 'multi_select'
 export type ParameterExtractMode = 'expression' | 'llm'
 export type ConditionLogic = 'AND' | 'OR'
 export type ConditionOperator =
@@ -68,6 +68,12 @@ export interface StudioFieldSchema {
   optionValueKey?: string
   optionLabelKey?: string
   slotFilling?: StudioSlotFillingConfig
+  /** Nested child properties when type === 'object' (LLM structured output schema). */
+  properties?: StudioFieldSchema[]
+  /** Element type when type === 'array' (LLM structured output schema). */
+  itemType?: FieldType
+  /** Element object properties when type === 'array' and itemType === 'object'. */
+  itemProperties?: StudioFieldSchema[]
 }
 
 export type StudioSlotFillingStrategy = 'USER_INPUT' | 'RULE' | 'LLM' | 'DICTIONARY'
@@ -100,6 +106,7 @@ export interface StudioVariableOption {
   description?: string
   nodeId?: string
   source?: string
+  valueType?: FieldType | 'any'
 }
 
 export interface StudioRetryPolicy {
@@ -142,6 +149,10 @@ export interface LlmNodeConfig {
   outputSchema?: StudioFieldSchema[]
   visionEnabled?: boolean
   visionInputs?: string[]
+  memoryEnabled?: boolean
+  memoryWindowSize?: number
+  agentTools?: string[]
+  maxToolIterations?: number
   promptTemplateMode?: 'simple' | 'messages'
 }
 
@@ -151,6 +162,29 @@ export interface LlmPromptMessage {
   content: string
   templateEngine?: 'mustache'
   enabled?: boolean
+}
+
+export type KnowledgeMetadataFilterField =
+  | 'fileName'
+  | 'fileType'
+  | 'fileId'
+  | 'knowledgeBaseCode'
+  | 'elementType'
+  | 'sectionPath'
+  | 'title'
+
+export type KnowledgeMetadataFilterOperator =
+  | 'equals'
+  | 'not_equals'
+  | 'contains'
+  | 'not_contains'
+  | 'starts_with'
+  | 'in'
+
+export interface KnowledgeMetadataFilter {
+  field: KnowledgeMetadataFilterField
+  operator: KnowledgeMetadataFilterOperator
+  value: string
 }
 
 export interface KnowledgeNodeConfig {
@@ -163,6 +197,8 @@ export interface KnowledgeNodeConfig {
   rerankEnabled?: boolean
   /** REQUIRED routes empty retrieval to no_evidence; OPTIONAL keeps legacy linear fallback. */
   evidencePolicy: 'REQUIRED' | 'OPTIONAL'
+  metadataFilters?: KnowledgeMetadataFilter[]
+  metadataFilterLogic?: 'AND' | 'OR'
 }
 
 export interface HttpNodeConfig {
@@ -170,7 +206,7 @@ export interface HttpNodeConfig {
   url: string
   queryParams: Record<string, string>
   headers: Record<string, string>
-  bodyType: 'none' | 'json' | 'text'
+  bodyType: 'none' | 'json' | 'text' | 'form-urlencoded' | 'form-data'
   body: string
   timeoutMs: number
   credentialRef?: string
@@ -237,13 +273,30 @@ export interface InteractionCallNodeRequest {
   inputMapping: Record<string, string>
 }
 
+export type InteractionComponentType =
+  | 'FORM'
+  | 'DETAIL'
+  | 'TABLE'
+  | 'LIST_CARD'
+  | 'CARD'
+  | 'MARKDOWN'
+  | 'CHOICE'
+  | 'MULTI_SELECT'
+  | 'CONFIRM'
+  | 'REPORT'
+  | 'CUSTOM'
+
 export interface InteractionNodeConfig {
   interactionType: InteractionNodeType
   qualifiedName?: string
   binding?: InteractionBindingConfig
   title: string
-  component: 'FORM' | 'DETAIL' | 'TABLE' | 'LIST_CARD' | 'CARD' | 'REPORT' | 'CUSTOM'
+  message?: string
+  component: InteractionComponentType
   fields: StudioFieldSchema[]
+  options?: Array<{ value: string; label: string; description?: string; route?: string }>
+  actions?: Array<Record<string, unknown>>
+  protectedAction?: string
   dataExpression?: string
   outputAlias: string
   dataSources?: Record<string, unknown>
@@ -264,19 +317,37 @@ export interface PageActionNodeConfig {
   metadata?: Record<string, unknown>
 }
 
+export type VariableAssignOperator =
+  | 'set'
+  | 'append'
+  | 'extend'
+  | 'clear'
+  | 'increment'
+  | 'decrement'
+  | 'multiply'
+  | 'divide'
+
+export interface VariableAssignOperation {
+  target: string
+  operator: VariableAssignOperator
+  value?: unknown
+}
+
 export interface AnswerNodeConfig {
   template: string
   /** Deliver this text as the final reply when the read-only flow is hit directly. */
   directAnswer?: boolean
+  /** Emit this reply as an intermediate output and keep executing downstream nodes. */
+  continueAfterAnswer?: boolean
 }
 
 export interface CodeNodeConfig {
-  /** javascript: sandboxed main(inputs); expression: each output is a variable path or template. */
-  language: 'javascript' | 'expression'
+  /** javascript/python: sandboxed main(inputs); expression: each output is a variable path or template. */
+  language: 'javascript' | 'python' | 'expression'
   code?: string
-  /** javascript only: input name -> variable path or template. */
+  /** javascript/python only: input name -> variable path or template. */
   inputs?: Record<string, string>
-  /** javascript: declared output field -> type label; expression: output field -> expression. */
+  /** javascript/python: declared output field -> type label; expression: output field -> expression. */
   outputs: Record<string, string>
   timeoutMs?: number
 }
@@ -331,7 +402,7 @@ export interface VariableAggregateItem {
 }
 
 export interface VariableAggregateNodeConfig {
-  mode: 'object' | 'array' | 'text'
+  mode: 'object' | 'array' | 'text' | 'first_non_empty'
   items: VariableAggregateItem[]
   template?: string
 }
@@ -353,6 +424,12 @@ export interface HumanApprovalNodeConfig {
   /** 平台角色编码：MANAGER / DEVELOPER / PLATFORM_ADMIN。 */
   approverRoles?: string[]
   allowRunnerApprove?: boolean
+  /** 超时策略：fail（默认结束运行）或 route_timeout（走 route:timeout 分支）。 */
+  onTimeout?: 'fail' | 'route_timeout'
+  /** 外部 IM 审批卡片通知（标准 Webhook / 飞书 / 钉钉 / 企业微信）。 */
+  notifyWebhookFormat?: '' | 'standard' | 'feishu' | 'dingtalk' | 'wecom'
+  notifyWebhookUrl?: string
+  notifyWebhookSecret?: string
 }
 
 export interface LoopVariable {
@@ -408,11 +485,16 @@ export interface DocumentExtractNodeConfig {
   sourceExpression: string
   format: 'text' | 'markdown' | 'json'
   fields: StudioFieldSchema[]
+  maxChars?: number
 }
 
 export interface McpNodeConfig {
+  serverUrl?: string
   serverRef?: string
   toolName: string
+  credentialRef?: string
+  timeoutMs?: number
+  headers?: Record<string, string>
   inputMapping: Record<string, string>
 }
 
@@ -486,6 +568,7 @@ export interface CanvasNodeData {
   mcpConfig?: McpNodeConfig
   toolConfig?: ToolNodeConfig
   assignments?: Record<string, unknown>
+  variableOperations?: VariableAssignOperation[]
   template?: string
   writeToAnswer?: boolean
 }
@@ -515,8 +598,20 @@ export interface CanvasEdge {
   interactionWidth?: number
 }
 
+export type CanvasNoteColor = 'yellow' | 'blue' | 'green' | 'rose' | 'purple'
+
+export interface CanvasNote {
+  id: string
+  text: string
+  color?: CanvasNoteColor
+  position: { x: number; y: number }
+  width?: number
+  height?: number
+}
+
 export interface CanvasSnapshot {
   version: 2
   nodes: CanvasNode[]
   edges: CanvasEdge[]
+  notes?: CanvasNote[]
 }

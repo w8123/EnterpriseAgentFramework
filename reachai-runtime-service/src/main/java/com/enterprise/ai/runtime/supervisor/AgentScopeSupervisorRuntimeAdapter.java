@@ -7,6 +7,7 @@ import com.enterprise.ai.runtime.supervisor.SupervisorRuntimeAdapter.RemoteAgent
 import com.enterprise.ai.runtime.agent.RuntimeAgentConfigSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeAgentSkillRepositoryFactory;
 import com.enterprise.ai.runtime.agent.RuntimeAgentSkillRepositoryFactory.PreparedSkills;
+import com.enterprise.ai.runtime.agent.RuntimeAgentToolCatalogMode;
 import com.enterprise.ai.runtime.agent.RuntimeAgentView;
 import com.enterprise.ai.runtime.agent.RuntimeAgentWorkflowToolSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeResolvedWorkflowTarget;
@@ -1101,49 +1102,72 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
         }
         if (target == null || !effectiveInputSchemaAcceptsQuestionOnly(target)) return null;
         if (state.admitDirectFlow(toolName) != null) return null;
-        ToolResultBlock result = state.executeWorkflow(target.tool(), target, Map.of("question", state.userMessage()))
-                .block(Duration.ofMillis(Math.max(1_000L, state.request.config().getWorkflowTimeoutMs() + 1_000L)));
+        ToolResultBlock result;
+        try {
+            result = state.executeWorkflow(target.tool(), target, Map.of("question", state.userMessage()))
+                    .block(Duration.ofMillis(Math.max(1_000L, state.request.config().getWorkflowTimeoutMs() + 1_000L)));
+        } catch (RuntimeException timeoutOrError) {
+            directFlowRouteMemory.forget(configId, state.userMessage());
+            return null;
+        }
         if (state.publicReadRefusal != null) return finishReadRefusal(state);
         String answer = state.singleKnowledgeNoEvidenceAnswer();
         boolean success = result != null && isSuccessfulToolResult(result) && answer != null;
-        if (success) {
-            state.deterministicKnowledgeAnswer = answer;
-        } else {
-            answer = result == null ? "流程没有返回结果，请稍后再试。"
-                    : firstText(toolOutputText(result), "流程未完成，请稍后再试。");
+        if (!success) {
+            // Anything unusual forgets the cached route and falls back cleanly to the model.
+            directFlowRouteMemory.forget(configId, state.userMessage());
+            return null;
         }
+        state.deterministicKnowledgeAnswer = answer;
         state.answerPhase.markCompleted();
-        Map<String, Object> payload = result == null ? Map.of() : parseToolPayload(result);
-        return finish(state, success,
-                firstText(textObj(payload.get("code")), success ? "RUNTIME_GRAPH_EXECUTED" : "SUPERVISOR_DIRECT_FLOW_FAILED"),
+        Map<String, Object> payload = parseToolPayload(result);
+        return finish(state, true,
+                firstText(textObj(payload.get("code")), "RUNTIME_GRAPH_EXECUTED"),
                 answer, Map.of(
                         "route", "REMEMBERED_DIRECT_FLOW",
                         "modelRoundCount", 0,
                         "contentStreamed", false));
     }
 
-    /** Cache only context-free, stateless requests belonging to one verified user and session. */
+    /** Cache only context-free, zero-history requests belonging to one verified user and isolated context. */
     private String directFlowRouteKey(RunState state) {
         if (state.request.agent() == null || state.request.config() == null
-                || state.request.config().getId() == null || state.memoryKey().persistent()
+                || state.request.config().getId() == null
                 || state.request.approvalGrant() != null || !state.request.personalMemory().isEmpty()
                 || !state.request.skills().isEmpty() || !state.request.remoteAgents().isEmpty()) return null;
+        if (state.memoryKey().persistent()) {
+            try {
+                if (!sessionMemoryService.history(state.memoryKey()).isEmpty()) return null;
+            } catch (RuntimeException unavailable) {
+                return null;
+            }
+        }
         Map<String, Object> input = state.request.input();
         if (input == null || !StringUtils.hasText(textObj(input.get("sessionId")))) return null;
         String question = state.userMessage();
         if (question.matches("(?is).*(?:这个|那个|这些|那些|它|他|她|上述|刚才|刚刚|之前|上次|继续|再来|同样|同一个|当前|这里|那里|上面|下面|其中).*")
                 || question.matches("(?is).*\\b(?:it|them|this|that|these|those|previous|same|again|continue)\\b.*")) return null;
-        Set<String> allowed = Set.of("message", "input", "userInput", "sessionId", "traceId", "userId",
-                "tenantId", "projectCode", "projectId", "appId");
+        Set<String> contextKeys = Set.of("message", "input", "userInput", "sessionId", "traceId", "userId",
+                "tenantId", "projectCode", "projectId", "appId", "pageKey", "route");
+        Set<String> frameworkKeys = Set.of("__memoryTurnId", "__memoryUserMessage", "agentId", "keySlug",
+                "entryType", "externalUserId", "userName", "roles", "metadata", "attributes");
         Map<String, Object> context = new java.util.TreeMap<>();
         for (Map.Entry<String, Object> item : input.entrySet()) {
+            String key = item.getKey();
             Object value = item.getValue();
-            if (!allowed.contains(item.getKey()) || value != null && !(value instanceof String)
+            if (frameworkKeys.contains(key)) {
+                if (("metadata".equals(key) || "attributes".equals(key))
+                        && value instanceof Map<?, ?> map && !map.isEmpty()) {
+                    context.put(key, map);
+                }
+                continue;
+            }
+            if (!contextKeys.contains(key) || value != null && !(value instanceof String)
                     && !(value instanceof Number) && !(value instanceof Boolean)) return null;
-            if (Set.of("message", "input", "userInput").contains(item.getKey())) {
+            if (Set.of("message", "input", "userInput").contains(key)) {
                 if (!(value instanceof String text) || !question.equals(text.trim())) return null;
-            } else if (!"traceId".equals(item.getKey())) {
-                context.put(item.getKey(), value);
+            } else if (!"traceId".equals(key)) {
+                context.put(key, value);
             }
         }
         WorkflowExecutionIdentity identity = resolveTrustedIdentity(state.request);
@@ -1703,9 +1727,23 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                     ? Set.of()
                     : managedExecutorDelegationService.availableTools(
                             this.managedExecutorPolicy, request.input());
-            this.capabilities = capabilityToolbox == null ? null : request.evalContext().isEvaluation()
-                    ? openEvaluationCapabilities(request, trustedIdentity)
-                    : capabilityToolbox.open(request.config(), trustedIdentity, false, capabilityHost());
+            if (capabilityToolbox == null) {
+                this.capabilities = null;
+            } else if (request.evalContext().isEvaluation()) {
+                this.capabilities = openEvaluationCapabilities(request, trustedIdentity);
+            } else if (RuntimeAgentToolCatalogMode.projectCapabilities(request.config().getToolCatalogMode())) {
+                SupervisorToolPolicyService.PolicyDecision capabilityAccess = policyService
+                        .evaluateProjectCapabilityAccess(request.agent(), request.config(), request.input(),
+                                trustedIdentity, trace);
+                if (capabilityAccess.allowed()) {
+                    this.capabilities = capabilityToolbox.open(request.config(), trustedIdentity, false, capabilityHost());
+                } else {
+                    this.guardDenyCount.incrementAndGet();
+                    this.capabilities = null;
+                }
+            } else {
+                this.capabilities = null;
+            }
             this.memoryKey = request.evalContext().isEvaluation()
                     ? sessionMemoryService.resolveTransient(
                             request.agent(), text(request.input().get("sessionId")), trustedIdentity)
@@ -2716,7 +2754,7 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                     deterministicKnowledgeAnswer = directAnswer;
                     forcedFinalAnswer = true;
                     phases.emit("final-answer", "final_answer", "started", "workflow_runtime",
-                            "生成最终回答", "正在交付知识检索结果");
+                            "生成最终回答", directFlow ? "正在整理业务查询结果" : "正在交付知识检索结果");
                 }
                 return result.success()
                         ? ToolResultBlock.text(json(payload))

@@ -52,7 +52,7 @@ public class RuntimeWorkflowProposalRepairService {
     public static final int DEFAULT_MAX_REPAIR_ROUNDS = 2;
     private static final Set<String> REPAIR_RESPONSE_FIELDS = Set.of("summary", "operations");
     private static final Set<String> REPAIR_OPERATION_FIELDS = Set.of(
-            "op", "node", "nodeId", "patch", "edge", "edgeId", "entryNodeId", "exitNodeIds");
+            "op", "node", "nodeId", "patch", "edge", "edgeId", "entryNodeId", "exitNodeIds", "conversationVariables");
 
     private final ObjectMapper objectMapper;
     private final RuntimeModelServiceClient modelServiceClient;
@@ -177,11 +177,26 @@ public class RuntimeWorkflowProposalRepairService {
         return """
                 You repair a ReachAI Workflow GraphSpec after deterministic validation. Return only strict JSON.
                 Schema:
-                {"summary":"short summary","operations":[{"op":"ADD_NODE|UPDATE_NODE|DELETE_NODE|ADD_EDGE|UPDATE_EDGE|DELETE_EDGE|SET_ENTRY_NODE|SET_EXIT_NODES","node":{},"nodeId":"optional","patch":{},"edge":{},"edgeId":"optional","entryNodeId":"optional","exitNodeIds":[]}]}
+                {"summary":"short summary","operations":[{"op":"ADD_NODE|UPDATE_NODE|DELETE_NODE|ADD_EDGE|UPDATE_EDGE|DELETE_EDGE|SET_ENTRY_NODE|SET_EXIT_NODES|SET_INPUT_SCHEMA|SET_ENV|SET_CONVERSATION_VARIABLES","node":{},"nodeId":"optional","patch":{},"edge":{},"edgeId":"optional","entryNodeId":"optional","exitNodeIds":[],"conversationVariables":[]}]}
                 Make the smallest safe change that resolves the supplied validation errors.
                 GraphSpec is semantic truth. It never contains START/END nodes or boundary edges; use SET_ENTRY_NODE and SET_EXIT_NODES for boundaries.
+                Use SET_INPUT_SCHEMA (operation.patch = JSON Schema object), SET_ENV (operation.patch = env map), and SET_CONVERSATION_VARIABLES (operation.conversationVariables = [{"name":"...","type":"string|number|integer|boolean|object|array","defaultValue":null}]) for graph-level declarations.
                 Never change an existing node or edge id. Put runtime node settings under config.
                 Do not remove unrelated user work and do not invent unavailable model, tool, capability, knowledge, or page-action ids.
+                Canonical node contracts:
+                - INTERACTION: enabled variants PRESENT_OUTPUT (display-only, blocking=false, dataExpression, presentation.mode="card_only"), COLLECT_INPUT (fields array with non-reserved keys), USER_CHOICE (options with route:<opt> edges, or component="multi_select" with always edge), CONFIRM_ACTION (route:confirm and route:reject edges).
+                - HUMAN_APPROVAL: config uses title, prompt, approverMode ("RUNNER"|"ASSIGNED"), approverUsers, approverRoles, timeoutSeconds (60..2592000), onTimeout ("fail"|"route_timeout" requiring route:timeout edge), plus route:approved and route:rejected edges.
+                - CODE: language="javascript" (function main(inputs)), "python" (def main(inputs):), or "expression" (non-empty outputs map), timeoutMs 100..10000.
+                - LOOP: mode="FOREACH" (collection, bodyEntry, bodyExit, bodyNodeIds) or mode="WHILE" (breakConditions, breakLogic="AND"|"OR", loopVariables, errorMode="TERMINATE", parallelism=1).
+                - PARALLEL: 2+ outgoing always edges joining on VARIABLE_AGGREGATOR; branches cannot contain HUMAN_APPROVAL/INTERACTION/PAGE_ACTION.
+                - LIST_OPERATOR: source expression + operations (filter, sort, unique, limit, offset, pluck).
+                - DOCUMENT_EXTRACT: sourceExpression + format ("text"|"markdown"|"json") + optional fields regex/path extractors.
+                - HTTP_REQUEST: method, https/http url, headers, queryParams, bodyType ("none"|"json"|"text"|"form-urlencoded"|"form-data"), timeoutMs.
+                - MCP_CALL: serverUrl or serverRef, toolName, inputMapping, headers, credentialRef, timeoutMs (no top-level CapabilityRef).
+                - KNOWLEDGE_RETRIEVAL: non-empty knowledgeBaseCodes, query, evidencePolicy="REQUIRED" (requires route:evidence and route:no_evidence -> ANSWER) or "OPTIONAL".
+                - KNOWLEDGE_WRITE: knowledgeBaseCode, titleExpression, contentExpression.
+                - SUB_WORKFLOW: workflowId and positive versionId (or placeholder needsConfiguration=true).
+                - PAGE_ACTION: bound projectCode, pageKey, actionKey from availableResources.pageActions.
                 """;
     }
 

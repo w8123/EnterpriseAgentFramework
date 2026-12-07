@@ -78,6 +78,8 @@ public class RuntimeWorkflowGraphMutationService {
             case SET_ENTRY_NODE -> setEntryNode(graph, operation.entryNodeId(), accumulator);
             case SET_EXIT_NODES -> setExitNodes(graph, operation.exitNodeIds(), accumulator);
             case SET_INPUT_SCHEMA -> setInputSchema(graph, operation.patch());
+            case SET_ENV -> setEnv(graph, operation.patch());
+            case SET_CONVERSATION_VARIABLES -> setConversationVariables(graph, operation.conversationVariables(), operation.patch());
         }
     }
 
@@ -91,7 +93,7 @@ public class RuntimeWorkflowGraphMutationService {
         if (findNode(graph, nodeId) != null) {
             throw new IllegalArgumentException("duplicate graph node id: " + nodeId);
         }
-        requireAiAuthorableType(node.getType(), "ADD_NODE");
+        requireAiAuthorableNode(node.getType(), node.getConfig(), "ADD_NODE");
         GraphSpec.Node candidate = deepCopy(node, GraphSpec.Node.class);
         candidate.setId(nodeId);
         List<GraphSpec.Node> nodes = mutableNodes(graph);
@@ -109,7 +111,7 @@ public class RuntimeWorkflowGraphMutationService {
         if (current == null) {
             throw new IllegalArgumentException("graph node not found: " + id);
         }
-        if (!isCanonicalAiAuthorableType(current.getType())) {
+        if (!isCanonicalAiAuthorableNode(current.getType(), current.getConfig())) {
             throw notAuthorable(current.getType(), "UPDATE_NODE", nodeCapabilityRegistry.find(current.getType()).orElse(null));
         }
         Map<String, Object> actualPatch = mutableMap(patch);
@@ -125,6 +127,7 @@ public class RuntimeWorkflowGraphMutationService {
         deepMerge(merged, actualPatch);
         merged.put("id", id);
         GraphSpec.Node updated = objectMapper.convertValue(merged, GraphSpec.Node.class);
+        requireAiAuthorableNode(updated.getType(), updated.getConfig(), "UPDATE_NODE");
         List<GraphSpec.Node> nodes = mutableNodes(graph);
         for (int index = 0; index < nodes.size(); index++) {
             if (id.equals(nodes.get(index).getId())) {
@@ -143,12 +146,24 @@ public class RuntimeWorkflowGraphMutationService {
         }
     }
 
+    private void requireAiAuthorableNode(String rawType, Map<String, Object> config, String operation) {
+        RuntimeWorkflowNodeCapabilityDescriptor capability = nodeCapabilityRegistry.find(rawType).orElse(null);
+        if (!isCanonicalAiAuthorableNode(rawType, config)) {
+            throw notAuthorable(rawType, operation, capability);
+        }
+    }
+
     private boolean isCanonicalAiAuthorableType(String rawType) {
         RuntimeWorkflowNodeCapabilityDescriptor capability = nodeCapabilityRegistry.find(rawType).orElse(null);
         return capability != null
                 && StringUtils.hasText(rawType)
                 && capability.type().equals(rawType.trim())
                 && capability.aiAuthoringEnabled();
+    }
+
+    private boolean isCanonicalAiAuthorableNode(String rawType, Map<String, Object> config) {
+        return isCanonicalAiAuthorableType(rawType)
+                && nodeCapabilityRegistry.isAiAuthoringEnabled(rawType.trim(), config);
     }
 
     private IllegalArgumentException notAuthorable(String rawType,
@@ -294,6 +309,37 @@ public class RuntimeWorkflowGraphMutationService {
         graph.setInputSchema(inputSchema);
     }
 
+    private void setEnv(GraphSpec graph, Map<String, Object> envPatch) {
+        Map<String, Object> env = envPatch == null ? new LinkedHashMap<>() : mutableMap(envPatch);
+        graph.setEnv(env.isEmpty() ? null : env);
+    }
+
+    private void setConversationVariables(GraphSpec graph,
+                                          List<Map<String, Object>> directVariables,
+                                          Map<String, Object> patch) {
+        List<Map<String, Object>> resolved = new ArrayList<>();
+        Object rawList = directVariables != null ? directVariables
+                : (patch != null ? patch.get("variables") : null);
+        if (rawList != null) {
+            if (!(rawList instanceof List<?> items)) {
+                throw new IllegalArgumentException("SET_CONVERSATION_VARIABLES requires a list of variable definitions");
+            }
+            for (Object item : items) {
+                if (!(item instanceof Map<?, ?> rawMap)) {
+                    throw new IllegalArgumentException("Each conversation variable must be an object");
+                }
+                Map<String, Object> entry = mutableMap(rawMap);
+                String name = text(entry.get("name"));
+                if (!StringUtils.hasText(name)) {
+                    throw new IllegalArgumentException("Each conversation variable requires a non-empty name");
+                }
+                entry.put("name", name);
+                resolved.add(entry);
+            }
+        }
+        graph.setConversationVariables(resolved.isEmpty() ? null : resolved);
+    }
+
     private void assertEndpoint(GraphSpec graph, String endpoint, String field) {
         String value = requireText(endpoint, field + " is required");
         if (findNode(graph, value) == null) {
@@ -383,7 +429,19 @@ public class RuntimeWorkflowGraphMutationService {
                                     GraphSpec.Edge edge,
                                     String edgeId,
                                     String entryNodeId,
-                                    List<String> exitNodeIds) {
+                                    List<String> exitNodeIds,
+                                    List<Map<String, Object>> conversationVariables) {
+        public MutationOperation(Op op,
+                                 GraphSpec.Node node,
+                                 String nodeId,
+                                 Map<String, Object> patch,
+                                 GraphSpec.Edge edge,
+                                 String edgeId,
+                                 String entryNodeId,
+                                 List<String> exitNodeIds) {
+            this(op, node, nodeId, patch, edge, edgeId, entryNodeId, exitNodeIds, null);
+        }
+
         public enum Op {
             ADD_NODE,
             UPDATE_NODE,
@@ -393,7 +451,9 @@ public class RuntimeWorkflowGraphMutationService {
             DELETE_EDGE,
             SET_ENTRY_NODE,
             SET_EXIT_NODES,
-            SET_INPUT_SCHEMA
+            SET_INPUT_SCHEMA,
+            SET_ENV,
+            SET_CONVERSATION_VARIABLES
         }
     }
 

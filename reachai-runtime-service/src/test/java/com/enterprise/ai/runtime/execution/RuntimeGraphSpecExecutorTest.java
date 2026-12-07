@@ -2008,14 +2008,13 @@ class RuntimeGraphSpecExecutorTest {
     @Test
     void reportsUnsupportedEntryNodeTypeWithoutFallingBackToLegacyAgent() {
         RuntimeGraphSpecExecutionResult result = executor.execute("""
-                {"entryNodeId":"code","exitNodeIds":["code"],"nodes":[{"id":"code","type":"DOCUMENT_EXTRACT","config":{"code":"input"}}]}
+                {"entryNodeId":"code","exitNodeIds":["code"],"nodes":[{"id":"code","type":"UNSUPPORTED_CUSTOM_NODE","config":{"code":"input"}}]}
                 """, Map.of("message", "hello"));
 
         assertEquals(false, result.success());
-        assertEquals("RUNTIME_GRAPH_NODE_UNSUPPORTED", result.code());
-        assertEquals("Runtime GraphSpec node type is not executable yet: DOCUMENT_EXTRACT", result.answer());
+        assertEquals("RUNTIME_GRAPH_NODE_TYPE_INVALID", result.code());
         assertEquals("code", result.nodeId());
-        assertEquals("DOCUMENT_EXTRACT", result.nodeType());
+        assertEquals("UNSUPPORTED_CUSTOM_NODE", result.nodeType());
     }
 
     @Test

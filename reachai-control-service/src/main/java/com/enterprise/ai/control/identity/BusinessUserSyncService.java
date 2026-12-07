@@ -65,9 +65,10 @@ public class BusinessUserSyncService {
                 || !appId.equals(binding.getAppId()) || !externalUserId.equals(binding.getExternalUserId()))) {
             throw new IllegalStateException("business user binding identity does not match exactly");
         }
+        boolean newlyCreated = (binding == null);
         // A business system can attest its own local identity, not by itself link that identity
         // to a person in another system. Only an explicit administrator-managed binding may do so.
-        BusinessUserEntity user = binding == null
+        BusinessUserEntity user = newlyCreated
                 ? createScopedUser(tenantId, userName, now)
                 : businessUserMapper.selectById(binding.getBusinessUserId());
         if (user == null || !StringUtils.hasText(user.getTenantId())
@@ -107,7 +108,7 @@ public class BusinessUserSyncService {
                         .filter(account -> externalUserId.equals(account.externalUserId()))
                         .map(BusinessSystemAccount::roles).orElse(List.of());
         return new SyncedBusinessUser(user.getId(), tenantId, user.getGlobalUserId(),
-                user.getDisplayName(), appId, externalUserId, userName, roles);
+                user.getDisplayName(), appId, externalUserId, userName, roles, newlyCreated);
     }
 
     /** Business systems (app ids) where this user has an active account binding. */
@@ -327,7 +328,13 @@ public class BusinessUserSyncService {
 
     public record SyncedBusinessUser(Long businessUserId, String tenantId, String globalUserId,
                                      String displayName, String appId, String externalUserId,
-                                     String externalUserName, List<String> roles) {
+                                     String externalUserName, List<String> roles, boolean newlyCreated) {
+        public SyncedBusinessUser(Long businessUserId, String tenantId, String globalUserId,
+                                  String displayName, String appId, String externalUserId,
+                                  String externalUserName, List<String> roles) {
+            this(businessUserId, tenantId, globalUserId, displayName, appId, externalUserId,
+                    externalUserName, roles, true);
+        }
     }
 
     public record BusinessSystemAccount(String appId, String externalUserId, String userName, List<String> roles) {

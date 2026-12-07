@@ -8,7 +8,19 @@ describe('aiPromptScenarios', () => {
     const keys = AI_PROMPT_SCENARIOS.map(item => item.key)
     expect(new Set(keys).size).toBe(keys.length)
     expect(keys).toEqual(expect.arrayContaining([
-      'project-workbench-onboarding', 'page-workbench', 'doctor-project', 'embed-react', 'backend-go', 'employee-business',
+      'project-workbench-onboarding',
+      'page-workbench',
+      'doctor-project',
+      'embed-react',
+      'backend-go',
+      'employee-business',
+      'workflow-edit',
+      'skill-manage',
+      'automation-manage',
+      'model-manage',
+      'api-market-integrate',
+      'biz-index-manage',
+      'run-diagnose',
     ]))
     for (const item of AI_PROMPT_SCENARIOS) {
       expect(item.title).toMatch(/\S/)
@@ -51,5 +63,42 @@ describe('aiPromptScenarios', () => {
   it('marks optional context as unspecified rather than inventing a target', () => {
     const scenario = findAiPromptScenario('workflow-draft')!
     expect(renderAiPrompt(scenario, {})).toContain('projectCode="（未指定）"')
+  })
+
+  it('requires workflowKey for workflow-edit and renders a copyable workflow prompt', () => {
+    const scenario = findAiPromptScenario('workflow-edit')!
+    expect(scenario.examples).toBeUndefined()
+    expect(scenario.category).toBe('workflow')
+    expect(missingAiPromptVariables(scenario, { projectCode: 'orders' }).map(item => item.name)).toEqual(['workflowKey'])
+    expect(missingAiPromptVariables(scenario, { workflowKey: 'wf-order-sync' })).toEqual([])
+
+    const text = renderAiPrompt(scenario, { projectCode: 'orders', workflowKey: 'wf-order-sync' })
+    expect(text).toContain('reachai_integration_guide（topic="workflow-draft"，projectCode="orders"）')
+    expect(text).toContain('workflowKey="wf-order-sync"')
+    expect(text).not.toMatch(/\{\{/)
+  })
+
+  it('supports optional traceId in run-diagnose', () => {
+    const scenario = findAiPromptScenario('run-diagnose')!
+    expect(missingAiPromptVariables(scenario, {})).toEqual([])
+    expect(renderAiPrompt(scenario, {})).toContain('traceId="（未指定）"')
+    const text = renderAiPrompt(scenario, { projectCode: 'erp', traceId: 'trace-42' })
+    expect(text).toContain('projectCode="erp"，traceId="trace-42"')
+  })
+
+  it.each([
+    ['skill-manage', ['reachai_skills_list', 'reachai_skill_get', 'reachai_skill_market_search', 'reachai_skill_package_discover', 'reachai_skill_package_import', 'reachai_skill_version_request_review', 'reachai_skill_version_request_lifecycle']],
+    ['automation-manage', ['reachai_automations_list', 'reachai_automation_readiness', 'reachai_automation_get', 'reachai_automation_occurrences', 'reachai_automation_request_change', 'reachai_automation_pause', 'reachai_automation_run_now']],
+    ['model-manage', ['reachai_models_list', 'reachai_model_get', 'reachai_model_templates_list', 'reachai_model_test', 'reachai_model_request_change', 'reachai_model_catalog_status']],
+    ['api-market-integrate', ['reachai_api_market_entries', 'reachai_api_market_entry', 'reachai_api_market_integrations', 'reachai_api_market_select']],
+    ['biz-index-manage', ['reachai_business_indexes_list', 'reachai_business_index_get', 'reachai_business_index_stats', 'reachai_business_index_create', 'reachai_business_index_rebuild', 'reachai_business_index_request_change']],
+  ] as const)('guides %s with platform-basics and verified tools', (key, tools) => {
+    const scenario = findAiPromptScenario(key)!
+    expect(scenario.connection).toBe('platform')
+    expect(missingAiPromptVariables(scenario, {})).toEqual([])
+    const text = renderAiPrompt(scenario, {})
+    expect(text).toContain('topic="platform-basics"')
+    for (const tool of tools) expect(text).toContain(tool)
+    expect(text).not.toMatch(/\{\{/)
   })
 })

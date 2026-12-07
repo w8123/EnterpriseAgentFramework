@@ -4,57 +4,54 @@
 
 | 主体 | 身份证明 | 边界 |
 | --- | --- | --- |
-| 平台管理用户 | Control 登录会话；浏览器传输为 HttpOnly Cookie | 平台权限码与 GLOBAL / PROJECT 作用域 |
-| 业务系统应用 | Enrollment 后的项目凭据、精确 body HMAC、时间窗和 nonce | 项目注册、同步、回调及受签名业务入口 |
-| 业务终端用户 | 业务后端从登录态产生的 Embed / 调用身份 | 真实租户、外部用户与业务角色 |
-| 员工 AI 工具 | 绑定员工和允许系统的个人连接 | 当前员工状态、业务角色、服务发布范围与写审批 |
-| 平台用户 AI 工具 | 平台用户创建的独立连接密钥 | 创建时授权与当前账号权限的交集、资源范围、到期与撤销 |
-| AI Coding 客户端 | 项目 AI Coding Key 或特定任务的 Task Token | 项目级 API 与任务级协议分别校验 |
-| MCP / A2A 客户端 | 各自协议凭证与受治理 Principal | 固定发布版本、范围、信任与审计 |
-| 内部服务 | 受签名的服务身份与执行信封 | 调用方、资源、真实操作者、body 与防重放校验 |
+| 平台管理用户 | Control 登录会话；浏览器传输为 HttpOnly Cookie + 非只读 `X-ReachAI-CSRF` | 平台权限码与 `GLOBAL` / `PROJECT` 作用域 |
+| 业务系统应用 | Enrollment 后的项目凭据、精确请求体 HMAC、时间窗和持久化 nonce | 项目注册、心跳、能力同步、回调及项目签名 Workflow / 资源调用 |
+| 业务终端用户 | 业务后端从已认证登录态换取的短期 Embed / 调用身份（绑定业务会话与 `Origin`） | 真实租户、外部用户编号与业务角色；业务系统退出可联动撤销 |
+| 员工 AI 工具 | 绑定员工与允许系统的个人连接密钥（服务端仅存摘要） | 实时校验员工状态、来源账号有效性、业务角色、MCP 服务范围与写操作审批 |
+| 平台用户 AI 工具 | 平台账号在个人中心创建的独立连接密钥 | 创建时角色权限与当前实时权限的交集、资源范围、修订校验与本人审核 |
+| AI Coding 客户端 | 项目 `X-ReachAI-AiCoding-Key` 或经平台 MCP 一次性领取码绑定的任务身份 | 项目级资产 API 与任务级交付协议分别鉴权，旧版脚本交接默认关闭 |
+| MCP / A2A 客户端 | 各自协议凭证与受治理 Principal | 固定发布修订、工具 scope、信任策略与传输审计 |
+| Workflow 对外 API 调用方 | 单个 Workflow 的总开关 + 默认秘钥或命名多 API Key（服务端仅存 SHA-256 摘要，支持过期时间与单 Key 每分钟滑动窗口限流） | 以 `WORKFLOW_EXTERNAL_API` 非人工身份仅访问该 `workflowId` 已发布版本与隔离文件，拒绝人工审批与页面动作节点 |
+| 内部服务 | 受签名的服务身份、执行信封、精确请求体 HMAC 与防重放 nonce 表 | 调用方、目标资源、真实操作者与时间窗校验，容量或密钥缺失时失败关闭 |
 
-凭证不可跨域替用；浏览器字段、URL、模型输出和普通 metadata 均不能提升可信身份。明文凭据不进入日志、Trace、仓库、截图或任务产物。
+九类凭证严格隔离，不可跨域混用；浏览器请求体、URL 参数、模型输出或协议 metadata 均不能提升或伪造可信身份。明文密钥不进入日志、Trace、代码仓库、审批载荷或任务产物。
 
 ## 平台登录
 
-同一 Origin 的窗口与标签页共享服务端会话 Cookie，前端先调用 `/api/platform/auth/me` 恢复身份。JavaScript 不读取会话凭据，也不将它保存到 localStorage 或 sessionStorage；非只读 Cookie 请求按 [PlatformConsoleAuthInterceptor](../reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformConsoleAuthInterceptor.java)发送 `X-ReachAI-CSRF`。
+同一 Origin 的窗口与标签页共享服务端会话 Cookie，前端启动先请求 `/api/platform/auth/me` 恢复身份；JavaScript 不读取或落盘会话凭据，非只读 Cookie 请求由 [PlatformConsoleAuthInterceptor](../reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformConsoleAuthInterceptor.java) 强制核验 `X-ReachAI-CSRF`。
 
 ```text
 初始化 → /me
-  有效会话 → 当前会话未确认欢迎提示则先确认 → 应用
-  明确失效 → 登录
-  网络故障 / 超时 / 服务不可用 → 不可用提示与重试
+  有效会话 → 当前会话未确认欢迎提示则先确认 → 进入对应角色工作台
+  明确失效 → 登录页
+  网络故障 / 超时 / 服务不可用 → 不可用提示与重试（不当作退出登录）
 ```
 
-不可用不等于退出登录；欢迎确认不能让受保护页面提前挂载和读取。退出、停用或撤销会话由服务端立即生效，其他标签页下次检查恢复到相应状态。
+### 业务系统认证源与员工本人业务令牌
 
-业务系统账号密码登录按账号和连接来源分别限制：10 分钟内失败 5 次后拒绝继续验证，正在验证的请求也占用额度。计数容量不足时拒绝新增验证，已有计数继续生效。来源只取 Servlet 容器的 `remoteAddr`，业务代码不解析 `X-Forwarded-For` 或 `X-Real-IP`。反代部署默认按直接连接 Control 的代理地址计数；需要真实客户端地址时，由部署侧明确配置容器的可信代理范围，并由入口代理覆盖转发头，不能信任客户端自报的地址。限流状态仅在单个 Control 进程内保存。
+除平台本地账号与标准 OAuth / OIDC 认证源外，「平台管理 → 认证源 → 用业务系统账号登录」支持「**只有登录接口**」模式，让无法改造 SSO 的存量系统零代码接入员工登录：
 
-员工业务令牌的调用策略由 Control 持有。每次员工业务 HTTP 调用（包括令牌被拒后的重试）都重新查询当前策略与令牌，Runtime 不缓存此授权答复；查询不可用时终止调用。管理员修改策略后，下一次策略查询即读取新配置，已经开始的业务请求不追溯撤销。
+- **零改动登录核验与防爆破限流**：员工在 ReachAI 登录页输入业务系统账号密码，Control 调用业务系统既有登录接口核验（支持 JSON 或表单模板、`{{username}}` / `{{password}}` / `{{password_md5}}` 及可选用户信息接口），密码不落盘、不记日志；可配置首次登录自动赋予的「默认角色」。按账号与连接来源分别限流（10 分钟内失败 5 次锁定，正在验证中的请求同样占用配额，计数容量不足时拒绝新增验证）。来源仅取容器 `remoteAddr`，业务代码不信任客户端自报的 `X-Forwarded-For` / `X-Real-IP`（反代环境须在入口代理解析并配置容器可信代理范围）。
+- **用员工自己的业务令牌调用接口**：认证源支持配置「调用身份」策略——`共用凭据`（默认）、`优先员工本人`、`只用员工本人`。员工经该认证源（OAuth 或只有登录接口）登录后，业务系统签发的令牌使用 AES-GCM（AAD 绑定租户/项目/用户/认证源）加密持久化至 `control_employee_business_token`（最长 7 天，支持多 Control 实例共享，员工退出登录立即跨实例撤销）。当员工通过个人 AI 工具、嵌入式助手（`EMBED_SESSION`）或本人名义的自动化调用**同站点**且采用 Bearer / 请求头 API Key 鉴权的业务 HTTP API 时，Runtime 每次调用前实时向 Control 查询最新策略与员工令牌（不缓存授权答复）：业务系统返回 401 时立即吊销该令牌并要求重登，**写操作绝不静默降级回共用凭据重放**。
 
 ## 平台角色与业务权限
 
-| 平台角色 | 主要工作 |
+| 工作台 / 角色 | 主要职责 |
 | --- | --- |
-| DEVELOPER | 按授权项目接入系统、维护业务方法/API，开发和发布 Agent / Workflow / Skill / 知识库，管理 MCP 与 A2A 开放 |
-| MANAGER | 上线和运营 Agent / Workflow，查看使用与治理结果，审批员工写操作、断开员工连接，管理业务用户与调用权限 |
-| PLATFORM_ADMIN | 平台、账号、资源与全局配置 |
+| `DEVELOPER`（开发人员） | 按授权项目接入业务系统、维护业务方法与 HTTP API，编排和发布 Agent / Workflow / Skill / 知识库，配置 MCP 与 A2A |
+| `MANAGER`（管理人员） | 上线运营智能体、在「待办与审核」处理写操作审批、查看员工 AI 使用情况与主动感知洞察、配置自动评测与自动化、管理业务用户与调用权限 |
+| `PLATFORM_ADMIN`（平台管理员） | 管理平台全局配置、账号与角色、认证源、内网出站白名单与平台级模型目录 |
+| `我的`（全员个人工作台） | 所有登录用户均可进入 `/me`（按系统对话、最近调用与审批）与 `/me/ai-approvals`（「待办与审核」：指派给我的工作流人工确认及本人平台 AI 申请） |
 
-角色是权限模板，后端始终按权限码与作用域授权，不按角色名绕过校验。前端路由和按钮投影同一权限事实；隐藏按钮不能代替服务端检查。精确规则从 [PlatformPermissions](../reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformPermissions.java)与 [PlatformConsolePermissionPolicy](../reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformConsolePermissionPolicy.java)读取。
-
-平台操作权限与终端用户调用权限分开。Console 使用已核实的项目测试身份，员工调用使用本人的业务身份；都不能伪造另一套角色。管理员变更保持最后一个有效全局管理员不变量，失败的角色替换整体回滚。
+角色只是权限码集合模板；切换工作台仅改变侧栏导航与概览视图，后端始终按 [PlatformPermissions](../reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformPermissions.java) 与 [PlatformConsolePermissionPolicy](../reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformConsolePermissionPolicy.java) 校验精确权限码与项目/全局作用域，并维持“保留最后一个有效全局管理员”不变量。平台管理权限与业务终端用户的 Tool ACL 完全分离：管理端试调用使用项目测试身份，员工调用使用真实业务身份，互不冒充。
 
 ## 执行保护
 
-- ACL 只有明确 ALLOW 才能执行；未知、查询失败或跳过不能当作允许，DENY 优先。
-- READ、WRITE、页面动作和不可逆操作按当前入口策略处理；每次写确认绑定实际目标、输入、版本和身份。
-- 非幂等操作不因超时、响应丢失或断流自动重发。查询原执行记录不能制造新副作用。
-- 内部 HMAC 绑定真实发送字节，使用持久化 nonce 防重放；容量或配置不足时失败关闭。
-- 外部 HTTP、下载与重定向遵守出站策略，重新核对解析后的目标；不能因域名最初合法而绕过 SSRF 边界。
-- Skill、模型输出、页面上下文、Workspace 与远端 Agent 都是不可信内容，不取得数据库、凭据或执行权限。
+- **默认拒绝的 Tool ACL**：只有明确匹配 `ALLOW` 才放行，`DENY` 始终优先；未知、查询失败或缺少风险契约一律拒绝。
+- **副作用分级与固定风险下限**：`READ` 可自动执行；`PAGE_ACTION` 校验明确页面意图、会话归属与服务端目录摘要；`WRITE` 必须经过用户确认或冻结参数的写操作审批（每次确认绑定真实目标、输入、固定版本与身份）；`IRREVERSIBLE` 默认拒绝。非幂等写操作绝不因超时或断流自动重发（包括 HTTP API「登录换令牌」仅对只读/幂等请求在 401 时重登重试一次）。
+- **出站 SSRF 防护与内网热白名单**：所有外部 HTTP API、接口文档导入、Webhook 回调与外部 MCP 调用均校验解析后的目标 IP，默认拦截回环、私网、链路本地、云元数据地址与 ReachAI 自身服务端口。企业内网业务系统由平台管理员在「接口鉴权 · 内网地址白名单」（`runtime_http_egress_host`，支持限定端口与所属业务系统，5 秒内热生效）显式放行，出站连接池按 `(host, pinnedIp)` 绑定固定 IP 防止 DNS Rebinding；云元数据与平台自身端口始终禁止放行。
+- **不可信输入隔离**：Skill 包文本、知识库切片、页面上下文、外部 API 响应与远端 Agent 返回均视为待处理数据，不赋予系统指令、数据库或凭据访问权。
 
 ## 托管执行隔离
 
-Managed Executor 的 Workspace、Worker 与 Runtime 控制面分离。生产验收覆盖非 root、只读根文件系统、能力限制、seccomp、资源与 wall-time 上限、出站白名单、凭据 Broker、短期作用域、Artifact 留存及跨租户隔离。执行容器不持有平台主密钥、数据库凭据或 Kubernetes 管理权限。
-
-mTLS、轮换、WAF 或其他基础设施按目标环境治理，不因为文档整理自动扩成新的实现任务。部署准入与恢复见[运维](operations.md)。
+Managed Executor 的 Workspace、Worker 与 Runtime 控制面物理分离。生产准入要求非 root 运行、只读根文件系统、Linux capabilities 裁剪、seccomp、CPU/内存与 wall-time 硬上限、受控出站白名单、短期作用域凭据 Broker、Artifact 留存上限与跨租户隔离；Worker 容器不持有平台主密钥、数据库密码或集群管理权限。部署准入与攻防验收条件见 [运维](operations.md)。

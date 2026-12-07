@@ -339,6 +339,9 @@ public class AgentScopeWorkflowAuthoringAgentAdapter implements WorkflowAuthorin
                 11. Keep node/edge ids stable and unique. Prefer concise Chinese summary in finalize_preview.
                 12. Set or replace the Workflow-level input contract with SET_INPUT_SCHEMA; put the complete
                     JSON Schema object directly in operation.patch. Do not put the Workflow contract in a USER_INPUT config.
+                    Use SET_ENV (operation.patch = static key/value map) for Workflow-level env.* constants, and
+                    SET_CONVERSATION_VARIABLES (operation.conversationVariables = [{"name":"topic","type":"string","defaultValue":""}])
+                    for multi-turn conversation.* state variables.
                 13. Mutation rounds are limited. Submit related node, edge, input schema, entry, and exit
                     operations together in dependency order where possible, then validate the complete path.
                     Reserve later rounds for fixing validation errors rather than adding one item per round.
@@ -365,7 +368,38 @@ public class AgentScopeWorkflowAuthoringAgentAdapter implements WorkflowAuthorin
                   or make userPrompt explicitly include BOTH {{ nodeOutput.<queryNodeId> }} and the business match key.
                   A non-empty userPrompt overrides inputExpression at runtime. Require a unique id, then map it into
                   the detail Tool. Never guess the id and never pass a business name into an id field.
-                - ANSWER config uses template. Set the ANSWER node as an exit node after it has been added.
+                - LLM structured output & context: when downstream nodes need typed JSON fields, set outputFormat="json",
+                  structuredOutput=true, strictJsonSchema=true, and outputSchema=[{"name":"field","type":"string|number|integer|boolean|object|array","required":true,"description":"..."}].
+                  Use contextVariables=["nodeOutput.kb"] to inject retrieved or upstream context explicitly.
+                - VARIABLE_ASSIGN supports simple config.assignments={"k":"expr","conversation.step":"'done'"} and ordered
+                  config.operations=[{"target":"tags","operator":"append","value":"x"},{"target":"conversation.count","operator":"increment","value":1}]
+                  with operators set, append, extend, clear, increment, decrement, multiply, divide.
+                - INTERACTION supports enabled variants PRESENT_OUTPUT (display-only card, behavior.blocking=false, dataExpression, presentation.mode="card_only"),
+                  COLLECT_INPUT (fields=[{"key":"field","type":"string","required":true}], non-reserved keys),
+                  USER_CHOICE (options=[{"value":"a","label":"A","route":"a"}] + route:<a> edges, or component="multi_select" + always edge),
+                  and CONFIRM_ACTION (route:confirm and route:reject edges). Never use closed REVIEW_EDIT or CUSTOM variants.
+                - HUMAN_APPROVAL config uses title, prompt, approverMode ("RUNNER"|"ASSIGNED"), approverUsers, approverRoles,
+                  allowRunnerApprove, timeoutSeconds (60..2592000), onTimeout ("fail"|"route_timeout"), notifyWebhookUrl, notifyWebhookFormat;
+                  connect route:approved and route:rejected edges (and route:timeout when onTimeout="route_timeout").
+                - CODE supports language="javascript" (function main(inputs) { return {...}; }), language="python" (def main(inputs): return {...}),
+                  or language="expression" (outputs map), with inputs map and timeoutMs (100..10000).
+                - LOOP supports mode="FOREACH" (collection, itemAlias, bodyEntry, bodyExit, bodyNodeIds) and mode="WHILE"
+                  (loopVariables, breakLogic="AND"|"OR", breakConditions, maxIterations<=50, parallelism=1, errorMode="TERMINATE").
+                - PARALLEL fans out via 2+ always edges to isolated branches and joins on a VARIABLE_AGGREGATOR node.
+                - LIST_OPERATOR processes lists via source and operations (filter, sort, unique, limit, offset, pluck).
+                - DOCUMENT_EXTRACT parses text/HTML/Markdown/CSV/JSON/base64 or reachai-file:// binary files via sourceExpression, format ("text"|"markdown"|"json"), and optional fields extractors.
+                - HTTP_REQUEST uses method, url, headers, queryParams, bodyType ("none"|"json"|"text"|"form-urlencoded"|"form-data"), body, credentialRef, timeoutMs.
+                - MCP_CALL invokes external MCP tools over Streamable HTTP JSON-RPC 2.0 using config.serverUrl (or serverRef), toolName, inputMapping, headers, credentialRef, timeoutMs (no top-level ref).
+                - KNOWLEDGE_RETRIEVAL uses knowledgeBaseCodes, query, and evidencePolicy="REQUIRED" (with route:evidence and route:no_evidence -> ANSWER) or "OPTIONAL".
+                - KNOWLEDGE_WRITE writes to a project knowledge base using knowledgeBaseCode, titleExpression, contentExpression.
+                - SUB_WORKFLOW calls a pinned published workflow via workflowId, versionId, and inputMapping.
+                - PAGE_ACTION binds projectCode, pageKey, actionKey from inspect_workflow_context availableResources.pageActions.
+                - ANSWER config uses template. Set terminal ANSWER nodes in exitNodeIds. To emit an intermediate progress
+                  reply and continue executing downstream nodes, set continueAfterAnswer=true and connect an outgoing edge
+                  (do not list intermediate ANSWER nodes in exitNodeIds).
+                - Expressions & Templates support params.*, nodeOutput.*, var.*, conversation.*, sys.*, env.*, array indexing (hits[0].content / hits.0.content),
+                  safe pipe filters (default, length, join, upper, lower, trim, json, first, last, truncate), and bounded {% if %} / {% for %} blocks.
+                - Per-node execution timeout uses top-level errorPolicy.timeoutMs (1000..600000 ms) on non-interactive nodes.
 
                 Branching conventions:
                 - IF_ELSE: use only when the condition can be expressed as deterministic runtime expressions /

@@ -12,7 +12,11 @@
         </el-select>
       </el-form-item>
       <el-form-item label="查询表达式">
-        <el-input v-model="config.query" placeholder="例如：用户输入 / 上游输出 / params.question" />
+        <StudioVariableSelect
+          v-model="config.query"
+          :variable-options="variableOptions"
+          placeholder="例如：input / params.question / 上游输出"
+        />
       </el-form-item>
     </ConfigSection>
     <ConfigSection
@@ -47,6 +51,58 @@
         </el-form-item>
       </template>
     </ConfigSection>
+    <ConfigSection
+      title="元数据过滤"
+      description="按文件名、类型、章节路径或元素类型精确筛选命中片段"
+      :count="(config.metadataFilters || []).length"
+      collapsible
+      :default-open="(config.metadataFilters || []).length > 0"
+    >
+      <div class="kb-filter-toolbar">
+        <el-radio-group
+          :model-value="config.metadataFilterLogic || 'AND'"
+          size="small"
+          @update:model-value="setFilterLogic($event)"
+        >
+          <el-radio-button value="AND">满足全部 (AND)</el-radio-button>
+          <el-radio-button value="OR">满足任一 (OR)</el-radio-button>
+        </el-radio-group>
+        <el-button size="small" type="primary" plain @click="addMetadataFilter">添加过滤条件</el-button>
+      </div>
+      <div v-for="(filter, idx) in config.metadataFilters || []" :key="idx" class="kb-filter-row">
+        <el-select v-model="filter.field" size="small" style="width: 112px">
+          <el-option label="文件名" value="fileName" />
+          <el-option label="文件类型" value="fileType" />
+          <el-option label="文件 ID" value="fileId" />
+          <el-option label="元素类型" value="elementType" />
+          <el-option label="章节路径" value="sectionPath" />
+          <el-option label="标题" value="title" />
+          <el-option label="知识库编码" value="knowledgeBaseCode" />
+        </el-select>
+        <el-select v-model="filter.operator" size="small" style="width: 100px">
+          <el-option label="等于" value="equals" />
+          <el-option label="不等于" value="not_equals" />
+          <el-option label="包含" value="contains" />
+          <el-option label="不包含" value="not_contains" />
+          <el-option label="开头是" value="starts_with" />
+          <el-option label="属于列表" value="in" />
+        </el-select>
+        <el-input
+          v-model="filter.value"
+          size="small"
+          placeholder="值或 {{ params.docType }}"
+          style="flex: 1"
+        />
+        <StudioVariableInsertButton
+          :variable-options="variableOptions"
+          @insert="(token) => { filter.value = `${filter.value || ''}${token}` }"
+        />
+        <el-button size="small" text type="danger" @click="removeMetadataFilter(idx)">删除</el-button>
+      </div>
+      <div v-if="!(config.metadataFilters || []).length" class="kb-filter-empty">
+        未配置元数据过滤，将检索所选知识库中的全部可用文档。
+      </div>
+    </ConfigSection>
     <ConfigSection title="无结果时怎么处理" description="决定是否要求检索证据与分支连线">
       <el-form-item label="证据策略">
         <el-select v-model="config.evidencePolicy" style="width: 100%">
@@ -65,14 +121,17 @@
 
 <script setup lang="ts">
 import ConfigSection from './ConfigSection.vue'
+import StudioVariableSelect from './StudioVariableSelect.vue'
+import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
 import { computed, watch } from 'vue'
-import type { CanvasNodeData, KnowledgeNodeConfig } from '@/types/studio'
+import type { CanvasNodeData, KnowledgeNodeConfig, StudioVariableOption } from '@/types/studio'
 import type { KnowledgeBase } from '@/types/knowledge'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 
 const props = defineProps<{
   data: CanvasNodeData
   knowledgeOptions: KnowledgeBase[]
+  variableOptions?: Array<string | StudioVariableOption>
 }>()
 
 const config = computed<KnowledgeNodeConfig>(() => {
@@ -118,6 +177,26 @@ const evidencePolicyHint = computed(() => config.value.evidencePolicy === 'REQUI
   ? '必须连接“有证据”和“无证据”两个分支；无证据分支应使用固定回复，禁止继续交给 LLM 凭空生成。'
   : '仅在业务明确允许通用模型知识回退时使用；无证据时仍沿普通连线继续。')
 
+function setFilterLogic(value: unknown) {
+  config.value.metadataFilterLogic = value === 'OR' ? 'OR' : 'AND'
+}
+
+function addMetadataFilter() {
+  if (!config.value.metadataFilters) {
+    config.value.metadataFilters = []
+  }
+  config.value.metadataFilters.push({
+    field: 'fileType',
+    operator: 'equals',
+    value: '',
+  })
+}
+
+function removeMetadataFilter(index: number) {
+  if (!config.value.metadataFilters) return
+  config.value.metadataFilters.splice(index, 1)
+}
+
 watch(
   () => props.data.knowledgeConfig,
   (value) => {
@@ -132,3 +211,28 @@ watch(
   { deep: true },
 )
 </script>
+
+<style scoped lang="scss">
+.kb-filter-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.kb-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.kb-filter-empty {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+</style>

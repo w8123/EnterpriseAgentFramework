@@ -394,4 +394,94 @@ describe('useWorkflowStudioDebugRun account changes during async work', () => {
     expect(JSON.parse(deps.nodeDebugStateText.value)).toEqual({ var: { a: 1 } })
     mounted.unmount()
   })
+
+  it('keeps full debugRunResult intact on single-node debug and shows error toast on failure', async () => {
+    mocks.debugWorkflowNode.mockResolvedValue({
+      data: { nodeId: 'n1', success: false, errorCode: 'CODE_ERR', errorMessage: 'boom' },
+    })
+    const deps = createDeps()
+    deps.selectedNode = computed(() => ({ id: 'n1' }) as never)
+    deps.debugRunResult.value = { runId: 'keep-me', success: true, status: 'COMPLETED', steps: [] }
+    const mounted = mountDebugRun(deps)
+    await mounted.debugRun.handleRunNodeDebug()
+    expect(deps.debugRunResult.value?.runId).toBe('keep-me')
+    expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining('boom'))
+    expect(mocks.success).not.toHaveBeenCalled()
+    mounted.unmount()
+  })
+
+  it('passes pinnedOutputs and variableOverrides on working-copy debug sessions, batch runs, and reruns', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 404 }))
+    vi.stubGlobal('fetch', fetchMock)
+    mocks.createWorkflowDebugSession.mockResolvedValue({
+      data: { sessionId: 'sess-1', runId: 'run-1', success: true, status: 'COMPLETED', steps: [], messages: [] },
+    })
+    mocks.debugWorkflowRun.mockResolvedValue({
+      data: { runId: 'r-pin', success: true, status: 'COMPLETED', answer: 'ok', steps: [] },
+    })
+    const deps = createDeps()
+    const validGraphSpec = JSON.stringify({
+      schemaVersion: 2,
+      entryNodeId: 'llm_1',
+      exitNodeIds: ['llm_1'],
+      nodes: [{ id: 'llm_1', type: 'LLM', name: '模型', config: {} }],
+      edges: [],
+    })
+    deps.graphSpecJson.value = validGraphSpec
+    deps.studio.value = {
+      workflowId: 'workflow-1',
+      name: 'Demo',
+      keySlug: 'demo',
+      graphSpecJson: validGraphSpec,
+      status: 'DRAFT',
+    } as never
+    deps.debugMessage.value = 'test message'
+    deps.debugRunResult.value = {
+      runId: 'r1', success: true, status: 'COMPLETED',
+      steps: [{ index: 0, nodeId: 'b', status: 'SUCCESS', input: { input: 'hi' } }],
+    }
+    deps.selectedDebugStepIndex.value = 0
+    const mounted = mountDebugRun(deps)
+    mounted.debugRun.pinNodeOutput('llm_1', { summary: 'mocked' })
+    mounted.debugRun.setDebugVariableOverrides({ 'params.user': 'alice' })
+
+    await mounted.debugRun.handleRunWorkingCopyDebug()
+    expect(mocks.error).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const streamBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body || '{}'))
+    expect(streamBody.debugOptions).toEqual({
+      pinnedOutputs: { llm_1: { summary: 'mocked' } },
+      variableOverrides: { 'params.user': 'alice' },
+    })
+    const sessionReq = mocks.createWorkflowDebugSession.mock.lastCall?.[0]
+    expect(sessionReq.debugOptions).toEqual({
+      pinnedOutputs: { llm_1: { summary: 'mocked' } },
+      variableOverrides: { 'params.user': 'alice' },
+    })
+
+    await mounted.debugRun.runDebugBatchRow({ message: 'row-1' })
+    expect(mocks.debugWorkflowRun.mock.lastCall?.[0].debugOptions).toEqual({
+      source: 'studio-batch-debug',
+      pinnedOutputs: { llm_1: { summary: 'mocked' } },
+      variableOverrides: { 'params.user': 'alice' },
+    })
+
+    deps.debugRunResult.value = {
+      runId: 'r1', success: true, status: 'COMPLETED',
+      steps: [{ index: 0, nodeId: 'b', status: 'SUCCESS', input: { input: 'hi' } }],
+    }
+    deps.selectedDebugStepIndex.value = 0
+    await mounted.debugRun.handleRerunFromNode('b')
+    expect(mocks.debugWorkflowRun.mock.lastCall?.[0].debugOptions).toEqual({
+      entryNodeId: 'b',
+      source: 'studio-rerun-from-node',
+      pinnedOutputs: { llm_1: { summary: 'mocked' } },
+      variableOverrides: { 'params.user': 'alice' },
+    })
+
+    changeAccount(deps)
+    expect(mounted.debugRun.pinnedNodeOutputs.value).toEqual({})
+    expect(mounted.debugRun.debugVariableOverrides.value).toEqual({})
+    mounted.unmount()
+  })
 })

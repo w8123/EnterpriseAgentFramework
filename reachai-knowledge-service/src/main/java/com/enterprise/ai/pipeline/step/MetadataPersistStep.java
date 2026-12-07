@@ -61,9 +61,16 @@ public class MetadataPersistStep implements PipelineStep {
         // transaction.  Replace metadata for the same immutable import attempt so
         // a retry after "vectors written, metadata/complete marker failed" is
         // idempotent.  A different job may never take over an existing fileId.
+        boolean workflowUpsert = "WORKFLOW_UPSERT".equals(context.getIndexOperation());
         FileInfo existingFile = fileInfoRepository.selectOne(
                 new LambdaQueryWrapper<FileInfo>().eq(FileInfo::getFileId, context.getFileId()).last("FOR UPDATE"));
-        if (existingFile != null && (context.getImportJobId() == null
+        if (workflowUpsert) {
+            if (existingFile != null && !Objects.equals(existingFile.getKnowledgeBaseId(), kb.getId())) {
+                throw new PipelineException(getName(), context.getFileId(),
+                        "fileId 已被其他知识库占用: " + context.getFileId());
+            }
+            publicationGuard.retireWorkflowUpsertTarget(context, kb.getId());
+        } else if (existingFile != null && (context.getImportJobId() == null
                 || !Objects.equals(existingFile.getKnowledgeBaseId(), kb.getId())
                 || !Objects.equals(existingFile.getImportJobId(), context.getImportJobId()))) {
             throw new PipelineException(getName(), context.getFileId(),

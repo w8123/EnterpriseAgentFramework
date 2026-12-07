@@ -1,9 +1,13 @@
 import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, shallowMount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
 import type { AiCodingTask, AiCodingTaskDetail } from '@/types/aiCodingTask'
 import type { PageAccessJourney, ProjectPage } from '@/types/pageWorkbench'
+import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
+import AiHandoffDialog from '@/components/ai-access/AiHandoffDialog.vue'
+import AiHandoffPanel from '@/components/ai-access/AiHandoffPanel.vue'
+import AiCodingHandoffPanel from '@/views/registry/components/page-workbench/AiCodingHandoffPanel.vue'
 import PageAssistantWizard from './PageAssistantWizard.vue'
 
 const mocks = vi.hoisted(() => ({ workbench: null as unknown }))
@@ -51,7 +55,29 @@ beforeEach(() => {
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }))
   vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: vi.fn() }))
-  wrapper = shallowMount(PageAssistantWizard, { global: { plugins: [ElementPlus] } })
+  wrapper = shallowMount(PageAssistantWizard, {
+    global: {
+      plugins: [ElementPlus],
+      stubs: {
+        AppDialog: {
+          name: 'AppDialog',
+          props: ['modelValue'],
+          emits: ['close', 'update:modelValue'],
+          template: '<section v-if="modelValue"><slot /><slot name="footer" /></section>',
+        },
+        AiHandoffDialog: {
+          name: 'AiHandoffDialog',
+          props: ['modelValue', 'scenario', 'context', 'missingHint'],
+          emits: ['update:modelValue'],
+          template: '<section v-if="modelValue" data-test="ai-handoff-dialog"><slot name="notice" /><slot name="footer" /></section>',
+        },
+        LiquidGlassButton: {
+          name: 'LiquidGlassButton',
+          template: '<button type="button"><slot /></button>',
+        },
+      },
+    },
+  })
 })
 afterEach(() => { wrapper.unmount(); vi.restoreAllMocks() })
 
@@ -185,5 +211,122 @@ describe('page goal restart flow', () => {
     resolveConfirmation(confirmation)
     await flushPromises()
     expect(state.createTask).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('page workbench inline handoff without nested dialogs', () => {
+  it('opens AiHandoffDialog directly on retarget without wrapping an AiHandoffButton', async () => {
+    state.createTask.mockResolvedValueOnce({
+      handoff: {
+        taskId: 'new-task',
+        activationCode: 'claim-123',
+        activationExpiresAt: '2026-12-07T12:00:00Z',
+      },
+    })
+
+    await retarget()
+
+    expect(wrapper.findAllComponents(AiHandoffButton)).toHaveLength(0)
+    const handoffDialog = wrapper.getComponent(AiHandoffDialog)
+    expect(handoffDialog.props()).toMatchObject({
+      modelValue: true,
+      scenario: 'page-workbench',
+      context: {
+        projectCode: 'demo',
+        taskId: 'new-task',
+        claimCode: 'claim-123',
+      },
+    })
+    expect(handoffDialog.findComponent(AiCodingHandoffPanel).props('handoff')).toMatchObject({
+      taskId: 'new-task',
+      activationCode: 'claim-123',
+    })
+    expect(handoffDialog.text()).toContain('稍后处理')
+  })
+
+  it('embeds AiHandoffPanel inline inside the page-map scan dialog stage without a nested handoff dialog', async () => {
+    state.createTask.mockResolvedValueOnce({
+      handoff: {
+        taskId: 'scan-task',
+        activationCode: 'scan-claim',
+        activationExpiresAt: '2026-12-07T12:00:00Z',
+      },
+    })
+    const vm = wrapper.vm as unknown as {
+      openPageSourceDialog: () => void
+      submitPageMapScan: () => Promise<void>
+    }
+    vm.openPageSourceDialog()
+    await vm.submitPageMapScan()
+    await flushPromises()
+
+    expect(wrapper.findAllComponents(AiHandoffButton)).toHaveLength(0)
+    expect(wrapper.findComponent(AiCodingHandoffPanel).props('handoff')).toMatchObject({
+      taskId: 'scan-task',
+      activationCode: 'scan-claim',
+    })
+    const panel = wrapper.getComponent(AiHandoffPanel)
+    expect(panel.props()).toMatchObject({
+      active: true,
+      scenario: 'page-workbench',
+      context: {
+        projectCode: 'demo',
+        taskId: 'scan-task',
+        claimCode: 'scan-claim',
+      },
+    })
+  })
+
+  it('embeds AiHandoffPanel inline inside the task composer dialog stage without a nested handoff dialog', async () => {
+    state.createTask.mockResolvedValueOnce({
+      handoff: {
+        taskId: 'code-task',
+        activationCode: 'code-claim',
+        activationExpiresAt: '2026-12-07T12:00:00Z',
+      },
+    })
+    const vm = wrapper.vm as unknown as {
+      openTaskComposer: () => void
+      taskForm: { objective: string }
+      submitTask: () => Promise<void>
+    }
+    vm.openTaskComposer()
+    vm.taskForm.objective = '补充页面动作'
+    await vm.submitTask()
+    await flushPromises()
+
+    expect(wrapper.findAllComponents(AiHandoffButton)).toHaveLength(0)
+    expect(wrapper.findComponent(AiCodingHandoffPanel).props('handoff')).toMatchObject({
+      taskId: 'code-task',
+      activationCode: 'code-claim',
+    })
+    const panel = wrapper.getComponent(AiHandoffPanel)
+    expect(panel.props()).toMatchObject({
+      active: true,
+      scenario: 'page-workbench',
+      context: {
+        projectCode: 'demo',
+        taskId: 'code-task',
+        claimCode: 'code-claim',
+      },
+    })
+  })
+
+  it('renders inline handoff guidance without telling users to click a nested handoff button', () => {
+    const panelWrapper = mount(AiCodingHandoffPanel, {
+      props: {
+        handoff: {
+          taskId: 'task-1',
+          activationCode: 'claim-1',
+          activationExpiresAt: '2026-12-07T12:00:00Z',
+        } as never,
+      },
+      global: { plugins: [ElementPlus] },
+    })
+
+    expect(panelWrapper.text()).toContain('任务领取码已生成')
+    expect(panelWrapper.text()).toContain('使用平台 AI 连接领取任务，在下方完成 AI 工具接入并复制任务说明。')
+    expect(panelWrapper.text()).not.toContain('点击「交给我的 AI」')
+    panelWrapper.unmount()
   })
 })

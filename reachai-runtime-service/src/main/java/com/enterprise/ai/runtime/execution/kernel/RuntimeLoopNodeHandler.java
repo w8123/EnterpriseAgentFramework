@@ -8,6 +8,8 @@ import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionEventSink;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
 import com.enterprise.ai.runtime.execution.context.WorkflowOutputAliasWriter;
 import com.enterprise.ai.runtime.execution.context.WorkflowVariableNamespaces;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
@@ -23,6 +25,7 @@ final class RuntimeLoopNodeHandler {
 
     /** Body node types that pause, need a page, or fork again; a loop round must run to completion on its own. */
     static final Set<String> FORBIDDEN_BODY_TYPES = Set.of("INTERACTION", "HUMAN_APPROVAL", "PARALLEL");
+    private static final ObjectMapper LOOP_JSON = new ObjectMapper();
 
     private final RuntimeNodeValueResolver valueResolver;
     private final LoopBodyExecutor bodyExecutor;
@@ -141,6 +144,13 @@ final class RuntimeLoopNodeHandler {
                     node.getId(), "LOOP");
         }
         Object collectionValue = valueResolver.resolveContextValue(loop.collection(), context);
+        if (collectionValue instanceof String jsonText && jsonText.trim().startsWith("[")) {
+            try {
+                collectionValue = LOOP_JSON.readValue(jsonText, new TypeReference<List<Object>>() { });
+            } catch (Exception ignored) {
+                // Not valid JSON array; fall through to the type check below.
+            }
+        }
         if (collectionValue == null) {
             return failure("RUNTIME_GRAPH_LOOP_COLLECTION_NULL",
                     "LOOP collection resolved to null", node.getId(), "LOOP");
@@ -184,9 +194,14 @@ final class RuntimeLoopNodeHandler {
                 WorkflowOutputAliasWriter.writeAlias(iterationContext, loop.indexAlias(), iteration);
                 RuntimeConcurrentNodeRunner.GuardedEventSink sink = new RuntimeConcurrentNodeRunner.GuardedEventSink(
                         execution.eventSink(), Map.of("loopNodeId", node.getId(), "iterationIndex", iteration), sinkLock);
-                RuntimeGraphSpecExecutionResult bodyResult = bodyExecutor.execute(
-                        shape.graph(), shape.nodesById(), shape.bodyNodeIds(), shape.bodyEntry(), shape.bodyExit(),
-                        iterationContext, sink, cancel);
+                RuntimeGraphSpecExecutionResult bodyResult;
+                try {
+                    bodyResult = bodyExecutor.execute(
+                            shape.graph(), shape.nodesById(), shape.bodyNodeIds(), shape.bodyEntry(), shape.bodyExit(),
+                            iterationContext, sink, cancel);
+                } finally {
+                    sink.close();
+                }
                 if (!bodyResult.success() && (terminate || unknownWrite(bodyResult))) stop.set(true);
                 Object piece = null;
                 if (bodyResult.success()) {
@@ -225,13 +240,18 @@ final class RuntimeLoopNodeHandler {
         List<Integer> failedIndexes = new ArrayList<>();
         List<Map<String, Object>> iterationSummaries = new ArrayList<>();
         List<Map<String, Object>> bodySteps = new ArrayList<>();
+        bodySteps.add(step("execute-node", node.getId()));
+        List<Object> loopBodyTraces = new ArrayList<>();
         for (IterationOutcome outcome : outcomes) {
             if (outcome.skipped()) {
                 if (cancel.isCancelled()) return cancelled(node.getId(), "LOOP");
                 continue;
             }
             RuntimeGraphSpecExecutionResult bodyResult = outcome.result();
-            bodySteps.addAll(bodyResult.steps());
+            if (bodyResult.steps() != null) bodySteps.addAll(bodyResult.steps());
+            if (bodyResult.metadata() != null && bodyResult.metadata().get("workflowNodeTraces") instanceof List<?> traces) {
+                loopBodyTraces.addAll(traces);
+            }
             Map<String, Object> iterationSummary = new LinkedHashMap<>();
             iterationSummary.put("index", outcome.index());
             iterationSummary.put("status", bodyResult.success() ? "SUCCESS" : bodyResult.code());
@@ -247,6 +267,7 @@ final class RuntimeLoopNodeHandler {
                     metadata.put("traceSummary", loopTraceSummary(items.size(), maxIterations,
                             outcome.index(), iterationSummaries, loop, failedIndexes));
                     metadata.put("failureIterationIndex", outcome.index());
+                    metadata.put("loopBodyTraces", loopBodyTraces);
                     return new RuntimeGraphSpecExecutionResult(
                             false,
                             firstText(bodyResult.code(), "RUNTIME_GRAPH_LOOP_BODY_FAILED"),
@@ -267,13 +288,12 @@ final class RuntimeLoopNodeHandler {
         WorkflowOutputAliasWriter.writeAlias(context, loop.outputAlias(), collected);
         Map<String, Object> metadata = nodeMetadata(node, "LOOP");
         metadata.put("structuredOutput", collected);
+        metadata.put("loopBodyTraces", loopBodyTraces);
         metadata.put("traceSummary", loopTraceSummary(items.size(), maxIterations,
                 items.size() - failedIndexes.size(), iterationSummaries, loop, failedIndexes));
         return new RuntimeGraphSpecExecutionResult(
                 true, "RUNTIME_GRAPH_EXECUTED", String.valueOf(collected.size()),
-                node.getId(), "LOOP",
-                bodySteps.isEmpty() ? List.of(step("execute-node", node.getId())) : bodySteps,
-                metadata);
+                node.getId(), "LOOP", bodySteps, metadata);
     }
 
     /**
@@ -307,6 +327,9 @@ final class RuntimeLoopNodeHandler {
         List<Object> collected = new ArrayList<>();
         List<Map<String, Object>> iterationSummaries = new ArrayList<>();
         List<Map<String, Object>> bodySteps = new ArrayList<>();
+        bodySteps.add(step("execute-node", node.getId()));
+        List<Object> loopBodyTraces = new ArrayList<>();
+        Object sinkLock = new Object();
         String stoppedBy = "MAX_ITERATIONS";
         for (int round = 0; round < maxRounds; round++) {
             if (cancel.isCancelled()) {
@@ -315,10 +338,20 @@ final class RuntimeLoopNodeHandler {
             WorkflowOutputAliasWriter.writeAlias(loopContext, loop.indexAlias(), round);
             loopContext.put(RuntimeInvocationScope.KEY,
                     RuntimeInvocationScope.from(context).child("loop:" + node.getId() + ":" + round));
-            RuntimeGraphSpecExecutionResult bodyResult = bodyExecutor.execute(
-                    shape.graph(), shape.nodesById(), shape.bodyNodeIds(), shape.bodyEntry(), shape.bodyExit(),
-                    loopContext, execution.eventSink(), cancel);
-            bodySteps.addAll(bodyResult.steps());
+            RuntimeConcurrentNodeRunner.GuardedEventSink roundSink = new RuntimeConcurrentNodeRunner.GuardedEventSink(
+                    execution.eventSink(), Map.of("loopNodeId", node.getId(), "iterationIndex", round), sinkLock);
+            RuntimeGraphSpecExecutionResult bodyResult;
+            try {
+                bodyResult = bodyExecutor.execute(
+                        shape.graph(), shape.nodesById(), shape.bodyNodeIds(), shape.bodyEntry(), shape.bodyExit(),
+                        loopContext, roundSink, cancel);
+            } finally {
+                roundSink.close();
+            }
+            if (bodyResult.steps() != null) bodySteps.addAll(bodyResult.steps());
+            if (bodyResult.metadata() != null && bodyResult.metadata().get("workflowNodeTraces") instanceof List<?> traces) {
+                loopBodyTraces.addAll(traces);
+            }
             Map<String, Object> iterationSummary = new LinkedHashMap<>();
             iterationSummary.put("index", round);
             iterationSummary.put("status", bodyResult.success() ? "SUCCESS" : bodyResult.code());
@@ -332,6 +365,7 @@ final class RuntimeLoopNodeHandler {
                 metadata.put("traceSummary", loopTraceSummary(maxRounds, maxRounds, round, iterationSummaries,
                         loop, List.of(round)));
                 metadata.put("failureIterationIndex", round);
+                metadata.put("loopBodyTraces", loopBodyTraces);
                 return new RuntimeGraphSpecExecutionResult(
                         false,
                         firstText(bodyResult.code(), "RUNTIME_GRAPH_LOOP_BODY_FAILED"),
@@ -350,6 +384,9 @@ final class RuntimeLoopNodeHandler {
         Map<String, Object> variables = new LinkedHashMap<>();
         variablePaths.forEach((name, path) -> variables.put(name,
                 valueResolver.resolveContextValue(path, loopContext)));
+        // Keep loop-internal index/item aliases from leaking into outer scope unless explicitly declared.
+        restoreLoopAlias(loopContext, context, loop.indexAlias(), variablePaths.values());
+        restoreLoopAlias(loopContext, context, loop.itemAlias(), variablePaths.values());
         // Loop variables and the last round's node outputs become visible downstream.
         RuntimeParallelNodeHandler.merge(context, loopContext);
         Map<String, Object> structured = new LinkedHashMap<>();
@@ -360,15 +397,38 @@ final class RuntimeLoopNodeHandler {
         WorkflowOutputAliasWriter.writeAlias(context, loop.outputAlias(), structured);
         Map<String, Object> metadata = nodeMetadata(node, "LOOP");
         metadata.put("structuredOutput", structured);
+        metadata.put("loopBodyTraces", loopBodyTraces);
         Map<String, Object> summary = loopTraceSummary(maxRounds, maxRounds, collected.size(), iterationSummaries,
                 loop, List.of());
         summary.put("stoppedBy", stoppedBy);
         metadata.put("traceSummary", summary);
         return new RuntimeGraphSpecExecutionResult(
                 true, "RUNTIME_GRAPH_EXECUTED", String.valueOf(collected.size()),
-                node.getId(), "LOOP",
-                bodySteps.isEmpty() ? List.of(step("execute-node", node.getId())) : bodySteps,
-                metadata);
+                node.getId(), "LOOP", bodySteps, metadata);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void restoreLoopAlias(Map<String, Object> loopContext,
+                                         Map<String, Object> outerContext,
+                                         String alias,
+                                         java.util.Collection<String> declaredPaths) {
+        if (!StringUtils.hasText(alias)) return;
+        String varKey = WorkflowVariableNamespaces.VAR_ROOT + "." + alias;
+        if (declaredPaths != null && declaredPaths.contains(varKey)) return;
+        loopContext.keySet().removeIf(k -> k != null && (k.equals(varKey) || k.startsWith(varKey + ".")));
+        if (outerContext.containsKey(varKey)) {
+            loopContext.put(varKey, outerContext.get(varKey));
+        }
+        if (loopContext.get(WorkflowVariableNamespaces.VAR_ROOT) instanceof Map<?, ?> loopVars) {
+            Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) loopVars);
+            Map<?, ?> outerVars = outerContext.get(WorkflowVariableNamespaces.VAR_ROOT) instanceof Map<?, ?> m ? m : null;
+            if (outerVars != null && outerVars.containsKey(alias)) {
+                copy.put(alias, outerVars.get(alias));
+            } else {
+                copy.remove(alias);
+            }
+            loopContext.put(WorkflowVariableNamespaces.VAR_ROOT, copy);
+        }
     }
 
     private static Map<String, Object> loopTraceSummary(int collectionSize,

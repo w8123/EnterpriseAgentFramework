@@ -19,9 +19,12 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import lombok.extern.slf4j.Slf4j;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.IntStream;
 import static com.enterprise.ai.domain.KnowledgeBaseSettings.requireEmbeddingModelInstanceId;
 import static com.enterprise.ai.domain.KnowledgeBaseSettings.requireVectorCollectionName;
 
@@ -29,6 +32,8 @@ import static com.enterprise.ai.domain.KnowledgeBaseSettings.requireVectorCollec
 @Slf4j
 @Service
 public class KnowledgeIndexWriteService {
+    private static final int WORKFLOW_LOCK_STRIPES = 64;
+
     private final KnowledgeBaseLookup bases;
     private final FileInfoRepository files;
     private final ChunkRepository chunks;
@@ -38,6 +43,9 @@ public class KnowledgeIndexWriteService {
     private final DocumentIndexExecutionStore executions;
     private final TransactionTemplate suspended;
     private final TransactionTemplate publication;
+    private final ReentrantLock[] workflowLocks = IntStream.range(0, WORKFLOW_LOCK_STRIPES)
+            .mapToObj(i -> new ReentrantLock())
+            .toArray(ReentrantLock[]::new);
 
     public KnowledgeIndexWriteService(KnowledgeBaseLookup bases, FileInfoRepository files, ChunkRepository chunks,
             EmbeddingService embedding, VectorStoreStep vectors, MetadataPersistStep metadata,
@@ -59,6 +67,61 @@ public class KnowledgeIndexWriteService {
             context.setVectors(embedding.embedBatch(requireEmbeddingModelInstanceId(kb),context.getChunks()));
             writeAndPublish(context,()->metadata.process(context));
         });
+    }
+
+    public WorkflowUpsertOutcome upsertWorkflowText(WorkflowUpsertCommand command) {
+        if (command == null || command.fileId() == null || command.fileId().isBlank()) {
+            throw new IllegalArgumentException("工作流写入请求无效");
+        }
+        ReentrantLock lock = workflowLocks[Math.floorMod(command.fileId().hashCode(), workflowLocks.length)];
+        lock.lock();
+        try {
+            return suspended.execute(status -> {
+                var kb = bases.requireByCode(command.knowledgeBaseCode());
+                com.enterprise.ai.domain.KnowledgeBaseSettings.requireLocal(kb);
+                var existing = files.selectOne(new LambdaQueryWrapper<FileInfo>()
+                        .eq(FileInfo::getFileId, command.fileId()));
+                if (existing != null && !Objects.equals(existing.getKnowledgeBaseId(), kb.getId())) {
+                    throw new PipelineException("WORKFLOW_UPSERT", command.fileId(),
+                            "fileId 已被其他知识库占用: " + command.fileId());
+                }
+                if (existing != null
+                        && Integer.valueOf(1).equals(existing.getStatus())
+                        && Objects.equals(command.contentHash(), existing.getSourceSha256())
+                        && Objects.equals(command.normalizedTitle(), existing.getFileName())) {
+                    int chunkCount = existing.getChunkCount() != null
+                            ? existing.getChunkCount() : command.chunks().size();
+                    return new WorkflowUpsertOutcome(command.fileId(), chunkCount, kb.getCode(), true);
+                }
+                String normalizedText = command.normalizedText() == null ? "" : command.normalizedText();
+                var context = context(kb, command.fileId(), command.normalizedTitle(),
+                        command.chunks(), "WORKFLOW_UPSERT");
+                context.setSourceSha256(command.contentHash());
+                context.setRawText(normalizedText);
+                context.setSourceFileSize((long) normalizedText.getBytes(StandardCharsets.UTF_8).length);
+                context.setVectors(embedding.embedBatch(requireEmbeddingModelInstanceId(kb), context.getChunks()));
+                writeAndPublish(context, () -> metadata.process(context));
+                return new WorkflowUpsertOutcome(command.fileId(), command.chunks().size(), kb.getCode(), false);
+            });
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public record WorkflowUpsertCommand(
+            String knowledgeBaseCode,
+            String fileId,
+            String normalizedTitle,
+            String normalizedText,
+            String contentHash,
+            List<String> chunks) {
+    }
+
+    public record WorkflowUpsertOutcome(
+            String fileId,
+            int chunkCount,
+            String knowledgeBaseCode,
+            boolean idempotentReplay) {
     }
 
     public void reembedChunk(Long chunkId) {

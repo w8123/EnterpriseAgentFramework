@@ -27,7 +27,7 @@ public interface DocumentIndexExecutionRepository extends BaseMapper<DocumentInd
     @Update("""
             UPDATE knowledge_document_index_execution
             SET publication_deadline=TIMESTAMPADD(SECOND,#{seconds},CURRENT_TIMESTAMP)
-            WHERE lease_owner=#{lease} AND operation_type IN ('DIRECT','PIPELINE','REEMBED')
+            WHERE lease_owner=#{lease} AND operation_type IN ('DIRECT','PIPELINE','REEMBED','WORKFLOW_UPSERT')
               AND state='REGISTERED' AND publication_deadline IS NULL
             """)
     int startPublicationDeadline(@Param("lease") String lease, @Param("seconds") int seconds);
@@ -35,7 +35,7 @@ public interface DocumentIndexExecutionRepository extends BaseMapper<DocumentInd
     // Run after acquiring the execution lock so CURRENT_TIMESTAMP is fresh after any wait.
     @Select("""
             SELECT * FROM knowledge_document_index_execution WHERE lease_owner=#{lease}
-              AND operation_type IN ('DIRECT','PIPELINE','REEMBED') AND state='REGISTERED'
+              AND operation_type IN ('DIRECT','PIPELINE','REEMBED','WORKFLOW_UPSERT') AND state='REGISTERED'
               AND publication_deadline > CURRENT_TIMESTAMP FOR UPDATE
             """)
     @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
@@ -43,7 +43,7 @@ public interface DocumentIndexExecutionRepository extends BaseMapper<DocumentInd
 
     @Update("""
             UPDATE knowledge_document_index_execution SET state='RECLAIMING', next_cleanup_at=CURRENT_TIMESTAMP
-            WHERE lease_owner=#{lease} AND operation_type IN ('DIRECT','PIPELINE','REEMBED') AND state='REGISTERED'
+            WHERE lease_owner=#{lease} AND operation_type IN ('DIRECT','PIPELINE','REEMBED','WORKFLOW_UPSERT') AND state='REGISTERED'
             """)
     int abandonStandalone(@Param("lease") String lease);
 

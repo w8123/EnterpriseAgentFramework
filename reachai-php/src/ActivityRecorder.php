@@ -15,6 +15,9 @@ final class ActivityRecorder
     public const SDK = 'php-sdk';
     private const MAX_PENDING = 500;
     private const MAX_BODY_SCAN = 65536;
+    private const PAUSE_WHEN_DISABLED_SECONDS = 300;
+    private const PROBE_RETRY_BACKOFF_SECONDS = 60;
+    private const STATE_CACHE_REFRESH_SECONDS = 30;
 
     /** @var RegistryClient */
     private $registry;
@@ -22,32 +25,58 @@ final class ActivityRecorder
     private $projectCode;
     /** @var string[] */
     private $searchParameters;
+    /** @var string[] */
+    private $excludePaths;
     /** @var int[] */
     private $successCodes;
     /** @var bool */
     private $browserRequestsOnly;
     /** @var int */
     private $timeoutSeconds;
+    /** @var string|null */
+    private $stateCacheFile;
     /** @var callable|null */
     private $logger;
     /** @var array<int, array<string, mixed>> */
     private $pending = [];
     /** @var bool */
     private $shutdownRegistered = false;
+    /** @var float */
+    private $pausedUntil = 0.0;
     /** @var bool */
-    private $disabledByReachAI = false;
+    private $probeBeforeResume = false;
+    /** @var bool */
+    private $captureSearch = true;
+    /** @var float */
+    private $stateSyncedAt = 0.0;
 
-    /** @param array<string, mixed> $settings searchParameters, successCodes, browserRequestsOnly, timeoutSeconds */
+    /** @param array<string, mixed> $settings searchParameters, excludePaths, successCodes, browserRequestsOnly, timeoutSeconds, stateCache, stateCacheDir */
     public function __construct(RegistryClient $registry, string $projectCode, array $settings = [], ?callable $logger = null)
     {
         $this->registry = $registry;
         $this->projectCode = strtolower(trim($projectCode));
         $this->searchParameters = array_values(array_filter(array_map('strval', (array) ($settings['searchParameters']
-            ?? ['keyword', 'keywords', 'q', 'query', 'search', 'searchKey', 'name', 'title', 'code', 'no']))));
+            ?? ['keyword', 'keywords', 'q', 'query', 'search', 'searchKey', 'searchText', 'kw']))));
+        $this->excludePaths = array_values(array_filter(array_map('strval', (array) ($settings['excludePaths']
+            ?? ['/reachai/*', '/health', '/healthz', '/favicon.ico']))));
         $this->successCodes = array_map('intval', (array) ($settings['successCodes'] ?? [0, 200]));
         $this->browserRequestsOnly = (bool) ($settings['browserRequestsOnly'] ?? true);
-        $this->timeoutSeconds = max(1, (int) ($settings['timeoutSeconds'] ?? 3));
+        $this->timeoutSeconds = max(1, min(5, (int) ($settings['timeoutSeconds'] ?? 2)));
         $this->logger = $logger;
+        if (($settings['stateCache'] ?? true) !== false && $this->projectCode !== '') {
+            $dir = isset($settings['stateCacheDir']) && is_string($settings['stateCacheDir']) && trim($settings['stateCacheDir']) !== ''
+                ? rtrim($settings['stateCacheDir'], '/\\')
+                : rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'reachai-activity-state';
+            $this->stateCacheFile = $dir . DIRECTORY_SEPARATOR . hash('sha256', $this->projectCode) . '.json';
+            $this->loadCachedState();
+        }
+    }
+
+    /** True while collection has been paused by ReachAI until an empty probe confirms re-enablement. */
+    public function isPaused(): bool
+    {
+        $this->refreshStateIfStale();
+        return $this->probeBeforeResume || microtime(true) < $this->pausedUntil;
     }
 
     /**
@@ -61,6 +90,9 @@ final class ActivityRecorder
     public function recordRequest(array $facts): ?array
     {
         try {
+            if ($this->isPaused()) {
+                return null;
+            }
             $event = $this->event($facts);
             if ($event !== null) {
                 $this->record($event);
@@ -74,8 +106,14 @@ final class ActivityRecorder
     /** @param array<string, mixed> $event already-built event (operation, userId, outcome…) */
     public function record(array $event): void
     {
-        if ($this->disabledByReachAI || count($this->pending) >= self::MAX_PENDING) {
+        if ($this->isPaused() || count($this->pending) >= self::MAX_PENDING) {
             return;
+        }
+        if (!$this->captureSearch && array_key_exists('keyword', $event)) {
+            unset($event['keyword']);
+            if (($event['type'] ?? null) === 'SEARCH') {
+                $event['type'] = 'OPERATION';
+            }
         }
         $this->pending[] = $event;
     }
@@ -86,24 +124,61 @@ final class ActivityRecorder
         return $this->pending;
     }
 
-    /** Send everything recorded in this request. Never throws. */
+    /** Send everything recorded in this request (or an empty probe when a pause expires). Never throws. */
     public function flush(): void
     {
+        $this->refreshStateIfStale();
+        $now = microtime(true);
+        if ($now < $this->pausedUntil) {
+            $this->pending = [];
+            return;
+        }
+        if ($this->probeBeforeResume) {
+            $this->pending = [];
+            if (!$this->sendBatch([])) {
+                $this->pausedUntil = microtime(true) + self::PROBE_RETRY_BACKOFF_SECONDS;
+                $this->saveCachedState();
+            }
+            return;
+        }
         if ($this->pending === []) {
             return;
         }
         $events = $this->pending;
         $this->pending = [];
+        $this->sendBatch($events);
+    }
+
+    /** @param array<int, array<string, mixed>> $events */
+    private function sendBatch(array $events): bool
+    {
         if (preg_match('/^[a-z0-9][a-z0-9_-]{0,95}$/', $this->projectCode) !== 1) {
-            return;
+            return false;
         }
         try {
             $answer = $this->registry->post('/api/activity-ingress/projects/' . $this->projectCode . '/events',
                 ['sdk' => self::SDK, 'events' => $events], false, true, true, $this->timeoutSeconds);
             $data = isset($answer['data']) && is_array($answer['data']) ? $answer['data'] : $answer;
-            if (array_key_exists('enabled', $data) && $data['enabled'] === false) {
-                $this->disabledByReachAI = true;
+            $changed = false;
+            if (array_key_exists('enabled', $data) && is_bool($data['enabled'])) {
+                if ($data['enabled'] === false) {
+                    $this->pausedUntil = microtime(true) + self::PAUSE_WHEN_DISABLED_SECONDS;
+                    $this->probeBeforeResume = true;
+                    $this->pending = [];
+                } else {
+                    $this->pausedUntil = 0.0;
+                    $this->probeBeforeResume = false;
+                }
+                $changed = true;
             }
+            if (array_key_exists('captureSearch', $data) && is_bool($data['captureSearch'])) {
+                $this->captureSearch = $data['captureSearch'];
+                $changed = true;
+            }
+            if ($changed) {
+                $this->saveCachedState();
+            }
+            return true;
         } catch (\Throwable $error) {
             if ($this->logger !== null) {
                 try {
@@ -112,6 +187,7 @@ final class ActivityRecorder
                     // logging must not break the request
                 }
             }
+            return false;
         }
     }
 
@@ -150,11 +226,14 @@ final class ActivityRecorder
         if ($route === '') {
             $route = (string) parse_url((string) ($facts['path'] ?? ''), PHP_URL_PATH);
         }
-        if ($route === '' || strpos($route, 'reachai/') === 0 || strpos($route, '/reachai/') === 0) {
+        if ($route === '') {
             return null;
         }
         if ($route[0] !== '/') {
             $route = '/' . $route;
+        }
+        if ($this->isExcludedPath($route)) {
+            return null;
         }
         $event = ['type' => 'OPERATION', 'operation' => $method . ' ' . $route];
         $name = trim((string) ($facts['name'] ?? ''));
@@ -165,7 +244,7 @@ final class ActivityRecorder
         if ($page !== null) {
             $event['page'] = $page;
         }
-        if ($method === 'GET') {
+        if ($method === 'GET' && $this->captureSearch) {
             $query = (array) ($facts['query'] ?? []);
             foreach ($this->searchParameters as $parameter) {
                 $value = $query[$parameter] ?? null;
@@ -218,12 +297,16 @@ final class ActivityRecorder
         if (!is_array($body)) {
             return null;
         }
+        $hasEnvelopeMarker = array_key_exists('msg', $body) || array_key_exists('message', $body)
+            || array_key_exists('error', $body) || array_key_exists('data', $body)
+            || array_key_exists('success', $body) || count($body) === 1;
         $failed = false;
         if (array_key_exists('success', $body) && $body['success'] === false) {
             $failed = true;
         }
         $code = $body['code'] ?? null;
-        if ((is_int($code) || (is_string($code) && preg_match('/^-?\d{1,9}$/', $code) === 1))
+        if ($hasEnvelopeMarker
+            && (is_int($code) || (is_string($code) && preg_match('/^-?\d{1,9}$/', $code) === 1))
             && !in_array((int) $code, $this->successCodes, true)) {
             $failed = true;
         }
@@ -250,9 +333,100 @@ final class ActivityRecorder
 
     public static function mask(string $value): string
     {
+        $value = (string) preg_replace('/\b(?:bearer|basic)\s+[A-Za-z0-9._~+\/=-]{6,}/i', '***', $value);
+        $value = (string) preg_replace('/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/', '***', $value);
+        $value = (string) preg_replace('/\b(?:sk|pk|ak|rk|ghp|gho|xox[baprs])-[A-Za-z0-9_-]{12,}\b/', '***', $value);
+        $value = (string) preg_replace('/\b(?:password|passwd|pwd|secret|token|access_token|refresh_token|api[_-]?key|app[_-]?secret|authorization)\b\s*[:=]\s*["\']?[^\s,;\'"]+["\']?/i', '***', $value);
         $value = (string) preg_replace('/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/', '***@***', $value);
         $value = (string) preg_replace('/(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)/', '$1****$2', $value);
-        return (string) preg_replace('/(?<!\d)\d{15,}[\dXx]?(?!\d)/', '******', $value);
+        return (string) preg_replace('/(?<!\d)\d{12,}[\dXx]?(?!\d)/', '******', $value);
+    }
+
+    private function isExcludedPath(string $route): bool
+    {
+        if (strpos($route, '/reachai/') === 0 || $route === '/reachai') {
+            return true;
+        }
+        foreach ($this->excludePaths as $pattern) {
+            $pattern = trim($pattern);
+            if ($pattern === '') {
+                continue;
+            }
+            if ($pattern[0] !== '/') {
+                $pattern = '/' . $pattern;
+            }
+            if ($pattern === $route) {
+                return true;
+            }
+            if (substr($pattern, -2) === '/*') {
+                $prefix = substr($pattern, 0, -1);
+                if (strpos($route, $prefix) === 0) {
+                    return true;
+                }
+            } elseif (substr($pattern, -3) === '/**') {
+                $prefix = substr($pattern, 0, -2);
+                if (strpos($route, $prefix) === 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private function refreshStateIfStale(): void
+    {
+        if ($this->stateCacheFile === null) {
+            return;
+        }
+        if ((microtime(true) - $this->stateSyncedAt) < self::STATE_CACHE_REFRESH_SECONDS) {
+            return;
+        }
+        $this->loadCachedState();
+    }
+
+    private function loadCachedState(): void
+    {
+        $this->stateSyncedAt = microtime(true);
+        if ($this->stateCacheFile === null || !is_file($this->stateCacheFile)) {
+            return;
+        }
+        $raw = @file_get_contents($this->stateCacheFile);
+        if (!is_string($raw) || $raw === '') {
+            return;
+        }
+        $state = json_decode($raw, true);
+        if (!is_array($state)) {
+            return;
+        }
+        if (isset($state['pausedUntil']) && is_numeric($state['pausedUntil'])) {
+            $this->pausedUntil = (float) $state['pausedUntil'];
+        }
+        if (isset($state['probeBeforeResume']) && is_bool($state['probeBeforeResume'])) {
+            $this->probeBeforeResume = $state['probeBeforeResume'];
+        }
+        if (isset($state['captureSearch']) && is_bool($state['captureSearch'])) {
+            $this->captureSearch = $state['captureSearch'];
+        }
+    }
+
+    private function saveCachedState(): void
+    {
+        $this->stateSyncedAt = microtime(true);
+        if ($this->stateCacheFile === null) {
+            return;
+        }
+        $dir = dirname($this->stateCacheFile);
+        if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
+            return;
+        }
+        $payload = json_encode([
+            'pausedUntil' => $this->pausedUntil,
+            'probeBeforeResume' => $this->probeBeforeResume,
+            'captureSearch' => $this->captureSearch,
+        ]);
+        if (is_string($payload)) {
+            @file_put_contents($this->stateCacheFile, $payload, LOCK_EX);
+        }
     }
 
     private static function truncate(string $value, int $max): string

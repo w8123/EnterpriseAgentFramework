@@ -4,9 +4,23 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import HttpApiAddDialog from './HttpApiAddDialog.vue'
 
-const mocks = vi.hoisted(() => ({ save: vi.fn(), preview: vi.fn(), batch: vi.fn(), get: vi.fn(), accept: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  save: vi.fn(),
+  preview: vi.fn(),
+  batch: vi.fn(),
+  get: vi.fn(),
+  accept: vi.fn(),
+  listConnections: vi.fn(),
+  listCapabilities: vi.fn(),
+}))
 vi.mock('@/api/httpApi', () => ({ saveManualHttpApi: mocks.save, previewHttpApiDocument: mocks.preview,
   saveManualHttpApiBatch: mocks.batch, getHttpApi: mocks.get, acceptHttpApi: mocks.accept }))
+vi.mock('@/api/platformAiConnections', () => ({
+  listPlatformAiConnections: mocks.listConnections,
+  createPlatformAiConnection: vi.fn(),
+  revokePlatformAiConnection: vi.fn(),
+  listPlatformAiCapabilities: mocks.listCapabilities,
+}))
 
 const project = { id: 7, name: '芋道 ERP', projectCode: 'yudao-erp', projectKind: 'SCAN' as 'SCAN' | 'REGISTERED' | 'HYBRID', contextPath: '/admin-api', baseUrl: 'http://erp:48080' }
 const wrappers: ReturnType<typeof mount>[] = []
@@ -36,18 +50,27 @@ async function openTab(label: string) {
   await flushPromises()
 }
 
-beforeEach(() => { vi.clearAllMocks() })
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.listConnections.mockResolvedValue({ data: [] })
+  mocks.listCapabilities.mockResolvedValue({ data: [] })
+})
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); document.body.innerHTML = '' })
 
 describe('HttpApiAddDialog', () => {
-  it('opens on the agent prompt and links to the AI tool access page', async () => {
-    const { router } = await setup()
+  it('opens on the agent prompt and opens PlatformAiAccessDialog inline without closing or navigating away', async () => {
+    const { wrapper, router } = await setup()
     const prompt = body().querySelector('textarea[aria-label="发给智能体的提示词"]') as HTMLTextAreaElement
     expect(prompt.value).toContain('reachai_http_apis_upload')
     expect(prompt.value).toContain('项目编号 7')
     buttonByText('如何连接我的智能体工具')!.click()
     await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/me/ai-connections')
+    expect(router.currentRoute.value.path).toBe('/')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(body().querySelector('.http-api-add-dialog')).not.toBeNull()
+    expect(body().querySelector('textarea[aria-label="发给智能体的提示词"]')).not.toBeNull()
+    expect(body().querySelector('.platform-ai-access-dialog')).not.toBeNull()
+    expect(body().textContent).toContain('接入一次，所有功能共用。按你当前的平台账号权限实时授权。')
   })
 
   it('parses a pasted curl and saves only the structure', async () => {

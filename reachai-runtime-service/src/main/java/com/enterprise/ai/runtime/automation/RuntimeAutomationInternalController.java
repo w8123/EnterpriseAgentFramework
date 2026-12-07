@@ -22,6 +22,7 @@ import static com.enterprise.ai.runtime.automation.RuntimeAutomationViews.Automa
 import static com.enterprise.ai.runtime.automation.RuntimeAutomationViews.OccurrenceView;
 import static com.enterprise.ai.runtime.automation.RuntimeAutomationViews.ReadinessView;
 import static com.enterprise.ai.runtime.automation.RuntimeAutomationViews.UpsertCommand;
+import static com.enterprise.ai.runtime.automation.RuntimeAutomationViews.WebhookTriggerRequest;
 
 @RestController
 @RequiredArgsConstructor
@@ -97,6 +98,23 @@ public class RuntimeAutomationInternalController {
         return ResponseEntity.accepted().body(service.runNow(automationKey, requireActor(request)));
     }
 
+    @PostMapping("/internal/runtime/automations/{automationKey}:rotate-webhook-secret")
+    public AutomationDetailView rotateWebhookSecret(
+            HttpServletRequest request,
+            @PathVariable String automationKey,
+            @RequestBody RevisionCommand command) {
+        return service.rotateWebhookSecret(automationKey, revision(command), requireActor(request));
+    }
+
+    @PostMapping("/internal/runtime/automations/{automationKey}:webhook")
+    public ResponseEntity<OccurrenceView> triggerWebhook(
+            HttpServletRequest request,
+            @PathVariable String automationKey,
+            @RequestBody(required = false) WebhookTriggerRequest body) {
+        requireControlWebhookIngress(request, automationKey);
+        return ResponseEntity.accepted().body(service.triggerWebhook(automationKey, body));
+    }
+
     @GetMapping("/internal/runtime/automations/{automationKey}/occurrences")
     public List<OccurrenceView> occurrences(
             HttpServletRequest request,
@@ -137,6 +155,22 @@ public class RuntimeAutomationInternalController {
                     "Control-attested platform identity is required");
         }
         return new RuntimeAutomationService.Actor(verified.identityTenantId(), verified.identityUserId());
+    }
+
+    private void requireControlWebhookIngress(HttpServletRequest request, String automationKey) {
+        Object value = request == null ? null
+                : request.getAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR);
+        String expectedUser = "webhook:" + (automationKey == null ? "" : automationKey.trim());
+        if (!(value instanceof VerifiedInternalServiceAuth verified)
+                || !InternalServiceAuthHeaders.CALLER_CONTROL.equals(verified.caller())
+                || !InternalServiceAuthHeaders.IDENTITY_SOURCE_WORKFLOW_API_KEY.equals(verified.identitySource())
+                || verified.identityUserId() == null
+                || !expectedUser.equals(verified.identityUserId().trim())) {
+            throw new RuntimeAutomationException(
+                    HttpStatus.UNAUTHORIZED,
+                    "AUTOMATION_WEBHOOK_INGRESS_UNAUTHORIZED",
+                    "Control-signed internal webhook forwarding is required");
+        }
     }
 
     private Long revision(RevisionCommand command) {

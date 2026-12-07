@@ -29,7 +29,7 @@ const EMPTY_GRAPH_SPEC: WorkflowGraphSpec = {
 }
 
 const GRAPH_SPEC_FIELDS = new Set([
-  'schemaVersion', 'inputSchema', 'stateSchema', 'env', 'nodes', 'edges', 'entryNodeId', 'exitNodeIds',
+  'schemaVersion', 'inputSchema', 'stateSchema', 'env', 'conversationVariables', 'nodes', 'edges', 'entryNodeId', 'exitNodeIds',
 ])
 const GRAPH_NODE_FIELDS = new Set([
   'id', 'type', 'name', 'description', 'ref', 'inputs', 'outputs',
@@ -228,6 +228,9 @@ export function parseWorkflowGraphSpec(graphSpecJson: string | null | undefined)
   if (parsed.env != null && (typeof parsed.env !== 'object' || Array.isArray(parsed.env))) {
     throw new Error('GraphSpec env must be an object')
   }
+  if (parsed.conversationVariables != null && !Array.isArray(parsed.conversationVariables)) {
+    throw new Error('GraphSpec conversationVariables must be an array')
+  }
   for (const node of parsed.nodes) {
     if (!node || typeof node !== 'object' || Array.isArray(node)) {
       throw new Error('GraphSpec nodes must contain only objects')
@@ -262,6 +265,9 @@ export function parseWorkflowGraphSpec(graphSpecJson: string | null | undefined)
     inputSchema: parsed.inputSchema,
     stateSchema: parsed.stateSchema,
     env: parsed.env,
+    ...(Array.isArray(parsed.conversationVariables) && parsed.conversationVariables.length
+      ? { conversationVariables: parsed.conversationVariables }
+      : {}),
     nodes: parsed.nodes,
     edges: parsed.edges,
     entryNodeId: parsed.entryNodeId,

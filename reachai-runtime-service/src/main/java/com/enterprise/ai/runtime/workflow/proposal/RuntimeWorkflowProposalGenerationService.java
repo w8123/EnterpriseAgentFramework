@@ -269,8 +269,10 @@ public class RuntimeWorkflowProposalGenerationService {
                 normalizePageActionConfig(config, request, resources, warnings, placeholders, id, firstText(raw.label(), id),
                         usedPageActions, pageActionNodeIndex++, validationErrors);
             } else if (type == AgentGraphNodeType.INTERACTION) {
-                normalizePresentOutputConfig(config, id);
-            } else if (type.isToolLike() || type == AgentGraphNodeType.MCP_CALL) {
+                normalizeInteractionConfig(config, id);
+            } else if (type == AgentGraphNodeType.MCP_CALL) {
+                normalizeMcpCallConfig(config, warnings, placeholders, id, firstText(raw.label(), id));
+            } else if (type.isToolLike()) {
                 normalizeCapabilityConfig(config, type, request, resources, warnings, placeholders, id, firstText(raw.label(), id));
             }
 
@@ -468,29 +470,160 @@ public class RuntimeWorkflowProposalGenerationService {
 
     private void normalizeApprovalConfig(Map<String, Object> config) {
         config.put("title", firstText(text(config.get("title")), "人工审批"));
-        config.put("prompt", firstText(text(config.get("prompt")), "{{ lastOutput }}"));
-        config.put("approvers", arrayValue(config.get("approvers")));
-        config.put("timeoutSeconds", integer(config.get("timeoutSeconds"), 3600));
-        config.put("defaultRoute", firstText(text(config.get("defaultRoute")), "approved"));
+        config.put("prompt", firstText(text(config.get("prompt")), text(config.get("message")), "{{ lastOutput }}"));
+        List<Object> users = rawList(config.get("approverUsers") != null
+                ? config.get("approverUsers")
+                : (config.get("approverUserIds") != null ? config.get("approverUserIds") : config.get("approvers")));
+        List<String> roles = arrayValue(config.get("approverRoles") != null
+                ? config.get("approverRoles")
+                : config.get("approverRoleCodes"));
+        String rawMode = firstText(text(config.get("approverMode")), text(config.get("assigneeMode")));
+        String approverMode = "ASSIGNED".equalsIgnoreCase(rawMode) || (!StringUtils.hasText(rawMode) && (!users.isEmpty() || !roles.isEmpty()))
+                ? "ASSIGNED" : "RUNNER";
+        config.put("approverMode", approverMode);
+        config.put("approverUsers", users);
+        config.put("approverRoles", roles);
+        config.put("allowRunnerApprove", bool(config.get("allowRunnerApprove")));
+        config.put("timeoutSeconds", Math.max(60, integer(config.get("timeoutSeconds"), 3600)));
+        String rawOnTimeout = firstText(text(config.get("onTimeout")), text(config.get("timeoutAction")), "fail")
+                .toLowerCase(Locale.ROOT);
+        if (!Set.of("fail", "expire", "reject", "route_timeout", "timeout").contains(rawOnTimeout)) {
+            rawOnTimeout = "fail";
+        }
+        config.put("onTimeout", rawOnTimeout);
+        String notifyUrl = text(config.get("notifyWebhookUrl"));
+        if (StringUtils.hasText(notifyUrl)) {
+            config.put("notifyWebhookUrl", notifyUrl.trim());
+            String fmt = firstText(text(config.get("notifyWebhookFormat")), "standard").toLowerCase(Locale.ROOT);
+            config.put("notifyWebhookFormat", Set.of("standard", "feishu", "dingtalk", "wecom").contains(fmt) ? fmt : "standard");
+        }
+        config.remove("approvers");
+        config.remove("assigneeMode");
+        config.remove("approverUserIds");
+        config.remove("approverRoleCodes");
+        config.remove("timeoutAction");
+        config.remove("defaultRoute");
     }
 
-    private void normalizePresentOutputConfig(Map<String, Object> config, String nodeId) {
-        config.put("interactionType", "PRESENT_OUTPUT");
+    private void normalizeInteractionConfig(Map<String, Object> config, String nodeId) {
+        Map<String, Object> nested = values.mutableMap(config.get("interactionConfig"));
+        if (!nested.isEmpty()) {
+            nested.forEach(config::putIfAbsent);
+        }
+        String rawVariant = firstText(text(config.get("interactionType")), text(config.get("mode")),
+                text(config.get("type")), "PRESENT_OUTPUT");
+        String interactionType = rawVariant.trim().replace('-', '_').toUpperCase(Locale.ROOT);
+        config.put("interactionType", interactionType);
         config.remove("mode");
-        config.put("title", firstText(text(config.get("title")), "展示结构化结果"));
-        config.put("component", firstText(text(config.get("component")), "detail"));
-        config.put("dataExpression", firstText(text(config.get("dataExpression")), "lastOutput"));
-        config.put("outputAlias", firstText(text(config.get("outputAlias")), nodeId + "_display"));
+
+        if ("PRESENT_OUTPUT".equals(interactionType)) {
+            config.put("title", firstText(text(config.get("title")), "展示结构化结果"));
+            config.put("component", firstText(text(config.get("component")), "detail"));
+            config.put("dataExpression", firstText(text(config.get("dataExpression")), "lastOutput"));
+            config.put("outputAlias", firstText(text(config.get("outputAlias")), nodeId + "_display"));
+
+            Map<String, Object> behavior = values.mutableMap(config.get("behavior"));
+            behavior.put("blocking", false);
+            behavior.put("readonly", true);
+            config.put("behavior", behavior);
+
+            Map<String, Object> presentation = values.mutableMap(config.get("presentation"));
+            presentation.put("mode", firstText(text(presentation.get("mode")), "card_only"));
+            config.put("presentation", presentation);
+            config.put("renderSchema", values.mutableMap(config.get("renderSchema")));
+            return;
+        }
 
         Map<String, Object> behavior = values.mutableMap(config.get("behavior"));
-        behavior.put("blocking", false);
-        behavior.put("readonly", true);
+        behavior.put("blocking", true);
         config.put("behavior", behavior);
 
-        Map<String, Object> presentation = values.mutableMap(config.get("presentation"));
-        presentation.put("mode", firstText(text(presentation.get("mode")), "card_only"));
-        config.put("presentation", presentation);
-        config.put("renderSchema", values.mutableMap(config.get("renderSchema")));
+        if ("COLLECT_INPUT".equals(interactionType)) {
+            config.put("title", firstText(text(config.get("title")), "补充信息"));
+            config.put("component", firstText(text(config.get("component")), "form"));
+            List<Map<String, Object>> fields = values.fields(config);
+            if (fields.isEmpty()) {
+                fields = List.of(Map.of("key", "user_input", "label", "补充说明", "type", "string", "required", true));
+            }
+            config.put("fields", fields);
+            config.put("outputAlias", firstText(text(config.get("outputAlias")), nodeId + "_input"));
+            return;
+        }
+        if ("USER_CHOICE".equals(interactionType)) {
+            config.put("title", firstText(text(config.get("title")), "请选择处理方式"));
+            boolean multiple = bool(config.get("multiple")) || "multi_select".equalsIgnoreCase(text(config.get("component")));
+            config.put("component", firstText(text(config.get("component")), multiple ? "multi_select" : "choice"));
+            List<Object> rawOptions = rawList(config.get("options"));
+            if (rawOptions.isEmpty()) {
+                rawOptions = List.of(Map.of("value", "option_a", "label", "选项 A", "route", "option_a"));
+            }
+            config.put("options", rawOptions);
+            config.put("outputAlias", firstText(text(config.get("outputAlias")), nodeId + "_choice"));
+            return;
+        }
+        if ("CONFIRM_ACTION".equals(interactionType)) {
+            config.put("title", firstText(text(config.get("title")), "确认继续"));
+            config.put("message", firstText(text(config.get("message")), "{{ lastOutput }}"));
+            config.put("component", firstText(text(config.get("component")), "confirm"));
+            config.put("outputAlias", firstText(text(config.get("outputAlias")), nodeId + "_confirm"));
+        }
+    }
+
+    private List<Object> rawList(Object raw) {
+        if (!(raw instanceof List<?> list)) {
+            return List.of();
+        }
+        List<Object> out = new ArrayList<>();
+        for (Object item : list) {
+            if (item instanceof Map<?, ?>) {
+                out.add(values.mutableMap(item));
+            } else if (item != null) {
+                out.add(item);
+            }
+        }
+        return out;
+    }
+
+    private void normalizeMcpCallConfig(Map<String, Object> config,
+                                        List<String> warnings,
+                                        List<RuntimeWorkflowProposalPlaceholderView> placeholders,
+                                        String nodeId,
+                                        String label) {
+        Map<String, Object> nested = values.mutableMap(config.get("mcpConfig"));
+        if (!nested.isEmpty()) {
+            nested.forEach(config::putIfAbsent);
+        }
+        String serverUrl = firstText(text(config.get("serverUrl")), text(config.get("url")));
+        String serverRef = firstText(text(config.get("serverRef")), text(config.get("serverCode")));
+        String toolName = firstText(text(config.get("toolName")), text(config.get("tool")));
+        if (StringUtils.hasText(serverUrl)) {
+            config.put("serverUrl", serverUrl.trim());
+        } else {
+            config.put("serverUrl", "");
+        }
+        if (StringUtils.hasText(serverRef)) {
+            config.put("serverRef", serverRef.trim());
+        }
+        config.put("toolName", firstText(toolName, ""));
+        Map<String, Object> args = values.mutableMap(config.get("inputMapping"));
+        if (args.isEmpty()) {
+            args = values.mutableMap(config.get("arguments"));
+        }
+        config.put("inputMapping", args);
+        config.put("headers", mutableStringMap(config.get("headers")));
+        config.put("credentialRef", firstText(text(config.get("credentialRef")), ""));
+        config.put("timeoutMs", integer(config.get("timeoutMs"), 30_000));
+        if (config.get("retryAllowNonIdempotent") != null) {
+            config.put("retryAllowNonIdempotent", bool(config.get("retryAllowNonIdempotent")));
+        }
+        config.put("outputAlias", firstText(text(config.get("outputAlias")), nodeId + "_mcp"));
+        config.remove("ref");
+        config.remove("qualifiedName");
+        config.remove("definitionId");
+        if ((!StringUtils.hasText(serverUrl) && !StringUtils.hasText(serverRef)) || !StringUtils.hasText(toolName)) {
+            markPlaceholder(config, warnings, placeholders, nodeId, "mcp", label,
+                    "请配置 MCP 服务地址（serverUrl / serverRef）与工具名称（toolName）");
+        }
     }
 
     private void normalizeKnowledgeConfig(Map<String, Object> config,
@@ -575,7 +708,10 @@ public class RuntimeWorkflowProposalGenerationService {
         config.put("headers", mutableStringMap(config.get("headers")));
         config.put("queryParams", mutableStringMap(config.get("queryParams")));
         String bodyType = firstText(text(config.get("bodyType")), "none").toLowerCase(Locale.ROOT);
-        if (!Set.of("none", "json", "text").contains(bodyType)) {
+        if ("x-www-form-urlencoded".equals(bodyType)) {
+            bodyType = "form-urlencoded";
+        }
+        if (!Set.of("none", "json", "text", "form-urlencoded", "form-data").contains(bodyType)) {
             bodyType = "none";
         }
         config.put("bodyType", bodyType);
@@ -881,7 +1017,8 @@ public class RuntimeWorkflowProposalGenerationService {
     }
 
     private boolean isBuiltinVariableAlias(String alias) {
-        return Set.of("input", "answer", "lastOutput", "previousOutput", "lastRoute", "lastSuccess", "lastError", "params", "sys", "env", "var", "nodeOutput")
+        return Set.of("input", "answer", "lastOutput", "previousOutput", "lastRoute", "lastSuccess", "lastError",
+                        "params", "sys", "env", "var", "nodeOutput", "conversation", "item")
                 .contains(alias);
     }
 
@@ -899,7 +1036,7 @@ public class RuntimeWorkflowProposalGenerationService {
     }
 
     private java.util.Optional<GraphSpec.CapabilityRef> capabilityRef(ProposalNode node) {
-        if (!"TOOL".equals(node.type()) && !"MCP_CALL".equals(node.type())) {
+        if (!"TOOL".equals(node.type())) {
             return java.util.Optional.empty();
         }
         Map<String, Object> config = values.mutableMap(node.config());

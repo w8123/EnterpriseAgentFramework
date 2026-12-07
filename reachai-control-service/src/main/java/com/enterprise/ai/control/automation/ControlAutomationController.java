@@ -96,6 +96,14 @@ public class ControlAutomationController {
         return writeAction(request, automationKey, ":resume", body);
     }
 
+    @PostMapping("/api/automations/{automationKey}:rotate-webhook-secret")
+    public ResponseEntity<Object> rotateWebhookSecret(
+            HttpServletRequest request,
+            @PathVariable String automationKey,
+            @RequestBody Map<String, Object> body) {
+        return writeAction(request, automationKey, ":rotate-webhook-secret", body);
+    }
+
     @DeleteMapping("/api/automations/{automationKey}")
     public ResponseEntity<Object> archive(
             HttpServletRequest request,

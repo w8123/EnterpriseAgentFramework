@@ -54,7 +54,9 @@ public interface AiUsageMapper {
             <if test="projectCode != null">
               JOIN control_ai_tool_connection_system s ON s.connection_id = c.id AND s.project_code = #{projectCode}
             </if>
-            WHERE c.state = 'ACTIVE' AND (c.expires_at IS NULL OR c.expires_at &gt; #{now})
+            WHERE c.state = 'ACTIVE'
+              AND c.tool_kind &lt;&gt; 'ASSISTANT'
+              AND (c.expires_at IS NULL OR c.expires_at &gt; #{now})
             </script>
             """)
     long countActiveConnections(@Param("projectCode") String projectCode, @Param("now") LocalDateTime now);

@@ -23,7 +23,7 @@
           <el-option label="是/否" value="boolean" />
           <el-option label="对象 JSON" value="object" />
           <el-option label="列表 JSON" value="array" />
-          <el-option label="文件链接" value="file" />
+          <el-option label="文件 / 图片（上传或链接）" value="file" />
         </el-select>
         <el-switch v-model="field.required" active-text="必填" />
         <el-input v-model="field.description" placeholder="说明（员工 AI 工具会看到）" />

@@ -23,4 +23,49 @@ describe('published Workflow risk', () => {
     expect(publishedWorkflowRisk([{ ...version(snapshot), status: 'RETIRED' }])).toBeUndefined()
     expect(publishedWorkflowRisk([version(snapshot), version(snapshot)])).toBeUndefined()
   })
+
+  it('recognizes pure deterministic/RAG/LLM and PRESENT_OUTPUT nodes as READ while keeping action/external nodes conservative', () => {
+    const readSnapshot = { businessMethodRiskFloor: 'READ', httpApiRiskClassified: true }
+    expect(publishedWorkflowRisk([version(readSnapshot, [
+      'USER_INPUT', 'TOOL', 'IF_ELSE', 'INTENT_CLASSIFIER', 'PARAMETER_EXTRACT',
+      'LLM', 'VARIABLE_ASSIGN', 'TEMPLATE', 'VARIABLE_AGGREGATOR', 'CODE',
+      'LIST_OPERATOR', 'DOCUMENT_EXTRACT', 'KNOWLEDGE_RETRIEVAL', 'LOOP', 'PARALLEL', 'ANSWER',
+    ])])).toBe('READ')
+
+    // Pure RAG workflow without TOOL nodes
+    expect(publishedWorkflowRisk([version({}, ['USER_INPUT', 'KNOWLEDGE_RETRIEVAL', 'LLM', 'ANSWER'])])).toBe('READ')
+
+    // INTERACTION is only READ when PRESENT_OUTPUT
+    const presentVersion: WorkflowVersion = {
+      id: 2,
+      workflowId: 'shop',
+      version: '1',
+      status: 'ACTIVE',
+      snapshotJson: JSON.stringify(readSnapshot),
+      graphSpecSnapshotJson: JSON.stringify({
+        nodes: [
+          { type: 'USER_INPUT' },
+          { type: 'INTERACTION', config: { interactionType: 'PRESENT_OUTPUT' } },
+          { type: 'ANSWER' },
+        ],
+      }),
+    }
+    expect(publishedWorkflowRisk([presentVersion])).toBe('READ')
+
+    const confirmInteractionVersion: WorkflowVersion = {
+      ...presentVersion,
+      graphSpecSnapshotJson: JSON.stringify({
+        nodes: [
+          { type: 'USER_INPUT' },
+          { type: 'INTERACTION', config: { interactionType: 'CONFIRM_ACTION' } },
+          { type: 'ANSWER' },
+        ],
+      }),
+    }
+    expect(publishedWorkflowRisk([confirmInteractionVersion])).toBeUndefined()
+
+    for (const nonReadType of ['HTTP_REQUEST', 'MCP_CALL', 'KNOWLEDGE_WRITE', 'HUMAN_APPROVAL', 'PAGE_ACTION', 'SUB_WORKFLOW']) {
+      expect(publishedWorkflowRisk([version(readSnapshot, ['USER_INPUT', nonReadType, 'ANSWER'])])).toBeUndefined()
+    }
+  })
 })

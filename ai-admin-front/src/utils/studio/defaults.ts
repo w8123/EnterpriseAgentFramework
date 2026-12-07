@@ -144,6 +144,13 @@ export function defaultAnswerConfig() {
   }
 }
 
+export const DEFAULT_PYTHON_CODE_TEMPLATE = `def main(inputs):
+  text = str(inputs.get("text") or "").strip()
+  return {
+    "result": text,
+    "length": len(text),
+  }`
+
 export const DEFAULT_CODE_TEMPLATE = `function main(inputs) {
   // inputs 里是上面配置的输入变量
   const text = String(inputs.text || '')
@@ -313,8 +320,12 @@ export function defaultDocumentExtractConfig(): DocumentExtractNodeConfig {
 
 export function defaultMcpConfig(): McpNodeConfig {
   return {
+    serverUrl: '',
     serverRef: '',
     toolName: '',
+    credentialRef: '',
+    timeoutMs: 30000,
+    headers: {},
     inputMapping: {},
   }
 }
@@ -348,6 +359,7 @@ export function defaultOutputAlias(kind: CanvasNodeKind) {
   if (kind === 'userInput') return 'params'
   if (kind === 'interaction') return 'interaction_output'
   if (kind === 'pageAction') return 'page_action_result'
+  if (kind === 'approval') return 'approval_result'
   if (kind !== 'start' && kind !== 'end' && kind !== 'llm' && kind !== 'condition' && kind !== 'answer') return `${kind}_output`
   return ''
 }

@@ -3,10 +3,17 @@ import { ElMessage } from 'element-plus'
 import { normalizeClass } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
 import type { WorkflowGraphNodeTypeDescriptor } from '@/types/agent'
-import type { CanvasEdge, CanvasNode, CanvasSnapshot } from '@/types/studio'
-import { normalizeCanvasEdgeHandles } from '@/utils/studio'
+import type { CanvasEdge, CanvasNode, CanvasNote, CanvasSnapshot } from '@/types/studio'
+import {
+  ERROR_BRANCH_HANDLE_ID,
+  interactionChoiceRouteItems,
+  isErrorEdgeCondition,
+  isMultiSelectUserChoice,
+  normalizeCanvasEdgeHandles,
+} from '@/utils/studio'
 import { loopOwnerByBodyNodeId } from '@/utils/studioLoop'
 import { resolveStudioNodeCreation } from '@/utils/studioNodeRegistry'
+import { computeRelatedGraph } from '@/utils/studioUpstream'
 
 const TRANSIENT_NODE_CLASSES = [
   'run-current',
@@ -14,7 +21,19 @@ const TRANSIENT_NODE_CLASSES = [
   'run-error',
   'run-waiting',
   'run-running',
+  'node-rel-focus',
+  'node-rel-upstream',
+  'node-rel-downstream',
+  'node-rel-dimmed',
 ] as const
+
+const TRANSIENT_EDGE_CLASSES = new Set([
+  'edge-route-hit',
+  'edge-route-miss',
+  'edge-rel-active',
+  'edge-rel-dimmed',
+  'edge-error-branch',
+])
 
 const DECORATED_NODE_CLASSES = [
   'workflow-node-collapsed',
@@ -53,7 +72,7 @@ export function cloneCanvasNode(node: CanvasNode): CanvasNode {
 
 export function serializeCanvasEdge(edge: CanvasEdge): CanvasEdge {
   const classes = normalizeClass(edge.class).split(/\s+/)
-    .filter(name => name && name !== 'edge-route-hit' && name !== 'edge-route-miss')
+    .filter(name => name && !TRANSIENT_EDGE_CLASSES.has(name))
   // Vue Flow adds sourceNode/targetNode references and measured coordinates to rendered edges.
   // Persist only the CanvasEdge contract so replay and layout measurements cannot edit the draft.
   return {
@@ -83,11 +102,25 @@ function isRequiredKnowledgeNode(source?: CanvasNode | null) {
     && source.data.knowledgeConfig?.evidencePolicy === 'REQUIRED'
 }
 
+function isRouteCapableInteractionNode(source?: CanvasNode | null) {
+  if (source?.data.kind !== 'interaction') return false
+  const config = source.data.interactionConfig
+  if (!config) return false
+  if (config.interactionType === 'CONFIRM_ACTION') return true
+  if (config.interactionType === 'USER_CHOICE' && !isMultiSelectUserChoice(config)) return true
+  return false
+}
+
 export function connectionCondition(source?: CanvasNode | null, sourceHandle?: string) {
+  if (sourceHandle?.trim() === ERROR_BRANCH_HANDLE_ID) return 'error'
   // FOREACH v1: LOOP has a single linear outgoing edge.
   if (source?.data.kind === 'loop') return 'always'
   if (!sourceHandle) return 'always'
-  if (['condition', 'classifier', 'approval'].includes(source?.data.kind || '') || isRequiredKnowledgeNode(source)) {
+  if (
+    ['condition', 'classifier', 'approval'].includes(source?.data.kind || '')
+    || isRequiredKnowledgeNode(source)
+    || isRouteCapableInteractionNode(source)
+  ) {
     const normalized = sourceHandle.trim()
     if (!normalized) return 'always'
     return normalized === 'else' || normalized === 'default' ? 'else' : `route:${normalized}`
@@ -114,6 +147,16 @@ function isKnownBareBranchRoute(source: CanvasNode | null | undefined, route: st
   }
   if (isRequiredKnowledgeNode(source)) {
     return ['evidence', 'no_evidence'].includes(route)
+  }
+  if (source.data.kind === 'interaction') {
+    const config = source.data.interactionConfig
+    if (config?.interactionType === 'CONFIRM_ACTION') {
+      return ['confirm', 'approve', 'reject', 'cancel', 'deny'].includes(route)
+    }
+    if (config?.interactionType === 'USER_CHOICE' && !isMultiSelectUserChoice(config)) {
+      return interactionChoiceRouteItems(config).some((item) => item.routeId === route)
+    }
+    return false
   }
   return source.data.kind === 'approval' && ['approved', 'rejected', 'timeout'].includes(route)
 }
@@ -146,10 +189,49 @@ export function previewEdgeLabel(edge: CanvasEdge) {
   return condition
 }
 
+export type NodeAlignmentKind = 'left' | 'top' | 'center-y' | 'distribute-x'
+
+export function alignCanvasNodes(
+  nodes: CanvasNode[],
+  targetIds: Set<string>,
+  kind: NodeAlignmentKind,
+): CanvasNode[] {
+  const selected = nodes.filter((node) => targetIds.has(node.id))
+  if (selected.length < 2) return nodes
+  if (kind === 'distribute-x' && selected.length < 3) return nodes
+
+  const updates = new Map<string, { x: number; y: number }>()
+  if (kind === 'left') {
+    const minX = Math.min(...selected.map((n) => n.position.x))
+    for (const node of selected) updates.set(node.id, { x: Math.round(minX), y: node.position.y })
+  } else if (kind === 'top') {
+    const minY = Math.min(...selected.map((n) => n.position.y))
+    for (const node of selected) updates.set(node.id, { x: node.position.x, y: Math.round(minY) })
+  } else if (kind === 'center-y') {
+    const avgY = selected.reduce((sum, n) => sum + n.position.y, 0) / selected.length
+    for (const node of selected) updates.set(node.id, { x: node.position.x, y: Math.round(avgY) })
+  } else if (kind === 'distribute-x') {
+    const ordered = [...selected].sort((a, b) => a.position.x - b.position.x)
+    const minX = ordered[0].position.x
+    const maxX = ordered[ordered.length - 1].position.x
+    const step = (maxX - minX) / (ordered.length - 1)
+    ordered.forEach((node, idx) => {
+      updates.set(node.id, { x: Math.round(minX + step * idx), y: node.position.y })
+    })
+  }
+
+  return nodes.map((node) => {
+    const nextPos = updates.get(node.id)
+    return nextPos ? { ...node, position: nextPos } : node
+  })
+}
+
 export interface UseWorkflowStudioCanvasActionsDeps {
   studioReadOnly: Readonly<Ref<boolean>>
   nodes: Ref<CanvasNode[]>
   edges: Ref<CanvasEdge[]>
+  canvasNotes?: Ref<CanvasNote[]>
+  highlightedRelNodeId?: Ref<string | null>
   selectedNodeId: Ref<string | null>
   selectedEdgeId: Ref<string | null>
   debugNodeId: Ref<string>
@@ -177,6 +259,8 @@ export function useWorkflowStudioCanvasActions({
   studioReadOnly,
   nodes,
   edges,
+  canvasNotes,
+  highlightedRelNodeId,
   selectedNodeId,
   selectedEdgeId,
   debugNodeId,
@@ -213,6 +297,7 @@ export function useWorkflowStudioCanvasActions({
         || source?.data.kind === 'approval'
         || source?.data.kind === 'loop'
         || isRequiredKnowledgeNode(source)
+        || isRouteCapableInteractionNode(source)
         ? '默认'
         : ''
     }
@@ -247,12 +332,17 @@ export function useWorkflowStudioCanvasActions({
     if ((source?.data.kind === 'condition'
       || source?.data.kind === 'classifier'
       || source?.data.kind === 'approval'
-      || isRequiredKnowledgeNode(source)) && route) {
-      const expected = condition.toLowerCase().startsWith('route:')
+      || isRequiredKnowledgeNode(source)
+      || isRouteCapableInteractionNode(source)) && route) {
+      let expected = condition.toLowerCase().startsWith('route:')
         ? condition.slice('route:'.length).trim()
         : condition === 'else' || condition === 'default'
           ? 'else'
           : ''
+      if (source?.data.kind === 'interaction' && source.data.interactionConfig?.interactionType === 'CONFIRM_ACTION') {
+        if (expected === 'approve') expected = 'confirm'
+        else if (expected === 'deny') expected = 'reject'
+      }
       if (expected) {
         classes.push(expected === route ? 'edge-route-hit' : 'edge-route-miss')
       }
@@ -286,13 +376,25 @@ export function useWorkflowStudioCanvasActions({
     return serializeCanvasEdge(normalizeWorkflowEdge(edge))
   }
 
+  function activeRelatedGraph() {
+    const focusId = highlightedRelNodeId?.value
+    if (!focusId || !nodes.value.some((n) => n.id === focusId)) return null
+    return computeRelatedGraph(focusId, nodes.value, edges.value)
+  }
+
   function decorateWorkflowEdge(edge: CanvasEdge): CanvasEdge {
     const normalized = normalizeWorkflowEdge(edge)
+    const rel = activeRelatedGraph()
+    const relClass = rel
+      ? (rel.relatedEdgeIds.has(normalized.id) ? 'edge-rel-active' : 'edge-rel-dimmed')
+      : ''
     return {
       ...normalized,
       class: normalizeClass([
         serializeCanvasEdge(normalized).class,
+        isErrorEdgeCondition(normalized.condition) ? 'edge-error-branch' : '',
         edgeRuntimeClass(normalized, normalized.condition),
+        relClass,
       ]) || undefined,
     }
   }
@@ -304,6 +406,13 @@ export function useWorkflowStudioCanvasActions({
     if (node.data.collapsed) classes.push('workflow-node-collapsed')
     if (currentDebugNodeId.value === node.id) classes.push('run-current')
     if (trace) classes.push(`run-${trace.status}`)
+    const rel = activeRelatedGraph()
+    if (rel) {
+      if (node.id === rel.focusNodeId) classes.push('node-rel-focus')
+      else if (rel.upstreamNodeIds.has(node.id)) classes.push('node-rel-upstream')
+      else if (rel.downstreamNodeIds.has(node.id)) classes.push('node-rel-downstream')
+      else classes.push('node-rel-dimmed')
+    }
     const loopOwner = loopOwnerByBodyNodeId(nodes.value).get(node.id)
     if (loopOwner) classes.push('loop-body-member')
     const nextData = { ...node.data }
@@ -326,10 +435,12 @@ export function useWorkflowStudioCanvasActions({
   }
 
   function canvasSnapshot(): CanvasSnapshot {
+    const notes = canvasNotes?.value || []
     return {
       version: 2,
       nodes: nodes.value.map(stripTransientNodeClasses),
       edges: edges.value.map(serializeWorkflowEdge),
+      ...(notes.length ? { notes: notes.map((note) => ({ ...note, position: { ...note.position } })) } : {}),
     }
   }
 
@@ -340,10 +451,24 @@ export function useWorkflowStudioCanvasActions({
     targetHandle?: string | null
   }) {
     if (studioReadOnly.value || !connection.source || !connection.target) return
+    if (connection.source === connection.target) {
+      ElMessage.warning('节点不能连接到自身')
+      return
+    }
     const sourceNode = nodes.value.find((node) => node.id === connection.source)
     const sourceHandle = connection.sourceHandle || undefined
     const targetHandle = connection.targetHandle || undefined
     const condition = connectionCondition(sourceNode, sourceHandle)
+    const duplicate = edges.value.some((existing) =>
+      existing.source === connection.source
+      && existing.target === connection.target
+      && (existing.sourceHandle || undefined) === sourceHandle
+      && (existing.condition || 'always') === condition,
+    )
+    if (duplicate) {
+      ElMessage.info('已存在相同的连线')
+      return
+    }
     const edge = decorateWorkflowEdge({
       id: `e-${connection.source}-${connection.target}-${Date.now()}`,
       source: connection.source,
@@ -380,6 +505,10 @@ export function useWorkflowStudioCanvasActions({
       ElMessage.warning(decision.reason || '当前节点类型不可新增')
       return
     }
+    if (copiedNode.value.data.kind === 'userInput' && nodes.value.some((n) => n.data.kind === 'userInput')) {
+      ElMessage.warning('一个 Workflow 只能包含一个用户输入节点')
+      return
+    }
     const copy = cloneCanvasNode(copiedNode.value)
     const id = `${copy.data.kind}-${Date.now()}`
     copy.id = id
@@ -387,10 +516,28 @@ export function useWorkflowStudioCanvasActions({
       x: copy.position.x + 48,
       y: copy.position.y + 48,
     }
+    const existingAliases = new Set(nodes.value.map((n) => n.data.outputAlias?.trim()).filter(Boolean))
+    let nextAlias = copy.data.outputAlias?.trim()
+    if (nextAlias && existingAliases.has(nextAlias)) {
+      let suffix = 1
+      while (existingAliases.has(`${nextAlias}_copy${suffix > 1 ? suffix : ''}`)) suffix += 1
+      nextAlias = `${nextAlias}_copy${suffix > 1 ? suffix : ''}`
+    }
+    const nextLoopConfig = copy.data.kind === 'loop' && copy.data.loopConfig
+      ? {
+          ...copy.data.loopConfig,
+          bodyNodeIds: [],
+          bodyEntry: '',
+          bodyExit: '',
+          outputAlias: nextAlias || copy.data.loopConfig.outputAlias,
+        }
+      : copy.data.loopConfig
     copy.data = {
       ...copy.data,
       label: `${copy.data.label || copy.data.kind} Copy`,
       source: 'CANVAS',
+      ...(nextAlias ? { outputAlias: nextAlias } : {}),
+      ...(nextLoopConfig ? { loopConfig: nextLoopConfig } : {}),
     }
     nodes.value.push(decorateWorkflowNode(copy))
     selectedNodeId.value = id
@@ -402,26 +549,99 @@ export function useWorkflowStudioCanvasActions({
     nextTick(() => fitView({ padding: 0.2, duration: 180 }))
   }
 
+  function duplicateNodeById(nodeId: string) {
+    if (studioReadOnly.value) return
+    const target = nodes.value.find((node) => node.id === nodeId)
+    if (!target || ['start', 'end'].includes(target.data.kind)) return
+    copiedNode.value = cloneCanvasNode(target)
+    pasteCopiedNode()
+  }
+
+  function deleteEdgeById(edgeId: string) {
+    if (studioReadOnly.value || !edgeId) return
+    const exists = edges.value.some((edge) => edge.id === edgeId)
+    if (!exists) return
+    edges.value = edges.value.filter((edge) => edge.id !== edgeId)
+    if (selectedEdgeId.value === edgeId) selectedEdgeId.value = null
+    markCanvasDirty()
+    syncJsonFromCanvas()
+  }
+
+  function connectAppendedNode(sourceNodeId: string, targetNodeId: string, sourceHandle?: string) {
+    if (studioReadOnly.value) return
+    const sourceNode = nodes.value.find((node) => node.id === sourceNodeId)
+    const condition = connectionCondition(sourceNode, sourceHandle)
+    const edge = decorateWorkflowEdge({
+      id: `e-${sourceNodeId}-${targetNodeId}-${Date.now()}`,
+      source: sourceNodeId,
+      target: targetNodeId,
+      sourceHandle: sourceHandle || undefined,
+      condition,
+      label: condition,
+    })
+    edges.value.push(edge)
+  }
+
+  function insertNodeBetweenEdge(edgeId: string, newNode: CanvasNode) {
+    if (studioReadOnly.value) return false
+    const existing = edges.value.find((edge) => edge.id === edgeId)
+    if (!existing) return false
+    const sourceNode = nodes.value.find((node) => node.id === existing.source)
+    const targetNode = nodes.value.find((node) => node.id === existing.target)
+    if (sourceNode && targetNode) {
+      newNode.position = {
+        x: Math.round((sourceNode.position.x + targetNode.position.x) / 2),
+        y: Math.round((sourceNode.position.y + targetNode.position.y) / 2),
+      }
+    }
+    const stamp = Date.now()
+    const firstCondition = existing.condition || 'always'
+    const firstEdge = decorateWorkflowEdge({
+      id: `e-${existing.source}-${newNode.id}-${stamp}`,
+      source: existing.source,
+      target: newNode.id,
+      sourceHandle: existing.sourceHandle,
+      condition: firstCondition,
+      label: firstCondition,
+    })
+    const secondEdge = decorateWorkflowEdge({
+      id: `e-${newNode.id}-${existing.target}-${stamp + 1}`,
+      source: newNode.id,
+      target: existing.target,
+      condition: 'always',
+      label: 'always',
+    })
+    nodes.value.push(decorateWorkflowNode(newNode))
+    edges.value = [
+      ...edges.value.filter((edge) => edge.id !== edgeId),
+      firstEdge,
+      secondEdge,
+    ]
+    selectedNodeId.value = newNode.id
+    selectedEdgeId.value = null
+    debugNodeId.value = newNode.id
+    markCanvasDirty()
+    syncJsonFromCanvas()
+    return true
+  }
+
   function deleteSelection() {
     if (studioReadOnly.value) return
     if (selectedEdge.value) {
-      edges.value = edges.value.filter((edge) => edge.id !== selectedEdge.value?.id)
-      selectedEdgeId.value = null
-      markCanvasDirty()
-      syncJsonFromCanvas()
+      deleteEdgeById(selectedEdge.value.id)
       return
     }
     deleteSelectedNode()
   }
 
-  function deleteSelectedNode() {
-    if (studioReadOnly.value) return
-    if (!selectedNode.value) return
-    if (['start', 'end'].includes(selectedNode.value.data.kind)) {
+  function deleteNodeById(id: string) {
+    if (studioReadOnly.value || !id) return
+    const target = nodes.value.find((node) => node.id === id)
+    if (!target) return
+    if (['start', 'end'].includes(target.data.kind)) {
       ElMessage.warning('开始和结束节点不能删除')
       return
     }
-    const id = selectedNode.value.id
     nodes.value = nodes.value
       .filter((node) => node.id !== id)
       .map((node) => {
@@ -446,10 +666,15 @@ export function useWorkflowStudioCanvasActions({
         }
       })
     edges.value = edges.value.filter((edge) => edge.source !== id && edge.target !== id)
-    selectedNodeId.value = null
+    if (selectedNodeId.value === id) selectedNodeId.value = null
     selectedEdgeId.value = null
     markCanvasDirty()
     syncJsonFromCanvas()
+  }
+
+  function deleteSelectedNode() {
+    if (!selectedNode.value) return
+    deleteNodeById(selectedNode.value.id)
   }
 
   function syncSelectedEdgeLabel() {
@@ -476,7 +701,12 @@ export function useWorkflowStudioCanvasActions({
     onConnect,
     copySelectedNode,
     pasteCopiedNode,
+    duplicateNodeById,
+    deleteEdgeById,
+    connectAppendedNode,
+    insertNodeBetweenEdge,
     deleteSelection,
+    deleteNodeById,
     deleteSelectedNode,
     syncSelectedEdgeLabel,
   }

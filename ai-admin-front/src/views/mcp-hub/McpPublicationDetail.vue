@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowDown, ArrowLeft, CircleCheck, DocumentCopy, FolderOpened, MoreFilled, Plus, Promotion, Refresh, VideoPause, View } from '@element-plus/icons-vue'
 import AppDialog from '@/components/common/AppDialog.vue'
+import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import CodeSnippetBlock from '@/components/common/CodeSnippetBlock.vue'
 import McpEmployeeAccessPanel from './McpEmployeeAccessPanel.vue'
 import { LiquidGlassButton, LiquidGlassCard, LiquidGlassDropdown, LiquidGlassEmptyState, LiquidGlassNotice, LiquidGlassTable, LiquidGlassTabs } from '@/components/common/liquid-glass'
@@ -673,6 +674,7 @@ onMounted(reload)
               </el-dropdown-menu>
             </template>
           </LiquidGlassDropdown>
+          <AiHandoffButton v-if="canManage && detail.publication.state !== 'ARCHIVED'" scenario="mcp-publication" source="backdrop" />
           <LiquidGlassButton
             v-if="canManage && (detail.publication.state === 'DRAFT' || detail.publication.state === 'PUBLISHED')"
             type="primary"

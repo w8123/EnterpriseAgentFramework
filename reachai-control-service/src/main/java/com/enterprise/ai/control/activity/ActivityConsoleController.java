@@ -1,11 +1,16 @@
 package com.enterprise.ai.control.activity;
 
+import com.enterprise.ai.control.client.model.ControlModelCatalogClient;
 import com.enterprise.ai.control.identity.PlatformAuthAuditService;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
+import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.mcp.api.management.McpHubManagementAccess;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -32,6 +37,7 @@ public class ActivityConsoleController {
     private final ActivityInsightService insightService;
     private final McpHubManagementAccess access;
     private final PlatformAuthAuditService auditService;
+    private ControlModelCatalogClient modelCatalogClient;
 
     public ActivityConsoleController(ActivityService service, ActivityInsightService insightService,
                                      McpHubManagementAccess access, PlatformAuthAuditService auditService) {
@@ -41,25 +47,32 @@ public class ActivityConsoleController {
         this.auditService = auditService;
     }
 
+    @Autowired(required = false)
+    void setModelCatalogClient(ControlModelCatalogClient modelCatalogClient) {
+        this.modelCatalogClient = modelCatalogClient;
+    }
+
     @GetMapping
     public ActivityService.Report report(HttpServletRequest request,
                                          @RequestParam(required = false) Integer days,
                                          @RequestParam(required = false) String projectCode) {
-        access.require(request, McpHubManagementAccess.READ);
-        return service.report(days, projectCode);
+        String normalizedProject = StringUtils.hasText(projectCode) ? project(projectCode) : null;
+        access.requireScoped(request, McpHubManagementAccess.READ, normalizedProject);
+        return service.report(days, normalizedProject);
     }
 
     @GetMapping("/settings")
     public ActivityService.Setting setting(HttpServletRequest request, @RequestParam String projectCode) {
-        access.require(request, McpHubManagementAccess.READ);
-        return service.setting(project(projectCode));
+        String project = project(projectCode);
+        access.requireScoped(request, McpHubManagementAccess.READ, project);
+        return service.setting(project);
     }
 
     @PutMapping("/settings")
     public ActivityService.Setting updateSetting(HttpServletRequest request, @RequestParam String projectCode,
                                                  @RequestBody ActivityService.SettingCommand command) {
-        PlatformAuthenticatedSession session = manager(request);
         String project = project(projectCode);
+        PlatformAuthenticatedSession session = manager(request, project);
         ActivityService.Setting updated = service.updateSetting(project, command, access.actor(session));
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("enabled", updated.enabled());
@@ -73,18 +86,21 @@ public class ActivityConsoleController {
     @GetMapping("/insights")
     public List<ActivityInsightService.InsightView> insights(HttpServletRequest request,
                                                              @RequestParam String projectCode) {
-        access.require(request, McpHubManagementAccess.READ);
-        return insightService.list(project(projectCode));
+        String project = project(projectCode);
+        access.requireScoped(request, McpHubManagementAccess.READ, project);
+        return insightService.list(project);
     }
 
     @PostMapping("/insights/generate")
     public ActivityInsightService.Generation generate(HttpServletRequest request, @RequestParam String projectCode,
                                                       @RequestBody(required = false) GenerateCommand command) {
-        PlatformAuthenticatedSession session = manager(request);
         String project = project(projectCode);
+        PlatformAuthenticatedSession session = manager(request, project);
+        String modelInstanceId = command == null ? null : command.modelInstanceId();
+        authorizeModelForProject(session, project, modelInstanceId);
         ActivityInsightService.Generation generation = insightService.generate(project,
                 command == null ? null : command.days(),
-                command == null ? null : command.modelInstanceId(),
+                modelInstanceId,
                 access.actor(session));
         auditService.record(session, "ACTIVITY_INSIGHTS_GENERATED", "ACTIVITY_INSIGHT", project,
                 Map.of("days", generation.days(), "events", generation.events(), "ai", generation.ai()));
@@ -95,17 +111,61 @@ public class ActivityConsoleController {
     public ActivityInsightService.InsightView updateInsight(HttpServletRequest request, @RequestParam String projectCode,
                                                             @PathVariable Long id,
                                                             @RequestBody ActivityInsightService.InsightCommand command) {
-        PlatformAuthenticatedSession session = manager(request);
         String project = project(projectCode);
+        PlatformAuthenticatedSession session = manager(request, project);
         ActivityInsightService.InsightView view = insightService.update(project, id, command, access.actor(session));
         auditService.record(session, "ACTIVITY_INSIGHT_UPDATED", "ACTIVITY_INSIGHT", String.valueOf(id),
                 Map.of("projectCode", project, "status", view.status()));
         return view;
     }
 
-    private PlatformAuthenticatedSession manager(HttpServletRequest request) {
-        return access.requireAny(request, McpHubManagementAccess.MANAGE_WRITE_APPROVALS,
+    @DeleteMapping("/insights/{id}")
+    public Map<String, Object> deleteInsight(HttpServletRequest request, @RequestParam String projectCode,
+                                             @PathVariable Long id) {
+        String project = project(projectCode);
+        PlatformAuthenticatedSession session = manager(request, project);
+        insightService.delete(project, id);
+        auditService.record(session, "ACTIVITY_INSIGHT_DELETED", "ACTIVITY_INSIGHT", String.valueOf(id),
+                Map.of("projectCode", project));
+        return Map.of("deleted", true);
+    }
+
+    private PlatformAuthenticatedSession manager(HttpServletRequest request, String projectCode) {
+        return access.requireAnyScoped(request, projectCode,
+                McpHubManagementAccess.MANAGE_WRITE_APPROVALS,
                 McpHubManagementAccess.MANAGE_EMPLOYEE_CONNECTIONS);
+    }
+
+    private void authorizeModelForProject(PlatformAuthenticatedSession session, String project, String modelInstanceId) {
+        if (!StringUtils.hasText(modelInstanceId)) {
+            return;
+        }
+        if (modelCatalogClient == null) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "模型目录服务不可用，无法校验模型归属");
+        }
+        ResponseEntity<Map<String, Object>> owner = modelCatalogClient.get(modelInstanceId.trim());
+        if (owner == null || owner.getStatusCode().value() == 404) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "所选模型不存在");
+        }
+        if (!owner.getStatusCode().is2xxSuccessful() || owner.getBody() == null
+                || !(owner.getBody().get("data") instanceof Map<?, ?> model)) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "无法校验模型归属");
+        }
+        Object rawProject = model.get("projectCode");
+        String modelProject = rawProject instanceof String s && StringUtils.hasText(s) ? s.trim() : null;
+        if (modelProject != null && !modelProject.equalsIgnoreCase(project)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "不能跨业务系统调用其他项目的私有模型");
+        }
+        boolean wildcard = session.permissions() != null && session.permissions().contains("*");
+        if (wildcard) {
+            return;
+        }
+        boolean canRead = modelProject == null
+                ? session.hasGlobalPermission(PlatformPermissions.MODEL_READ)
+                : session.hasResourcePermission(PlatformPermissions.MODEL_READ, "PROJECT", null, project);
+        if (!canRead) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前账号没有所选模型的使用权限");
+        }
     }
 
     private static String project(String projectCode) {

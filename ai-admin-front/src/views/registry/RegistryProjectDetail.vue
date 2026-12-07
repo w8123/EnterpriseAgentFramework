@@ -33,7 +33,7 @@
               </el-button>
             </span>
           </el-tooltip>
-          <AiHandoffButton v-if="project?.projectCode" scenario="doctor-project" label="让 AI 体检接入" :context="{ projectCode: project.projectCode }" />
+          <AiHandoffButton v-if="project?.projectCode" scenario="doctor-project" :context="{ projectCode: project.projectCode }" />
           <div class="project-header-actions__tools">
             <el-tooltip v-if="canWriteProject" content="AI Coding 接入" placement="top">
               <LiquidGlassButton

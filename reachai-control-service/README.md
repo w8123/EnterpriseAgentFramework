@@ -1,6 +1,8 @@
 # ReachAI Control Service
 
-`reachai-control-service` 负责公共 API/BFF、平台身份、页面工作台、嵌入入口、标准 Skill、MCP/A2A 和治理编排。只读写自有表；跨服务通过显式内部 API 协作，同库不改变所有权。
+`reachai-control-service` 负责公共 API/BFF、平台与业务认证源（含员工加密业务令牌）、四角色工作台与「待办与审核」、项目与页面接入工作台、嵌入对话网关、双 MCP（员工工具 + 平台 AI 自举）、A2A、标准 Skill、主动感知及跨服务治理编排。只读写自有表；跨服务通过显式内部 API 协作，同库不改变所有权。
+
+Control 同时随包分发平台接入向导所需的 Java、C#（`ReachAI.AspNetCore` NuGet）、Python（wheel）、Node.js（tgz）、Go 与 PHP（Composer ZIP）SDK 制品及 SHA-256 清单（各语言打包与 `--check` 一致性脚本见 [开发](../docs/development.md)）。
 
 - 源码：`src/main/java/`，配置：`src/main/resources/application.yml`。
 - 公共请求、身份和调用方向见[架构](../docs/architecture.md)与[公共路由](../docs/contracts/public-routes.md)。

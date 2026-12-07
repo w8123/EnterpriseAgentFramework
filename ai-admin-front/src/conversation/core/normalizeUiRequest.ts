@@ -1,5 +1,6 @@
 import type {
   UiRequestV1,
+  UiFieldOptionPayload,
   UiFieldPayload,
   UiActionPayload,
   UiPresentationMode,
@@ -26,6 +27,7 @@ const COMPONENT_ALIASES: Record<string, string> = {
   listcard: 'list_card',
   output_card: 'output_card',
   outputcard: 'output_card',
+  markdown: 'markdown',
   page_action: 'page_action',
   pageaction: 'page_action',
   custom: 'custom',
@@ -39,6 +41,7 @@ const READONLY_COMPONENTS = new Set([
   'summary_card',
   'list_card',
   'output_card',
+  'markdown',
 ])
 
 const PRESENTATION_MODES = new Set<UiPresentationMode>([
@@ -63,6 +66,35 @@ function normalizeComponent(raw: unknown): string {
   return COMPONENT_ALIASES[text] || text
 }
 
+function normalizeOptions(raw: unknown): UiFieldOptionPayload[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const options: UiFieldOptionPayload[] = []
+  for (const opt of raw) {
+    if (typeof opt === 'string' || typeof opt === 'number' || typeof opt === 'boolean') {
+      const str = String(opt).trim()
+      if (!str && opt !== false && opt !== 0) continue
+      options.push({ value: opt, label: String(opt) })
+      continue
+    }
+    const o = asRecord(opt)
+    if (!o) continue
+    const rawVal = o.value ?? o.id ?? o.key
+    if (rawVal === undefined || rawVal === null) continue
+    const val = (typeof rawVal === 'string' || typeof rawVal === 'number' || typeof rawVal === 'boolean')
+      ? rawVal
+      : String(rawVal)
+    const description = asString(o.description)
+    const route = asString(o.route)
+    options.push({
+      value: val,
+      label: String(o.label ?? o.name ?? val),
+      ...(description ? { description } : {}),
+      ...(route ? { route } : {}),
+    })
+  }
+  return options.length ? options : undefined
+}
+
 function normalizeFields(raw: unknown): UiFieldPayload[] | undefined {
   if (!Array.isArray(raw)) return undefined
   const fields: UiFieldPayload[] = []
@@ -71,18 +103,7 @@ function normalizeFields(raw: unknown): UiFieldPayload[] | undefined {
     if (!record) continue
     const key = asString(record.key) || asString(record.name) || asString(record.id)
     if (!key) continue
-    const options = Array.isArray(record.options)
-      ? record.options
-          .map((opt) => {
-            const o = asRecord(opt)
-            if (!o) return null
-            return {
-              value: (o.value ?? o.id ?? '') as string | number | boolean,
-              label: String(o.label ?? o.name ?? o.value ?? ''),
-            }
-          })
-          .filter((o): o is NonNullable<typeof o> => !!o)
-      : undefined
+    const options = normalizeOptions(record.options)
     fields.push({
       key,
       name: asString(record.name),
@@ -167,6 +188,7 @@ export function normalizeUiRequest(raw: unknown): UiRequestV1 | null {
     ttlSeconds: typeof record.ttlSeconds === 'number' ? record.ttlSeconds : undefined,
     expiresAt: asString(record.expiresAt),
     fields: normalizeFields(record.fields),
+    options: normalizeOptions(record.options),
     prefilled: asRecord(record.prefilled) || undefined,
     missing: Array.isArray(record.missing) ? record.missing.map(String) : undefined,
     summary: asRecord(record.summary) || undefined,

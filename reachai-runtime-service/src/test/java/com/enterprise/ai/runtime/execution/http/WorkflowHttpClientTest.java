@@ -75,6 +75,9 @@ class WorkflowHttpClientTest {
 
     @AfterEach
     void tearDown() {
+        if (client != null) {
+            client.close();
+        }
         if (server != null) {
             server.stop(0);
         }
@@ -601,6 +604,130 @@ class WorkflowHttpClientTest {
             assertEquals("RUNTIME_HTTP_EMPLOYEE_TOKEN_UNAVAILABLE", result.code());
         }
         assertTrue(seen.isEmpty());
+    }
+
+    @Test
+    void encodesUrlEncodedAndMultipartFormDataWithBinaryFileAndDecodesBinaryResponse() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<String> urlEncodedContentType = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<String> urlEncodedBody = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<String> multipartContentType = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<String> multipartBody = new java.util.concurrent.atomic.AtomicReference<>();
+
+        server.createContext("/form-url", exchange -> {
+            urlEncodedContentType.set(exchange.getRequestHeaders().getFirst("Content-Type"));
+            urlEncodedBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            respond(exchange, 200, "{\"ok\":true}");
+        });
+        server.createContext("/form-multi", exchange -> {
+            multipartContentType.set(exchange.getRequestHeaders().getFirst("Content-Type"));
+            multipartBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            respond(exchange, 200, "{\"uploaded\":true}");
+        });
+        byte[] fakePdf = new byte[]{0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34};
+        server.createContext("/download-pdf", exchange -> {
+            exchange.getResponseHeaders().add("Content-Type", "application/pdf");
+            exchange.sendResponseHeaders(200, fakePdf.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(fakePdf);
+            }
+        });
+        server.start();
+
+        WorkflowHttpClient simpleClient = new WorkflowHttpClient(
+                objectMapper,
+                WorkflowHttpEgressPolicy.permissiveForTests(host -> new InetAddress[]{InetAddress.getByName("127.0.0.1")}),
+                null);
+
+        var urlRes = simpleClient.execute(new WorkflowHttpClient.HttpExecutionRequest(
+                "POST", url("/form-url"), Map.of(), Map.of(),
+                "form-urlencoded", "{\"grant_type\":\"client_credentials\",\"scope\":\"read write\"}",
+                5000, null, WorkflowExecutionIdentity.untrustedDebug()));
+        assertTrue(urlRes.success());
+        assertTrue(urlEncodedContentType.get().startsWith("application/x-www-form-urlencoded"));
+        assertTrue(urlEncodedBody.get().contains("grant_type=client_credentials"));
+        assertTrue(urlEncodedBody.get().contains("scope=read+write"));
+
+        String fileDataUri = "data:text/plain;base64," + Base64.getEncoder().encodeToString("hello-file".getBytes(StandardCharsets.UTF_8));
+        var multiRes = simpleClient.execute(new WorkflowHttpClient.HttpExecutionRequest(
+                "POST", url("/form-multi"), Map.of(), Map.of(),
+                "form-data", objectMapper.writeValueAsString(Map.of(
+                        "title", "合同",
+                        "doc", Map.of("fileName", "contract.txt", "dataUri", fileDataUri))),
+                5000, null, WorkflowExecutionIdentity.untrustedDebug()));
+        assertTrue(multiRes.success());
+        assertTrue(multipartContentType.get().startsWith("multipart/form-data; boundary="));
+        assertTrue(multipartBody.get().contains("name=\"title\""));
+        assertTrue(multipartBody.get().contains("合同"));
+        assertTrue(multipartBody.get().contains("filename=\"contract.txt\""));
+        assertTrue(multipartBody.get().contains("hello-file"));
+
+        var pdfRes = simpleClient.execute(new WorkflowHttpClient.HttpExecutionRequest(
+                "GET", url("/download-pdf"), Map.of(), Map.of(),
+                "none", null, 5000, null, WorkflowExecutionIdentity.untrustedDebug()));
+        assertTrue(pdfRes.success());
+        assertTrue(pdfRes.binary());
+        assertEquals(Base64.getEncoder().encodeToString(fakePdf), pdfRes.base64());
+        assertEquals("data:application/pdf;base64," + Base64.getEncoder().encodeToString(fakePdf), pdfRes.dataUri());
+        assertEquals(true, pdfRes.structuredOutput().get("isBinary"));
+        assertEquals("application/pdf", pdfRes.structuredOutput().get("mimeType"));
+        assertEquals(pdfRes.dataUri(), pdfRes.structuredOutput().get("dataUri"));
+    }
+
+    @Test
+    void signInRejectsWrappedHttp200FailureEvenWhenDataFieldIsNonEmptyString() throws Exception {
+        WorkflowHttpClient loginClient = new WorkflowHttpClient(objectMapper,
+                WorkflowHttpEgressPolicy.permissiveForTests(host -> new InetAddress[]{InetAddress.getByName("127.0.0.1")}),
+                new RuntimeWorkflowCredentialService(credentialMapper,
+                        new RuntimeWorkflowCredentialCipher("test-secret-for-workflow-http-client-unit"), objectMapper));
+        AtomicInteger calls = new AtomicInteger();
+        server.createContext("/login-false", exchange -> {
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            respond(exchange, 200, "{\"success\":false,\"data\":\"密码错误\",\"msg\":\"密码错误\"}");
+        });
+        server.createContext("/login-str-code", exchange -> {
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            respond(exchange, 200, "{\"code\":\"401\",\"data\":\"fake-token-text\",\"message\":\"未授权\"}");
+        });
+        server.createContext("/orders", exchange -> {
+            calls.incrementAndGet();
+            respond(exchange, 200, "{}");
+        });
+        server.start();
+
+        stubCredential("cred_wrap_false", "BEARER", "GLOBAL", null, null,
+                Map.of("login", Map.of("url", url("/login-false"), "body", "{}")));
+        var r1 = loginClient.execute(getRequest(url("/orders"), "cred_wrap_false"));
+        assertFalse(r1.success());
+        assertEquals("RUNTIME_HTTP_LOGIN_FAILED", r1.code());
+        assertTrue(r1.body().contains("密码错误"));
+
+        stubCredential("cred_wrap_code", "BEARER", "GLOBAL", null, null,
+                Map.of("login", Map.of("url", url("/login-str-code"), "body", "{}")));
+        var r2 = loginClient.execute(getRequest(url("/orders"), "cred_wrap_code"));
+        assertFalse(r2.success());
+        assertEquals("RUNTIME_HTTP_LOGIN_FAILED", r2.code());
+        assertTrue(r2.body().contains("未授权"));
+
+        assertEquals(0, calls.get());
+        assertEquals(null, WorkflowHttpClient.extractLoginToken(Map.of("data", 0), ""));
+        assertEquals(null, WorkflowHttpClient.extractLoginToken(Map.of("data", "false"), ""));
+        loginClient.close();
+    }
+
+    @Test
+    void reusesPinnedConnectionPoolAcrossRepeatedCallsToSameHostAndIp() throws Exception {
+        WorkflowHttpClient pooledClient = new WorkflowHttpClient(
+                objectMapper,
+                WorkflowHttpEgressPolicy.permissiveForTests(host -> new InetAddress[]{InetAddress.getByName("127.0.0.1")}),
+                null);
+        server.createContext("/ping", exchange -> respond(exchange, 200, "{\"ok\":true}"));
+        server.start();
+        for (int i = 0; i < 4; i++) {
+            assertTrue(pooledClient.execute(getRequest(url("/ping"), null)).success());
+        }
+        assertEquals(1, pooledClient.pinnedPoolCount());
+        pooledClient.close();
+        assertEquals(0, pooledClient.pinnedPoolCount());
     }
 
     private String baseOrigin() {

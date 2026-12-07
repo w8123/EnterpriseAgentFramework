@@ -383,7 +383,42 @@ public class RuntimeAgentConfigService {
             insertWorkflowTool(agentId, candidate.getId(), request, entry, priority);
         }
         validateUniqueToolNames(candidate);
-        return new WorkflowAttachmentPublication(publishPrepared(agent, candidate, publishedBy, false), false);
+        AgentConfigVersionView published = publishPrepared(agent, candidate, publishedBy, false);
+        mirrorAttachmentIntoDraftIfPresent(agentId, request, replacedId, entry, preserveToolConfiguration);
+        return new WorkflowAttachmentPublication(published, false);
+    }
+
+    private void mirrorAttachmentIntoDraftIfPresent(String agentId, WorkflowToolRequest request, String replacedId,
+                                                    Entry entry, boolean preserveToolConfiguration) {
+        RuntimeAgentConfigVersionEntity draft = configMapper.selectOne(Wrappers.<RuntimeAgentConfigVersionEntity>lambdaQuery()
+                .eq(RuntimeAgentConfigVersionEntity::getAgentId, agentId)
+                .eq(RuntimeAgentConfigVersionEntity::getStatus, "DRAFT")
+                .orderByDesc(RuntimeAgentConfigVersionEntity::getVersionNo)
+                .last("LIMIT 1"));
+        if (draft == null) return;
+        String workflowId = request.workflowId().trim();
+        String targetId = replacedId == null ? workflowId : replacedId;
+        List<RuntimeAgentWorkflowToolEntity> draftTools = snapshotTools(agentId, draft.getId());
+        RuntimeAgentWorkflowToolEntity existing = draftTools.stream()
+                .filter(tool -> targetId.equals(tool.getWorkflowId())).findFirst().orElse(null);
+        if (existing != null && replacedId == null) {
+            if (preserveToolConfiguration) {
+                existing.setWorkflowVersionId(entry.version().id());
+                existing.setUpdatedAt(LocalDateTime.now());
+                toolMapper.updateById(existing);
+            }
+            return;
+        }
+        if (draftTools.stream().anyMatch(tool -> workflowId.equals(tool.getWorkflowId()))) {
+            return;
+        }
+        if (existing != null) {
+            toolMapper.deleteById(existing.getId());
+        }
+        int priority = request.priority() != null ? request.priority()
+                : draftTools.stream().map(RuntimeAgentWorkflowToolEntity::getPriority)
+                        .filter(java.util.Objects::nonNull).max(Integer::compareTo).orElse(-1) + 1;
+        insertWorkflowTool(agentId, draft.getId(), request, entry, priority);
     }
 
     public record WorkflowAttachmentPublication(AgentConfigVersionView config, boolean reused) { }

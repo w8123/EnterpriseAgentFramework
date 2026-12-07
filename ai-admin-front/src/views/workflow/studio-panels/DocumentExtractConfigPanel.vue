@@ -1,8 +1,16 @@
 <template>
   <div class="node-specific-panel">
-    <ConfigSection title="文档与字段" description="指定文档来源和要抽取的字段">
+    <ConfigSection
+      title="文档与字段"
+      description="支持纯文本/HTML/CSV/JSON，以及通过知识库 Docling 解析上传或 HTTP 下载的 PDF、Word、Excel、PPT 与图片"
+    >
       <el-form-item label="来源表达式">
-        <el-input v-model="config.sourceExpression" placeholder="lastOutput / params.fileText / nodeOutput.http.body" />
+        <StudioVariableSelect
+          v-model="config.sourceExpression"
+          :variable-options="variableOptions"
+          :preferred-types="['file', 'string', 'object']"
+          placeholder="lastOutput / params.fileText / nodeOutput.http.body"
+        />
       </el-form-item>
       <el-form-item label="输出格式">
         <el-segmented v-model="config.format" :options="formatOptions" />
@@ -29,11 +37,15 @@
 
 <script setup lang="ts">
 import ConfigSection from './ConfigSection.vue'
+import StudioVariableSelect from './StudioVariableSelect.vue'
 import { computed } from 'vue'
-import type { CanvasNodeData, DocumentExtractNodeConfig, StudioFieldSchema } from '@/types/studio'
+import type { CanvasNodeData, DocumentExtractNodeConfig, StudioFieldSchema, StudioVariableOption } from '@/types/studio'
 import { addField } from './panelUtils'
 
-const props = defineProps<{ data: CanvasNodeData }>()
+const props = defineProps<{
+  data: CanvasNodeData
+  variableOptions?: Array<string | StudioVariableOption>
+}>()
 const formatOptions = ['text', 'markdown', 'json']
 
 const config = computed<DocumentExtractNodeConfig>(() => {

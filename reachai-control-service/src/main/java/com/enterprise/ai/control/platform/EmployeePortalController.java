@@ -60,6 +60,12 @@ public class EmployeePortalController {
     private final McpCallLogReader callLogReader;
     private final McpHubProperties properties;
     private final AgentSkillEmployeeCatalog skillCatalog;
+    private com.enterprise.ai.control.platform.sso.EmployeeBusinessTokens employeeBusinessTokens;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setEmployeeBusinessTokens(com.enterprise.ai.control.platform.sso.EmployeeBusinessTokens tokens) {
+        this.employeeBusinessTokens = tokens;
+    }
 
     public EmployeePortalController(EmployeePortalSessionService sessions,
                                     AiToolConnectionService connectionService,
@@ -126,7 +132,12 @@ public class EmployeePortalController {
     @DeleteMapping("/session")
     public ResponseEntity<ApiResult<Boolean>> signOut(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
-        sessions.end(bearer(authorization));
+        String token = bearer(authorization);
+        if (employeeBusinessTokens != null) {
+            sessions.resolve(token).ifPresent(owner ->
+                    employeeBusinessTokens.revokeUser(owner.tenantId(), owner.externalUserId()));
+        }
+        sessions.end(token);
         return ResponseEntity.ok(ApiResult.ok(true));
     }
 

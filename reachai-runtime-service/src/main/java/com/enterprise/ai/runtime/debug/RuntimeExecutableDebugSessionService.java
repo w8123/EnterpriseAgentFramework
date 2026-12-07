@@ -54,6 +54,8 @@ public class RuntimeExecutableDebugSessionService {
     private final ObjectMapper objectMapper;
     private final SseHeartbeatSupport heartbeatSupport;
     private final long debugStreamHeartbeatIntervalMs;
+    private final java.util.concurrent.ConcurrentHashMap<String, RuntimeGraphSpecExecutionCancellation> activeCancellations =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     @Autowired
     public RuntimeExecutableDebugSessionService(RuntimeDebugSessionStore store,
@@ -141,6 +143,9 @@ public class RuntimeExecutableDebugSessionService {
         }
 
         RuntimeWorkflowDebugService.DebugRunResult run;
+        if (cancellation != null) {
+            activeCancellations.put(entity.getId(), cancellation);
+        }
         try {
             onAdmitted.accept(toView(entity));
             run = workflowDebugService.startSessionDebug(definition,
@@ -151,6 +156,10 @@ public class RuntimeExecutableDebugSessionService {
         } catch (RuntimeException failure) {
             recordExecutionFailure(owner, entity, "RUNNING", 0, cancellation, failure);
             throw failure;
+        } finally {
+            if (cancellation != null) {
+                activeCancellations.remove(entity.getId(), cancellation);
+            }
         }
         return completeExecution(owner, entity, run, messages, new ArrayList<>(), options, "RUNNING", 0);
     }
@@ -275,6 +284,9 @@ public class RuntimeExecutableDebugSessionService {
 
         int revision = entity.getRevision();
         RuntimeWorkflowDebugService.DebugRunResult run;
+        if (cancellation != null) {
+            activeCancellations.put(sessionId, cancellation);
+        }
         try {
             run = workflowDebugService.resumeSessionDebug(definition,
                     new RuntimeWorkflowDebugService.DebugInput(request == null ? "" : nullToEmpty(request.message()),
@@ -283,6 +295,10 @@ public class RuntimeExecutableDebugSessionService {
         } catch (RuntimeException failure) {
             recordExecutionFailure(owner, entity, "RESUMING", revision, cancellation, failure);
             throw failure;
+        } finally {
+            if (cancellation != null) {
+                activeCancellations.remove(sessionId, cancellation);
+            }
         }
         messages.add(message("user", submitMessage(request, submitted), entity.getCurrentNodeId(), entity.getTraceId(), null));
         return completeExecution(owner, entity, run, messages, steps, options, "RESUMING", revision);
@@ -290,6 +306,10 @@ public class RuntimeExecutableDebugSessionService {
 
     public SessionView cancel(RuntimeDebugSessionOwner owner, String sessionId) {
         RuntimeExecutableDebugSessionEntity entity = requireSession(owner, sessionId);
+        RuntimeGraphSpecExecutionCancellation active = activeCancellations.remove(sessionId);
+        if (active != null) {
+            active.cancel();
+        }
         List<MessageView> messages = readMessages(entity.getMessagesJson());
         messages.add(message("system", "debug session cancelled", null, entity.getTraceId(), null));
         return toView(store.cancel(owner, entity, writeJson(messages)));
@@ -485,8 +505,8 @@ public class RuntimeExecutableDebugSessionService {
                 Map<String, Object> payload = new LinkedHashMap<>(safePayload == null ? Map.of() : safePayload);
                 payload.put("text", text == null ? "" : text);
                 sendQuietly(sink, "node.output.delta", payload);
-                // 仅安全最终输出节点会调用 onNodeDelta；同步映射为公共 message.delta
-                if (Boolean.TRUE.equals(payload.get("publicUserOutput")) && StringUtils.hasText(text)) {
+                // 仅安全最终输出节点会调用 onNodeDelta；同步映射为公共 message.delta（保留空白/换行 token）
+                if (Boolean.TRUE.equals(payload.get("publicUserOutput")) && text != null && !text.isEmpty()) {
                     sendQuietly(sink, "message.delta", Map.of("text", text));
                 }
             }

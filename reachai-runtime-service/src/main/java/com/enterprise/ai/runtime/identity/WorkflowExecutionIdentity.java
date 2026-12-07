@@ -24,6 +24,8 @@ public final class WorkflowExecutionIdentity {
         AUTOMATION_EMPLOYEE,
         MCP_REMOTE_CLIENT,
         MCP_EMPLOYEE,
+        PROJECT_WORKFLOW_API,
+        WORKFLOW_EXTERNAL_API,
         STUDIO_PROJECT_TEST,
         DEBUG_UNTRUSTED
     }
@@ -216,6 +218,42 @@ public final class WorkflowExecutionIdentity {
     }
 
     /**
+     * A project-signed business system calling its own published Workflows via Control.
+     * Grants project-scoped credentials without ever promoting the caller to a business user.
+     */
+    public static WorkflowExecutionIdentity fromProjectWorkflowApi(
+            String tenantId,
+            Long projectId,
+            String projectCode,
+            String principalKey) {
+        if (!StringUtils.hasText(projectCode) || !StringUtils.hasText(principalKey)) {
+            throw new IllegalArgumentException("Project workflow API identity requires projectCode and principalKey");
+        }
+        return new WorkflowExecutionIdentity(
+                Source.PROJECT_WORKFLOW_API, tenantId, projectId, projectCode,
+                principalKey, true, false);
+    }
+
+    /**
+     * An external HTTP caller authenticated by a Control-verified per-workflow API secret.
+     * Grants project-scoped credentials only when the target workflow belongs to a project,
+     * and is never promoted to a business user.
+     */
+    public static WorkflowExecutionIdentity fromWorkflowExternalApi(
+            String tenantId,
+            Long projectId,
+            String projectCode,
+            String principalKey) {
+        if (!StringUtils.hasText(principalKey)) {
+            throw new IllegalArgumentException("Workflow external API identity requires principalKey");
+        }
+        boolean hasProject = projectId != null || StringUtils.hasText(projectCode);
+        return new WorkflowExecutionIdentity(
+                Source.WORKFLOW_EXTERNAL_API, tenantId, projectId, projectCode,
+                principalKey, hasProject, false);
+    }
+
+    /**
      * Bind an already attested caller to the server-resolved Agent target project.
      * This does not authorize access to that Agent. No business-input map is accepted here.
      * Caller source, tenant and principal retain the canonical factory semantics, including
@@ -285,6 +323,12 @@ public final class WorkflowExecutionIdentity {
                     : untrustedDebug();
             case MCP_EMPLOYEE -> StringUtils.hasText(userId)
                     ? fromMcpEmployee(tenantId, projectId, projectCode, userId)
+                    : untrustedDebug();
+            case PROJECT_WORKFLOW_API -> StringUtils.hasText(projectCode) && StringUtils.hasText(userId)
+                    ? fromProjectWorkflowApi(tenantId, projectId, projectCode, userId)
+                    : untrustedDebug();
+            case WORKFLOW_EXTERNAL_API -> StringUtils.hasText(userId)
+                    ? fromWorkflowExternalApi(tenantId, projectId, projectCode, userId)
                     : untrustedDebug();
             // A request-scoped Studio trust grant must never survive a generic context snapshot.
             case STUDIO_PROJECT_TEST -> untrustedDebug();

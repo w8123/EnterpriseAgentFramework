@@ -53,6 +53,14 @@ public class RuntimeWorkflowCredentialService {
                 .toList();
     }
 
+    public Optional<RuntimeWorkflowCredentialView> findView(Long id) {
+        if (id == null) {
+            return Optional.empty();
+        }
+        RuntimeWorkflowCredentialEntity entity = mapper.selectById(id);
+        return entity == null ? Optional.empty() : Optional.of(toView(entity));
+    }
+
     @Transactional
     public RuntimeWorkflowCredentialView create(RuntimeWorkflowCredentialRequest request) {
         RuntimeWorkflowCredentialEntity entity = new RuntimeWorkflowCredentialEntity();
@@ -193,16 +201,42 @@ public class RuntimeWorkflowCredentialService {
     private Map<String, Object> mask(Map<String, Object> secret) {
         Map<String, Object> masked = new LinkedHashMap<>();
         secret.forEach((key, value) -> masked.put(key, maskValue(value)));
-        // How to sign in is settings an admin must be able to read back; only what is sent stays hidden.
+        // How to sign in is settings an admin must be able to read back; body secrets and URL query params stay hidden.
         if (secret.get(WorkflowCredentialTypes.LOGIN) instanceof Map<?, ?> login) {
             Map<String, Object> shown = new LinkedHashMap<>();
-            login.forEach((key, value) -> shown.put(String.valueOf(key),
-                    "body".equals(key) ? maskValue(value) : value));
+            login.forEach((key, value) -> {
+                String field = String.valueOf(key);
+                if ("body".equals(field)) {
+                    shown.put(field, maskLoginBody(value));
+                } else if ("url".equals(field)) {
+                    shown.put(field, maskUrlQuery(value));
+                } else {
+                    shown.put(field, value);
+                }
+            });
             masked.put(WorkflowCredentialTypes.LOGIN, shown);
             masked.remove("token");
             masked.remove("apiKey");
         }
         return masked;
+    }
+
+    private Object maskLoginBody(Object value) {
+        if (value == null) return "";
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> masked = new LinkedHashMap<>();
+            map.forEach((k, v) -> masked.put(String.valueOf(k), "******"));
+            return masked;
+        }
+        String text = String.valueOf(value);
+        return text.isBlank() ? "" : "******";
+    }
+
+    private Object maskUrlQuery(Object value) {
+        if (value == null) return "";
+        String raw = String.valueOf(value).trim();
+        int queryIdx = raw.indexOf('?');
+        return queryIdx >= 0 ? raw.substring(0, queryIdx) + "?***" : raw;
     }
 
     private Object maskValue(Object value) {

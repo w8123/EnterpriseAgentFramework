@@ -88,9 +88,14 @@ public final class WorkflowInteractionUiRequestFactory {
     }
 
     public static String resolveComponent(WorkflowInteractionType type, Map<String, Object> config) {
-        String configured = normalizeComponent(text(config.get("component")));
+        String configured = normalizeComponent(text(config == null ? null : config.get("component")));
         if (StringUtils.hasText(configured)) {
             return configured;
+        }
+        if (type == WorkflowInteractionType.USER_CHOICE && config != null
+                && (Boolean.TRUE.equals(config.get("multiple"))
+                || "true".equalsIgnoreCase(text(config.get("multiple"))))) {
+            return "multi_select";
         }
         return switch (type) {
             case COLLECT_INPUT, REVIEW_EDIT -> "form";
@@ -101,8 +106,8 @@ public final class WorkflowInteractionUiRequestFactory {
         };
     }
 
-    static Map<String, Object> configOf(GraphSpec.Node node) {
-        Map<String, Object> config = node.getConfig() == null
+    public static Map<String, Object> configOf(GraphSpec.Node node) {
+        Map<String, Object> config = node == null || node.getConfig() == null
                 ? new LinkedHashMap<>()
                 : new LinkedHashMap<>(node.getConfig());
         Object nested = config.get("interactionConfig");

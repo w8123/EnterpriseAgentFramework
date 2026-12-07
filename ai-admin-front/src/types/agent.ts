@@ -188,6 +188,13 @@ export type AgentRuntimeType = 'AGENTSCOPE' | 'LANGGRAPH4J' | 'OPENAI_AGENTS' | 
 export type AgentRuntimePlacement = 'CENTRAL' | 'EMBEDDED' | 'HYBRID' | 'CAPABILITY_HOST'
 export type AgentMode = 'AUTONOMOUS' | 'WORKFLOW' | 'CODE' | 'EXTERNAL'
 
+export interface WorkflowConversationVariable {
+  name: string
+  type: 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object'
+  defaultValue?: unknown
+  description?: string
+}
+
 /** Workflow 运行语义（GraphSpec）；画布布局见 canvasJson */
 export interface WorkflowGraphSpec {
   schemaVersion: 2
@@ -197,6 +204,8 @@ export interface WorkflowGraphSpec {
   stateSchema?: Record<string, unknown>
   /** Workflow-level constants readable as env.NAME. */
   env?: Record<string, string | boolean>
+  /** Multi-turn conversation variables readable/writable as conversation.NAME across turns. */
+  conversationVariables?: WorkflowConversationVariable[]
   nodes: WorkflowGraphNode[]
   edges: WorkflowGraphEdge[]
 }
@@ -283,6 +292,7 @@ export interface WorkflowGraphErrorPolicy {
   strategy?: 'TERMINATE' | 'CONTINUE' | 'FALLBACK' | string
   fallbackNodeId?: string
   defaultOutput?: Record<string, unknown>
+  timeoutMs?: number
 }
 
 export interface WorkflowProposalResource {
@@ -380,7 +390,7 @@ export interface WorkflowProposalEditResult {
   authoringId?: string | null
 }
 
-export type WorkflowNodeMaturity = 'STABLE' | 'BETA' | 'PLANNED'
+export type WorkflowNodeMaturity = 'STABLE' | 'BETA' | 'PLANNED' | 'CODE_GATE_PENDING'
 
 export interface WorkflowGraphNodeTypeDescriptor {
   type: WorkflowGraphNode['type']
@@ -458,6 +468,7 @@ export interface AgentNodeDebugResult {
   inputState?: Record<string, unknown>
   outputState?: Record<string, unknown>
   nodeOutput?: unknown
+  nodeLogs?: string[]
   lastRoute?: string
   errorCode?: string
   errorMessage?: string

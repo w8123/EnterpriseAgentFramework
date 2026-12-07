@@ -21,7 +21,7 @@ class ActivityServiceTest {
     private final ObjectMapper json = new ObjectMapper();
     private final ActivityEventMapper events = mock(ActivityEventMapper.class);
     private final ActivitySettingMapper settings = mock(ActivitySettingMapper.class);
-    private final ActivityService service = new ActivityService(events, settings);
+    private final ActivityService service = new ActivityService(events, settings, "unit-test-anonymize-secret", "");
 
     private JsonNode body(String eventsJson) throws Exception {
         return json.readTree("{\"sdk\":\"java-starter\",\"events\":" + eventsJson + "}");
@@ -64,12 +64,24 @@ class ActivityServiceTest {
         hidden.setHideUserNames(true);
         hidden.setRetentionDays(30);
         when(settings.selectById("p2")).thenReturn(hidden);
-        service.ingest("p2", body("[{\"operation\":\"GET /a\",\"keyword\":\"张三\",\"userId\":\"7\",\"userName\":\"张三\"}]"));
+        ActivitySettingEntity hiddenOther = new ActivitySettingEntity();
+        hiddenOther.setProjectCode("p2-other");
+        hiddenOther.setEnabled(true);
+        hiddenOther.setCaptureSearch(false);
+        hiddenOther.setHideUserNames(true);
+        hiddenOther.setRetentionDays(30);
+        when(settings.selectById("p2-other")).thenReturn(hiddenOther);
+
+        service.ingest("p2", body("[{\"operation\":\"GET /a\",\"keyword\":\"张三\",\"userId\":\"emp-7\",\"userName\":\"张三\"}]"));
+        service.ingest("p2-other", body("[{\"operation\":\"GET /a\",\"keyword\":\"张三\",\"userId\":\"emp-7\",\"userName\":\"张三\"}]"));
         ArgumentCaptor<ActivityEventEntity> saved = ArgumentCaptor.forClass(ActivityEventEntity.class);
-        verify(events).insert(saved.capture());
-        assertThat(saved.getValue().getUserId()).startsWith("员工-").doesNotContain("7");
-        assertThat(saved.getValue().getUserName()).isNull();
-        assertThat(saved.getValue().getKeyword()).isNull();
+        verify(events, times(2)).insert(saved.capture());
+        ActivityEventEntity first = saved.getAllValues().get(0);
+        ActivityEventEntity second = saved.getAllValues().get(1);
+        assertThat(first.getUserId()).matches("^员工-[0-9a-f]{10}$").doesNotContain("emp-7");
+        assertThat(second.getUserId()).matches("^员工-[0-9a-f]{10}$").isNotEqualTo(first.getUserId());
+        assertThat(first.getUserName()).isNull();
+        assertThat(first.getKeyword()).isNull();
     }
 
     @Test

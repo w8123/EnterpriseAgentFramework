@@ -16,7 +16,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/protocol.test.cjs test/integration.test.cjs"
+    "test": "npm run build && node --test test/protocol.test.cjs test/integration.test.cjs test/workflow.test.cjs"
   },
   "dependencies": {
     "ajv": "^8.17.1",

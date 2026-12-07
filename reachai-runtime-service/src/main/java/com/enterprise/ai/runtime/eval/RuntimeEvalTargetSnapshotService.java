@@ -9,6 +9,7 @@ import com.enterprise.ai.runtime.agent.RuntimeAgentExecutionView;
 import com.enterprise.ai.runtime.agent.RuntimeAgentSkillBindingSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeAgentWorkflowToolSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeResolvedWorkflowTarget;
+import com.enterprise.ai.runtime.workflow.RuntimeWorkflowEvalTargetQuery;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowExecutionView;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowPublishedVersionView;
 import com.enterprise.ai.runtime.workflow.RuntimePublishedWorkflowSnapshot;
@@ -18,6 +19,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -49,6 +51,12 @@ public class RuntimeEvalTargetSnapshotService {
     private final RuntimeAgentExecutionContextResolver executionContextResolver;
     private final RuntimeEvalTargetSnapshotMapper snapshotMapper;
     private final ObjectMapper objectMapper;
+    private RuntimeWorkflowEvalTargetQuery workflowEvalTargetQuery;
+
+    @Autowired(required = false)
+    public void setWorkflowEvalTargetQuery(RuntimeWorkflowEvalTargetQuery workflowEvalTargetQuery) {
+        this.workflowEvalTargetQuery = workflowEvalTargetQuery;
+    }
 
     public CapturedTarget captureAgent(String agentId,
                                        Long configVersionId,
@@ -111,6 +119,177 @@ public class RuntimeEvalTargetSnapshotService {
             snapshot = winner;
         }
         return new CapturedTarget(snapshot, context);
+    }
+
+    public CapturedWorkflowTarget captureWorkflow(String workflowId,
+                                                  Long workflowVersionId,
+                                                  String tenantId,
+                                                  String createdBy) {
+        if (!StringUtils.hasText(workflowId)) {
+            throw new IllegalArgumentException("Eval target workflowId is required");
+        }
+        if (workflowEvalTargetQuery == null) {
+            throw new IllegalStateException("Workflow eval target query is not configured for Eval target snapshots");
+        }
+        RuntimeWorkflowExecutionView workflow = workflowEvalTargetQuery.findWorkflow(workflowId.trim()).orElse(null);
+        if (workflow == null) {
+            throw new IllegalArgumentException("Eval target Workflow not found: " + workflowId);
+        }
+        RuntimeWorkflowPublishedVersionView selectedVersion = null;
+        if (workflowVersionId != null && workflowVersionId > 0) {
+            selectedVersion = workflowEvalTargetQuery.findVersion(workflowVersionId).orElse(null);
+            if (selectedVersion == null || !workflow.getId().equals(selectedVersion.getWorkflowId())) {
+                throw new IllegalArgumentException("Eval target Workflow version not found: " + workflowVersionId);
+            }
+        } else if (workflowVersionId == null) {
+            List<RuntimeWorkflowPublishedVersionView> active = workflowEvalTargetQuery.listActiveVersions(workflow.getId());
+            if (active != null && !active.isEmpty()) {
+                selectedVersion = active.get(0);
+            }
+        }
+
+        String graphSpecJson = selectedVersion != null
+                ? firstText(selectedVersion.getGraphSpecSnapshotJson(), workflow.getGraphSpecJson())
+                : workflow.getGraphSpecJson();
+        if (!StringUtils.hasText(graphSpecJson)) {
+            throw new IllegalArgumentException("Eval target Workflow has no GraphSpec definition: " + workflow.getId());
+        }
+        Long resolvedVersionId = selectedVersion != null ? selectedVersion.getId() : 0L;
+        String versionLabel = selectedVersion != null ? firstText(selectedVersion.getVersion(), "v" + selectedVersion.getId()) : "DRAFT";
+        String sourceStatus = selectedVersion != null ? firstText(normalized(selectedVersion.getStatus()), "ACTIVE") : "DRAFT";
+        String versionRef = selectedVersion != null ? "workflow-version:" + selectedVersion.getId() : "workflow-draft";
+
+        String snapshotJson = canonicalWorkflowSnapshotJson(workflow, selectedVersion, graphSpecJson, resolvedVersionId, versionLabel, sourceStatus);
+        String fingerprint = sha256(snapshotJson);
+        String normalizedTenantId = firstText(tenantId, "default");
+
+        RuntimeEvalTargetSnapshotEntity existing = snapshotMapper.selectOne(
+                Wrappers.<RuntimeEvalTargetSnapshotEntity>lambdaQuery()
+                        .eq(RuntimeEvalTargetSnapshotEntity::getTenantId, normalizedTenantId)
+                        .eq(RuntimeEvalTargetSnapshotEntity::getTargetType, "WORKFLOW")
+                        .eq(RuntimeEvalTargetSnapshotEntity::getTargetId, workflow.getId())
+                        .eq(RuntimeEvalTargetSnapshotEntity::getFingerprintSha256, fingerprint)
+                        .last("LIMIT 1"));
+        RuntimeEvalTargetSnapshotEntity snapshot = existing;
+        if (snapshot == null) {
+            snapshot = new RuntimeEvalTargetSnapshotEntity();
+            snapshot.setTenantId(normalizedTenantId);
+            snapshot.setProjectCode(workflow.getProjectCode());
+            snapshot.setTargetType("WORKFLOW");
+            snapshot.setTargetId(workflow.getId());
+            snapshot.setTargetVersionRef(versionRef);
+            snapshot.setAgentConfigVersionId(resolvedVersionId);
+            snapshot.setSourceStatus(sourceStatus);
+            snapshot.setSnapshotSchemaVersion(SNAPSHOT_SCHEMA_VERSION);
+            snapshot.setFingerprintSha256(fingerprint);
+            snapshot.setSnapshotJson(snapshotJson);
+            snapshot.setCreatedBy(normalized(createdBy));
+            snapshot.setCreatedAt(LocalDateTime.now());
+            try {
+                snapshotMapper.insert(snapshot);
+            } catch (DuplicateKeyException raced) {
+                RuntimeEvalTargetSnapshotEntity winner = snapshotMapper.selectOne(
+                        Wrappers.<RuntimeEvalTargetSnapshotEntity>lambdaQuery()
+                                .eq(RuntimeEvalTargetSnapshotEntity::getTenantId, normalizedTenantId)
+                                .eq(RuntimeEvalTargetSnapshotEntity::getTargetType, "WORKFLOW")
+                                .eq(RuntimeEvalTargetSnapshotEntity::getTargetId, workflow.getId())
+                                .eq(RuntimeEvalTargetSnapshotEntity::getFingerprintSha256, fingerprint)
+                                .last("LIMIT 1"));
+                if (winner == null) {
+                    throw raced;
+                }
+                snapshot = winner;
+            }
+        }
+        return new CapturedWorkflowTarget(
+                snapshot,
+                workflow.getId(),
+                workflow.getProjectId(),
+                workflow.getProjectCode(),
+                workflow.getName(),
+                workflow.getDefaultModelInstanceId(),
+                jsonString(jsonValue(graphSpecJson)),
+                resolvedVersionId,
+                versionLabel,
+                sourceStatus);
+    }
+
+    public CapturedWorkflowTarget loadWorkflowSnapshot(Long snapshotId) {
+        if (snapshotId == null) {
+            throw new IllegalArgumentException("Eval target snapshotId is required");
+        }
+        RuntimeEvalTargetSnapshotEntity snapshot = snapshotMapper.selectById(snapshotId);
+        if (snapshot == null || !"WORKFLOW".equalsIgnoreCase(snapshot.getTargetType())) {
+            throw new IllegalArgumentException("Eval Workflow target snapshot not found: " + snapshotId);
+        }
+        if (!StringUtils.hasText(snapshot.getSnapshotJson())
+                || !sha256(snapshot.getSnapshotJson()).equalsIgnoreCase(snapshot.getFingerprintSha256())) {
+            throw new IllegalStateException("Eval target snapshot fingerprint verification failed: " + snapshotId);
+        }
+        try {
+            Map<String, Object> root = objectMapper.readValue(snapshot.getSnapshotJson(), MAP_TYPE);
+            int schemaVersion = intValue(root.get("schemaVersion"), 0);
+            if (schemaVersion != SNAPSHOT_SCHEMA_VERSION) {
+                throw new IllegalStateException("Unsupported Eval target snapshot schemaVersion: " + schemaVersion);
+            }
+            Map<String, Object> workflowMap = mapValue(root.get("workflow"));
+            Map<String, Object> versionMap = mapValue(root.get("version"));
+            String wfId = requiredText(workflowMap, "id");
+            if (!Objects.equals(snapshot.getTargetId(), wfId)) {
+                throw new IllegalStateException("Eval Workflow snapshot identity does not match its catalog row");
+            }
+            String graphSpecJson = requiredJson(root, "graphSpec");
+            return new CapturedWorkflowTarget(
+                    snapshot,
+                    wfId,
+                    longValue(workflowMap.get("projectId")),
+                    text(workflowMap.get("projectCode")),
+                    text(workflowMap.get("name")),
+                    text(workflowMap.get("defaultModelInstanceId")),
+                    graphSpecJson,
+                    longValue(versionMap.get("id")),
+                    text(versionMap.get("version")),
+                    text(versionMap.get("sourceStatus")));
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new IllegalStateException("Eval Workflow target snapshot cannot be restored: " + snapshotId, ex);
+        }
+    }
+
+    private String canonicalWorkflowSnapshotJson(RuntimeWorkflowExecutionView workflow,
+                                                 RuntimeWorkflowPublishedVersionView version,
+                                                 String graphSpecJson,
+                                                 Long resolvedVersionId,
+                                                 String versionLabel,
+                                                 String sourceStatus) {
+        Map<String, Object> root = ordered(
+                "schemaVersion", SNAPSHOT_SCHEMA_VERSION,
+                "targetType", "WORKFLOW",
+                "workflow", ordered(
+                        "id", workflow.getId(),
+                        "projectId", workflow.getProjectId(),
+                        "projectCode", workflow.getProjectCode(),
+                        "keySlug", workflow.getKeySlug(),
+                        "name", workflow.getName(),
+                        "description", workflow.getDescription(),
+                        "workflowKind", workflow.getWorkflowKind(),
+                        "executionEngine", workflow.getExecutionEngine(),
+                        "inputSchema", jsonValue(workflow.getInputSchemaJson()),
+                        "outputSchema", jsonValue(workflow.getOutputSchemaJson()),
+                        "defaultModelInstanceId", workflow.getDefaultModelInstanceId(),
+                        "defaultResourceConfig", jsonValue(workflow.getDefaultResourceConfigJson())),
+                "version", ordered(
+                        "id", resolvedVersionId,
+                        "version", versionLabel,
+                        "sourceStatus", sourceStatus,
+                        "snapshot", version == null ? null : jsonValue(version.getSnapshotJson())),
+                "graphSpec", jsonValue(graphSpecJson));
+        try {
+            return objectMapper.writeValueAsString(root);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Eval Workflow target snapshot serialization failed", ex);
+        }
     }
 
     public CapturedTarget loadAgentSnapshot(Long snapshotId) {
@@ -634,5 +813,17 @@ public class RuntimeEvalTargetSnapshotService {
 
     public record CapturedTarget(RuntimeEvalTargetSnapshotEntity snapshot,
                                  RuntimeAgentExecutionContext executionContext) {
+    }
+
+    public record CapturedWorkflowTarget(RuntimeEvalTargetSnapshotEntity snapshot,
+                                         String workflowId,
+                                         Long projectId,
+                                         String projectCode,
+                                         String workflowName,
+                                         String defaultModelInstanceId,
+                                         String graphSpecJson,
+                                         Long versionId,
+                                         String versionLabel,
+                                         String sourceStatus) {
     }
 }

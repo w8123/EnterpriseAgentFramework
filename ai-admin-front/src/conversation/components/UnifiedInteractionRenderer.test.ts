@@ -1,7 +1,8 @@
-import { describe, expect, it, afterEach } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { describe, expect, it, afterEach, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import UnifiedInteractionRenderer from '../components/UnifiedInteractionRenderer.vue'
+import { APPROVAL_STATUS_FETCHER } from '../core/approvalStatusContext'
 import {
   registerCustomInteractionRenderer,
   unregisterCustomInteractionRenderer,
@@ -219,5 +220,68 @@ describe('UnifiedInteractionRenderer DOM', () => {
       },
     })
     expect(wrapper.findAll('button').length).toBe(0)
+  })
+
+  it('renders USER_CHOICE options from top-level request.options and submits selected option', async () => {
+    const wrapper = mount(UnifiedInteractionRenderer, {
+      props: {
+        request: {
+          schemaVersion: '1.0',
+          interactionId: 'ix-user-choice',
+          component: 'choice',
+          title: '请选择处理方案',
+          options: [
+            { value: 'fast', label: '快速通道', description: '自动放行' },
+            { value: 'manual', label: '人工复核' },
+          ],
+        },
+      },
+    })
+    const radios = wrapper.findAll('input[type="radio"]')
+    expect(radios).toHaveLength(2)
+    expect(wrapper.text()).toContain('快速通道')
+    expect(wrapper.text()).toContain('自动放行')
+
+    const chooseBtn = wrapper.findAll('button').find((b) => b.text() === '选择')!
+    await chooseBtn.trigger('click')
+    expect(wrapper.text()).toContain('请选择一项')
+    expect(wrapper.emitted('submit')).toBeUndefined()
+
+    await radios[1]!.setValue(true)
+    await chooseBtn.trigger('click')
+    expect(wrapper.emitted('submit')?.[0]).toEqual(['choose', { value: 'manual' }])
+  })
+
+  it('auto-continues assigned approval polling on TIMED_OUT and renders CONTINUED_TIMEOUT status copy', async () => {
+    const fetcher = vi.fn().mockResolvedValue({
+      interactionId: 'ix-timeout-1',
+      status: 'TIMED_OUT',
+      sessionStatus: 'WAITING_USER',
+    })
+    const wrapper = mount(UnifiedInteractionRenderer, {
+      props: {
+        request: {
+          schemaVersion: '1.0',
+          interactionId: 'ix-timeout-1',
+          component: 'approval_pending',
+          title: '主管审批',
+          extension: { assignedApproval: { assignees: 'alice', status: 'PENDING' } },
+        },
+        state: 'waiting',
+      },
+      global: {
+        provide: {
+          [APPROVAL_STATUS_FETCHER as symbol]: () => fetcher,
+        },
+      },
+    })
+    await flushPromises()
+    expect(fetcher).toHaveBeenCalledWith('ix-timeout-1')
+    expect(wrapper.emitted('submit')?.[0]).toEqual(['continue', {}])
+    expect(wrapper.text()).toContain('审批已超时，正在按超时分支继续执行')
+
+    await wrapper.setProps({ state: 'resolved' })
+    expect(wrapper.text()).toContain('审批已超时，已按超时分支继续执行')
+    wrapper.unmount()
   })
 })

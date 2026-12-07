@@ -1,6 +1,6 @@
 # ReachAI Model Service
 
-`reachai-model-service` 负责模型目录、厂商账号、模型实例与 Chat / Embedding / Rerank。只读写自有表；跨服务通过显式内部 API 协作，同库不改变所有权。
+`reachai-model-service` 负责官方模型目录同步、提供商账号、模型实例（含输入/输出单价元数据）以及统一签名的 Chat（含逐块流式与 OpenAI Vision `image_url` 多模态透传）、Embedding 与 Rerank 网关调用。只读写自有表；跨服务通过带请求体签名与防重放 Nonce 的显式内部 API 协作，同库不改变所有权。
 
 - 源码：`src/main/java/`，配置：`src/main/resources/application.yml`。
 - 公共请求、身份和调用方向见[架构](../docs/architecture.md)与[公共路由](../docs/contracts/public-routes.md)。

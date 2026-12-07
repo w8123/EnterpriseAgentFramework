@@ -279,7 +279,23 @@ export async function autoLayoutWorkflowNodes(
   const measurements = options.measurements || {}
   const nodeIds = new Set(nodes.map((node) => node.id))
   const validEdges = edges.filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target))
-  const components = weaklyConnectedComponents(nodes, validEdges)
+  const layoutEdges: CanvasEdge[] = [...validEdges]
+  for (const node of nodes) {
+    if (node.data.kind !== 'loop') continue
+    const bodyIds = (node.data.loopConfig?.bodyNodeIds || []).filter((id) => nodeIds.has(id) && id !== node.id)
+    const entryId = node.data.loopConfig?.bodyEntry && nodeIds.has(node.data.loopConfig.bodyEntry)
+      ? node.data.loopConfig.bodyEntry
+      : bodyIds[0]
+    if (entryId && !layoutEdges.some((edge) => edge.source === node.id && edge.target === entryId)) {
+      layoutEdges.push({
+        id: `__layout-loop-entry-${node.id}-${entryId}`,
+        source: node.id,
+        target: entryId,
+        condition: 'always',
+      })
+    }
+  }
+  const components = weaklyConnectedComponents(nodes, layoutEdges)
   const positions = new Map<string, { x: number; y: number }>()
   let nextComponentY = margin
   const { default: ELKConstructor } = await import('elkjs/lib/elk.bundled.js')
@@ -287,7 +303,7 @@ export async function autoLayoutWorkflowNodes(
   try {
     for (const component of components) {
       const componentIds = new Set(component.map((node) => node.id))
-      const componentEdges = validEdges.filter(
+      const componentEdges = layoutEdges.filter(
         (edge) => componentIds.has(edge.source) && componentIds.has(edge.target),
       )
       const componentLayout = await layoutComponent(

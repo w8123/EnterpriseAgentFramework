@@ -8,7 +8,7 @@
       </button>
       <p v-if="!open && !progress.complete && next" class="onboarding__next">
         下一步：{{ next.title }}
-        <el-button v-if="next.action && canWrite" link type="primary" :loading="busy === next.key" @click="act(next)">{{ next.action.label }}</el-button>
+        <el-button v-if="next.action && canPerform(next)" link type="primary" :loading="busy === next.key" @click="act(next)">{{ next.action.label }}</el-button>
       </p>
       <el-button v-if="open" link :loading="loading" @click="load">刷新</el-button>
     </header>
@@ -22,7 +22,7 @@
           <strong>{{ step.title }}<small v-if="step.state === 'optional'">可选</small><small v-else-if="step.state === 'done'">已完成</small></strong>
           <p>{{ step.detail }}</p>
         </div>
-        <el-button v-if="step.action && (canWrite || step.state === 'done')" :type="next?.key === step.key ? 'primary' : 'default'"
+        <el-button v-if="step.action && canPerform(step)" :type="next?.key === step.key ? 'primary' : 'default'"
           size="small" :loading="busy === step.key" @click="act(step)">{{ step.action.label }}</el-button>
       </li>
     </ol>
@@ -35,11 +35,17 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowRight, Check } from '@element-plus/icons-vue'
 import { getHttpApiProjectDefaultConnection, listHttpApis } from '@/api/httpApi'
-import { getMcpEmployeeAccess, listMcpPublications } from '@/api/mcp'
+import { getMcpEmployeeAccessByProject } from '@/api/mcp'
 import { listBusinessSsoProviders } from '@/api/platformAuth'
 import { applyPlatformEvalAccount, getProjectEvalOverview } from '@/api/projectEval'
 import { platformSessionUser } from '@/auth/platformSession'
-import { hasPlatformPermission, PLATFORM_PERMISSION_ADMIN } from '@/auth/platformAccess'
+import {
+  hasPlatformPermission,
+  hasPlatformResourcePermission,
+  PLATFORM_PERMISSION_ADMIN,
+  PLATFORM_PERMISSION_AGENT_EVALUATE,
+  PLATFORM_PERMISSION_AGENT_WRITE,
+} from '@/auth/platformAccess'
 import { nextOnboardingStep, onboardingProgress, onboardingSteps, type OnboardingFacts, type OnboardingStep } from '../projectOnboarding'
 
 const props = defineProps<{
@@ -49,7 +55,7 @@ const props = defineProps<{
   /** 外面每次改动（加接口、存鉴权、发布）后加一，这里就重新读一遍 */
   refreshKey?: number
 }>()
-const emit = defineEmits<{ add: []; accept: []; auth: []; publish: [] }>()
+const emit = defineEmits<{ add: []; accept: []; auth: []; publish: []; 'accepted-api': [apiId: number | null] }>()
 
 const router = useRouter()
 const facts = ref<OnboardingFacts | null>(null)
@@ -60,13 +66,41 @@ let userToggled = false
 let sequence = 0
 
 const isPlatformAdmin = computed(() => hasPlatformPermission(platformSessionUser.value?.permissions, PLATFORM_PERMISSION_ADMIN))
+const canManageEvalAccount = computed(() => {
+  const user = platformSessionUser.value
+  if (!user) return false
+  if (Array.isArray(user.permissionGrants) && user.permissionGrants.length > 0) {
+    return (
+      hasPlatformResourcePermission(user.permissionGrants, PLATFORM_PERMISSION_AGENT_EVALUATE, 'PROJECT', null, props.projectCode)
+      && hasPlatformResourcePermission(user.permissionGrants, PLATFORM_PERMISSION_AGENT_WRITE, 'PROJECT', null, props.projectCode)
+    )
+  }
+  return (
+    hasPlatformPermission(user.permissions, PLATFORM_PERMISSION_AGENT_EVALUATE)
+    && hasPlatformPermission(user.permissions, PLATFORM_PERMISSION_AGENT_WRITE)
+  )
+})
 const steps = computed<OnboardingStep[]>(() => (facts.value ? onboardingSteps(facts.value) : []))
 const progress = computed(() => onboardingProgress(steps.value))
 const next = computed(() => nextOnboardingStep(steps.value))
 
+function canPerform(step: OnboardingStep) {
+  const kind = step.action?.kind
+  if (!kind) return false
+  if (kind === 'eval-account') return canManageEvalAccount.value
+  if (kind === 'login') return isPlatformAdmin.value
+  if (kind === 'eval-open') return true
+  return props.canWrite || step.state === 'done'
+}
+
 function toggle() {
   userToggled = true
   open.value = !open.value
+}
+
+function isForbidden(error: unknown) {
+  const status = (error as { response?: { status?: number } })?.response?.status
+  return status === 401 || status === 403
 }
 
 /** 单项读取失败时仍展示其他步骤。 */
@@ -76,13 +110,23 @@ async function load() {
   // 自己数全项目的接口，不受页面上筛选条件的影响；鉴权配置按已接纳的任一接口定位。
   const [all, accepted] = await Promise.all([apiPage(), apiPage('ACCEPTED')])
   if (mine !== sequence) return
+  emit('accepted-api', accepted.firstId)
   const [auth, tools, login, evaluation] = await Promise.all([
-    authStatus(accepted.firstId), employeeToolCount(), loginEntry(), evalState(),
+    authStatus(accepted.firstId), employeeToolState(), loginEntry(), evalState(),
   ])
   if (mine !== sequence) return
   facts.value = {
-    apiTotal: all.total, acceptedTotal: accepted.total, authStatus: auth, employeeToolCount: tools,
-    loginEntry: login, evalAccount: evaluation.account, lastPassRate: evaluation.passRate,
+    apiTotal: all.total,
+    acceptedTotal: accepted.total,
+    authStatus: auth,
+    employeeToolCount: tools.count,
+    publishReadable: tools.readable,
+    loginEntry: login,
+    evalReadable: evaluation.readable,
+    evalAccount: evaluation.account,
+    evalAgentReady: evaluation.agentReady,
+    lastPassRate: evaluation.passRate,
+    lastRunStatus: evaluation.runStatus,
   }
   loading.value = false
   // 接入完成后默认收起，不占地方；用户自己展开或收起过就听用户的。
@@ -104,20 +148,16 @@ async function authStatus(apiId: number | null) {
   } catch { return null }
 }
 
-async function employeeToolCount() {
+async function employeeToolState() {
   try {
-    const { data: page } = await listMcpPublications({ limit: 100 })
-    let count: number | null = null
-    for (const publication of page.items || []) {
-      if (publication.state !== 'PUBLISHED') continue
-      try {
-        const { data: access } = await getMcpEmployeeAccess(publication.id)
-        if (access.projectCode !== props.projectCode || !access.enabled) continue
-        count = (count ?? 0) + Math.max(0, (access.toolCount ?? 0) - (access.hiddenToolCount ?? 0))
-      } catch { /* 没有权限看的发布不算 */ }
+    const { data: access } = await getMcpEmployeeAccessByProject(props.projectCode)
+    if (!access?.found || !access.enabled || (access.publicationState && access.publicationState !== 'PUBLISHED')) {
+      return { readable: true, count: null as number | null }
     }
-    return count
-  } catch { return null }
+    return { readable: true, count: Math.max(0, (access.toolCount ?? 0) - (access.hiddenToolCount ?? 0)) }
+  } catch (error) {
+    return { readable: !isForbidden(error), count: null as number | null }
+  }
 }
 
 async function loginEntry() {
@@ -132,9 +172,27 @@ async function evalState() {
   try {
     const { data } = await getProjectEvalOverview(props.projectCode)
     const summary = (data.projects || []).find(project => project.setting.projectCode === props.projectCode)
-    const finished = (summary?.runs || []).find(run => typeof run.passRate === 'number')
-    return { account: Boolean(summary?.setting.evalUserId), passRate: finished ? Number(finished.passRate) : null }
-  } catch { return { account: false, passRate: null } }
+    const completed = (summary?.runs || []).find(
+      run => typeof run.passRate === 'number' && (!run.status || run.status === 'COMPLETED'),
+    )
+    const setting = summary?.setting
+    const agentReady = setting && 'agentId' in setting ? Boolean(setting.agentId) : true
+    return {
+      readable: true,
+      account: Boolean(setting?.evalUserId),
+      agentReady,
+      passRate: completed ? Number(completed.passRate) : null,
+      runStatus: completed?.status ?? summary?.runs?.[0]?.status ?? null,
+    }
+  } catch (error) {
+    return {
+      readable: !isForbidden(error),
+      account: false,
+      agentReady: true,
+      passRate: null as number | null,
+      runStatus: null as string | null,
+    }
+  }
 }
 
 async function act(step: OnboardingStep) {

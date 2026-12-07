@@ -37,7 +37,16 @@ public class RuntimeHttpEgressHostController {
 
     @PostMapping("/api/platform/http-egress-hosts")
     public RuntimeHttpEgressHostEntity add(@RequestBody Map<String, Object> body) {
-        return service.add(text(body.get("host")), text(body.get("note")), text(body.get("createdBy")));
+        Integer port = port(body == null ? null : body.get("port"));
+        String projectCode = text(body == null ? null : body.get("projectCode"));
+        if (port == null && (projectCode == null || projectCode.isBlank())) {
+            return service.add(text(body == null ? null : body.get("host")),
+                    text(body == null ? null : body.get("note")),
+                    text(body == null ? null : body.get("createdBy")));
+        }
+        return service.add(text(body == null ? null : body.get("host")), port, projectCode,
+                text(body == null ? null : body.get("note")),
+                text(body == null ? null : body.get("createdBy")));
     }
 
     @DeleteMapping("/api/platform/http-egress-hosts/{id}")
@@ -54,5 +63,17 @@ public class RuntimeHttpEgressHostController {
 
     private static String text(Object value) {
         return value == null ? null : String.valueOf(value);
+    }
+
+    private static Integer port(Object value) {
+        if (value == null) return null;
+        if (value instanceof Number n) return n.intValue();
+        String s = String.valueOf(value).trim();
+        if (s.isEmpty()) return null;
+        try {
+            return Integer.parseInt(s);
+        } catch (NumberFormatException invalid) {
+            throw new IllegalArgumentException("端口号必须是 1–65535 之间的数字");
+        }
     }
 }

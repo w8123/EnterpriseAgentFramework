@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElSelect } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import BusinessMethodCatalog from './BusinessMethodCatalog.vue'
+import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import MetricStrip from '@/components/common/MetricStrip.vue'
 import { businessMethodFixture } from '@/test/fixtures/businessMethod'
 import { businessMethodReadiness } from './businessMethodDetail'
@@ -919,6 +920,20 @@ describe('business method catalog scope ownership', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('业务方法目录加载失败')
     expect(wrapper.text()).not.toContain('业务方法还是空的')
+  })
+
+  it('renders AiHandoffButton in the method catalog action bar for a populated project', async () => {
+    canLoadData.value = true
+    mocks.getBusinessMethods.mockResolvedValue(page([{ assetId: 101, title: '订单查询' }]))
+    wrapper = mount(BusinessMethodCatalog, { global: { plugins: [ElementPlus], stubs: { BusinessMethodDetailDialog: true } } })
+    await flushPromises()
+
+    const actionsBar = wrapper.get('.method-catalog-actions')
+    expect(actionsBar.get('.method-catalog-actions-label').text()).toBe('订单系统')
+    const handoffButton = actionsBar.getComponent(AiHandoffButton)
+    expect(handoffButton.props('scenario')).toBe('business-method-try')
+    expect(handoffButton.props('size')).toBe('default')
+    expect(handoffButton.props('context')).toEqual({ projectCode: 'orders' })
   })
 
 })

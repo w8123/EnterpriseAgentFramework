@@ -2,7 +2,7 @@
   <div class="node-specific-panel">
     <ConfigSection title="赋值规则" description="设置目标变量与取值来源">
       <LiquidGlassNotice
-        title="下游使用 var.变量名 引用结果。可选择变量、表达式或固定值；所有赋值计算成功后一起写入。"
+        title="下游使用 var.变量名 引用单次运行变量；写入 conversation.变量名 可在多轮对话间自动持久化。所有赋值计算成功后一起写入。"
         type="info"
         class="panel-alert"
         source="backdrop"
@@ -20,15 +20,18 @@
         <el-button size="small" type="primary" plain @click="addAssignment">添加赋值</el-button>
       </div>
       <div v-for="(item, index) in rows" :key="index" class="assign-row">
-        <el-input v-model="item.target" placeholder="目标，如 customer_id 或 var.order.status" @change="sync" />
-        <el-select v-model="item.valueKind" style="width: 140px" @change="onKindChange(item)">
+        <el-input v-model="item.target" placeholder="目标，如 customer_id、var.order.status 或 conversation.turnCount" @change="sync" />
+        <el-select v-model="item.valueKind" style="width: 132px" :disabled="item.operator === 'clear'" @change="onKindChange(item)">
           <el-option label="表达式/模板" value="expression" />
           <el-option label="数字" value="number" />
           <el-option label="布尔值" value="boolean" />
           <el-option label="对象 / 数组" value="json" />
           <el-option label="空值 null" value="null" />
         </el-select>
-        <template v-if="item.valueKind === 'expression'">
+        <template v-if="item.operator === 'clear'">
+          <el-tag type="info">清空目标变量</el-tag>
+        </template>
+        <template v-else-if="item.valueKind === 'expression'">
           <el-select
             v-model="item.textValue"
             filterable
@@ -65,6 +68,19 @@
         <template v-else>
           <el-tag type="info">null</el-tag>
         </template>
+        <el-select
+          v-model="item.operator"
+          style="width: 108px"
+          aria-label="赋值操作"
+          @change="onOperatorChange(item)"
+        >
+          <el-option
+            v-for="op in VARIABLE_ASSIGN_OPERATORS"
+            :key="op.value"
+            :label="op.label"
+            :value="op.value"
+          />
+        </el-select>
         <el-button text type="danger" @click="removeAssignment(index)">删除</el-button>
       </div>
       <div v-if="!rows.length" class="panel-empty-row">至少配置一条赋值。</div>
@@ -75,9 +91,10 @@
 <script setup lang="ts">
 import ConfigSection from './ConfigSection.vue'
 import { computed, ref, watch } from 'vue'
-import type { CanvasNodeData, StudioVariableOption } from '@/types/studio'
+import type { CanvasNodeData, StudioVariableOption, VariableAssignOperator } from '@/types/studio'
 import {
   buildAssignmentsFromRows,
+  VARIABLE_ASSIGN_OPERATORS,
   type VariableAssignRow,
   type VariableAssignValueKind,
 } from './variableAssignValue'
@@ -111,10 +128,11 @@ function detectKind(value: unknown): VariableAssignValueKind {
   return 'expression'
 }
 
-function toRow(target: string, value: unknown): VariableAssignRow {
+function toRow(target: string, value: unknown, operator: VariableAssignOperator = 'set'): VariableAssignRow {
   const kind = detectKind(value)
   return {
     target,
+    operator,
     valueKind: kind,
     textValue: kind === 'expression' ? String(value ?? '') : '',
     numberValue: kind === 'number' ? Number(value) : undefined,
@@ -124,11 +142,13 @@ function toRow(target: string, value: unknown): VariableAssignRow {
 }
 
 watch(
-  () => props.data.assignments,
-  (assignments) => {
-    const next = Object.entries(assignments || {}).map(([target, value]) => toRow(target, value))
+  () => [props.data.assignments, props.data.variableOperations] as const,
+  ([assignments, operations]) => {
+    const next = operations && operations.length
+      ? operations.map((op) => toRow(op.target, op.value ?? null, op.operator || 'set'))
+      : Object.entries(assignments || {}).map(([target, value]) => toRow(target, value, 'set'))
     if (JSON.stringify(next) !== JSON.stringify(rows.value)) {
-      rows.value = next.length ? next : [toRow('var_field_1', 'input')]
+      rows.value = next.length ? next : [toRow('var_field_1', 'input', 'set')]
       sync()
     }
   },
@@ -140,6 +160,14 @@ function onKindChange(item: VariableAssignRow) {
   if (item.valueKind === 'boolean') item.boolValue = false
   if (item.valueKind === 'json' && !item.jsonText) item.jsonText = '{}'
   if (item.valueKind === 'expression' && !item.textValue) item.textValue = 'input'
+  sync()
+}
+
+function onOperatorChange(item: VariableAssignRow) {
+  if (['increment', 'decrement', 'multiply', 'divide'].includes(item.operator || '') && item.valueKind !== 'number' && item.valueKind !== 'expression') {
+    item.valueKind = 'number'
+    item.numberValue = item.numberValue ?? 1
+  }
   sync()
 }
 
@@ -156,11 +184,16 @@ function sync() {
   }
   jsonError.value = ''
   props.data.assignments = built.assignments as CanvasNodeData['assignments']
+  if (built.operations?.length) {
+    props.data.variableOperations = built.operations
+  } else {
+    delete props.data.variableOperations
+  }
   emit('validation-change', { nodeId: props.nodeId, valid: true })
 }
 
 function addAssignment() {
-  rows.value.push(toRow(`var_field_${rows.value.length + 1}`, 'input'))
+  rows.value.push(toRow(`var_field_${rows.value.length + 1}`, 'input', 'set'))
   sync()
 }
 
@@ -176,7 +209,7 @@ function removeAssignment(index: number) {
 }
 .assign-row {
   display: grid;
-  grid-template-columns: minmax(120px, 1fr) 140px minmax(160px, 1.6fr) auto;
+  grid-template-columns: minmax(110px, 1fr) 132px minmax(140px, 1.5fr) 108px auto;
   gap: 8px;
   margin-bottom: 8px;
   align-items: center;

@@ -190,6 +190,18 @@ export const routes: RouteRecordRaw[] = [
         },
       },
       {
+        path: 'workflows/:workflowId/app',
+        name: 'WorkflowAppRunner',
+        component: () => import('@/views/workflow/WorkflowAppRunner.vue'),
+        meta: {
+          title: 'Workflow 独立运行页',
+          layoutMode: 'standard',
+          activeMenu: '/workflows',
+          breadcrumb: [{ title: '编排与能力' }, { title: 'Workflow 列表', to: '/workflows' }, { title: '独立运行页' }],
+          requiredPermissions: [PLATFORM_PERMISSION_WORKFLOW_READ],
+        },
+      },
+      {
         path: 'workflows/:workflowId/versions',
         redirect: to => `/workflows/${to.params.workflowId}/studio`,
         meta: { layoutMode: 'studio' },
@@ -262,6 +274,19 @@ export const routes: RouteRecordRaw[] = [
           layoutMode: 'standard',
           activeMenu: '/run-center',
           breadcrumb: [{ title: '运行与治理' }, { title: '运行中心' }, { title: '评测' }],
+          requiredPermissions: [PLATFORM_PERMISSION_AGENT_EVALUATE],
+        },
+      },
+      {
+        path: 'runops/evals/workflows/:id',
+        name: 'WorkflowEval',
+        component: () => import('@/views/runops/AgentEval.vue'),
+        meta: {
+          title: '工作流评测',
+          targetType: 'WORKFLOW',
+          layoutMode: 'standard',
+          activeMenu: '/run-center',
+          breadcrumb: [{ title: '运行与治理' }, { title: '运行中心' }, { title: '评测', to: '/runops/evals' }, { title: '工作流评测' }],
           requiredPermissions: [PLATFORM_PERMISSION_AGENT_EVALUATE],
         },
       },

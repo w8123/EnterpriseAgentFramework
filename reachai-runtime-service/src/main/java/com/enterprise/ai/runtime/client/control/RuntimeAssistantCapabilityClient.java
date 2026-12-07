@@ -50,6 +50,11 @@ public interface RuntimeAssistantCapabilityClient {
     }
 
     record CallResult(boolean success, boolean approvalPending, Map<String, Object> output,
-                      String errorCode, String message, String runId, String traceId) {
+                      String errorCode, String message, String runId, String traceId,
+                      String riskLevel, String sourceKind, String sourceRef) {
+        public CallResult(boolean success, boolean approvalPending, Map<String, Object> output,
+                          String errorCode, String message, String runId, String traceId) {
+            this(success, approvalPending, output, errorCode, message, runId, traceId, null, null, null);
+        }
     }
 }

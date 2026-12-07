@@ -151,7 +151,7 @@ class RuntimeGraphSpecPhase1NodesTest {
                       "topK":3,
                       "outputAlias":"hits"
                     }},
-                    {"id":"answer","type":"ANSWER","config":{"template":"count={{ var.hits.hitCount }}"}}
+                    {"id":"answer","type":"ANSWER","config":{"template":"count={{ var.hits.hitCount }}|first={{ var.hits.hits[0].content }}|ctx={{ var.hits.context }}"}}
                   ],
                   "edges":[{"from":"kr","to":"answer","condition":"always"}]
                 }
@@ -159,7 +159,7 @@ class RuntimeGraphSpecPhase1NodesTest {
                 WorkflowExecutionIdentity.fromAgent(1L, "demo", "u1"));
 
         assertTrue(result.success(), result.code() + " / " + result.answer());
-        assertEquals("count=1", result.answer());
+        assertEquals("count=1|first=refund within 7 days|ctx=[policy.md]\nrefund within 7 days", result.answer());
         assertTrue(result.resumeCheckpoint().get("var.hits") instanceof Map<?, ?>);
     }
 

@@ -81,4 +81,19 @@ class RuntimeProjectEvalServiceTest {
             assertTrue(RuntimeProjectEvalService.FAILURE_PHRASES.stream().anyMatch(answer::contains), answer);
         }
     }
+
+    @Test
+    void masksPiiInSamplesAndRejectsJsonKeysAsExpectedFragments() {
+        String raw = "{\"total\":1,\"list\":[{\"no\":\"SO-1001\",\"phone\":\"13812345678\",\"email\":\"a@b.com\",\"password\":\"s3cret\"}]}";
+        String masked = RuntimeProjectEvalService.maskSample(raw);
+        assertTrue(masked.contains("138****5678"));
+        assertTrue(masked.contains("***@***"));
+        assertTrue(!masked.contains("s3cret"));
+
+        List<Map<String, Object>> tools = List.of(Map.of("name", "orderPage"));
+        // "list", "total", "no" are JSON keys (not leaf values) and "***@***" is masked; only "SO-1001" is valid.
+        String reply = "{\"questions\":[{\"capability\":\"orderPage\",\"question\":\"最近有哪些订单\",\"expect\":[\"list\",\"total\",\"***@***\",\"SO-1001\"]}]}";
+        List<RuntimeProjectEvalService.Question> questions = service.parseQuestions(reply, tools, 10, Map.of("orderPage", masked));
+        assertEquals(List.of("SO-1001"), questions.get(0).expect());
+    }
 }

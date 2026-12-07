@@ -27,6 +27,13 @@ public class McpEmployeeAccessService {
         return accessRepository.findByPublicationId(publicationId);
     }
 
+    public Optional<McpEmployeeAccess> findByProjectCode(String projectCode) {
+        if (projectCode == null || projectCode.isBlank()) {
+            return Optional.empty();
+        }
+        return accessRepository.findByProjectCode(projectCode.trim());
+    }
+
     @Transactional
     public McpEmployeeAccess save(long publicationId, Long projectId, String projectCode, String displayName,
                                   boolean enabled, Boolean writeApprovalRequired) {

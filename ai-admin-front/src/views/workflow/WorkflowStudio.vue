@@ -24,11 +24,13 @@
       :page-assistant-syncing="pageAssistantSyncing"
       @back="router.push('/workflows')"
       @run="handleStudioRun"
+      @run-mode="handleStudioRunMode"
       @validate="validateRuntime()"
       @command="handleHeaderCommand"
       @save="handleSaveStudio"
       @sync-page-assistant="syncPublishedPageAssistant()"
       @publish="publishWorkflow"
+      @external-api="externalApiDrawerOpen = true"
     />
 
     <el-alert v-if="trustedPageDraftActive" type="info" :closable="false" show-icon
@@ -51,24 +53,59 @@
           :fit-view-on-init="true"
           :default-viewport="{ zoom: 0.9 }"
           :min-zoom="0.2"
-          :max-zoom="1.2"
+          :max-zoom="1.8"
           :default-edge-options="defaultEdgeOptions"
           :connection-line-options="connectionLineOptions"
           :elevate-edges-on-select="true"
           :delete-key-code="canvasReadOnly ? [] : ['Delete', 'Backspace']"
           :nodes-draggable="!studioReadOnly"
           :nodes-connectable="!canvasReadOnly"
+          :selection-key-code="'Shift'"
+          :multi-selection-key-code="'Shift'"
+          :selection-on-drag="boxSelectMode"
+          :pan-on-drag="!boxSelectMode"
           class="studio-canvas"
           @connect="onConnect"
           @node-click="onNodeClick"
           @node-double-click="onNodeDoubleClick"
+          @node-drag-stop="onNodeDragStop"
           @edge-click="onEdgeClick"
           @pane-click="clearSelection"
           @nodes-change="handleCanvasNodesChange"
           @edges-change="handleCanvasEdgesChange"
         >
           <Background />
-          <MiniMap />
+          <MiniMap pannable zoomable />
+          <StudioLoopContainerLayer
+            :frames="loopContainerFrames"
+            :read-only="canvasReadOnly"
+            @add-body-node="openAddLoopBodyNodePicker"
+          />
+          <StudioStickyNoteLayer
+            :notes="canvasNotes"
+            :read-only="canvasReadOnly"
+            @update-note="updateCanvasNote"
+            @delete-note="deleteCanvasNote"
+          />
+
+          <template #edge-smoothstep="edgeProps">
+            <StudioEdge
+              v-bind="edgeProps"
+              :condition="edgeConditionById[edgeProps.id]"
+              :read-only="canvasReadOnly"
+              @insert-node="openInsertNodeOnEdge"
+              @delete-edge="deleteEdgeById"
+            />
+          </template>
+          <template #edge-default="edgeProps">
+            <StudioEdge
+              v-bind="edgeProps"
+              :condition="edgeConditionById[edgeProps.id]"
+              :read-only="canvasReadOnly"
+              @insert-node="openInsertNodeOnEdge"
+              @delete-edge="deleteEdgeById"
+            />
+          </template>
 
           <template v-for="kind in studioCanvasNodeKinds" :key="kind" #[`node-${kind}`]="nodeProps">
             <StudioNodeCard
@@ -77,7 +114,22 @@
               :output-alias="nodeProps.data.outputAlias"
               :run-class="nodeRunClass(nodeProps.id)"
               :run-label="nodeDebugState(nodeProps.id) ? nodeRunLabel(nodeProps.id) : ''"
+              :token-cost="nodeDebugState(nodeProps.id)?.tokenCost ?? null"
+              :read-only="canvasReadOnly"
+              :selected="Boolean(nodeProps.selected || selectedNodeId === nodeProps.id)"
+              :is-pinned="isNodePinned(nodeProps.id)"
+              :diagnostic-level="nodeDiagnosticsById[nodeProps.id]?.level ?? null"
+              :diagnostic-count="nodeDiagnosticsById[nodeProps.id]?.count ?? 0"
+              :diagnostic-tooltip="nodeDiagnosticsById[nodeProps.id]?.tooltip ?? ''"
+              :has-error-edge="nodesWithErrorEdge.has(nodeProps.id)"
+              :rel-highlight-active="highlightedRelNodeId === nodeProps.id"
               @open-trace="openNodeTrace(nodeProps.id)"
+              @quick-add="(handleId) => openAppendNodePicker(nodeProps.id, handleId)"
+              @quick-test="handleQuickTestNode(nodeProps.id)"
+              @quick-copy="duplicateNodeById(nodeProps.id)"
+              @quick-pin="handleQuickPinNode(nodeProps.id)"
+              @quick-delete="deleteNodeById(nodeProps.id)"
+              @toggle-rel-highlight="toggleRelHighlight(nodeProps.id)"
             />
           </template>
         </VueFlow>
@@ -91,7 +143,12 @@
           :can-paste="!!copiedNode"
           :has-selected-node="!!selectedNode"
           :layout-running="layoutRunning"
+          :box-select-mode="boxSelectMode"
+          :rel-highlight-active="Boolean(highlightedRelNodeId)"
           @search="openCanvasSearch"
+          @toggle-box-select="boxSelectMode = !boxSelectMode"
+          @add-note="addCanvasNote"
+          @toggle-rel-highlight="toggleToolbarRelHighlight"
           @undo="undoCanvas"
           @redo="redoCanvas"
           @copy="copySelectedNode"
@@ -102,6 +159,37 @@
           @zoom-out="handleZoomOut"
           @zoom-in="handleZoomIn"
         />
+
+        <div
+          v-if="multiSelectedNodes.length >= 2"
+          class="canvas-multiselect-bar glass-surface-shell"
+          role="toolbar"
+          aria-label="多选对齐工具条"
+          @mousedown.stop
+          @click.stop
+        >
+          <span class="multiselect-count">已选 {{ multiSelectedNodes.length }} 个节点</span>
+          <button type="button" class="multiselect-btn" :disabled="canvasReadOnly" @click="handleAlignSelectedNodes('left')">左对齐</button>
+          <button type="button" class="multiselect-btn" :disabled="canvasReadOnly" @click="handleAlignSelectedNodes('top')">顶对齐</button>
+          <button type="button" class="multiselect-btn" :disabled="canvasReadOnly" @click="handleAlignSelectedNodes('center-y')">垂直居中</button>
+          <button
+            type="button"
+            class="multiselect-btn"
+            :disabled="canvasReadOnly || multiSelectedNodes.length < 3"
+            @click="handleAlignSelectedNodes('distribute-x')"
+          >
+            水平等距
+          </button>
+          <button
+            v-if="!canvasReadOnly"
+            type="button"
+            class="multiselect-btn is-danger"
+            :disabled="deletableMultiSelectedIds.length === 0"
+            @click="deleteMultiSelectedNodes"
+          >
+            删除 ({{ deletableMultiSelectedIds.length }})
+          </button>
+        </div>
 
         <StudioAiEditBar
           v-if="!studioReadOnly && !aiEditMinimized"
@@ -154,10 +242,20 @@
           :graph-lint-items="graphLintItems"
           :runtime-validation-items="runtimeValidationItems"
           :graph-variables="graphVariables"
+          :live-state-snapshot="latestDebugStateSnapshot"
+          :pinned-outputs="pinnedNodeOutputs"
+          :variable-overrides="debugVariableOverrides"
+          :debug-loading="debugLoading"
           @close="activeInspectorPanel = null"
           @focus-lint="focusLintItem"
           @focus-runtime="focusRuntimeValidationItem"
           @select-node="selectedNodeId = $event"
+          @pin-node-output="pinNodeOutput"
+          @unpin-node-output="unpinNodeOutput"
+          @update-variable-override="handleUpdateSingleVariableOverride"
+          @remove-variable-override="handleRemoveSingleVariableOverride"
+          @clear-all-mocks="handleClearAllDebugMocks"
+          @run-with-overrides="handleRunWithInspectorOverrides"
         />
         <StudioStatusBar
           :tools-open="!canvasOperatorCollapsed"
@@ -165,6 +263,7 @@
           :validation-label="studioValidationLabel"
           :validation-tag-type="studioValidationTagType"
           :variable-count="graphVariables.length"
+          :active-mock-count="activeDebugMockCount"
           :ai-open="!studioReadOnly && !aiEditMinimized"
           :hide-ai="studioReadOnly"
           @toggle-tools="toggleCanvasOperator"
@@ -193,7 +292,7 @@
         :model-options-load-error="modelOptionsLoadError"
         :kind-color="kindColor"
         :node-icon="nodeIcon"
-        :debug-loading="nodeDebugLoading"
+        :debug-loading="nodeDebugLoading || debugLoading"
         :debug-result="nodeDebugResult"
         :trace="selectedNodeTrace"
         :can-read-published-runs="canReadPublishedRuns"
@@ -202,7 +301,7 @@
         @delete-node="deleteSelectedNode"
         @load-model-options="loadModelOptions"
         @run-node-debug="handleRunNodeDebug"
-        @rerun-from-node="selectedNode && handleRerunFromNode(selectedNode.id)"
+        @rerun-from-node="selectedNode && handleRerunFromSelectedNode(selectedNode.id)"
         @use-last-run-state="applyLastRunStateToNodeTest()"
         @open-published-runs="openPublishedRuns"
       >
@@ -212,6 +311,7 @@
             :data="node.data"
             :node-id="node.id"
             :canvas-nodes="nodes"
+            :canvas-edges="edges"
             :model-options="modelOptions"
             :model-options-loading="modelOptionsLoading"
             :model-options-load-error="modelOptionsLoadError"
@@ -237,7 +337,7 @@
 
     <AppDialog
       v-model="nodeSearchOpen"
-      title="添加节点"
+      :title="nodePickerDialogTitle"
       width="840px"
       class="node-picker-dialog"
       destroy-on-close
@@ -366,6 +466,7 @@
       @open-runops="router.push('/runops/' + $event)"
       @focus-node="focusReadOnlyTrialNode"
       @save="handleSaveStudio"
+      @switch-sandbox="handleSwitchToSandboxDebug"
     />
 
     <WorkflowStudioDebugDrawer
@@ -397,6 +498,11 @@
       :recent-run-label="recentRunLabel"
       :is-step-running="isDebugStepRunning"
       :waiting-output="debugWaitingOutput"
+      :pinned-outputs="pinnedNodeOutputs"
+      :variable-overrides="debugVariableOverrides"
+      :pinnable-nodes="debugPinnableNodes"
+      :can-read-only-trial="hasReadOnlyTrialTarget"
+      :run-batch-row="runDebugBatchRow"
       @run-published="handleRunPublishedDebug"
       @load-trace-replay="handleLoadTraceReplay()"
       @clear-trace-replay="clearTraceReplay"
@@ -412,6 +518,12 @@
       @clear-session-view="clearDebugSessionView"
       @select-step="selectDebugStep"
       @rerun-from="handleRerunFromNode"
+      @pin-node-output="pinNodeOutput"
+      @unpin-node-output="unpinNodeOutput"
+      @clear-pinned-outputs="clearPinnedOutputs"
+      @update-variable-overrides="setDebugVariableOverrides"
+      @clear-variable-overrides="clearDebugVariableOverrides"
+      @switch-trial="handleSwitchToReadOnlyTrial"
     />
 
     <WorkflowStudioEvalTargetDialog
@@ -428,6 +540,10 @@
       v-model:active-tab="activeTab"
       v-model:graph-spec-source="graphSpecSourceBuffer"
       v-model:canvas-source="canvasSourceBuffer"
+      :workflow-code="studio?.keySlug"
+      :workflow-name="studio?.name"
+      :workflow-description="studio?.description"
+      :default-model-instance-id="studio?.defaultModelInstanceId"
       :read-only="canvasReadOnly"
       :applying="jsonApplying"
       :changed="sourceBufferChanged"
@@ -438,6 +554,8 @@
 
     <WorkflowStudioPublishDialog
       v-model:open="publishDialogOpen"
+      :workflow-id="workflowId"
+      :draft-graph-spec-json="studio?.graphSpecJson"
       :project-id="studio?.projectId"
       :project-code="studio?.projectCode"
       :method-graph="codeDefined ? studio?.graphSpecJson : undefined"
@@ -455,6 +573,7 @@
       :exposure-loading="employeeAiExposure.loading.value"
       :exposure-suggested-risk="employeeAiExposure.suggestedRisk.value"
       @publish="handlePublishWorkflow"
+      @focus-node="handlePublishDialogFocusNode"
     />
 
     <WorkflowStudioVersionsDialog
@@ -463,14 +582,24 @@
       :workflow-name="studioDisplayName"
       :project-code="studio?.projectCode || ''"
       :base-revision="studio?.updatedAt"
+      :current-graph-spec-json="studio?.graphSpecJson"
       @rollback-success="handleRollbackSuccess"
     />
 
     <WorkflowStudioEnvDialog
       v-model="envDialogOpen"
       :env="workflowEnv"
+      :conversation-variables="workflowConversationVariables"
       :read-only="studioReadOnly"
       @apply="applyWorkflowEnv"
+      @apply-conversation-variables="applyWorkflowConversationVariables"
+    />
+    <WorkflowStudioExternalApiDrawer
+      v-model:open="externalApiDrawerOpen"
+      :workflow-id="workflowId"
+      :workflow-name="studioDisplayName"
+      :can-manage="canPublishWorkflow"
+      :sample-inputs="externalApiSampleInputs"
     />
     <WorkflowStudioShortcutsDialog v-model="shortcutsDialogOpen" />
   </div>
@@ -493,7 +622,7 @@ import {
   Search,
 } from '@element-plus/icons-vue'
 import { VueFlow, useVueFlow, ConnectionLineType } from '@vue-flow/core'
-import type { EdgeMouseEvent, NodeMouseEvent } from '@vue-flow/core'
+import type { EdgeMouseEvent, NodeDragEvent, NodeMouseEvent } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import { MiniMap } from '@vue-flow/minimap'
 import '@vue-flow/core/dist/style.css'
@@ -523,9 +652,11 @@ import type {
   CanvasEdge,
   CanvasNode,
   CanvasNodeKind,
+  CanvasNote,
   InteractionCallNodeRequest,
   StudioVariableOption,
 } from '@/types/studio'
+import type { WorkflowConversationVariable } from '@/types/agent'
 import type { ModelInstance } from '@/types/model'
 import {
   createWorkflowCanvasNode,
@@ -535,6 +666,20 @@ import {
 import { resolveStudioNodeCreation } from '@/utils/studioNodeRegistry'
 import { runMatchesCurrentWorkflow } from '@/utils/workflowRunOps'
 import StudioNodeCard from '@/views/workflow/studio-canvas/StudioNodeCard.vue'
+import StudioEdge from '@/views/workflow/studio-canvas/StudioEdge.vue'
+import StudioStickyNoteLayer from '@/views/workflow/studio-canvas/StudioStickyNoteLayer.vue'
+import StudioLoopContainerLayer from '@/views/workflow/studio-canvas/StudioLoopContainerLayer.vue'
+import { ERROR_BRANCH_HANDLE_ID, isErrorEdgeCondition } from '@/utils/studio'
+import {
+  canAddNodeToLoopBody,
+  computeLoopContainerFrames,
+  defaultLoopConfig,
+  detachNodeFromLoopConfig,
+  findLoopFrameContainingPoint,
+  findOwnerLoopNode,
+  shouldDetachNodeFromLoop,
+  type LoopNodeBox,
+} from '@/utils/studioLoop'
 import StudioAiEditBar from '@/views/workflow/studio-canvas/StudioAiEditBar.vue'
 import StudioInspector from '@/views/workflow/studio-canvas/StudioInspector.vue'
 import StudioHeader from '@/views/workflow/studio-canvas/StudioHeader.vue'
@@ -567,6 +712,7 @@ import WorkflowStudioPublishDialog from '@/views/workflow/studio-overlays/Workfl
 import WorkflowStudioSourceDrawer from '@/views/workflow/studio-overlays/WorkflowStudioSourceDrawer.vue'
 import WorkflowStudioVersionsDialog from '@/views/workflow/studio-overlays/WorkflowStudioVersionsDialog.vue'
 import WorkflowStudioEnvDialog from '@/views/workflow/studio-overlays/WorkflowStudioEnvDialog.vue'
+import WorkflowStudioExternalApiDrawer from '@/views/workflow/studio-overlays/WorkflowStudioExternalApiDrawer.vue'
 import WorkflowStudioShortcutsDialog from '@/views/workflow/studio-overlays/WorkflowStudioShortcutsDialog.vue'
 import { upstreamNodeIds } from '@/utils/studioUpstream'
 import { buildWorkflowFile, downloadWorkflowFile } from '@/utils/workflowExchange'
@@ -582,7 +728,9 @@ import { useWorkflowStudioPanelValidation } from '@/views/workflow/composables/u
 import { useWorkflowStudioRelease } from '@/views/workflow/composables/useWorkflowStudioRelease'
 import { notifyStaleAgentReferences } from '@/views/workflow/composables/workflowAgentReferenceNotice'
 import {
+  alignCanvasNodes,
   useWorkflowStudioCanvasActions,
+  type NodeAlignmentKind,
 } from '@/views/workflow/composables/useWorkflowStudioCanvasActions'
 import {
   useWorkflowStudioDebugRun,
@@ -601,7 +749,10 @@ import { captureInstructionForEmptyDraft } from '@/views/workflow/composables/wo
 
 const route = useRoute()
 const router = useRouter()
-const { fitView, setCenter, zoomIn, zoomOut, getViewport, findNode } = useVueFlow()
+const { fitView, setCenter, zoomIn, zoomOut, getViewport, findNode, getSelectedNodes } = useVueFlow()
+const canvasNotes = ref<CanvasNote[]>([])
+const boxSelectMode = ref(false)
+const highlightedRelNodeId = ref<string | null>(null)
 const workflowId = computed(() => String(route.params.workflowId || route.params.id || ''))
 const studio = ref<WorkflowWorkingCopyState | null>(null)
 const graphSpecJson = ref('')
@@ -920,10 +1071,22 @@ const studioCanvasNodeKinds: CanvasNodeKind[] = [
   'variable', 'template', 'parameter', 'http', 'answer', 'code', 'classifier', 'aggregate', 'approval',
   'loop', 'parallel', 'listOperator', 'subWorkflow', 'knowledgeWrite', 'documentExtract', 'mcp',
 ]
+const loopBodyOwners = computed<Record<string, string>>(() => {
+  const owners: Record<string, string> = {}
+  for (const node of nodes.value) {
+    if (node.data.kind !== 'loop') continue
+    const label = node.data.label || node.id
+    for (const memberId of node.data.loopConfig?.bodyNodeIds || []) {
+      if (memberId && !owners[memberId]) owners[memberId] = label
+    }
+  }
+  return owners
+})
 const nodeCardContext = computed<StudioNodeCardContext>(() => ({
   defaultModelInstanceId: workflowMeta.defaultModelInstanceId,
   modelOptions: modelOptions.value,
   projectCode: studio.value?.projectCode,
+  loopOwners: loopBodyOwners.value,
 }))
 
 const {
@@ -1087,7 +1250,6 @@ function sourceRouteOptions(source?: CanvasNode | null) {
     return [
       { value: 'route:approved', label: '批准' },
       { value: 'route:rejected', label: '拒绝' },
-      { value: 'route:timeout', label: '超时' },
     ]
   }
   // LOOP FOREACH v1: single always outgoing edge; no continue/done routes.
@@ -1233,7 +1395,12 @@ const {
   onConnect,
   copySelectedNode,
   pasteCopiedNode,
+  duplicateNodeById,
+  deleteEdgeById,
+  connectAppendedNode,
+  insertNodeBetweenEdge,
   deleteSelection,
+  deleteNodeById,
   deleteSelectedNode,
   syncSelectedEdgeLabel,
   edgeDisplayLabel,
@@ -1242,6 +1409,8 @@ const {
   studioReadOnly: canvasReadOnly,
   nodes,
   edges,
+  canvasNotes,
+  highlightedRelNodeId,
   selectedNodeId,
   selectedEdgeId,
   debugNodeId,
@@ -1297,6 +1466,7 @@ const {
   historyReady,
   nodes,
   edges,
+  canvasNotes,
   selectedNodeId,
   selectedEdgeId,
   visualDirty,
@@ -1314,6 +1484,11 @@ function applyCanvasFromStudio(state: WorkflowWorkingCopyState) {
   const snapshot = workflowStudioToCanvas(state)
   nodes.value = (snapshot.nodes || []).map(decorateWorkflowNode)
   edges.value = (snapshot.edges || []).map(decorateWorkflowEdge)
+  canvasNotes.value = (snapshot.notes || []).map((note) => ({
+    ...note,
+    position: { ...note.position },
+  }))
+  highlightedRelNodeId.value = null
   selectedNodeId.value = null
   selectedEdgeId.value = null
   visualDirty.value = false
@@ -1375,12 +1550,45 @@ function handleStudioRun() {
   void handleDebug()
 }
 
+function handleStudioRunMode(mode: 'trial' | 'sandbox') {
+  if (mode === 'sandbox') {
+    readOnlyTrialOpen.value = false
+    void handleDebug()
+    return
+  }
+  debugOpen.value = false
+  readOnlyTrialOpen.value = true
+}
+
+function handleSwitchToSandboxDebug() {
+  readOnlyTrialOpen.value = false
+  void handleDebug()
+}
+
+function handleSwitchToReadOnlyTrial() {
+  debugOpen.value = false
+  readOnlyTrialOpen.value = true
+}
+
 function focusReadOnlyTrialNode(nodeId: string) {
   if (!nodeId || !nodes.value.some((node) => node.id === nodeId)) return
   selectedNodeId.value = nodeId
   selectedEdgeId.value = null
+  propertyPanelCollapsed.value = false
   focusDebugNode(nodeId)
 }
+
+function handlePublishDialogFocusNode(nodeId: string) {
+  if (publishing.value) return
+  publishDialogOpen.value = false
+  focusReadOnlyTrialNode(nodeId)
+}
+
+const debugPinnableNodes = computed(() =>
+  nodes.value
+    .filter((node) => node.data?.kind !== 'start' && node.data?.kind !== 'end')
+    .map((node) => ({ id: node.id, label: node.data?.label || node.id })),
+)
 
 async function handleSaveStudio() {
   const saved = await saveStudio()
@@ -1421,6 +1629,14 @@ const {
   handleRunPublishedDebug,
   handleRunNodeDebug,
   handleRerunFromNode,
+  pinnedNodeOutputs,
+  pinNodeOutput,
+  unpinNodeOutput,
+  clearPinnedOutputs,
+  debugVariableOverrides,
+  setDebugVariableOverrides,
+  clearDebugVariableOverrides,
+  runDebugBatchRow,
   applyLastRunStateToNodeTest,
   isDebugStepRunning,
   debugConversationSnapshot,
@@ -1490,6 +1706,37 @@ watch(() => debugRunResult.value?.stateSnapshot, (snapshot) => {
     applyLastRunStateToNodeTest({ silent: true })
   }
 })
+
+// Preserve per-node test message, state JSON, and last result when switching between canvas nodes.
+const nodeTestDraftById = new Map<string, { message: string; stateText: string; result: WorkflowNodeDebugResult | null }>()
+watch(selectedNodeId, (nextId, prevId) => {
+  if (prevId) {
+    nodeTestDraftById.set(prevId, {
+      message: nodeDebugMessage.value,
+      stateText: nodeDebugStateText.value,
+      result: nodeDebugResult.value?.nodeId === prevId ? nodeDebugResult.value : (nodeTestDraftById.get(prevId)?.result ?? null),
+    })
+  }
+  if (!nextId) return
+  const saved = nodeTestDraftById.get(nextId)
+  if (saved) {
+    nodeDebugMessage.value = saved.message
+    nodeDebugStateText.value = saved.stateText
+    nodeDebugResult.value = saved.result
+  } else {
+    nodeDebugMessage.value = '这是一条节点测试消息'
+    nodeDebugStateText.value = DEFAULT_NODE_DEBUG_STATE_TEXT
+    nodeDebugResult.value = null
+    if (debugRunResult.value?.stateSnapshot || debugRunResult.value?.steps?.length) {
+      applyLastRunStateToNodeTest({ silent: true })
+    }
+  }
+})
+
+function handleRerunFromSelectedNode(nodeId: string) {
+  debugOpen.value = true
+  void handleRerunFromNode(nodeId)
+}
 
 const {
   evalTargetOpen,
@@ -1676,18 +1923,29 @@ const envVariableOptions = computed<StudioVariableOption[]>(() => Object.keys(wo
   description: '工作流级常量',
 })))
 
+const conversationVariableOptions = computed<StudioVariableOption[]>(() => (workflowConversationVariables.value || []).map((item) => ({
+  value: `conversation.${item.name}`,
+  label: `对话变量 · ${item.name}`,
+  group: '对话变量',
+  description: item.description || `多轮持久变量 (${item.type || 'string'})`,
+})))
+
 const variableOptions = computed<StudioVariableOption[]>(() => {
   const options: StudioVariableOption[] = [
     { value: 'params', label: '用户输入 · 全部参数', group: '用户输入', description: '用户输入节点写入的 params 对象' },
     { value: 'sys.userId', label: '系统变量 · 当前用户 ID', group: '系统变量', description: '运行上下文用户标识' },
     { value: 'sys.tenantId', label: '系统变量 · 租户 ID', group: '系统变量', description: '运行上下文租户标识' },
     { value: 'sys.roles', label: '系统变量 · 用户角色', group: '系统变量', description: '当前用户角色列表' },
+    { value: 'sys.projectId', label: '系统变量 · 所属项目 ID', group: '系统变量', description: '工作流所属项目数字 ID' },
     { value: 'sys.projectCode', label: '系统变量 · 所属项目', group: '系统变量', description: '工作流所属项目编码' },
+    { value: 'sys.sessionId', label: '系统变量 · 会话 ID', group: '系统变量', description: '当前对话或调试会话标识' },
+    { value: 'sys.conversationId', label: '系统变量 · 多轮对话 ID', group: '系统变量', description: '跨轮次工作流对话标识' },
     { value: 'sys.runId', label: '系统变量 · 运行编号', group: '系统变量', description: '本次运行的编号' },
     { value: 'sys.channel', label: '系统变量 · 调用渠道', group: '系统变量', description: 'MCP / AGENT / AUTOMATION / DEBUG 等' },
     { value: 'sys.now', label: '系统变量 · 当前时间', group: '系统变量', description: '运行开始时间，ISO 格式' },
     { value: 'sys.today', label: '系统变量 · 今天日期', group: '系统变量', description: '运行开始日期 yyyy-MM-dd' },
     ...envVariableOptions.value,
+    ...conversationVariableOptions.value,
     { value: 'input', label: '运行态 · 原始输入消息', group: '运行态变量', description: '本次运行的原始消息' },
     { value: 'answer', label: '运行态 · 最终回答', group: '运行态变量', description: '当前已生成的 answer' },
     { value: 'lastOutput', label: '运行态 · 上一步输出', group: '运行态变量', description: '便捷变量，适合快速串联原型' },
@@ -1696,8 +1954,8 @@ const variableOptions = computed<StudioVariableOption[]>(() => {
   const upstream = selectedNodeId.value ? upstreamNodeIds(selectedNodeId.value, nodes.value, edges.value) : null
   for (const item of graphVariables.value) {
     if (!item.name || item.name === selectedNodeId.value) continue
-    // Only outputs of nodes that run before the selected node can be read there.
-    if (upstream && item.nodeId && !upstream.has(item.nodeId)) continue
+    // Only outputs of nodes that run before the selected node can be read there (workflow-level inputs are always readable).
+    if (upstream && item.nodeId && item.nodeId !== 'workflow-input' && !upstream.has(item.nodeId)) continue
     options.push({
       value: item.name,
       label: item.label || `${item.source} · ${item.name}`,
@@ -1705,6 +1963,7 @@ const variableOptions = computed<StudioVariableOption[]>(() => {
       description: item.description || item.name,
       nodeId: item.nodeId,
       source: item.source,
+      valueType: item.valueType,
     })
     if (item.group !== '用户输入' && !item.name.startsWith('nodeOutput.') && !item.name.startsWith('var.')) {
       options.push({
@@ -1714,6 +1973,7 @@ const variableOptions = computed<StudioVariableOption[]>(() => {
         description: `var.${item.name}`,
         nodeId: item.nodeId,
         source: item.source,
+        valueType: item.valueType,
       })
     }
     options.push({
@@ -1859,21 +2119,355 @@ const { validateRuntime } = useWorkflowStudioRuntimeValidation({
   editGeneration, nodes, validating, validation, validationRequestError, syncJsonFromCanvas,
 })
 
-function insertNodeTemplate(type: string) {
+type PendingInsertContext =
+  | { mode: 'append'; sourceNodeId: string; sourceHandle?: string }
+  | { mode: 'insert-on-edge'; edgeId: string }
+  | { mode: 'loop-body'; loopNodeId: string }
+
+const pendingInsertContext = ref<PendingInsertContext | null>(null)
+
+const multiSelectedNodes = computed(() =>
+  (getSelectedNodes.value || []).filter((node) => nodes.value.some((item) => item.id === node.id)),
+)
+
+const deletableMultiSelectedIds = computed(() =>
+  multiSelectedNodes.value
+    .filter((node) => !['start', 'end'].includes(node.data?.kind))
+    .map((node) => node.id),
+)
+
+const loopContainerFrames = computed(() => {
+  const measurements: Record<string, LoopNodeBox> = {}
+  for (const node of nodes.value) {
+    const graphNode = findNode(node.id)
+    const width = graphNode?.dimensions?.width || 0
+    const height = graphNode?.dimensions?.height || 0
+    if (width > 0 && height > 0) measurements[node.id] = { width, height }
+  }
+  return computeLoopContainerFrames(nodes.value, measurements)
+})
+
+function addCanvasNote() {
+  if (canvasReadOnly.value) return
+  const vp = getViewport()
+  const zoom = vp.zoom || 1
+  const x = Math.round((-vp.x + 260) / zoom + canvasNotes.value.length * 24)
+  const y = Math.round((-vp.y + 140) / zoom + canvasNotes.value.length * 24)
+  canvasNotes.value.push({
+    id: `note-${Date.now()}`,
+    position: { x, y },
+    text: '',
+    color: 'yellow',
+    width: 240,
+    height: 152,
+  })
+  markCanvasDirty()
+  syncJsonFromCanvas()
+}
+
+function updateCanvasNote(patch: Partial<CanvasNote> & { id: string }) {
+  if (canvasReadOnly.value) return
+  const index = canvasNotes.value.findIndex((item) => item.id === patch.id)
+  if (index < 0) return
+  canvasNotes.value[index] = {
+    ...canvasNotes.value[index],
+    ...patch,
+    ...(patch.position ? { position: { ...patch.position } } : {}),
+  }
+  markCanvasDirty()
+  syncJsonFromCanvas()
+}
+
+function deleteCanvasNote(noteId: string) {
+  if (canvasReadOnly.value) return
+  const before = canvasNotes.value.length
+  canvasNotes.value = canvasNotes.value.filter((item) => item.id !== noteId)
+  if (canvasNotes.value.length !== before) {
+    markCanvasDirty()
+    syncJsonFromCanvas()
+  }
+}
+
+function handleAlignSelectedNodes(kind: NodeAlignmentKind) {
+  if (canvasReadOnly.value) return
+  const ids = new Set(multiSelectedNodes.value.map((node) => node.id))
+  if (ids.size < 2) return
+  nodes.value = alignCanvasNodes(nodes.value, ids, kind).map(decorateWorkflowNode)
+  markCanvasDirty()
+  syncJsonFromCanvas()
+}
+
+function deleteMultiSelectedNodes() {
+  if (canvasReadOnly.value) return
+  const ids = deletableMultiSelectedIds.value
+  if (!ids.length) return
+  for (const id of ids) {
+    deleteNodeById(id)
+  }
+}
+
+function toggleToolbarRelHighlight() {
+  if (highlightedRelNodeId.value) {
+    highlightedRelNodeId.value = null
+    return
+  }
+  if (selectedNodeId.value) {
+    highlightedRelNodeId.value = selectedNodeId.value
+  }
+}
+
+function onNodeDragStop(event: NodeDragEvent) {
+  if (canvasReadOnly.value || !event.node) return
+  const dragged = nodes.value.find((node) => node.id === event.node.id)
+  if (!dragged || dragged.data.kind === 'loop') return
+  const dims = event.node.dimensions
+  const center = {
+    x: dragged.position.x + (dims?.width || 240) / 2,
+    y: dragged.position.y + (dims?.height || 156) / 2,
+  }
+  const ownerLoop = findOwnerLoopNode(nodes.value, dragged.id)
+  if (ownerLoop) {
+    if (!shouldDetachNodeFromLoop(nodes.value, ownerLoop.id, dragged.id, center)) {
+      return
+    }
+    ownerLoop.data.loopConfig = detachNodeFromLoopConfig(ownerLoop.data.loopConfig, dragged.id)
+    const targetFrame = findLoopFrameContainingPoint(
+      loopContainerFrames.value.filter((frame) => frame.loopNodeId !== ownerLoop.id),
+      center,
+    )
+    if (targetFrame) {
+      const targetLoop = nodes.value.find((node) => node.id === targetFrame.loopNodeId && node.data.kind === 'loop')
+      if (targetLoop && canAddNodeToLoopBody(dragged, targetLoop.id, nodes.value)) {
+        const nextBodyIds = [...(targetLoop.data.loopConfig?.bodyNodeIds || []), dragged.id]
+        targetLoop.data.loopConfig = {
+          ...(targetLoop.data.loopConfig || defaultLoopConfig()),
+          bodyNodeIds: nextBodyIds,
+          bodyEntry: targetLoop.data.loopConfig?.bodyEntry || dragged.id,
+          bodyExit: targetLoop.data.loopConfig?.bodyExit || dragged.id,
+        }
+        refreshWorkflowNodeClasses()
+        markCanvasDirty()
+        syncJsonFromCanvas()
+        ElMessage.success(`已将「${dragged.data.label || dragged.id}」移动到循环「${targetLoop.data.label || targetLoop.id}」`)
+        return
+      }
+    }
+    refreshWorkflowNodeClasses()
+    markCanvasDirty()
+    syncJsonFromCanvas()
+    ElMessage.info(`已将「${dragged.data.label || dragged.id}」移出循环「${ownerLoop.data.label || ownerLoop.id}」`)
+    return
+  }
+  const hitFrame = findLoopFrameContainingPoint(loopContainerFrames.value, center)
+  if (!hitFrame) return
+  const loopNode = nodes.value.find((node) => node.id === hitFrame.loopNodeId && node.data.kind === 'loop')
+  if (!loopNode) return
+  const currentBodyIds = loopNode.data.loopConfig?.bodyNodeIds || []
+  if (currentBodyIds.includes(dragged.id)) return
+  if (!canAddNodeToLoopBody(dragged, loopNode.id, nodes.value)) return
+  const nextBodyIds = [...currentBodyIds, dragged.id]
+  loopNode.data.loopConfig = {
+    ...(loopNode.data.loopConfig || defaultLoopConfig()),
+    bodyNodeIds: nextBodyIds,
+    bodyEntry: loopNode.data.loopConfig?.bodyEntry || dragged.id,
+    bodyExit: loopNode.data.loopConfig?.bodyExit || dragged.id,
+  }
+  refreshWorkflowNodeClasses()
+  markCanvasDirty()
+  syncJsonFromCanvas()
+  ElMessage.success(`已将「${dragged.data.label || dragged.id}」加入循环「${loopNode.data.label || loopNode.id}」`)
+}
+
+watch(highlightedRelNodeId, () => {
+  refreshWorkflowNodeClasses()
+})
+
+const edgeConditionById = computed<Record<string, string>>(() => {
+  const map: Record<string, string> = {}
+  for (const edge of edges.value) {
+    map[edge.id] = edge.condition || ''
+  }
+  return map
+})
+
+const nodesWithErrorEdge = computed(() => {
+  const set = new Set<string>()
+  for (const edge of edges.value) {
+    if (edge.sourceHandle === ERROR_BRANCH_HANDLE_ID || isErrorEdgeCondition(edge.condition)) {
+      set.add(edge.source)
+    }
+  }
+  return set
+})
+
+const nodeDiagnosticsById = computed<Record<string, { level: 'error' | 'warning'; count: number; tooltip: string }>>(() => {
+  const bucket: Record<string, { level: 'error' | 'warning'; messages: string[] }> = {}
+  const add = (nodeId: string | undefined, level: 'error' | 'warning', message: string) => {
+    if (!nodeId) return
+    const existing = bucket[nodeId]
+    if (!existing) {
+      bucket[nodeId] = { level, messages: [message] }
+      return
+    }
+    if (level === 'error') existing.level = 'error'
+    if (message && !existing.messages.includes(message)) existing.messages.push(message)
+  }
+  for (const item of graphLintItems.value) {
+    add(item.nodeId, item.level, item.message)
+  }
+  for (const item of runtimeValidationItems.value) {
+    const rawTarget = String((item as { target?: string; nodeId?: string }).nodeId || item.target || '').trim()
+    if (!rawTarget) continue
+    const direct = nodes.value.find((node) => node.id === rawTarget)
+    const prefixed = rawTarget.replace(/^nodes?[.:/]/i, '').split(/[.:/]/)[0]
+    const matched = direct || nodes.value.find((node) => node.id === prefixed)
+    if (matched) add(matched.id, item.level, item.message)
+  }
+  const result: Record<string, { level: 'error' | 'warning'; count: number; tooltip: string }> = {}
+  for (const [nodeId, info] of Object.entries(bucket)) {
+    result[nodeId] = {
+      level: info.level,
+      count: info.messages.length,
+      tooltip: info.messages.slice(0, 3).join('；'),
+    }
+  }
+  return result
+})
+
+const nodePickerDialogTitle = computed(() => {
+  const ctx = pendingInsertContext.value
+  if (!ctx) return '添加节点'
+  if (ctx.mode === 'insert-on-edge') return '在连线上插入节点'
+  if (ctx.mode === 'loop-body') {
+    const loop = nodes.value.find((n) => n.id === ctx.loopNodeId)
+    return `向循环「${loop?.data.label || ctx.loopNodeId}」添加循环体节点`
+  }
+  const source = nodes.value.find((n) => n.id === ctx.sourceNodeId)
+  const label = source?.data.label || ctx.sourceNodeId
+  if (ctx.sourceHandle === ERROR_BRANCH_HANDLE_ID) return `在「${label}」失败分支添加节点`
+  if (ctx.sourceHandle) return `在「${label}」分支后添加节点`
+  return `在「${label}」后添加节点`
+})
+
+function isNodePinned(nodeId: string) {
+  return Object.prototype.hasOwnProperty.call(pinnedNodeOutputs.value, nodeId)
+}
+
+const latestDebugStateSnapshot = computed<Record<string, unknown> | null>(() => {
+  const snapshot = debugSession.value?.stateSnapshot || debugRunResult.value?.stateSnapshot
+  return snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)
+    ? snapshot as Record<string, unknown>
+    : null
+})
+
+const activeDebugMockCount = computed(
+  () => Object.keys(pinnedNodeOutputs.value || {}).length + Object.keys(debugVariableOverrides.value || {}).length,
+)
+
+function handleUpdateSingleVariableOverride(path: string, value: unknown) {
+  setDebugVariableOverrides({
+    ...debugVariableOverrides.value,
+    [path]: value,
+  })
+}
+
+function handleRemoveSingleVariableOverride(path: string) {
+  const next = { ...debugVariableOverrides.value }
+  delete next[path]
+  setDebugVariableOverrides(next)
+}
+
+function handleClearAllDebugMocks() {
+  clearPinnedOutputs()
+  clearDebugVariableOverrides()
+  ElMessage.info('已清空全部 Mock 输出与变量覆盖')
+}
+
+function handleRunWithInspectorOverrides() {
+  readOnlyTrialOpen.value = false
+  debugOpen.value = true
+  void handleRunWorkingCopyDebug()
+}
+
+function openAppendNodePicker(sourceNodeId: string, sourceHandle?: string) {
+  if (canvasReadOnly.value) return
+  pendingInsertContext.value = { mode: 'append', sourceNodeId, sourceHandle }
+  nodeSearchOpen.value = true
+}
+
+function openInsertNodeOnEdge(edgeId: string) {
+  if (canvasReadOnly.value) return
+  pendingInsertContext.value = { mode: 'insert-on-edge', edgeId }
+  nodeSearchOpen.value = true
+}
+
+function openAddLoopBodyNodePicker(loopNodeId: string) {
+  if (canvasReadOnly.value) return
+  pendingInsertContext.value = { mode: 'loop-body', loopNodeId }
+  nodeSearchOpen.value = true
+}
+
+function handleQuickTestNode(nodeId: string) {
+  selectedNodeId.value = nodeId
+  selectedEdgeId.value = null
+  debugNodeId.value = nodeId
+  propertyPanelCollapsed.value = false
+  propertyPanelTab.value = 'test'
+  if (!nodeDebugLoading.value && !debugLoading.value) {
+    void handleRunNodeDebug()
+  }
+}
+
+function handleQuickPinNode(nodeId: string) {
+  const node = nodes.value.find((item) => item.id === nodeId)
+  const label = node?.data.label || nodeId
+  if (isNodePinned(nodeId)) {
+    unpinNodeOutput(nodeId)
+    ElMessage.info(`已取消「${label}」的 Mock 输出`)
+    return
+  }
+  const matchingStep = [...debugSessionSteps.value].reverse().find(
+    (step) => step.nodeId === nodeId && (step.output !== undefined || step.rawOutput !== undefined),
+  )
+  const payload = matchingStep?.output ?? matchingStep?.rawOutput
+  if (payload !== undefined) {
+    pinNodeOutput(nodeId, payload)
+    ElMessage.success(`已将「${label}」上次输出 Pin 为 Mock`)
+    return
+  }
+  selectedNodeId.value = nodeId
+  activeInspectorPanel.value = 'variables'
+  ElMessage.info(`「${label}」尚无上次输出，可试跑一次或在变量检查器 / 调试面板设置 Mock`)
+}
+
+function toggleRelHighlight(nodeId: string) {
+  highlightedRelNodeId.value = highlightedRelNodeId.value === nodeId ? null : nodeId
+}
+
+function createAllowedCanvasNode(type: string, position: { x: number; y: number }): CanvasNode | null {
   if (!studio.value) {
     ElMessage.warning('请先加载 Workflow')
-    return
+    return null
   }
   const kind = normalizeCanvasKind(type)
   const decision = resolveStudioNodeCreation(kind, nodeTypes.value, graphNodeTypeCapabilitiesLoaded.value)
   if (!decision.allowed) {
     ElMessage.warning(decision.reason || '当前节点类型不可新增')
-    return
+    return null
   }
-  const node = createWorkflowCanvasNode(kind, {
+  if (kind === 'userInput' && nodes.value.some((n) => n.data.kind === 'userInput')) {
+    ElMessage.warning('一个 Workflow 只能包含一个用户输入节点')
+    return null
+  }
+  return createWorkflowCanvasNode(kind, position, studio.value)
+}
+
+function insertNodeTemplate(type: string) {
+  const node = createAllowedCanvasNode(type, {
     x: 180 + nodes.value.length * 32,
     y: 160 + nodes.value.length * 18,
-  }, studio.value)
+  })
+  if (!node) return
   nodes.value.push(decorateWorkflowNode(node))
   selectedNodeId.value = node.id
   selectedEdgeId.value = null
@@ -1891,8 +2485,91 @@ function handleAddNode(kind: CanvasNodeKind) {
 }
 
 function addNodeFromSearch(kind: CanvasNodeKind) {
-  handleAddNode(kind)
+  if (studioReadOnly.value) {
+    nodeSearchOpen.value = false
+    return
+  }
+  const ctx = pendingInsertContext.value
+  pendingInsertContext.value = null
   nodeSearchOpen.value = false
+  if (!ctx) {
+    handleAddNode(kind)
+    return
+  }
+  if (ctx.mode === 'insert-on-edge') {
+    const node = createAllowedCanvasNode(kind, { x: 240, y: 200 })
+    if (!node) return
+    if (insertNodeBetweenEdge(ctx.edgeId, node)) {
+      propertyPanelCollapsed.value = false
+      activeTab.value = 'visual'
+    }
+    return
+  }
+  if (ctx.mode === 'append') {
+    const source = nodes.value.find((item) => item.id === ctx.sourceNodeId)
+    const existingOutgoingCount = edges.value.filter((edge) => edge.source === ctx.sourceNodeId).length
+    const basePos = source
+      ? {
+          x: Math.round(source.position.x + 320),
+          y: Math.round(
+            source.position.y
+            + (ctx.sourceHandle === ERROR_BRANCH_HANDLE_ID ? 120 : existingOutgoingCount * 90),
+          ),
+        }
+      : { x: 240, y: 200 }
+    const node = createAllowedCanvasNode(kind, basePos)
+    if (!node) return
+    nodes.value.push(decorateWorkflowNode(node))
+    connectAppendedNode(ctx.sourceNodeId, node.id, ctx.sourceHandle)
+    selectedNodeId.value = node.id
+    selectedEdgeId.value = null
+    debugNodeId.value = node.id
+    propertyPanelCollapsed.value = false
+    markCanvasDirty()
+    syncJsonFromCanvas()
+    activeTab.value = 'visual'
+    return
+  }
+  if (ctx.mode === 'loop-body') {
+    const loopNode = nodes.value.find((item) => item.id === ctx.loopNodeId && item.data.kind === 'loop')
+    if (!loopNode) {
+      handleAddNode(kind)
+      return
+    }
+    if (['start', 'end', 'userInput', 'loop'].includes(kind)) {
+      ElMessage.warning('开始、结束、用户输入和嵌套循环节点不可加入循环体')
+      return
+    }
+    const existingBodyIds = loopNode.data.loopConfig?.bodyNodeIds || []
+    const lastBodyNode = existingBodyIds.length
+      ? nodes.value.find((item) => item.id === existingBodyIds[existingBodyIds.length - 1])
+      : null
+    const basePos = lastBodyNode
+      ? { x: Math.round(lastBodyNode.position.x + 290), y: Math.round(lastBodyNode.position.y) }
+      : { x: Math.round(loopNode.position.x + 290), y: Math.round(loopNode.position.y) }
+    const node = createAllowedCanvasNode(kind, basePos)
+    if (!node) return
+    nodes.value.push(decorateWorkflowNode(node))
+    const prevExit = loopNode.data.loopConfig?.bodyExit || existingBodyIds[existingBodyIds.length - 1]
+    const nextBodyIds = [...existingBodyIds, node.id]
+    loopNode.data.loopConfig = {
+      ...(loopNode.data.loopConfig || defaultLoopConfig()),
+      bodyNodeIds: nextBodyIds,
+      bodyEntry: loopNode.data.loopConfig?.bodyEntry || node.id,
+      bodyExit: node.id,
+    }
+    if (prevExit && prevExit !== node.id) {
+      connectAppendedNode(prevExit, node.id)
+    }
+    refreshWorkflowNodeClasses()
+    selectedNodeId.value = node.id
+    selectedEdgeId.value = null
+    debugNodeId.value = node.id
+    propertyPanelCollapsed.value = false
+    markCanvasDirty()
+    syncJsonFromCanvas()
+    activeTab.value = 'visual'
+  }
 }
 
 const selectedCategoryFilter = ref('ALL')
@@ -1928,6 +2605,8 @@ watch(nodeSearchOpen, (open) => {
   if (open) {
     nodeSearchKeyword.value = ''
     selectedCategoryFilter.value = 'ALL'
+  } else {
+    pendingInsertContext.value = null
   }
 })
 
@@ -2065,6 +2744,9 @@ function onNodeDoubleClick(event: NodeMouseEvent) {
 function clearSelection() {
   selectedNodeId.value = null
   selectedEdgeId.value = null
+  if (highlightedRelNodeId.value) {
+    highlightedRelNodeId.value = null
+  }
 }
 
 async function handleFitView() {
@@ -2110,8 +2792,13 @@ function isInputTarget(target: EventTarget | null) {
   return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable
 }
 
+function isInsideOverlaySurface(target: EventTarget | null) {
+  const el = target as HTMLElement | null
+  if (!el || typeof el.closest !== 'function') return false
+  return Boolean(el.closest('.studio-debug-drawer, .el-dialog, .el-drawer, .workflow-inspector'))
+}
+
 function handleStudioShortcut(event: KeyboardEvent) {
-  if (isInputTarget(event.target)) return
   const key = event.key.toLowerCase()
   const mod = event.ctrlKey || event.metaKey
   if (mod && key === 's') {
@@ -2119,6 +2806,7 @@ function handleStudioShortcut(event: KeyboardEvent) {
     void handleSaveStudio()
     return
   }
+  if (isInputTarget(event.target)) return
   if (mod && key === 'f') {
     event.preventDefault()
     openCanvasSearch()
@@ -2140,11 +2828,14 @@ function handleStudioShortcut(event: KeyboardEvent) {
     return
   }
   if (mod && key === 'c') {
+    const selectedText = typeof window !== 'undefined' ? window.getSelection()?.toString() : ''
+    if (selectedText || isInsideOverlaySurface(event.target)) return
     event.preventDefault()
     copySelectedNode()
     return
   }
   if (mod && key === 'v') {
+    if (isInsideOverlaySurface(event.target)) return
     event.preventDefault()
     pasteCopiedNode()
     return
@@ -2159,7 +2850,7 @@ function handleStudioShortcut(event: KeyboardEvent) {
     void handleFitView()
     return
   }
-  if ((key === 'delete' || key === 'backspace') && canDeleteSelection.value) {
+  if ((key === 'delete' || key === 'backspace') && canDeleteSelection.value && !isInsideOverlaySurface(event.target)) {
     event.preventDefault()
     deleteSelection()
   }
@@ -2279,6 +2970,12 @@ function handleHeaderCommand(command: string | number | object) {
     void buildReviewedPageDraft()
     return
   }
+  if (command === 'app-runner') {
+    if (workflowId.value) {
+      void router.push(`/workflows/${encodeURIComponent(workflowId.value)}/app`)
+    }
+    return
+  }
   if (command === 'eval') {
     void openWorkflowEval()
     return
@@ -2338,7 +3035,34 @@ function exportWorkflowFile() {
 }
 
 const envDialogOpen = ref(false)
+const externalApiDrawerOpen = ref(false)
 const shortcutsDialogOpen = ref(false)
+
+const externalApiSampleInputs = computed<Record<string, unknown>>(() => {
+  const sample: Record<string, unknown> = {}
+  const inputSchemaText = studio.value?.inputSchemaJson
+  if (inputSchemaText) {
+    try {
+      const parsed = JSON.parse(inputSchemaText) as { properties?: Record<string, { type?: string; default?: unknown }> }
+      if (parsed && parsed.properties && typeof parsed.properties === 'object') {
+        for (const [key, prop] of Object.entries(parsed.properties)) {
+          if (prop?.default !== undefined) {
+            sample[key] = prop.default
+          } else if (prop?.type === 'number' || prop?.type === 'integer') {
+            sample[key] = 0
+          } else if (prop?.type === 'boolean') {
+            sample[key] = false
+          } else {
+            sample[key] = ''
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed schema preview.
+    }
+  }
+  return sample
+})
 
 async function exitReviewedPageDraft() {
   if (studioReadOnly.value || !trustedPageDraftActive.value) return
@@ -2434,6 +3158,31 @@ function applyWorkflowEnv(env: Record<string, string>) {
   markCanvasDirty()
   visualDirty.value = true
   ElMessage.success('环境变量已更新，保存后生效')
+}
+
+const workflowConversationVariables = computed<WorkflowConversationVariable[]>(() => {
+  try {
+    const parsed = JSON.parse(graphSpecJson.value || '{}')
+    return Array.isArray(parsed.conversationVariables) ? parsed.conversationVariables : []
+  } catch {
+    return []
+  }
+})
+
+function applyWorkflowConversationVariables(variables: WorkflowConversationVariable[]) {
+  let parsed: Record<string, unknown>
+  try {
+    parsed = JSON.parse(graphSpecJson.value || '{}')
+  } catch {
+    ElMessage.error('Workflow 源码格式不正确，无法保存对话变量')
+    return
+  }
+  if (variables.length) parsed.conversationVariables = variables
+  else delete parsed.conversationVariables
+  graphSpecJson.value = formatJson(JSON.stringify(parsed))
+  markCanvasDirty()
+  visualDirty.value = true
+  ElMessage.success('对话变量已更新，保存后生效')
 }
 
 async function handleRollbackSuccess() {
@@ -3006,6 +3755,87 @@ function modelOptionLabel(item: ModelInstance) {
 :global(.vue-flow__edge.edge-route-hit .vue-flow__edge-text) {
   fill: var(--status-success);
   font-weight: 700;
+}
+
+:global(.vue-flow__edge.edge-error-branch .vue-flow__edge-path) {
+  stroke: var(--status-danger);
+  stroke-dasharray: 6 4;
+}
+
+:global(.vue-flow__edge.edge-rel-active .vue-flow__edge-path) {
+  stroke: var(--brand-primary);
+  stroke-width: 2.8;
+}
+
+:global(.vue-flow__edge.edge-rel-dimmed) {
+  opacity: 0.2;
+}
+
+:global(.vue-flow__node.node-rel-dimmed) {
+  opacity: 0.28;
+  transition: opacity 0.16s ease;
+}
+
+:global(.vue-flow__node.node-rel-focus .studio-node) {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-primary) 34%, transparent), var(--shadow-glass-node);
+}
+
+:global(.vue-flow__node.node-rel-upstream .studio-node) {
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--status-info) 42%, transparent), var(--shadow-glass-node);
+}
+
+:global(.vue-flow__node.node-rel-downstream .studio-node) {
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--status-success) 42%, transparent), var(--shadow-glass-node);
+}
+
+.canvas-multiselect-bar {
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-xl);
+}
+
+.multiselect-count {
+  padding-right: 6px;
+  border-right: 1px solid var(--border-divider);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.multiselect-btn {
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.multiselect-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--brand-primary) 12%, transparent);
+  color: var(--brand-on-surface);
+}
+
+.multiselect-btn.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--status-danger) 14%, transparent);
+  color: var(--status-danger);
+}
+
+.multiselect-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 @media (max-width: 1120px) {

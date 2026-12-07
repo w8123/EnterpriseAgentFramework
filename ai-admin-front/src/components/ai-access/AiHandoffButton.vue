@@ -1,15 +1,19 @@
 <template>
   <LiquidGlassButton
+    v-bind="$attrs"
     :source="source"
     :size="size"
     :type="type"
     :icon="MagicStick"
     :disabled="disabled"
+    aria-haspopup="dialog"
     :data-testid="`ai-handoff-button-${scenario}`"
     @click="open"
   >{{ label }}</LiquidGlassButton>
   <AiHandoffDialog v-model="visible" :scenario="scenario" :context="context" :missing-hint="missingHint">
+    <template v-if="$slots.notice" #notice><slot name="notice" /></template>
     <template v-if="$slots.fallback" #fallback><slot name="fallback" /></template>
+    <template v-if="$slots.footer" #footer><slot name="footer" /></template>
   </AiHandoffDialog>
 </template>
 
@@ -19,6 +23,8 @@ import { MagicStick } from '@element-plus/icons-vue'
 import { LiquidGlassButton, type LiquidGlassSource } from '@/components/common/liquid-glass'
 import AiHandoffDialog from './AiHandoffDialog.vue'
 import type { AiPromptContext } from './aiPromptScenarios'
+
+defineOptions({ inheritAttrs: false })
 
 const props = withDefaults(defineProps<{
   scenario: string

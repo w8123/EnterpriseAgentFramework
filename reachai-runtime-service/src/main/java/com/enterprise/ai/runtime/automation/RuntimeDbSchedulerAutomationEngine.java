@@ -28,6 +28,10 @@ final class RuntimeDbSchedulerAutomationEngine implements RuntimeAutomationEngin
     public void upsert(RuntimeAutomationEntity automation, RuntimeAutomationVersionEntity version) {
         if (automation == null || version == null || !"ACTIVE".equals(automation.getStatus())) return;
         String instanceId = automation.getAutomationKey();
+        if ("WEBHOOK".equals(version.getTriggerType())) {
+            cancel(instanceId);
+            return;
+        }
         if ("CRON".equals(version.getTriggerType())) {
             cancelQuietly(RuntimeAutomationDbSchedulerConfiguration.ONCE_TASK, instanceId);
             RuntimeAutomationCronTaskData data = new RuntimeAutomationCronTaskData(

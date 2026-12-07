@@ -49,7 +49,7 @@ public class RuntimeWorkflowInteractionTraceService {
         var parents = spans.selectList(Wrappers.<RuntimeTraceSpanEntity>lambdaQuery()
                 .eq(RuntimeTraceSpanEntity::getTraceId, receipt.traceId())
                 .eq(RuntimeTraceSpanEntity::getSpanId, waiting.getParentSpanId())
-                .eq(RuntimeTraceSpanEntity::getSpanType, "WORKFLOW_TOOL").last("FOR UPDATE"));
+                .in(RuntimeTraceSpanEntity::getSpanType, List.of("WORKFLOW_TOOL", "WORKFLOW")).last("FOR UPDATE"));
         if (parents.size() != 1 || !owned(parents.get(0), receipt)) {
             throw new IllegalStateException("Workflow interaction trace parent changed");
         }

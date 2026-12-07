@@ -41,6 +41,13 @@ public class RuntimeWorkflowCredentialPublicController {
         return credentialService.update(id, request);
     }
 
+    @GetMapping("/internal/runtime/workflows/credentials/{id}")
+    public ResponseEntity<RuntimeWorkflowCredentialView> getInternal(@PathVariable Long id) {
+        return credentialService.findView(id)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
     @DeleteMapping("/api/workflows/credentials/{id}")
     public ResponseEntity<Void> delete(@PathVariable Long id) {
         credentialService.delete(id);

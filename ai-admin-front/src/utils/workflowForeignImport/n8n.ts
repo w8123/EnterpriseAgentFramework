@@ -104,6 +104,20 @@ export function convertN8nWorkflow(value: unknown): ForeignImportResult {
   let trigger: N8nNode | null = null
   const extraTriggers: string[] = []
   for (const node of nodes) {
+    if (node.short === 'stickyNote') {
+      const content = str(node.parameters.content) || node.name
+      const colorCode = Number(node.parameters.color)
+      const color = colorCode === 5 ? 'blue' : colorCode === 4 ? 'green' : colorCode === 3 ? 'rose' : colorCode === 6 ? 'purple' : 'yellow'
+      draft.addCanvasNote({
+        id: node.id,
+        x: node.x,
+        y: node.y,
+        text: content,
+        color,
+        width: Number(node.parameters.width) || undefined,
+        height: Number(node.parameters.height) || undefined,
+      })
+    }
     if (SKIP_TYPES.has(node.short) || subNodes.has(node.name)) roles.set(node.name, 'skip')
     else if (isTrigger(node)) {
       if (!trigger) { trigger = node; roles.set(node.name, 'trigger') }
@@ -274,13 +288,19 @@ export function convertN8nWorkflow(value: unknown): ForeignImportResult {
         const query = legacy ? pairs(asRecord(p.queryParametersUi).parameter) : p.sendQuery ? pairs(asRecord(p.queryParameters).parameters) : {}
         const headers = legacy ? pairs(asRecord(p.headerParametersUi).parameter) : p.sendHeaders ? pairs(asRecord(p.headerParameters).parameters) : {}
         let body = ''
-        let bodyType: 'none' | 'json' | 'text' = 'none'
+        let bodyType: 'none' | 'json' | 'text' | 'form-urlencoded' | 'form-data' = 'none'
         if (legacy) {
           if (p.jsonParameters && p.bodyParametersJson) { bodyType = 'json'; body = text(p.bodyParametersJson, name) }
           else if (asList(asRecord(p.bodyParametersUi).parameter).length) { bodyType = 'json'; body = JSON.stringify(pairs(asRecord(p.bodyParametersUi).parameter), null, 2) }
         } else if (p.sendBody) {
           const contentType = str(p.contentType) || 'json'
-          bodyType = contentType === 'raw' ? 'text' : 'json'
+          bodyType = contentType === 'raw'
+            ? 'text'
+            : contentType === 'form-urlencoded'
+              ? 'form-urlencoded'
+              : contentType === 'multipart-form-data'
+                ? 'form-data'
+                : 'json'
           if (str(p.specifyBody) === 'json') body = text(p.jsonBody, name)
           else if (contentType === 'raw') body = text(p.body, name)
           else body = JSON.stringify(pairs(asRecord(p.bodyParameters).parameters), null, 2)
@@ -293,14 +313,14 @@ export function convertN8nWorkflow(value: unknown): ForeignImportResult {
             headers,
             bodyType,
             body,
-            timeoutMs: Math.min(600000, Math.max(1000, Number(asRecord(p.options).timeout) || 30000)),
+            timeoutMs: Math.min(120000, Math.max(1000, Number(asRecord(p.options).timeout) || 30000)),
             credentialRef: '',
           },
         } as Partial<CanvasNodeData>)
         const auth = str(p.authentication)
         const notes: string[] = []
         if (auth && auth !== 'none') notes.push('原来带了鉴权，请在节点里选择凭据（凭据没有导入）')
-        if (['form-urlencoded', 'multipart-form-data', 'binaryData'].includes(str(p.contentType))) notes.push('表单 / 文件请求体改成了 JSON')
+        if (str(p.contentType) === 'binaryData') notes.push('原始二进制请求体请改用 form-data 或 JSON 字段传递')
         note(node, `HTTP 请求${notes.length ? `（${notes.join('；')}）` : ''}`, notes.length ? 'review' : 'ok')
         return
       }

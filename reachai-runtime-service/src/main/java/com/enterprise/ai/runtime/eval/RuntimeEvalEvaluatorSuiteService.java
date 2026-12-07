@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-/** Immutable evaluator-suite versions. Only deterministic server evaluators are accepted in P2. */
+/** Immutable evaluator-suite versions. Supports deterministic server evaluators and rubric-based LLM_JUDGE. */
 @Service
 @RequiredArgsConstructor
 public class RuntimeEvalEvaluatorSuiteService {
@@ -118,8 +118,16 @@ public class RuntimeEvalEvaluatorSuiteService {
         for (Map<String, Object> evaluator : evaluators) {
             String key = requiredText(evaluator, "key");
             String type = requiredText(evaluator, "type").toUpperCase(Locale.ROOT);
-            if (!List.of("RUNTIME_SUCCESS", "DETERMINISTIC_ASSERTIONS", "LATENCY_BUDGET").contains(type)) {
-                throw new IllegalArgumentException("Unsupported deterministic evaluator type: " + type);
+            if (!List.of("RUNTIME_SUCCESS", "DETERMINISTIC_ASSERTIONS", "LATENCY_BUDGET", "LLM_JUDGE").contains(type)) {
+                throw new IllegalArgumentException("Unsupported evaluator type: " + type);
+            }
+            if ("LLM_JUDGE".equals(type)) {
+                requiredText(evaluator, "modelInstanceId");
+                requiredText(evaluator, "rubric");
+                double passScore = doubleValue(evaluator.get("passScore"), 0.7);
+                if (passScore < 0 || passScore > 1) {
+                    throw new IllegalArgumentException("Eval LLM_JUDGE passScore must be between 0 and 1: " + key);
+                }
             }
             double weight = doubleValue(evaluator.get("weight"), 1.0);
             if (weight < 0 || weight > 100) {

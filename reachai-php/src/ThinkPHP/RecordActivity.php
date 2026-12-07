@@ -15,43 +15,53 @@ use ReachAI\ReachAI;
  */
 class RecordActivity
 {
-    /** @var float */
-    private $startedAt = 0.0;
-    /** @var mixed */
-    private $request;
+    /** @var \SplObjectStorage|null */
+    private $startedAtByRequest;
 
     /** @return mixed */
     public function handle($request, Closure $next)
     {
-        $this->startedAt = microtime(true);
-        $this->request = $request;
+        if (is_object($request)) {
+            if ($this->startedAtByRequest === null) {
+                $this->startedAtByRequest = new \SplObjectStorage();
+            } elseif (count($this->startedAtByRequest) >= 512) {
+                $this->startedAtByRequest = new \SplObjectStorage();
+            }
+            $this->startedAtByRequest[$request] = microtime(true);
+        }
         return $next($request);
     }
 
     public function end($response): void
     {
+        $request = null;
         try {
             $app = app();
+            $request = $app->request ?? null;
+            $startedAt = ($request !== null && is_object($request) && $this->startedAtByRequest !== null
+                && $this->startedAtByRequest->contains($request)) ? $this->startedAtByRequest[$request] : null;
             $config = (array) $app->config->get('reachai', []);
-            if (empty($config['activity_enabled']) || $this->request === null || empty($config['activity_user_resolver'])) {
+            if (empty($config['activity_enabled']) || $request === null || empty($config['activity_user_resolver'])) {
                 return;
             }
             $resolver = is_string($config['activity_user_resolver']) && class_exists($config['activity_user_resolver'])
                 ? $app->make($config['activity_user_resolver']) : $config['activity_user_resolver'];
-            $user = is_callable($resolver) ? $resolver($this->request) : null;
+            $user = is_callable($resolver) ? $resolver($request) : null;
             if (!is_array($user) || empty($user['id'])) {
                 return;
             }
-            $request = $this->request;
             $rule = method_exists($request, 'rule') && $request->rule() !== null ? $request->rule() : null;
             $route = $rule !== null && method_exists($rule, 'getRule') ? (string) $rule->getRule() : '';
             $name = $rule !== null && method_exists($rule, 'getName') ? $rule->getName() : null;
             $contentType = '';
+            $contentLength = null;
             $body = null;
             if (method_exists($response, 'getHeader')) {
                 $contentType = (string) ($response->getHeader('Content-Type') ?? '');
+                $contentLength = $response->getHeader('Content-Length');
             }
-            if (method_exists($response, 'getContent') && stripos($contentType, 'json') !== false) {
+            $withinSizeCap = $contentLength === null || !is_numeric($contentLength) || (int) $contentLength <= 65536;
+            if ($withinSizeCap && method_exists($response, 'getContent') && stripos($contentType, 'json') !== false) {
                 $body = $response->getContent();
             }
             /** @var ReachAI $reach */
@@ -71,11 +81,16 @@ class RecordActivity
                 'userId' => (string) $user['id'],
                 'userName' => $user['name'] ?? null,
                 'tenantId' => $user['tenantId'] ?? null,
-                'startedAt' => $this->startedAt,
+                'startedAt' => $startedAt,
             ]);
             $recorder->flush();
         } catch (\Throwable $ignored) {
             // recording must never affect the business system
+        } finally {
+            if ($request !== null && is_object($request) && $this->startedAtByRequest !== null
+                && $this->startedAtByRequest->contains($request)) {
+                $this->startedAtByRequest->detach($request);
+            }
         }
     }
 }

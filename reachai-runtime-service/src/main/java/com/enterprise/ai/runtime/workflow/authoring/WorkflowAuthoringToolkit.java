@@ -37,7 +37,7 @@ final class WorkflowAuthoringToolkit {
     static final String VALIDATE = "validate_candidate";
     static final String FINALIZE = "finalize_preview";
     private static final Set<String> OPERATION_FIELDS = Set.of(
-            "op", "node", "nodeId", "patch", "edge", "edgeId", "entryNodeId", "exitNodeIds", "reason");
+            "op", "node", "nodeId", "patch", "edge", "edgeId", "entryNodeId", "exitNodeIds", "conversationVariables", "reason");
     private static final Set<String> EDGE_FIELDS = Set.of(
             "id", "from", "to", "condition", "sourceHandle", "targetHandle", "priority");
 
@@ -278,7 +278,8 @@ final class WorkflowAuthoringToolkit {
                         "enum", List.of(
                                 "ADD_NODE", "UPDATE_NODE", "DELETE_NODE",
                                 "ADD_EDGE", "UPDATE_EDGE", "DELETE_EDGE",
-                                "SET_ENTRY_NODE", "SET_EXIT_NODES", "SET_INPUT_SCHEMA")),
+                                "SET_ENTRY_NODE", "SET_EXIT_NODES", "SET_INPUT_SCHEMA",
+                                "SET_ENV", "SET_CONVERSATION_VARIABLES")),
                 "node", nodeSchema,
                 "nodeId", Map.of("type", "string"),
                 "edge", edgeSchema,
@@ -286,6 +287,7 @@ final class WorkflowAuthoringToolkit {
                 "patch", Map.of("type", "object"),
                 "entryNodeId", Map.of("type", "string"),
                 "exitNodeIds", Map.of("type", "array", "items", Map.of("type", "string")),
+                "conversationVariables", Map.of("type", "array", "items", Map.of("type", "object")),
                 "reason", Map.of("type", "string")));
         operationSchema.put("required", List.of("op"));
         operationSchema.put("additionalProperties", false);
@@ -459,6 +461,36 @@ final class WorkflowAuthoringToolkit {
                                 .reason(reason)
                                 .build());
             }
+            case SET_ENV -> {
+                Map<String, Object> envPatch = mutableMap(map.get("patch"));
+                yield new ParsedOperation(
+                        new MutationOperation(op, null, null, envPatch, null, null, null, null),
+                        RuntimeWorkflowProposalEditOperationView.builder()
+                                .type(viewType)
+                                .patch(envPatch)
+                                .reason(reason)
+                                .build());
+            }
+            case SET_CONVERSATION_VARIABLES -> {
+                List<Map<String, Object>> vars = new ArrayList<>();
+                Object rawVars = map.get("conversationVariables");
+                Map<String, Object> patchMap = mutableMap(map.get("patch"));
+                if (rawVars == null && patchMap.containsKey("variables")) {
+                    rawVars = patchMap.get("variables");
+                }
+                if (rawVars instanceof List<?> items) {
+                    for (Object item : items) {
+                        vars.add(mutableMap(item));
+                    }
+                }
+                yield new ParsedOperation(
+                        new MutationOperation(op, null, null, patchMap, null, null, null, null, vars),
+                        RuntimeWorkflowProposalEditOperationView.builder()
+                                .type(viewType)
+                                .patch(Map.of("variables", vars))
+                                .reason(reason)
+                                .build());
+            }
         };
     }
 
@@ -485,6 +517,8 @@ final class WorkflowAuthoringToolkit {
             case SET_ENTRY_NODE -> RuntimeWorkflowProposalEditOperationType.SET_ENTRY_NODE;
             case SET_EXIT_NODES -> RuntimeWorkflowProposalEditOperationType.SET_EXIT_NODES;
             case SET_INPUT_SCHEMA -> RuntimeWorkflowProposalEditOperationType.SET_INPUT_SCHEMA;
+            case SET_ENV -> RuntimeWorkflowProposalEditOperationType.SET_ENV;
+            case SET_CONVERSATION_VARIABLES -> RuntimeWorkflowProposalEditOperationType.SET_CONVERSATION_VARIABLES;
         };
     }
 

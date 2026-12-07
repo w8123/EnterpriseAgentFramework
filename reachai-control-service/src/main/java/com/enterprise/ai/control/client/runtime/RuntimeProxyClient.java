@@ -14,7 +14,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import java.util.List;
 import java.util.Map;
 
-@FeignClient(name = "reachai-runtime-proxy", url = "${services.runtime-service.url:http://localhost:18604}")
+@FeignClient(name = "reachai-runtime-proxy", url = "${services.runtime-service.url:http://localhost:18604}",
+        configuration = RuntimeProxyInternalAuthFeignConfig.class)
 public interface RuntimeProxyClient {
     @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/projects/{projectId}/agent-supervisor/workflow-tools/attach", consumes = "application/json")
     ResponseEntity<Object> attachProjectWorkflowToolSigned(@PathVariable("projectId") Long projectId,
@@ -41,6 +42,78 @@ public interface RuntimeProxyClient {
             path = "/internal/runtime/workflows/studio/read-only-trials", consumes = "application/json")
     ResponseEntity<Object> runReadOnlyWorkflowTrial(@RequestHeader Map<String, String> headers,
                                                     @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/project-workflows/run", consumes = "application/json")
+    ResponseEntity<Object> runProjectWorkflow(@RequestHeader Map<String, String> headers,
+                                              @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/project-workflows/start", consumes = "application/json")
+    ResponseEntity<Object> startProjectWorkflow(@RequestHeader Map<String, String> headers,
+                                                @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.GET,
+            path = "/internal/runtime/project-workflows/executions/{executionId}")
+    ResponseEntity<Object> getProjectWorkflowExecution(@PathVariable("executionId") String executionId,
+                                                       @RequestHeader Map<String, String> headers);
+
+    @RequestMapping(method = RequestMethod.GET,
+            path = "/internal/runtime/project-workflows/executions/{executionId}/trace")
+    ResponseEntity<Object> getProjectWorkflowExecutionTrace(@PathVariable("executionId") String executionId,
+                                                            @RequestHeader Map<String, String> headers);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/project-workflows/executions/query", consumes = "application/json")
+    ResponseEntity<Object> queryProjectWorkflowExecutions(@RequestHeader Map<String, String> headers,
+                                                          @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/project-workflows/executions/{executionId}/signal", consumes = "application/json")
+    ResponseEntity<Object> signalProjectWorkflowExecution(@PathVariable("executionId") String executionId,
+                                                          @RequestHeader Map<String, String> headers,
+                                                          @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/project-workflows/executions/{executionId}/cancel", consumes = "application/json")
+    ResponseEntity<Object> cancelProjectWorkflowExecution(@PathVariable("executionId") String executionId,
+                                                          @RequestHeader Map<String, String> headers,
+                                                          @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/external-workflows/{workflowId}/run", consumes = "application/json")
+    ResponseEntity<Object> runExternalWorkflow(@PathVariable("workflowId") String workflowId,
+                                               @RequestHeader Map<String, String> headers,
+                                               @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/external-workflows/{workflowId}/start", consumes = "application/json")
+    ResponseEntity<Object> startExternalWorkflow(@PathVariable("workflowId") String workflowId,
+                                                 @RequestHeader Map<String, String> headers,
+                                                 @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.GET,
+            path = "/internal/runtime/external-workflows/{workflowId}/executions/{executionId}")
+    ResponseEntity<Object> getExternalWorkflowExecution(@PathVariable("workflowId") String workflowId,
+                                                        @PathVariable("executionId") String executionId,
+                                                        @RequestHeader Map<String, String> headers);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/external-workflows/{workflowId}/executions/{executionId}/cancel")
+    ResponseEntity<Object> cancelExternalWorkflowExecution(@PathVariable("workflowId") String workflowId,
+                                                           @PathVariable("executionId") String executionId,
+                                                           @RequestHeader Map<String, String> headers);
+
+    @RequestMapping(method = RequestMethod.GET,
+            path = "/internal/runtime/external-workflows/{workflowId}/parameters")
+    ResponseEntity<Object> getExternalWorkflowParameters(@PathVariable("workflowId") String workflowId,
+                                                         @RequestHeader Map<String, String> headers);
+
+    @RequestMapping(method = RequestMethod.GET,
+            path = "/internal/runtime/external-workflows/{workflowId}/executions/{executionId}/trace")
+    ResponseEntity<Object> getExternalWorkflowExecutionTrace(@PathVariable("workflowId") String workflowId,
+                                                             @PathVariable("executionId") String executionId,
+                                                             @RequestHeader Map<String, String> headers);
 
     @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/http-api-connections", consumes = "application/json")
     ResponseEntity<Object> readHttpApiConnection(@RequestHeader Map<String, String> headers,
@@ -211,6 +284,10 @@ public interface RuntimeProxyClient {
     ResponseEntity<Object> updateWorkflow(@PathVariable("id") String id,
                                           @RequestBody Map<String, Object> body);
 
+    @RequestMapping(method = RequestMethod.PUT, path = "/api/workflows/{id}/sdk-param-overrides")
+    ResponseEntity<Object> applySdkParamOverrides(@PathVariable("id") String id,
+                                                  @RequestBody Map<String, Object> body);
+
     @RequestMapping(method = RequestMethod.DELETE, path = "/api/workflows/{id}")
     ResponseEntity<Object> deleteWorkflow(@PathVariable("id") String id);
 
@@ -343,6 +420,9 @@ public interface RuntimeProxyClient {
 
     @RequestMapping(method = RequestMethod.DELETE, path = "/api/workflows/credentials/{id}")
     ResponseEntity<Object> deleteWorkflowCredential(@PathVariable("id") Long id);
+
+    @RequestMapping(method = RequestMethod.GET, path = "/internal/runtime/workflows/credentials/{id}")
+    ResponseEntity<Object> getWorkflowCredentialInternal(@PathVariable("id") Long id);
 
     @RequestMapping(method = RequestMethod.GET, path = "/api/runtime/evals/v2/readiness")
     ResponseEntity<Map<String, Object>> evalOpsReadiness();
@@ -557,6 +637,13 @@ public interface RuntimeProxyClient {
                                                                      @RequestParam("sessionId") String sessionId,
                                                                      @RequestParam(value = "userId", required = false) String userId,
                                                                      @RequestParam(value = "appId", required = false) String appId);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/workflow-approvals/{interactionId}/webhook-decision",
+            consumes = "application/json")
+    ResponseEntity<Object> decideWorkflowApprovalByWebhook(@PathVariable("interactionId") String interactionId,
+                                                           @RequestHeader Map<String, String> headers,
+                                                           @RequestBody byte[] exactBody);
 
     @RequestMapping(method = RequestMethod.GET, path = "/api/runtime/interactions/human-approvals")
     ResponseEntity<Object> listHumanApprovals(@RequestParam(value = "agentId", required = false) String agentId,

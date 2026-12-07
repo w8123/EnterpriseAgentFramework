@@ -115,6 +115,92 @@
             </div>
           </div>
 
+          <!-- 结构变更对比（GraphSpec Diff） -->
+          <div v-if="compareOptions.length" class="detail-section">
+            <div class="section-title-row diff-section-head">
+              <div class="diff-title-left">
+                <span class="section-title">结构变更对比</span>
+                <span v-if="versionDiff" class="section-badge">
+                  {{ versionDiff.hasChanges ? `${versionDiff.stats.totalChanges} 处变更` : '无结构差异' }}
+                </span>
+              </div>
+              <el-select
+                v-model="compareBaselineKey"
+                size="small"
+                class="diff-baseline-select"
+                placeholder="选择对比基线"
+              >
+                <el-option
+                  v-for="opt in compareOptions"
+                  :key="opt.key"
+                  :label="opt.label"
+                  :value="opt.key"
+                />
+              </el-select>
+            </div>
+
+            <div v-if="!versionDiff" class="agents-empty-card">
+              所选版本或基线缺少 GraphSpec 快照，无法生成结构对比
+            </div>
+            <div v-else-if="!versionDiff.hasChanges" class="agents-empty-card">
+              与对比基线相比，节点、连线和环境变量均无变化
+            </div>
+            <div v-else class="version-diff-card">
+              <div class="diff-summary-pills">
+                <span v-if="versionDiff.stats.addedNodes" class="diff-pill is-add">+{{ versionDiff.stats.addedNodes }} 新增节点</span>
+                <span v-if="versionDiff.stats.removedNodes" class="diff-pill is-remove">-{{ versionDiff.stats.removedNodes }} 删除节点</span>
+                <span v-if="versionDiff.stats.modifiedNodes" class="diff-pill is-mod">~{{ versionDiff.stats.modifiedNodes }} 修改节点</span>
+                <span v-if="versionDiff.stats.addedEdges" class="diff-pill is-add">+{{ versionDiff.stats.addedEdges }} 新增连线</span>
+                <span v-if="versionDiff.stats.removedEdges" class="diff-pill is-remove">-{{ versionDiff.stats.removedEdges }} 删除连线</span>
+                <span v-if="versionDiff.stats.envChanges" class="diff-pill is-mod">{{ versionDiff.stats.envChanges }} 项环境变量</span>
+              </div>
+
+              <div v-if="versionDiff.addedNodes.length" class="diff-group">
+                <div v-for="node in versionDiff.addedNodes" :key="'add-' + node.id" class="diff-row is-add">
+                  <span class="diff-tag">新增</span>
+                  <strong>{{ node.name }}</strong>
+                  <code>{{ node.id }}</code>
+                  <em>{{ formatDiffNodeType(node.type) }}</em>
+                </div>
+              </div>
+              <div v-if="versionDiff.removedNodes.length" class="diff-group">
+                <div v-for="node in versionDiff.removedNodes" :key="'rem-' + node.id" class="diff-row is-remove">
+                  <span class="diff-tag">删除</span>
+                  <strong>{{ node.name }}</strong>
+                  <code>{{ node.id }}</code>
+                  <em>{{ formatDiffNodeType(node.type) }}</em>
+                </div>
+              </div>
+              <div v-if="versionDiff.modifiedNodes.length" class="diff-group">
+                <div v-for="node in versionDiff.modifiedNodes" :key="'mod-' + node.id" class="diff-row is-mod">
+                  <span class="diff-tag">修改</span>
+                  <strong>{{ node.name }}</strong>
+                  <code>{{ node.id }}</code>
+                  <span class="diff-changes">{{ node.changes.join(' · ') }}</span>
+                </div>
+              </div>
+              <div v-if="versionDiff.addedEdges.length || versionDiff.removedEdges.length" class="diff-group">
+                <div v-for="edge in versionDiff.addedEdges" :key="`ae-${edge.from}-${edge.to}-${edge.condition}`" class="diff-row is-add">
+                  <span class="diff-tag">连线+</span>
+                  <code>{{ edge.from }} → {{ edge.to }}</code>
+                  <em>{{ edge.condition }}</em>
+                </div>
+                <div v-for="edge in versionDiff.removedEdges" :key="`re-${edge.from}-${edge.to}-${edge.condition}`" class="diff-row is-remove">
+                  <span class="diff-tag">连线-</span>
+                  <code>{{ edge.from }} → {{ edge.to }}</code>
+                  <em>{{ edge.condition }}</em>
+                </div>
+              </div>
+              <div v-if="versionDiff.envChanges.length" class="diff-group">
+                <div v-for="item in versionDiff.envChanges" :key="'env-' + item.key" class="diff-row" :class="item.kind === 'added' ? 'is-add' : item.kind === 'removed' ? 'is-remove' : 'is-mod'">
+                  <span class="diff-tag">ENV</span>
+                  <code>env.{{ item.key }}</code>
+                  <em>{{ item.kind === 'added' ? '新增' : item.kind === 'removed' ? '删除' : '已修改' }}</em>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- 关联的 Agent 引用列表 -->
           <div class="detail-section">
             <div class="section-title-row">
@@ -204,6 +290,7 @@ import {
   PLATFORM_PERMISSION_WORKFLOW_PUBLISH,
 } from '@/auth/platformAccess'
 import { platformSessionUser } from '@/auth/platformSession'
+import { diffWorkflowGraphSpecs, formatDiffNodeType } from '@/utils/workflowGraphDiff'
 
 const props = defineProps<{
   modelValue: boolean
@@ -211,6 +298,7 @@ const props = defineProps<{
   workflowName?: string
   projectCode?: string
   baseRevision?: string | null
+  currentGraphSpecJson?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -229,6 +317,60 @@ const selectedVersion = ref<WorkflowVersion | null>(null)
 const rollingBackId = ref<number | null>(null)
 const agentReferences = ref<WorkflowAgentReferences | null>(null)
 const updatingAgentId = ref<string | null>(null)
+const compareBaselineKey = ref<string>('')
+
+interface CompareOption {
+  key: string
+  label: string
+  specJson: string
+}
+
+const compareOptions = computed<CompareOption[]>(() => {
+  const current = selectedVersion.value
+  if (!current?.graphSpecSnapshotJson) return []
+  const options: CompareOption[] = []
+  const currentIndex = versions.value.findIndex((v) => v.id === current.id)
+  const previous = currentIndex >= 0 ? versions.value[currentIndex + 1] : null
+  if (previous?.graphSpecSnapshotJson) {
+    options.push({ key: `ver:${previous.id}`, label: `较上一版本 ${previous.version}`, specJson: previous.graphSpecSnapshotJson })
+  }
+  const active = versions.value.find((v) => v.status === 'ACTIVE' && v.id !== current.id)
+  if (active?.graphSpecSnapshotJson && !options.some((o) => o.key === `ver:${active.id}`)) {
+    options.push({ key: `ver:${active.id}`, label: `较当前生效 ${active.version}`, specJson: active.graphSpecSnapshotJson })
+  }
+  for (const ver of versions.value) {
+    if (ver.id === current.id || !ver.graphSpecSnapshotJson) continue
+    const key = `ver:${ver.id}`
+    if (!options.some((o) => o.key === key)) {
+      options.push({ key, label: `较历史版本 ${ver.version}`, specJson: ver.graphSpecSnapshotJson })
+    }
+  }
+  if (props.currentGraphSpecJson?.trim()) {
+    options.push({ key: 'draft', label: '较当前工作副本', specJson: props.currentGraphSpecJson })
+  }
+  return options
+})
+
+watch(compareOptions, (opts) => {
+  if (!opts.length) {
+    compareBaselineKey.value = ''
+    return
+  }
+  if (!opts.some((o) => o.key === compareBaselineKey.value)) {
+    compareBaselineKey.value = opts[0].key
+  }
+}, { immediate: true })
+
+const versionDiff = computed(() => {
+  const targetJson = selectedVersion.value?.graphSpecSnapshotJson
+  const baseline = compareOptions.value.find((o) => o.key === compareBaselineKey.value)
+  if (!targetJson || !baseline?.specJson) return null
+  // When comparing against the working copy, show what working copy changed relative to this version.
+  if (baseline.key === 'draft') {
+    return diffWorkflowGraphSpecs(targetJson, baseline.specJson)
+  }
+  return diffWorkflowGraphSpecs(baseline.specJson, targetJson)
+})
 
 const canPublish = computed(() => hasPlatformResourcePermission(
   platformSessionUser.value?.permissionGrants,
@@ -797,6 +939,116 @@ async function handleUpdateAgent(agent: WorkflowAgentReference) {
   font-weight: 600;
   color: var(--text-primary);
   transition: color 0.15s ease;
+}
+
+.diff-section-head {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.diff-title-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.diff-baseline-select {
+  width: 190px;
+}
+
+.version-diff-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-divider);
+  background: var(--surface-glass-selected);
+}
+
+.diff-summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.diff-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.diff-pill.is-add {
+  background: var(--status-success-soft);
+  color: var(--status-success);
+}
+
+.diff-pill.is-remove {
+  background: color-mix(in srgb, var(--status-danger) 12%, transparent);
+  color: var(--status-danger);
+}
+
+.diff-pill.is-mod {
+  background: color-mix(in srgb, var(--status-warning) 14%, transparent);
+  color: var(--status-warning);
+}
+
+.diff-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.diff-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--surface-glass-inset);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.diff-row code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.diff-row em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.diff-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.diff-row.is-add .diff-tag {
+  background: var(--status-success-soft);
+  color: var(--status-success);
+}
+
+.diff-row.is-remove .diff-tag {
+  background: color-mix(in srgb, var(--status-danger) 14%, transparent);
+  color: var(--status-danger);
+}
+
+.diff-row.is-mod .diff-tag {
+  background: color-mix(in srgb, var(--status-warning) 16%, transparent);
+  color: var(--status-warning);
+}
+
+.diff-changes {
+  color: var(--text-secondary);
+  font-size: 11.5px;
 }
 
 .agent-card-info:hover .agent-name {

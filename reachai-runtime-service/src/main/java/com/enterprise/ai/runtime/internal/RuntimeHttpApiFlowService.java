@@ -110,7 +110,9 @@ public class RuntimeHttpApiFlowService {
                     null,
                     graphSpec(owner, title),
                     null,
-                    Map.of("source", SOURCE, "httpApiAssetId", api.apiId(), "sourceRef", owner.qualifiedName()),
+                    Map.of("source", SOURCE, "httpApiAssetId", api.apiId(),
+                            "sourceRef", owner.qualifiedName(),
+                            "acceptedContractHash", owner.acceptedContractHash() == null ? "" : owner.acceptedContractHash()),
                     List.of(),
                     "把 HTTP API「" + title + "」包装成流程，供员工和助手调用"));
             workflow = workflows.findById(context.workflow().id())
@@ -118,6 +120,41 @@ public class RuntimeHttpApiFlowService {
             created = true;
         } else if (!matchesWorkflow(workflow, owner)) {
             throw new IllegalArgumentException("同名流程的来源或草稿与所选 API 不一致，无法复用");
+        } else if (!"ACTIVE".equalsIgnoreCase(workflow.getStatus()) && isContractHashStale(workflow, owner)) {
+            // Refresh stale DRAFT workflow when the API's accepted contract has changed since the draft was created.
+            String updatedGraph;
+            String updatedExtra;
+            try {
+                updatedGraph = JSON.writeValueAsString(graphSpec(owner, title));
+                updatedExtra = JSON.writeValueAsString(Map.of(
+                        "source", SOURCE,
+                        "httpApiAssetId", api.apiId(),
+                        "sourceRef", owner.qualifiedName(),
+                        "acceptedContractHash", owner.acceptedContractHash() == null ? "" : owner.acceptedContractHash()));
+            } catch (Exception jsonFailure) {
+                throw new IllegalStateException("序列化流程草稿失败: " + jsonFailure.getMessage(), jsonFailure);
+            }
+            workflows.update(workflow.getId(), com.enterprise.ai.runtime.workflow.RuntimeWorkflowWriteCommand.builder()
+                    .projectId(workflow.getProjectId())
+                    .projectCode(workflow.getProjectCode())
+                    .keySlug(workflow.getKeySlug())
+                    .name(workflow.getName())
+                    .description(workflow.getDescription())
+                    .workflowKind(workflow.getWorkflowKind())
+                    .executionEngine(workflow.getExecutionEngine())
+                    .graphSpecJson(updatedGraph)
+                    .canvasJson(workflow.getCanvasJson())
+                    .inputSchemaJson(workflow.getInputSchemaJson())
+                    .outputSchemaJson(workflow.getOutputSchemaJson())
+                    .defaultModelInstanceId(workflow.getDefaultModelInstanceId())
+                    .defaultResourceConfigJson(workflow.getDefaultResourceConfigJson())
+                    .status(workflow.getStatus())
+                    .definitionAuthority(workflow.getDefinitionAuthority())
+                    .creationChannel(workflow.getCreationChannel())
+                    .extraJson(updatedExtra)
+                    .baseRevision(workflow.getUpdatedAt() == null ? null : workflow.getUpdatedAt().toString())
+                    .build());
+            workflow = workflows.findById(workflow.getId()).orElse(workflow);
         }
         if ("ACTIVE".equalsIgnoreCase(workflow.getStatus())) verifyActiveVersion(workflow, owner);
         if (publish && !"ACTIVE".equalsIgnoreCase(workflow.getStatus())) {
@@ -276,6 +313,18 @@ public class RuntimeHttpApiFlowService {
         String slug = ("api-" + projectCode + "-" + apiId).toLowerCase(Locale.ROOT)
                 .replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
         return slug.length() > 64 ? slug.substring(0, 64) : slug;
+    }
+
+    private boolean isContractHashStale(RuntimeWorkflowDefinitionView workflow,
+                                        HttpApiConsoleContracts.ExecutionContext owner) {
+        if (!StringUtils.hasText(owner.acceptedContractHash())) return false;
+        try {
+            JsonNode extra = JSON.readTree(workflow.getExtraJson());
+            String stored = extra == null ? "" : extra.path("acceptedContractHash").asText("");
+            return !owner.acceptedContractHash().equals(stored);
+        } catch (Exception unreadable) {
+            return true;
+        }
     }
 
     private boolean matchesWorkflow(RuntimeWorkflowDefinitionView workflow, HttpApiConsoleContracts.ExecutionContext owner) {

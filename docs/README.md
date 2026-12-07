@@ -52,7 +52,7 @@ ReachAI 让员工用一句话操作企业里的业务系统：在业务系统右
 
 1. [开发者从这里开始](developer/overview.md)
 2. [接入第一个业务系统](developer/connect-project.md)
-3. 声明业务方法：[Java / Spring Boot](developer/java-starter.md)、[C#、Python、Node.js、Go](developer/other-sdks.md)、[没有 SDK：导入 OpenAPI](developer/openapi-import.md)。Java 项目还可[定义 Agent 和 Workflow](developer/java-definitions.md)、[调用模型与知识库](developer/java-resources.md)。
+3. 声明业务方法：[Java / Spring Boot](developer/java-starter.md)、[C#、Python、Node.js、Go、PHP](developer/other-sdks.md)、[没有 SDK：导入 OpenAPI / HAR](developer/openapi-import.md)。Java 项目还可[定义 Agent 和 Workflow](developer/java-definitions.md)、[调用模型与知识库](developer/java-resources.md)。
 4. [业务身份桥：让 AI 以员工本人身份办事](developer/business-identity.md)
 5. [核对业务能力](developer/capabilities.md)
 6. [接入模型](developer/model-setup.md)

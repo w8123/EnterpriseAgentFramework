@@ -17,6 +17,7 @@ public final class InternalServiceAuthHeaders {
 
     public static final String CALLER_CONTROL = "reachai-control-service";
     public static final String CALLER_RUNTIME = "reachai-runtime-service";
+    public static final String CALLER_CAPABILITY = "reachai-capability-service";
 
     /** Control-attested platform administrator identity for governance-only internal APIs. */
     public static final String IDENTITY_SOURCE_PLATFORM_SESSION = "PLATFORM_SESSION";
@@ -36,6 +37,9 @@ public final class InternalServiceAuthHeaders {
 
     /** Capability-verified business project identity forwarded from Control to an owning service. */
     public static final String IDENTITY_SOURCE_PROJECT_CREDENTIAL = "PROJECT_CREDENTIAL";
+
+    /** Control-attested per-workflow external API key bound to a single workflowId. */
+    public static final String IDENTITY_SOURCE_WORKFLOW_API_KEY = "WORKFLOW_API_KEY";
 
     public static final String IDENTITY_SOURCE_RUNTIME_TRUSTED = "RUNTIME_TRUSTED_IDENTITY";
     /** Runtime-attested tenant scope without a business user or user-role claims. */

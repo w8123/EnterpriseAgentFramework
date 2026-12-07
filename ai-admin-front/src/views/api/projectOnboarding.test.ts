@@ -62,4 +62,13 @@ describe('project onboarding guide', () => {
     expect(auth.state).toBe('todo')
     expect(auth.detail).toContain('有问题')
   })
+
+  it('keeps eval todo when agent is missing, run failed/cancelled, or pass rate is 0%, and marks forbidden checks unknown', () => {
+    const base = { apiTotal: 3, acceptedTotal: 3, authStatus: 'CONFIGURED', employeeToolCount: 3, evalAccount: true }
+    expect(onboardingSteps({ ...empty, ...base, evalAgentReady: false })[4].state).toBe('todo')
+    expect(onboardingSteps({ ...empty, ...base, lastPassRate: 0, lastRunStatus: 'COMPLETED' })[4].state).toBe('todo')
+    expect(onboardingSteps({ ...empty, ...base, lastPassRate: 0.9, lastRunStatus: 'CANCELLED' })[4].state).toBe('todo')
+    expect(onboardingSteps({ ...empty, ...base, publishReadable: false })[2].state).toBe('unknown')
+    expect(onboardingSteps({ ...empty, ...base, evalReadable: false })[4].state).toBe('unknown')
+  })
 })

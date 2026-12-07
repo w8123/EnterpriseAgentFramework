@@ -32,6 +32,12 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     }
 
     @Override
+    public KnowledgeIndexWriteService.WorkflowUpsertOutcome upsertWorkflowText(
+            KnowledgeIndexWriteService.WorkflowUpsertCommand command) {
+        return indexWrites.upsertWorkflowText(command);
+    }
+
+    @Override
     public List<KnowledgeBase> resolveKnowledgeBases(List<String> codes) {
         return knowledgeBaseLookup.resolveActive(codes);
     }
