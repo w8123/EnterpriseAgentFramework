@@ -22,7 +22,7 @@ public final class SdkWorkflowResourceAccess {
     }
 
     private static String value(JsonNode config, String nested, String key) {
-        JsonNode value = config.has(key) ? config.path(key) : config.path(nested).path(key);
+        JsonNode value = config.hasNonNull(key) ? config.path(key) : config.path(nested).path(key);
         return value.asText("").trim();
     }
 }

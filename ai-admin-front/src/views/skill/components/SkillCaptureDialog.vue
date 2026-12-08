@@ -143,7 +143,7 @@ async function createWorkflowDraft() {
         <LiquidGlassNotice
           v-if="canCreateWorkflow && draft.projectId"
           type="info"
-          title="创建 Workflow 会打开空白草稿，并将步骤带入 AI 编辑栏；当前 Skill 不会保存。"
+          title="创建 Workflow 会打开空白草稿，并将步骤带入「交给我的 AI」任务说明；当前 Skill 不会保存。"
           source="backdrop"
         />
         <dl class="skill-capture__facts">

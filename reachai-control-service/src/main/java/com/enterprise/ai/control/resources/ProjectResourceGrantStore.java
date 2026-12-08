@@ -62,6 +62,9 @@ public class ProjectResourceGrantStore {
             throw new IllegalArgumentException("projectCode is already bound to a different projectId");
         }
         ControlProjectResourceGrantEntity existing = mapper.selectById(projectId);
+        if (existing != null && !projectCode.equals(existing.getProjectCode())) {
+            throw new IllegalArgumentException("projectId is already bound to a different projectCode");
+        }
         ControlProjectResourceGrantEntity entity = existing == null ? new ControlProjectResourceGrantEntity() : existing;
         entity.setProjectId(projectId);
         entity.setProjectCode(projectCode);

@@ -56,7 +56,9 @@ public class ProjectResourceGrants {
         if (!yamlMatches && dynamicGrant == null) {
             throw denied();
         }
-        return merge(yamlMatches ? yamlGrant : null, dynamicGrant);
+        // Once an administrator persists a dynamic grant record for a project, it is authoritative
+        // so that removing a YAML baseline alias in the console immediately revokes access.
+        return dynamicGrant != null ? copyOf(dynamicGrant) : copyOf(yamlGrant);
     }
 
     public Optional<Project> findEffective(String projectCode) {
@@ -70,33 +72,19 @@ public class ProjectResourceGrants {
         if (yamlGrant == null && dynamicGrant == null) {
             return Optional.empty();
         }
-        if (yamlGrant != null && dynamicGrant != null
-                && yamlGrant.getProjectId() != null
-                && !yamlGrant.getProjectId().equals(dynamicGrant.getProjectId())) {
-            return Optional.of(merge(null, dynamicGrant));
-        }
-        return Optional.of(merge(yamlGrant, dynamicGrant));
+        return Optional.of(dynamicGrant != null ? copyOf(dynamicGrant) : copyOf(yamlGrant));
     }
 
-    private static Project merge(Project baseline, Project overlay) {
-        Project merged = new Project();
-        if (baseline != null) {
-            merged.setProjectId(baseline.getProjectId());
-            merged.setWorkspaceId(baseline.getWorkspaceId());
-            if (baseline.getModels() != null) merged.getModels().putAll(baseline.getModels());
-            if (baseline.getExecutors() != null) merged.getExecutors().putAll(baseline.getExecutors());
-            if (baseline.getKnowledge() != null) merged.getKnowledge().putAll(baseline.getKnowledge());
+    private static Project copyOf(Project source) {
+        Project copy = new Project();
+        if (source != null) {
+            copy.setProjectId(source.getProjectId());
+            copy.setWorkspaceId(source.getWorkspaceId());
+            if (source.getModels() != null) copy.getModels().putAll(source.getModels());
+            if (source.getExecutors() != null) copy.getExecutors().putAll(source.getExecutors());
+            if (source.getKnowledge() != null) copy.getKnowledge().putAll(source.getKnowledge());
         }
-        if (overlay != null) {
-            merged.setProjectId(overlay.getProjectId());
-            if (overlay.getWorkspaceId() != null && !overlay.getWorkspaceId().isBlank()) {
-                merged.setWorkspaceId(overlay.getWorkspaceId());
-            }
-            if (overlay.getModels() != null) merged.getModels().putAll(overlay.getModels());
-            if (overlay.getExecutors() != null) merged.getExecutors().putAll(overlay.getExecutors());
-            if (overlay.getKnowledge() != null) merged.getKnowledge().putAll(overlay.getKnowledge());
-        }
-        return merged;
+        return copy;
     }
 
     public String requireModel(CapabilityProjectRequestVerificationGateway.VerifiedProject identity, String alias) {

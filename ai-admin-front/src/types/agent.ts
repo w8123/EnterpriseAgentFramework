@@ -1,5 +1,4 @@
 import type { AgentVisibility, WorkflowDefinitionAuthority } from './workflow'
-import type { CanvasSnapshot } from './studio'
 import type { AgentSkillBindingConfig } from './skill'
 
 export type { Agent, AgentVisibility } from './workflow'
@@ -293,101 +292,6 @@ export interface WorkflowGraphErrorPolicy {
   fallbackNodeId?: string
   defaultOutput?: Record<string, unknown>
   timeoutMs?: number
-}
-
-export interface WorkflowProposalResource {
-  kind: 'TOOL' | 'KNOWLEDGE' | string
-  name: string
-  qualifiedName?: string | null
-  definitionId?: number | null
-  projectCode?: string | null
-  description?: string | null
-  metadata?: Record<string, unknown> | null
-}
-
-export interface WorkflowProposalPlaceholder {
-  nodeId: string
-  kind: string
-  label: string
-  reason: string
-}
-
-export interface WorkflowProposalGenerationRequest {
-  workflowId?: string
-  workflowName?: string
-  requirement: string
-  projectCode?: string | null
-  modelInstanceId?: string
-  workflowKind?: 'GENERAL' | 'PAGE_ASSISTANT' | string
-  tools?: WorkflowProposalResource[]
-  capabilities?: WorkflowProposalResource[]
-  knowledgeBases?: WorkflowProposalResource[]
-  pageActions?: WorkflowProposalResource[]
-}
-
-export interface WorkflowProposalGenerationResult {
-  provider: string
-  canvasSnapshot: Record<string, unknown>
-  graphSpec: WorkflowGraphSpec
-  warnings: string[]
-  placeholderNodes: WorkflowProposalPlaceholder[]
-  validationErrors: string[]
-}
-
-export type WorkflowProposalEditOperationType =
-  | 'ADD_NODE'
-  | 'UPDATE_NODE'
-  | 'DELETE_NODE'
-  | 'ADD_EDGE'
-  | 'UPDATE_EDGE'
-  | 'DELETE_EDGE'
-  | 'SET_ENTRY_NODE'
-  | 'SET_EXIT_NODES'
-  | 'SET_INPUT_SCHEMA'
-
-export type WorkflowProposalEditStatus = 'SUCCEEDED' | 'FAILED'
-
-export interface WorkflowProposalEditOperation {
-  type: WorkflowProposalEditOperationType
-  nodeId?: string
-  edgeId?: string
-  node?: Record<string, unknown>
-  edge?: Record<string, unknown>
-  patch?: Record<string, unknown>
-  reason?: string
-}
-
-export interface WorkflowProposalEditRequest {
-  workflowId?: string
-  workflowName?: string
-  instruction: string
-  projectCode?: string | null
-  workflowKind?: 'GENERAL' | 'PAGE_ASSISTANT' | string
-  modelInstanceId?: string
-  currentCanvas?: CanvasSnapshot | Record<string, unknown>
-  currentGraphSpec: WorkflowGraphSpec
-  selectedNodeIds?: string[]
-  selectedEdgeIds?: string[]
-  tools?: WorkflowProposalResource[]
-  capabilities?: WorkflowProposalResource[]
-  knowledgeBases?: WorkflowProposalResource[]
-  pageActions?: WorkflowProposalResource[]
-}
-
-export interface WorkflowProposalEditResult {
-  status: WorkflowProposalEditStatus | string
-  provider: string
-  summary: string
-  operations: WorkflowProposalEditOperation[]
-  canvasSnapshot: Record<string, unknown>
-  graphSpec: WorkflowGraphSpec
-  warnings: string[]
-  placeholderNodes: WorkflowProposalPlaceholder[]
-  validationErrors: string[]
-  attempts?: number
-  failureCode?: string | null
-  /** Correlates Studio preview with runtime authoring logs (sessionId). */
-  authoringId?: string | null
 }
 
 export type WorkflowNodeMaturity = 'STABLE' | 'BETA' | 'PLANNED' | 'CODE_GATE_PENDING'

@@ -44,10 +44,14 @@ function main() {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-open-source-'))
   try {
     const env = { ...process.env, GIT_INDEX_FILE: path.join(temporary, 'index') }
-    git(target, ['read-tree', 'HEAD'], { env })
-    const excluded = [...policy.excludedPaths, '.gitignore'].map(name => `:(top,exclude,icase,literal)${name}`)
-    const patch = git(target, ['diff', '--binary', '--full-index', '--no-renames', 'HEAD', sourceRef, '--', '.', ...excluded], { encoding: null })
-    if (patch.length) git(target, ['apply', '--cached', '--whitespace=nowarn'], { env, input: patch })
+    git(target, ['read-tree', sourceRef], { env })
+    const excludedFiles = git(target, ['ls-files', '-z'], { env }).split('\0').filter(name => name && policy.excludedPaths.some(excluded => {
+      const value = name.toLowerCase()
+      return value === excluded.toLowerCase() || value.startsWith(`${excluded.toLowerCase()}/`)
+    }))
+    if (excludedFiles.length) {
+      git(target, ['update-index', '--force-remove', '-z', '--stdin'], { env, input: `${excludedFiles.join('\0')}\0` })
+    }
     const ignore = git(source, ['show', `${sourceRef}:.gitignore`]).trimEnd()
       + '\n\n# Open-source export exclusions (managed by sync-open-source.mjs).\n'
       + policy.excludedPaths.map(name => `/${name}/`).join('\n') + '\n'
@@ -56,9 +60,11 @@ function main() {
     git(target, ['update-index', '--chmod=+x', '--', '.githooks/pre-push'], { env })
     const tree = git(target, ['write-tree'], { env }).trim()
     checkTree(target, tree)
-    const result = git(target, ['diff', '--binary', '--full-index', '--no-renames', 'HEAD', tree], { encoding: null })
-    console.log(git(target, ['diff', '--stat', 'HEAD', tree]).trim() || '没有需要同步的改动。')
-    if (options.apply && result.length) git(target, ['apply', '--index', '--whitespace=nowarn'], { input: result })
+    const headTree = git(target, ['rev-parse', 'HEAD^{tree}']).trim()
+    const hasChanges = headTree !== tree
+    const stat = hasChanges ? git(target, ['diff', '--stat', 'HEAD', tree]).trim() : ''
+    console.log(stat || (hasChanges ? '仅文件模式或树元数据有变更。' : '没有需要同步的改动。'))
+    if (options.apply && hasChanges) git(target, ['read-tree', '-m', '-u', 'HEAD', tree])
     console.log(options.apply ? '同步结果已写入工作区与暂存区；请检查并测试后单独提交。未提交、未推送。' : '以上为预览；添加 --apply 才会写入工作区与暂存区。')
   } finally {
     const relative = path.relative(os.tmpdir(), temporary)

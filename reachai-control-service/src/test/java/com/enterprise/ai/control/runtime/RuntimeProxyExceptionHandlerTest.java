@@ -116,32 +116,32 @@ class RuntimeProxyExceptionHandlerTest {
     }
 
     @Test
-    void reportsWorkflowAuthoringTimeoutAsActionableGatewayTimeout() throws Exception {
+    void reportsRuntimeReadTimeoutAsActionableGatewayTimeout() throws Exception {
         RuntimeProxyClient runtimeClient = mock(RuntimeProxyClient.class);
-        Map<String, Object> request = Map.of("instruction", "narrow edit");
-        when(runtimeClient.editWorkflowProposal(request))
+        Map<String, Object> request = Map.of("workflowId", "wf-1");
+        when(runtimeClient.debugWorkflowRun(request))
                 .thenThrow(new RetryableException(
                         500,
-                        "Read timed out executing POST http://runtime/api/workflows/studio/proposals/edit",
+                        "Read timed out executing POST http://runtime/api/workflows/studio/debug-run",
                         Request.HttpMethod.POST,
                         (Long) null,
                         Request.create(
                                 Request.HttpMethod.POST,
-                                "/api/workflows/studio/proposals/edit",
+                                "/api/workflows/studio/debug-run",
                                 Map.of(),
                                 null,
                                 StandardCharsets.UTF_8,
                                 null)));
 
         mockMvc(runtimeClient)
-                .perform(post("/api/workflows/studio/proposals/edit")
+                .perform(post("/api/workflows/studio/debug-run")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"instruction\":\"narrow edit\"}"))
+                        .content("{\"workflowId\":\"wf-1\"}"))
                 .andExpect(status().isGatewayTimeout())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.code").value(504))
                 .andExpect(jsonPath("$.message").value(
-                        "Workflow AI 编排超时，当前工作副本未变更。请缩小修改范围后重新生成；如持续失败，请检查 Runtime 与模型服务。"));
+                        "ReachAI Runtime 请求超时，当前操作可能尚未完成。请稍后重试；如持续失败，请检查 Runtime 与模型服务。"));
     }
 
     private static MockMvc mockMvc(RuntimeProxyClient runtimeClient) {

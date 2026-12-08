@@ -30,18 +30,6 @@ import com.enterprise.ai.runtime.workflow.RuntimeWorkflowReleaseValidationServic
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowVersionEntity;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowVersionMapper;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowWebhookDispatcher;
-import com.enterprise.ai.runtime.workflow.authoring.AgentScopeWorkflowAuthoringAgentAdapter;
-import com.enterprise.ai.runtime.workflow.authoring.WorkflowAuthoringAgentAdapter;
-import com.enterprise.ai.runtime.workflow.authoring.WorkflowAuthoringRequest;
-import com.enterprise.ai.runtime.workflow.authoring.WorkflowAuthoringResult;
-import com.enterprise.ai.runtime.workflow.layout.RuntimeWorkflowCanvasLayoutService;
-import com.enterprise.ai.runtime.workflow.mutation.RuntimeWorkflowGraphMutationService;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalEditRequest;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalEditService;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalRepairService;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalResourceView;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalValidationService;
-import com.enterprise.ai.runtime.workflow.RuntimeWorkflowDocumentCanonicalizer;
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
@@ -644,56 +632,6 @@ class RuntimeWaveBHardeningTest {
         when(mockService.triggerWebhook(any(), any())).thenReturn(mock(RuntimeAutomationViews.OccurrenceView.class));
         assertEquals(202, controller.triggerWebhook(validReq, targetKey,
                 new RuntimeAutomationViews.WebhookTriggerRequest("{}", Map.of(), "deliv-1")).getStatusCode().value());
-    }
-
-    @Test
-    void authoringEditForwardsPageActionsAndRepairAndAuthoringPromptsExposeAllContracts() throws Exception {
-        WorkflowAuthoringAgentAdapter adapter = mock(WorkflowAuthoringAgentAdapter.class);
-        ArgumentCaptor<WorkflowAuthoringRequest> reqCaptor = ArgumentCaptor.forClass(WorkflowAuthoringRequest.class);
-        GraphSpec graph = GraphSpec.builder()
-                .entryNodeId("ans")
-                .exitNodeIds(List.of("ans"))
-                .node(GraphSpec.Node.builder().id("ans").type("ANSWER").config(Map.of("template", "ok")).build())
-                .build();
-        when(adapter.author(reqCaptor.capture())).thenReturn(new WorkflowAuthoringResult(
-                WorkflowAuthoringResult.Status.SUCCEEDED, WorkflowAuthoringResult.PROVIDER, "ok",
-                List.of(), graph, List.of(), List.of(), 1, null, List.of(), "auth-1"));
-
-        RuntimeWorkflowProposalEditService editService = new RuntimeWorkflowProposalEditService(
-                objectMapper,
-                new RuntimeWorkflowCanvasLayoutService(objectMapper),
-                adapter,
-                new RuntimeWorkflowDocumentCanonicalizer(objectMapper));
-        RuntimeWorkflowProposalResourceView pageAction = new RuntimeWorkflowProposalResourceView(
-                "PAGE_ACTION", "searchOrders", "erp.orders.searchOrders", null, "erp", "查询订单", Map.of());
-        editService.edit(new RuntimeWorkflowProposalEditRequest(
-                "wf-1", "Orders", "加上查询页面动作", "erp", "PAGE_ASSISTANT", "mdl-1",
-                Map.of(), graph, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(pageAction)));
-
-        assertEquals(List.of(pageAction), reqCaptor.getValue().availableResources().get("pageActions"));
-
-        // Verify repairSystemPrompt & AgentScopeWorkflowAuthoringAgentAdapter.systemPrompt include SET_INPUT_SCHEMA, SET_ENV, SET_CONVERSATION_VARIABLES & MCP_CALL
-        RuntimeWorkflowProposalRepairService repairService = new RuntimeWorkflowProposalRepairService(
-                objectMapper, mock(RuntimeModelServiceClient.class),
-                new RuntimeWorkflowGraphMutationService(objectMapper),
-                mock(RuntimeWorkflowProposalValidationService.class));
-        Method repairPromptMethod = RuntimeWorkflowProposalRepairService.class.getDeclaredMethod("repairSystemPrompt");
-        repairPromptMethod.setAccessible(true);
-        String repairPrompt = (String) repairPromptMethod.invoke(repairService);
-        for (String expected : List.of("SET_INPUT_SCHEMA", "SET_ENV", "SET_CONVERSATION_VARIABLES", "MCP_CALL", "DOCUMENT_EXTRACT", "LIST_OPERATOR")) {
-            assertTrue(repairPrompt.contains(expected), "Repair prompt missing: " + expected);
-        }
-
-        AgentScopeWorkflowAuthoringAgentAdapter authoringAdapter = new AgentScopeWorkflowAuthoringAgentAdapter(
-                objectMapper, mock(RuntimeModelServiceClient.class), null,
-                new RuntimeWorkflowGraphMutationService(objectMapper),
-                mock(RuntimeWorkflowProposalValidationService.class));
-        Method sysPromptMethod = AgentScopeWorkflowAuthoringAgentAdapter.class.getDeclaredMethod("systemPrompt");
-        sysPromptMethod.setAccessible(true);
-        String authoringPrompt = (String) sysPromptMethod.invoke(authoringAdapter);
-        for (String expected : List.of("SET_INPUT_SCHEMA", "SET_ENV", "SET_CONVERSATION_VARIABLES", "MCP_CALL", "DOCUMENT_EXTRACT", "LIST_OPERATOR", "KNOWLEDGE_WRITE")) {
-            assertTrue(authoringPrompt.contains(expected), "Authoring prompt missing: " + expected);
-        }
     }
 
     private static void registerPublishedWorkflow(RuntimeWorkflowDefinitionMapper wfMapper,

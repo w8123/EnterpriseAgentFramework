@@ -30,6 +30,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -41,10 +42,15 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import jakarta.annotation.PreDestroy;
 
 /**
  * Governed Runtime execution & signal/resume service for published project Workflows.
@@ -76,8 +82,14 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
     private volatile RuntimeRunLifecycleService runLifecycleService;
     private volatile RuntimeWorkflowConversationService conversationService;
 
-    private final ConcurrentHashMap<String, RuntimeWorkflowWebhookDispatcher.CallbackConfig> callbackConfigs =
-            new ConcurrentHashMap<>();
+    private static final int MAX_CALLBACK_CONFIGS = 2_000;
+    private final Map<String, RuntimeWorkflowWebhookDispatcher.CallbackConfig> callbackConfigs =
+            Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, RuntimeWorkflowWebhookDispatcher.CallbackConfig> eldest) {
+                    return size() > MAX_CALLBACK_CONFIGS;
+                }
+            });
     private final ConcurrentHashMap<String, RuntimeGraphSpecExecutionCancellation> activeCancellations =
             new ConcurrentHashMap<>();
 
@@ -140,16 +152,27 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
         this.conversationService = conversationService;
     }
 
-    private final ExecutorService asyncExecutor = Executors.newCachedThreadPool(runnable -> {
-        Thread thread = new Thread(runnable, "reachai-project-wf-exec");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final AtomicInteger asyncThreadSeq = new AtomicInteger(1);
+    private final ExecutorService asyncExecutor = new ThreadPoolExecutor(
+            4, 32, 60L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(256),
+            runnable -> {
+                Thread thread = new Thread(runnable, "reachai-project-wf-exec-" + asyncThreadSeq.getAndIncrement());
+                thread.setDaemon(true);
+                return thread;
+            },
+            new ThreadPoolExecutor.AbortPolicy());
     private final ScheduledExecutorService timeoutScheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "reachai-project-wf-timeout");
         thread.setDaemon(true);
         return thread;
     });
+
+    @PreDestroy
+    void shutdownExecutors() {
+        asyncExecutor.shutdown();
+        timeoutScheduler.shutdown();
+    }
 
     public record RunRequest(
             Long projectId,
@@ -408,23 +431,36 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
         RuntimeGraphSpecExecutionCancellation cancellation = new RuntimeGraphSpecExecutionCancellation();
         activeCancellations.put(executionId, cancellation);
         ScheduledFuture<?> timeoutTask = scheduleTimeout(cancellation, resolveTimeoutMs(request.timeoutMs()));
-        CompletableFuture.runAsync(() -> {
-            try {
-                executeAndPersist(executionId, traceId, startedAt, target, storageScope, identity, request,
-                        fingerprint, callback, RuntimeGraphSpecExecutionEventSink.NOOP, cancellation);
-            } catch (RuntimeException ex) {
-                ExecutionView failed = new ExecutionView(
-                        executionId, traceId, target.projectCode(), target.workflowId(), target.workflowCode(),
-                        target.versionId(), "FAILED", false, false, "WORKFLOW_EXECUTION_FAILED",
-                        null, null, null, null, null, null, ex.getMessage(), startedAt, Instant.now().toString(),
-                        idempotencyKey, businessKey);
-                executionStore.save(target.projectId(), storageScope, failed, fingerprint, null);
-                dispatchWebhook(executionId, callback, failed);
-            } finally {
-                timeoutTask.cancel(false);
-                activeCancellations.remove(executionId, cancellation);
-            }
-        }, asyncExecutor);
+        try {
+            CompletableFuture.runAsync(() -> {
+                try {
+                    executeAndPersist(executionId, traceId, startedAt, target, storageScope, identity, request,
+                            fingerprint, callback, RuntimeGraphSpecExecutionEventSink.NOOP, cancellation);
+                } catch (RuntimeException ex) {
+                    ExecutionView failed = new ExecutionView(
+                            executionId, traceId, target.projectCode(), target.workflowId(), target.workflowCode(),
+                            target.versionId(), "FAILED", false, false, "WORKFLOW_EXECUTION_FAILED",
+                            null, null, null, null, null, null, ex.getMessage(), startedAt, Instant.now().toString(),
+                            idempotencyKey, businessKey);
+                    executionStore.save(target.projectId(), storageScope, failed, fingerprint, null);
+                    dispatchWebhook(executionId, callback, failed);
+                } finally {
+                    timeoutTask.cancel(false);
+                    activeCancellations.remove(executionId, cancellation);
+                }
+            }, asyncExecutor);
+        } catch (RejectedExecutionException overloaded) {
+            timeoutTask.cancel(false);
+            activeCancellations.remove(executionId, cancellation);
+            callbackConfigs.remove(executionId);
+            ExecutionView failed = new ExecutionView(
+                    executionId, traceId, target.projectCode(), target.workflowId(), target.workflowCode(),
+                    target.versionId(), "FAILED", false, false, "WORKFLOW_EXECUTION_OVERLOADED",
+                    null, null, null, null, null, null, "工作流异步执行队列已满，请稍后重试",
+                    startedAt, Instant.now().toString(), idempotencyKey, businessKey);
+            executionStore.save(target.projectId(), storageScope, failed, fingerprint, null);
+            throw new ExecutionException(429, "WORKFLOW_EXECUTION_OVERLOADED", "工作流异步执行队列已满，请稍后重试");
+        }
         return initial;
     }
 
@@ -1387,9 +1423,6 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
 
     private void registerCallback(String executionId, RuntimeWorkflowWebhookDispatcher.CallbackConfig callback) {
         if (callback != null) {
-            if (callbackConfigs.size() > 2_000) {
-                callbackConfigs.clear();
-            }
             callbackConfigs.put(executionId, callback);
         }
     }

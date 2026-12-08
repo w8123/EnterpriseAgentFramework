@@ -7,7 +7,6 @@ import com.enterprise.ai.control.aicoding.application.AiCodingManagedExecutionSt
 import com.enterprise.ai.control.aicoding.application.AiCodingTaskApplicationService;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskDetailView;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskView;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.HandoffPackageView;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformConsoleAuthInterceptor;
 import com.enterprise.ai.control.identity.PlatformPermissionGrant;
@@ -82,16 +81,12 @@ class AiCodingTaskConsoleScopeTest {
     }
 
     @Test
-    void otherTaskKindsStillIssueHandoffs() throws Exception {
+    void nonOnboardingTasksAlsoReturnGoneOnLegacyHandoffsRoute() throws Exception {
         stubTask("t-page", "orders");
         when(tasks.detail("t-page").task().taskKind()).thenReturn("PAGE_ANALYSIS");
-        when(handoffs.issue(eq("t-page"), anyString(), eq("builder"))).thenReturn(new HandoffPackageView(
-                "reachai.ai-coding.handoff-package.v1", "t-page", "h-1", "1", "CODEX", "https://example.test/activate",
-                "fixture-code", LocalDateTime.now().plusHours(1), "fixture prompt", 14, null));
         mvc.perform(post("/api/ai-coding-console/tasks/t-page/handoffs")
                         .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.taskId").value("t-page"));
+                .andExpect(status().isGone());
         verify(handoffs).issue(eq("t-page"), anyString(), eq("builder"));
     }
 
@@ -134,7 +129,7 @@ class AiCodingTaskConsoleScopeTest {
     @Test
     void legacyIssuanceAndActivationRoutesAreGoneByDefault() throws Exception {
         var service = new AiCodingHandoffApplicationService(null, null, null, new AiCodingTaskProperties(),
-                null, null, null, null, null);
+                null, null, null);
         var defaultMvc = MockMvcBuilders.standaloneSetup(
                 new AiCodingTaskConsoleController(tasks, service, managed, mock(AiCodingManagedExecutionStreamService.class)),
                 new AiCodingHandoffController(service)).build();

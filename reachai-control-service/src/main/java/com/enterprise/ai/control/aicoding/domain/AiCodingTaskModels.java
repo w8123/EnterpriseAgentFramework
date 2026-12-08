@@ -203,23 +203,6 @@ public final class AiCodingTaskModels {
             List<String> blockers) {
     }
 
-    public record HandoffIssueCommand(String issuedBy) {
-    }
-
-    public record HandoffPackageView(
-            String schema,
-            String taskId,
-            String handoffId,
-            String protocolVersion,
-            String executorProvider,
-            String activationUrl,
-            String activationCode,
-            LocalDateTime activationExpiresAt,
-            String prompt,
-            int promptCharacters,
-            Integer promptCharacterLimit) {
-    }
-
     public record ActivationClient(String provider, String sessionRef) {
     }
 
@@ -236,17 +219,7 @@ public final class AiCodingTaskModels {
             String taskToken,
             String taskRoot,
             LocalDateTime tokenExpiresAt,
-            LocalDateTime leaseExpiresAt,
-            ClientSetupView clientSetup) {
-    }
-
-    public record ClientSetupView(
-            String schema,
-            String shell,
-            String encoding,
-            String scriptVersion,
-            String sha256,
-            String payload) {
+            LocalDateTime leaseExpiresAt) {
     }
 
     public record CredentialPolicyView(

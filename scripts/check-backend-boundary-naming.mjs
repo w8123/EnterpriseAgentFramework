@@ -485,7 +485,7 @@ assertIncludes(
   'reachai-control-service/src/main/java/com/enterprise/ai/control/aiassist/ControlAiAssistSkillController.java',
   '@RequestMapping("/api/ai-assist")')
 assertIncludes(
-  'reachai-control-service/src/main/java/com/enterprise/ai/control/aicoding/application/AiCodingHandoffPromptFactory.java',
+  'reachai-control-service/src/main/java/com/enterprise/ai/control/aicoding/application/AiCodingHandoffApplicationService.java',
   'package com.enterprise.ai.control.aicoding.application;')
 assertIncludes(
   'ai-admin-front/scripts/check-page-workbench-ui.mjs',

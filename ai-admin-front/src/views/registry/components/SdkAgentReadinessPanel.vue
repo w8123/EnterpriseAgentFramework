@@ -1,16 +1,21 @@
 <template>
-  <LiquidGlassCard v-if="canReadProject" as="section" source="wallpaper" class="sdk-readiness" aria-label="代码 Agent 接入">
+  <LiquidGlassCard v-if="shouldRenderPanel" as="section" source="wallpaper" class="sdk-readiness" aria-label="代码 Agent 接入">
     <header>
       <h2>代码 Agent 接入</h2>
-      <LiquidGlassButton v-if="canRead" size="small" :loading="loadingList || loadingDetail" :disabled="scanning" @click="loadList">刷新依赖状态</LiquidGlassButton>
+      <div class="header-tools">
+        <LiquidGlassButton v-if="canRead" size="small" :loading="loadingList || loadingDetail" :disabled="scanning" @click="loadList">刷新依赖状态</LiquidGlassButton>
+        <LiquidGlassButton v-if="canScan && showResourceGrantsAction" size="small" @click="emit('open-resource-grants', {})">项目资源授权</LiquidGlassButton>
+      </div>
     </header>
     <SdkAgentRegistrationAttempts v-if="canReadAttempts" :key="platformSessionId || ''" :project-id="projectId"
-      :project-code="projectCode" :refresh="attemptsRefresh" />
-    <LiquidGlassButton v-if="canReadAttempts && !canRead" size="small" @click="attemptsRefresh++">刷新登记状态</LiquidGlassButton>
+      :project-code="projectCode" :refresh="attemptsRefresh" :can-manage-grants="canScan && showResourceGrantsAction"
+      :external-items="attemptItems" :external-failed="attemptsFailed"
+      @open-resource-grants="emit('open-resource-grants', $event)" />
+    <LiquidGlassButton v-if="canReadAttempts && !canRead" size="small" @click="loadAttempts">刷新登记状态</LiquidGlassButton>
     <p v-if="!canRead">查看依赖状态需要本项目 Agent 和 Workflow 的读取权限。</p>
     <p v-else-if="listError" role="alert">{{ listError }}</p>
     <p v-else-if="loadingList" role="status">正在读取已登记的 Agent…</p>
-    <p v-else-if="!agents.length">尚无已登记的代码 Agent。业务服务登记成功后，刷新即可查看其依赖。</p>
+    <p v-else-if="!agents.length">当前项目尚未声明代码 Agent（高阶可选）。若采用混合模式，可直接在 Workflow Studio 编排业务方法与 Agent。</p>
     <template v-else>
       <LiquidGlassSelect v-if="agents.length > 1" v-model="selected" aria-label="选择代码 Agent" :disabled="scanning">
         <el-option v-for="agent in agents" :key="agent.id" :value="agent.id" :label="agent.name + ' · ' + agent.sourceCode" />
@@ -30,7 +35,16 @@
         <p v-if="detail.configStatus === 'ACTIVE' && detail.workflows.some(flow => flow.activeVersion && flow.pinnedVersions?.length && !flow.pinnedByActiveAgent)">当前 Agent 仍绑定先前发布的版本。要采用新的 Workflow 版本，请提高 Java Agent 修订并重新登记、发布。</p>
         <ul class="dependency-list">
           <li>
-            <div class="asset-line"><strong>模型</strong><code>{{ detail.model.alias }}</code><span>{{ modelLabel }}</span></div>
+            <div class="asset-line">
+              <strong>模型</strong><code>{{ detail.model.alias }}</code><span>{{ modelLabel }}</span>
+              <LiquidGlassButton
+                v-if="canScan && showResourceGrantsAction && detail.model.status !== 'AVAILABLE'"
+                size="small"
+                @click="emit('open-resource-grants', { modelAlias: detail.model.alias })"
+              >
+                配置模型别名授权
+              </LiquidGlassButton>
+            </div>
             <p v-if="detail.model.status !== 'AVAILABLE'">请平台管理员核对该项目的模型别名和启用的模型实例，再刷新状态。</p>
           </li>
           <li v-for="flow in detail.workflows" :key="flow.code">
@@ -70,6 +84,7 @@ import { listAgents } from '@/api/workflow'
 import MethodRevisionCoverage from './MethodRevisionCoverage.vue'
 import SdkAgentRegistrationAttempts from './SdkAgentRegistrationAttempts.vue'
 import { getSdkAgentReadiness } from '@/api/agent'
+import { getPendingAgentRegistrations, type SdkAgentRegistrationAttempt } from '@/api/sdkAgentRegistration'
 import { triggerSdkCapabilityScan } from '@/api/scanProject'
 import type { Agent, SdkAgentReadiness } from '@/types/agent'
 import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
@@ -78,7 +93,16 @@ import { hasPlatformResourcePermission, PLATFORM_PERMISSION_AGENT_READ, PLATFORM
 import { LiquidGlassButton, LiquidGlassCard, LiquidGlassSelect } from '@/components/common/liquid-glass'
 import { projectCapabilityWorkspaceLocation } from '@/views/capability/businessCapabilityRoutes'
 
-const props = defineProps<{ projectId: number; projectCode: string }>()
+const props = defineProps<{
+  projectId: number
+  projectCode: string
+  hideWhenEmpty?: boolean
+  showResourceGrantsAction?: boolean
+  refreshTrigger?: number
+}>()
+const emit = defineEmits<{
+  'open-resource-grants': [payload: { modelAlias?: string; executorAlias?: string }]
+}>()
 const scope = computed(() => ({ projectCode: props.projectCode, projectId: String(props.projectId) }))
 const reviewLocation = computed(() => projectCapabilityWorkspaceLocation({ id: props.projectId, projectCode: props.projectCode }))
 const permitted = (permission: string) => hasPlatformResourcePermission(platformSessionUser.value?.permissionGrants,
@@ -86,6 +110,8 @@ const permitted = (permission: string) => hasPlatformResourcePermission(platform
 const canReadProject = computed(() => !!platformSessionId.value && permitted(PLATFORM_PERMISSION_READ))
 const canReadAttempts = computed(() => canReadProject.value && permitted(PLATFORM_PERMISSION_AGENT_READ))
 const attemptsRefresh = ref(0)
+const attemptItems = ref<SdkAgentRegistrationAttempt[]>([])
+const attemptsFailed = ref(false)
 const canRead = computed(() => canReadProject.value && [PLATFORM_PERMISSION_AGENT_READ, PLATFORM_PERMISSION_WORKFLOW_READ].every(permitted))
 const canScan = computed(() => permitted(PLATFORM_PERMISSION_WRITE))
 const canPublishAgent = computed(() => permitted(PLATFORM_PERMISSION_AGENT_PUBLISH))
@@ -101,6 +127,28 @@ const detailError = ref('')
 const scanMessage = ref('')
 let generation = 0
 let detailRequest = 0
+let attemptsRequest = 0
+
+async function loadAttempts() {
+  const request = ++attemptsRequest
+  attemptItems.value = []
+  attemptsFailed.value = false
+  if (!canReadAttempts.value || !props.projectId || !props.projectCode) return
+  try {
+    const { data } = await getPendingAgentRegistrations(props.projectId, props.projectCode)
+    if (request !== attemptsRequest) return
+    if (data.projectId !== props.projectId || data.projectCode !== props.projectCode || !Array.isArray(data.items)) throw new Error()
+    attemptItems.value = data.items
+  } catch {
+    if (request === attemptsRequest) attemptsFailed.value = true
+  }
+}
+
+const shouldRenderPanel = computed(() => {
+  if (!canReadProject.value) return false
+  if (!props.hideWhenEmpty) return true
+  return agents.value.length > 0 || attemptItems.value.length > 0 || Boolean(listError.value) || attemptsFailed.value
+})
 const labels: Record<string, string> = {
   DRAFT: '待发布', CHANGED: '新修订待发布', PUBLISHED: '已发布', ARCHIVED: '已归档', NOT_REGISTERED: '尚未登记',
   ACCEPTED: '契约已就绪', PENDING_REVIEW: '契约待接纳', NOT_SYNCED: '尚未同步', DISABLED: '已停用',
@@ -120,6 +168,7 @@ const needsScan = computed(() => detail.value?.workflows.some(flow => flow.metho
 
 async function loadList() {
   attemptsRefresh.value++
+  void loadAttempts()
   const request = ++generation
   ++detailRequest
   if (!canRead.value || !props.projectId || !props.projectCode) return
@@ -182,17 +231,21 @@ async function scan() {
 }
 
 watch(selected, () => { scanMessage.value = ''; void loadDetail() }, { flush: 'sync' })
-watch(() => [props.projectId, props.projectCode, canRead.value, platformSessionId.value], () => {
+watch(() => props.refreshTrigger, (next, prev) => {
+  if (next !== undefined && next !== prev) void loadList()
+})
+watch(() => [props.projectId, props.projectCode, canRead.value, canReadAttempts.value, platformSessionId.value], () => {
   selected.value = ''; agents.value = []; detail.value = null
+  attemptItems.value = []; attemptsFailed.value = false
   loadingList.value = false; loadingDetail.value = false; scanning.value = false; scanMessage.value = ''
   void loadList()
 }, { immediate: true })
-onScopeDispose(() => { generation++; detailRequest++ })
+onScopeDispose(() => { generation++; detailRequest++; attemptsRequest++ })
 </script>
 
 <style scoped>
 .sdk-readiness { min-width: 0; padding: var(--space-5, 20px); }
-header, .asset-line { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+header, .header-tools, .asset-line { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
 header { justify-content: space-between; margin-bottom: 12px; }
 h2 { margin: 0; font-size: 1.05rem; }
 p, .asset-line > span { color: var(--text-secondary); }

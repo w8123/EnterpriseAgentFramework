@@ -1,22 +1,29 @@
 <template>
   <div
     class="canvas-operator-panel glass-surface-shell liquid-glass-host"
-    aria-label="画布工具"
+    role="toolbar"
+    aria-label="画布视图与编辑工具"
     @mousedown.stop
     @click.stop
   >
     <LiquidGlassLayer :bezel="14" :depth="24" />
-    <el-tooltip content="搜索节点 Ctrl+F" placement="top">
-      <el-button :icon="Search" circle aria-label="搜索节点" @click="emit('search')" />
+    <el-tooltip content="缩小画布" placement="top">
+      <el-button :icon="ZoomOut" circle aria-label="缩小画布" @click="emit('zoom-out')" />
     </el-tooltip>
-    <el-tooltip :content="boxSelectMode ? '退出框选（切换回拖拽平移）' : '框选多选节点（也可按住 Shift 框选）'" placement="top">
-      <el-button
-        :icon="Select"
-        circle
-        :class="{ 'is-active': boxSelectMode }"
-        aria-label="框选多选模式"
-        @click="emit('toggle-box-select')"
-      />
+    <el-tooltip content="适应画布 Ctrl+1" placement="top">
+      <button type="button" class="zoom-readout" aria-label="当前缩放比例，点击适应画布" @click="emit('fit')">
+        {{ zoomPercent }}%
+      </button>
+    </el-tooltip>
+    <el-tooltip content="放大画布" placement="top">
+      <el-button :icon="ZoomIn" circle aria-label="放大画布" @click="emit('zoom-in')" />
+    </el-tooltip>
+    <el-divider direction="vertical" />
+    <el-tooltip content="聚焦画布 Ctrl+1" placement="top">
+      <el-button :icon="Aim" circle aria-label="聚焦画布" @click="emit('fit')" />
+    </el-tooltip>
+    <el-tooltip content="自动整理 Ctrl+O" placement="top">
+      <el-button :icon="Rank" circle aria-label="自动整理" :loading="layoutRunning" @click="emit('layout')" />
     </el-tooltip>
     <el-tooltip content="添加画布便签" placement="top">
       <el-button :icon="EditPen" circle aria-label="添加画布便签" :disabled="readOnly" @click="emit('add-note')" />
@@ -38,38 +45,28 @@
     <el-tooltip content="重做 Ctrl+Y" placement="top">
       <el-button :icon="RefreshRight" circle aria-label="重做" :disabled="readOnly || !canRedo" @click="emit('redo')" />
     </el-tooltip>
-    <el-divider direction="vertical" />
-    <el-tooltip content="复制 Ctrl+C" placement="top">
-      <el-button :icon="CopyDocument" circle aria-label="复制节点" :disabled="!canCopy" @click="emit('copy')" />
-    </el-tooltip>
-    <el-tooltip content="粘贴 Ctrl+V" placement="top">
-      <el-button :icon="Files" circle aria-label="粘贴节点" :disabled="readOnly || !canPaste" @click="emit('paste')" />
-    </el-tooltip>
-    <el-tooltip content="折叠/展开节点" placement="top">
-      <el-button :icon="Operation" circle aria-label="折叠或展开节点" :disabled="!hasSelectedNode" @click="emit('toggle-collapse')" />
-    </el-tooltip>
-    <el-divider direction="vertical" />
-    <el-tooltip content="自动整理 Ctrl+O" placement="top">
-      <el-button :icon="Rank" circle aria-label="自动整理" :loading="layoutRunning" @click="emit('layout')" />
-    </el-tooltip>
-    <el-tooltip content="聚焦画布 Ctrl+1" placement="top">
-      <el-button :icon="Aim" circle aria-label="聚焦画布" @click="emit('fit')" />
-    </el-tooltip>
-    <el-tooltip content="缩小" placement="top">
-      <el-button :icon="ZoomOut" circle aria-label="缩小画布" @click="emit('zoom-out')" />
-    </el-tooltip>
-    <el-tooltip content="放大" placement="top">
-      <el-button :icon="ZoomIn" circle aria-label="放大画布" @click="emit('zoom-in')" />
-    </el-tooltip>
+    <template v-if="hasSelectedNode || canPaste">
+      <el-divider direction="vertical" class="node-edit-divider" />
+      <el-tooltip content="复制 Ctrl+C" placement="top">
+        <el-button class="node-edit-btn" :icon="CopyDocument" circle aria-label="复制节点" :disabled="!canCopy" @click="emit('copy')" />
+      </el-tooltip>
+      <el-tooltip content="粘贴 Ctrl+V" placement="top">
+        <el-button class="node-edit-btn" :icon="Files" circle aria-label="粘贴节点" :disabled="readOnly || !canPaste" @click="emit('paste')" />
+      </el-tooltip>
+      <el-tooltip content="折叠/展开节点" placement="top">
+        <el-button class="node-edit-btn" :icon="Operation" circle aria-label="折叠或展开节点" :disabled="!hasSelectedNode" @click="emit('toggle-collapse')" />
+      </el-tooltip>
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { Aim, Connection, CopyDocument, EditPen, Files, Operation, Rank, RefreshLeft, RefreshRight, Search, Select, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
+import { computed } from 'vue'
+import { Aim, Connection, CopyDocument, EditPen, Files, Operation, Rank, RefreshLeft, RefreshRight, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
 import LiquidGlassLayer from '@/components/common/LiquidGlassLayer.vue'
 
-/** Floating canvas tools; each button mirrors a keyboard shortcut handled by the Studio page. */
-defineProps<{
+/** Bottom-left floating viewport and history controls; mirrors Studio keyboard shortcuts. */
+const props = defineProps<{
   readOnly: boolean
   canUndo: boolean
   canRedo: boolean
@@ -77,13 +74,13 @@ defineProps<{
   canPaste: boolean
   hasSelectedNode: boolean
   layoutRunning: boolean
-  boxSelectMode?: boolean
   relHighlightActive?: boolean
+  zoom?: number
 }>()
 
+const zoomPercent = computed(() => Math.round((props.zoom ?? 0.9) * 100))
+
 const emit = defineEmits<{
-  search: []
-  'toggle-box-select': []
   'add-note': []
   'toggle-rel-highlight': []
   undo: []
@@ -101,26 +98,25 @@ const emit = defineEmits<{
 <style scoped lang="scss">
 .canvas-operator-panel {
   position: absolute;
-  left: 18px;
-  right: auto;
-  top: 18px;
-  bottom: auto;
+  left: 16px;
+  bottom: 16px;
   z-index: 8;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 6px 8px;
-  border-radius: var(--radius-xl);
-  max-width: calc(100% - 36px);
+  gap: 2px;
+  height: 40px;
+  padding: 0 6px;
+  border-radius: 12px;
+  max-width: calc(100% - 32px);
   overflow-x: auto;
   overflow-y: hidden;
-  transition: padding 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+  transition: box-shadow var(--transition-fast), background var(--transition-fast);
 }
 
 .canvas-operator-panel .el-button {
   flex-shrink: 0;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   margin-left: 0;
   border-color: transparent;
   border-radius: 7px;
@@ -139,22 +135,50 @@ const emit = defineEmits<{
   color: var(--text-disabled);
 }
 
-.canvas-operator-panel .el-button:focus-visible {
+.canvas-operator-panel .el-button:focus-visible,
+.zoom-readout:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: -1px;
 }
 
+.zoom-readout {
+  flex-shrink: 0;
+  min-width: 44px;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.zoom-readout:hover {
+  background: var(--el-fill-color-light);
+  color: var(--text-primary);
+}
+
 .canvas-operator-panel :deep(.el-divider) {
+  height: 14px;
   margin: 0 3px;
   border-color: var(--border-divider);
 }
 
-@media (max-width: 760px) {
-  .canvas-operator-panel {
-    left: 86px;
-    max-width: calc(100% - 100px);
+@media (max-width: 1120px) {
+  .node-edit-divider,
+  .node-edit-btn {
+    display: none;
   }
 }
 
-
+@media (max-width: 760px) {
+  .canvas-operator-panel {
+    bottom: 64px;
+  }
+}
 </style>

@@ -1,22 +1,13 @@
 <template>
-  <div class="canvas-statusbar">
+  <div
+    class="canvas-statusbar glass-surface-shell liquid-glass-host"
+    role="toolbar"
+    aria-label="草稿检查与变量"
+    @mousedown.stop
+    @click.stop
+  >
+    <LiquidGlassLayer :bezel="14" :depth="24" />
     <div class="status-left">
-      <el-tooltip :content="toolsOpen ? '收起画布工具' : '展开画布工具'" placement="top">
-        <button
-          class="status-pill canvas-tools-pill"
-          :class="{ active: toolsOpen }"
-          type="button"
-          :aria-expanded="toolsOpen"
-          @click="emit('toggle-tools')"
-        >
-          <el-icon><Operation /></el-icon>
-          <strong>工具</strong>
-          <el-icon class="operator-caret">
-            <ArrowUp v-if="!toolsOpen" />
-            <ArrowDown v-else />
-          </el-icon>
-        </button>
-      </el-tooltip>
       <button
         class="status-pill"
         :class="{
@@ -33,6 +24,7 @@
         <strong>{{ validationLabel }}</strong>
         <em>草稿检查</em>
       </button>
+      <span class="dock-divider" aria-hidden="true"></span>
       <button
         class="status-pill"
         :class="{ active: inspectorPanel === 'variables', warning: (activeMockCount || 0) > 0 }"
@@ -45,89 +37,78 @@
         <em>{{ variableCount }}</em>
         <span v-if="(activeMockCount || 0) > 0" class="mock-pill">Mock {{ activeMockCount }}</span>
       </button>
-      <button
-        v-if="!hideAi"
-        class="status-pill smart-edit-pill"
-        :class="{ active: aiOpen }"
-        type="button"
-        :aria-expanded="aiOpen"
-        @click="emit('toggle-ai')"
-      >
-        <el-icon><MagicStick /></el-icon>
-        <strong>AI 编排</strong>
-      </button>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ArrowDown, ArrowUp, MagicStick, Operation } from '@element-plus/icons-vue'
+import LiquidGlassLayer from '@/components/common/LiquidGlassLayer.vue'
 
-/** Bottom bar of the canvas: toggles for the tools, draft checks, variables and AI editing. */
+/** Bottom-center floating dock: toggles for draft checks and variables. */
 defineProps<{
-  toolsOpen: boolean
   inspectorPanel: 'validation' | 'variables' | null
   validationLabel: string
   validationTagType: 'danger' | 'warning' | 'success' | 'info'
   variableCount: number
   activeMockCount?: number
-  aiOpen: boolean
-  /** View-only roles cannot use AI editing. */
-  hideAi?: boolean
 }>()
 
 const emit = defineEmits<{
-  'toggle-tools': []
   'toggle-inspector': [panel: 'validation' | 'variables']
-  'toggle-ai': []
 }>()
 </script>
 
 <style scoped lang="scss">
 .canvas-statusbar {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 7;
-  display: flex;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 8;
+  display: inline-flex;
   align-items: center;
-  justify-content: flex-start;
-  gap: 8px;
-  min-height: 52px;
-  padding: 8px 18px;
-  border-top: 1px solid var(--border-glass-edge);
-  background: var(--surface-glass-shell);
-  -webkit-backdrop-filter: blur(var(--glass-blur-shell)) saturate(var(--glass-saturation));
-  backdrop-filter: blur(var(--glass-blur-shell)) saturate(var(--glass-saturation));
+  height: 40px;
+  padding: 0 6px;
+  border-radius: 12px;
+  max-width: calc(100% - 32px);
 }
 
 .status-left {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  gap: 2px;
   min-width: 0;
+}
+
+.dock-divider {
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  flex-shrink: 0;
+  background: var(--border-divider);
 }
 
 .status-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  min-height: 32px;
+  gap: 6px;
+  height: 28px;
   padding: 0 10px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid transparent;
   border-radius: 8px;
-  background: var(--surface-solid-control);
+  background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
   font-size: 12px;
   font-family: inherit;
-  transition: border-color var(--transition-fast), background var(--transition-fast);
+  white-space: nowrap;
+  transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
 }
 
 .status-pill:hover {
-  border-color: var(--border-focus);
+  background: var(--el-fill-color-light);
   color: var(--text-primary);
 }
 
@@ -148,24 +129,12 @@ const emit = defineEmits<{
 
 .status-pill em {
   color: var(--text-muted);
+  font-size: 11.5px;
 }
 
 .status-pill.active {
-  border-color: var(--el-color-primary-light-5);
+  border-color: color-mix(in srgb, var(--brand-primary) 26%, transparent);
   background: var(--el-color-primary-light-9);
-  color: var(--brand-primary);
-}
-
-.canvas-tools-pill {
-  color: var(--brand-primary);
-}
-
-.canvas-tools-pill.active {
-  border-color: var(--el-color-primary-light-5);
-  background: var(--el-color-primary-light-9);
-}
-
-.smart-edit-pill {
   color: var(--brand-primary);
 }
 
@@ -177,12 +146,10 @@ const emit = defineEmits<{
 }
 
 .status-pill.danger {
-  border-color: var(--el-color-danger-light-5);
   color: var(--status-danger);
 }
 
 .status-pill.warning {
-  border-color: var(--el-color-warning-light-5);
   color: var(--status-warning);
 }
 
@@ -214,22 +181,18 @@ const emit = defineEmits<{
   background: color-mix(in srgb, var(--status-warning) 16%, transparent);
   color: var(--status-warning);
   font-size: 10px;
-  font-weight: 800;
+  font-weight: 700;
   line-height: 1.3;
 }
 
 @media (max-width: 760px) {
   .canvas-statusbar {
-    left: 72px;
-    padding: 8px 10px;
+    left: 16px;
+    right: 16px;
+    transform: none;
     overflow-x: auto;
     overscroll-behavior-x: contain;
-    scrollbar-width: thin;
-  }
-
-  .status-left {
-    flex-wrap: nowrap;
-    gap: 6px;
+    scrollbar-width: none;
   }
 
   .status-pill {

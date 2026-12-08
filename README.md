@@ -169,7 +169,7 @@ public PurchaseApplication create(
   <tr>
     <td width="50%" align="center">
       <a href="docs/images/manual/dev-workflow-studio.webp"><img src="docs/images/manual/dev-workflow-studio.webp" alt="Workflow Studio 编排与调试" width="100%" /></a><br />
-      <strong>Workflow Studio</strong> · AI 编排、Dify/n8n 导入、三端源码导出与瀑布流调试
+      <strong>Workflow Studio</strong> · 交给我的 AI、Dify/n8n 导入、三端源码导出与瀑布流调试
     </td>
     <td width="50%" align="center">
       <a href="docs/images/manual/dev-agent-overview.webp"><img src="docs/images/manual/dev-agent-overview.webp" alt="Agent 配置与版本治理" width="100%" /></a><br />

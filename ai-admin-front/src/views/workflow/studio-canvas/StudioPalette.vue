@@ -1,8 +1,21 @@
 <template>
-  <aside class="palette" aria-label="节点操作">
+  <aside
+    class="palette-island glass-surface-shell liquid-glass-host"
+    aria-label="节点操作"
+    @mousedown.stop
+    @click.stop
+  >
+    <LiquidGlassLayer :bezel="12" :depth="20" />
     <el-tooltip content="添加节点" placement="right">
-      <button class="rail-primary" type="button" aria-label="添加节点" :disabled="readOnly" @click="emit('open-search')">
+      <button
+        class="island-add-btn"
+        type="button"
+        aria-label="添加节点"
+        :disabled="readOnly"
+        @click="emit('open-search')"
+      >
         <el-icon><Plus /></el-icon>
+        <span>添加节点</span>
       </button>
     </el-tooltip>
   </aside>
@@ -10,8 +23,11 @@
 
 <script setup lang="ts">
 import { Plus } from '@element-plus/icons-vue'
+import LiquidGlassLayer from '@/components/common/LiquidGlassLayer.vue'
 
-defineProps<{ readOnly: boolean }>()
+defineProps<{
+  readOnly: boolean
+}>()
 
 const emit = defineEmits<{
   'open-search': []
@@ -19,50 +35,59 @@ const emit = defineEmits<{
 </script>
 
 <style scoped lang="scss">
-.palette {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
+.palette-island {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  z-index: 8;
+  display: inline-flex;
   align-items: center;
-  padding: 14px 10px;
-  overflow: hidden;
-  border-right: 1px solid var(--border-glass);
-  background: var(--surface-glass-panel);
-}
-
-.rail-primary {
-  display: grid;
-  flex-shrink: 0;
-  place-items: center;
-  width: 46px;
-  height: 46px;
   padding: 0;
+  border-radius: 10px;
+}
+
+.island-add-btn {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px 0 10px;
   border: 0;
-  border-radius: 8px;
-  background: linear-gradient(135deg, var(--brand-primary), var(--brand-hover));
-  color: var(--el-color-white);
-  box-shadow: 0 12px 24px rgb(var(--brand-primary-rgb) / 0.28);
+  border-radius: inherit;
+  background: transparent;
+  color: var(--brand-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
   cursor: pointer;
-  transition: transform 0.16s ease, box-shadow 0.16s ease;
+  white-space: nowrap;
+  transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.rail-primary:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 14px 28px rgb(var(--brand-primary-rgb) / 0.34);
+.island-add-btn .el-icon {
+  font-size: 15px;
 }
 
-.rail-primary:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: 3px;
+.island-add-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--brand-primary) 10%, transparent);
 }
 
-.rail-primary:disabled {
-  opacity: 0.5;
+.island-add-btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.island-add-btn:disabled {
+  color: var(--text-disabled);
+  opacity: 0.52;
   cursor: not-allowed;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .rail-primary {
+  .island-add-btn {
     transition: none;
   }
 }

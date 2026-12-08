@@ -7,32 +7,65 @@
         <strong>{{ row.code }}</strong> · 修订 {{ row.revision }}
         <span v-if="row.modelAlias && row.diagnostic.startsWith('SDK_AGENT_MODEL_')"> · 模型 {{ row.modelAlias }}</span>
         <small v-if="row.attemptedAt"> · 最近登记于 <time :datetime="row.attemptedAt">{{ formatDateTime(row.attemptedAt) }}</time></small>
-        <p>{{ guidance(row) }}</p>
+        <p class="attempt-guidance">
+          <span>{{ guidance(row) }}</span>
+          <LiquidGlassButton
+            v-if="canManageGrants && row.currentModelStatus === 'NOT_GRANTED' && row.modelAlias"
+            size="small"
+            @click="emit('open-resource-grants', { modelAlias: row.modelAlias })"
+          >
+            立即授权此模型别名
+          </LiquidGlassButton>
+          <LiquidGlassButton
+            v-else-if="canManageGrants && row.diagnostic === 'SDK_AGENT_EXECUTOR_GRANT_REQUIRED'"
+            size="small"
+            @click="emit('open-resource-grants', {})"
+          >
+            配置执行器授权
+          </LiquidGlassButton>
+        </p>
       </li>
     </ul>
   </section>
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { formatDateTime } from '@/utils/dateTime'
+import { LiquidGlassButton } from '@/components/common/liquid-glass'
 import { getPendingAgentRegistrations, type SdkAgentRegistrationAttempt } from '@/api/sdkAgentRegistration'
 
-const props = defineProps<{ projectId: number; projectCode: string; refresh: number }>()
-const rows = ref<SdkAgentRegistrationAttempt[]>([])
-const failed = ref(false)
-watch(() => [props.projectId, props.projectCode, props.refresh], async (_, __, onCleanup) => {
+const props = defineProps<{
+  projectId: number
+  projectCode: string
+  refresh: number
+  canManageGrants?: boolean
+  externalItems?: SdkAgentRegistrationAttempt[]
+  externalFailed?: boolean
+}>()
+
+const emit = defineEmits<{
+  'open-resource-grants': [payload: { modelAlias?: string; executorAlias?: string }]
+}>()
+
+const fetchedRows = ref<SdkAgentRegistrationAttempt[]>([])
+const fetchedFailed = ref(false)
+const rows = computed(() => props.externalItems ?? fetchedRows.value)
+const failed = computed(() => props.externalItems !== undefined ? Boolean(props.externalFailed) : fetchedFailed.value)
+
+watch(() => [props.projectId, props.projectCode, props.refresh, props.externalItems === undefined] as const, async ([projectId, projectCode, , shouldFetch], _, onCleanup) => {
+  if (!shouldFetch) return
   let current = true
   onCleanup(() => { current = false })
-  rows.value = []
-  failed.value = false
+  fetchedRows.value = []
+  fetchedFailed.value = false
   try {
-    const { data } = await getPendingAgentRegistrations(props.projectId, props.projectCode)
+    const { data } = await getPendingAgentRegistrations(projectId, projectCode)
     if (!current) return
-    if (data.projectId !== props.projectId || data.projectCode !== props.projectCode || !Array.isArray(data.items)) throw new Error()
-    rows.value = data.items
+    if (data.projectId !== projectId || data.projectCode !== projectCode || !Array.isArray(data.items)) throw new Error()
+    fetchedRows.value = data.items
   } catch {
-    if (current) failed.value = true
+    if (current) fetchedFailed.value = true
   }
 }, { immediate: true })
 
@@ -60,4 +93,5 @@ h3 { font-size: 1rem; }
 ul { margin: 0; padding-inline-start: 1.25rem; }
 li + li { margin-top: .6rem; }
 p { margin: .25rem 0; }
+.attempt-guidance { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
 </style>

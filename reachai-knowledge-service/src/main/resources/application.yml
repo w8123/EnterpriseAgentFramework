@@ -164,10 +164,6 @@ logging:
     io.milvus: INFO
 
 management:
-  health:
-    # Knowledge 不使用 Redis（签名防重放存在数据库里），不让 Redis 是否在线影响健康检查。
-    redis:
-      enabled: false
   endpoints:
     web:
       exposure:

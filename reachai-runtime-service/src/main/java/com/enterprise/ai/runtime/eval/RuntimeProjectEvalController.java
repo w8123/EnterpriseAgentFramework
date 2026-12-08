@@ -1,6 +1,5 @@
 package com.enterprise.ai.runtime.eval;
 
-import com.enterprise.ai.runtime.eval.RuntimeProjectEvalService.ProjectSummary;
 import com.enterprise.ai.runtime.eval.RuntimeProjectEvalService.SettingRequest;
 import com.enterprise.ai.runtime.eval.RuntimeProjectEvalService.SettingView;
 import lombok.RequiredArgsConstructor;

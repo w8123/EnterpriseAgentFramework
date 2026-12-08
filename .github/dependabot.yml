@@ -38,8 +38,6 @@ updates:
         versions: [">= 2.0.1"]
       - dependency-name: "org.mozilla:rhino"
         versions: [">= 1.8.0"]
-      - dependency-name: "org.bsc.langgraph4j:langgraph4j-core"
-        versions: [">= 1.9.0"]
       - dependency-name: "org.apache.maven.plugins:*"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
       - dependency-name: "com.mysql:mysql-connector-j"

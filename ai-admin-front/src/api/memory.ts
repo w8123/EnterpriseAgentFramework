@@ -34,69 +34,94 @@ export const myMemoryApi: PersonalMemoryApi = {
  * receives `{ code, message, data }` envelopes.
  */
 function portalMemoryTransport(getToken: () => Promise<string> | string, apiBase: string, resource = '/memories') {
-  async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+  async function headers(hasBody: boolean): Promise<Record<string, string>> {
     const token = await getToken()
-    const response = await fetch(`${apiBase}${resource}${path}`, {
-      ...init,
-      headers: {
-        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-        Authorization: `Bearer ${token}`,
-      },
-    })
+    return {
+      ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+      Authorization: `Bearer ${token}`,
+    }
+  }
+  async function readEnvelope<T>(response: Response): Promise<T> {
     const payload = await response.json().catch(() => ({}))
     if (!response.ok || (payload.code && payload.code !== 200 && payload.code !== 0)) {
       throw new Error(payload.message || '操作失败，请稍后重试')
     }
     return payload.data as T
   }
-  return call
-}
-
-export function portalMemoryIdentityApi(getToken: () => Promise<string> | string, apiBase = '/api/employee-portal') {
-  const call = portalMemoryTransport(getToken, apiBase, '/memory-identities')
   return {
-    issue: () => call<{ code: string; expiresAt: string }>('/challenges', { method: 'POST', cache: 'no-store' }),
-    confirm: (code: string) => call<number>('/confirm', json('POST', { code })),
-    revoke: (linkId: number) => call<boolean>(`/${linkId}`, { method: 'DELETE' }),
+    get: async <T>(path: string): Promise<T> => readEnvelope(await fetch(`${apiBase}${resource}${path}`, {
+      method: 'GET',
+      headers: await headers(false),
+    })),
+    post: async <T>(path: string, body?: unknown, cache?: RequestCache): Promise<T> => {
+      const serialized = body === undefined ? undefined : JSON.stringify(body)
+      const extra: RequestInit = {}
+      if (cache !== undefined) extra.cache = cache
+      if (serialized !== undefined) extra.body = serialized
+      return readEnvelope(await fetch(`${apiBase}${resource}${path}`, {
+        ...extra,
+        method: 'POST',
+        headers: await headers(Boolean(serialized)),
+      }))
+    },
+    put: async <T>(path: string, body: unknown): Promise<T> => {
+      const serialized = JSON.stringify(body)
+      return readEnvelope(await fetch(`${apiBase}${resource}${path}`, {
+        method: 'PUT',
+        body: serialized,
+        headers: await headers(Boolean(serialized)),
+      }))
+    },
+    del: async <T>(path: string): Promise<T> => readEnvelope(await fetch(`${apiBase}${resource}${path}`, {
+      method: 'DELETE',
+      headers: await headers(false),
+    })),
   }
 }
 
-const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) })
+export function portalMemoryIdentityApi(getToken: () => Promise<string> | string, apiBase = '/api/employee-portal') {
+  const transport = portalMemoryTransport(getToken, apiBase, '/memory-identities')
+  return {
+    issue: () => transport.post<{ code: string; expiresAt: string }>('/challenges', undefined, 'no-store'),
+    confirm: (code: string) => transport.post<number>('/confirm', { code }),
+    revoke: (linkId: number) => transport.del<boolean>(`/${linkId}`),
+  }
+}
 
 export function portalMemoryApi(getToken: () => Promise<string> | string, apiBase = '/api/employee-portal'): PersonalMemoryApi {
-  const call = portalMemoryTransport(getToken, apiBase)
+  const transport = portalMemoryTransport(getToken, apiBase)
   return {
-    tree: () => call('/tree'),
+    tree: () => transport.get('/tree'),
     list: (params) => {
       const query = new URLSearchParams()
       Object.entries(params).forEach(([key, value]) => {
         if (value !== undefined && value !== null && value !== '') query.set(key, String(value))
       })
-      return call(`?${query}`)
+      return transport.get(`?${query}`)
     },
-    remember: data => call('', json('POST', data)),
-    update: (id, data) => call(`/${id}`, json('PUT', data)),
-    forget: id => call(`/${id}`, { method: 'DELETE' }),
-    eraseAll: data => call('/erase-all', json('POST', data)),
-    createGroup: data => call('/groups', json('POST', data)),
-    updateGroup: (id, data) => call(`/groups/${id}`, json('PUT', data)),
-    deleteGroup: id => call(`/groups/${id}`, { method: 'DELETE' }),
-    addProject: projectCode => call('/projects', json('POST', { projectCode })),
+    remember: data => transport.post('', data),
+    update: (id, data) => transport.put(`/${id}`, data),
+    forget: id => transport.del(`/${id}`),
+    eraseAll: data => transport.post('/erase-all', data),
+    createGroup: data => transport.post('/groups', data),
+    updateGroup: (id, data) => transport.put(`/groups/${id}`, data),
+    deleteGroup: id => transport.del(`/groups/${id}`),
+    addProject: projectCode => transport.post('/projects', { projectCode }),
   }
 }
 
 export function portalSharedMemoryApi(getToken: () => Promise<string> | string, apiBase = '/api/employee-portal'): SharedPersonalMemoryApi {
-  const call = portalMemoryTransport(getToken, apiBase)
+  const transport = portalMemoryTransport(getToken, apiBase)
   return {
-    systems: () => call('/shared-links'),
+    systems: () => transport.get('/shared-links'),
     list: (linkId, params) => {
       const query = new URLSearchParams()
       Object.entries(params).forEach(([key, value]) => {
         if (value !== undefined && value !== null && value !== '') query.set(key, String(value))
       })
-      return call(`/shared-links/${linkId}?${query}`)
+      return transport.get(`/shared-links/${linkId}?${query}`)
     },
-    update: (linkId, id, data) => call(`/shared-links/${linkId}/${id}`, json('PUT', data)),
-    forget: (linkId, id) => call(`/shared-links/${linkId}/${id}`, { method: 'DELETE' }),
+    update: (linkId, id, data) => transport.put(`/shared-links/${linkId}/${id}`, data),
+    forget: (linkId, id) => transport.del(`/shared-links/${linkId}/${id}`),
   }
 }

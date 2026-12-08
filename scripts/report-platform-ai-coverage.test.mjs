@@ -62,6 +62,7 @@ test('every unmapped route has a recorded reason and no reason outlives its rout
   const root = fileURLToPath(new URL('..', import.meta.url))
   const source = fs.readFileSync(new URL('../reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/application/platform/McpPlatformProtocolService.java', import.meta.url), 'utf8')
   const report = makeReport(buildInventory(root), registeredPlatformTools(source))
+  assert.equal(report.unresolvedSites, 0)
   assert.deepEqual(report.unclassifiedUnmappedRoutes, [])
   assert.deepEqual(report.staleUnopenedRoutes, [])
   for (const [kind, reason] of Object.values(UNOPENED)) assert.ok(kind && reason)

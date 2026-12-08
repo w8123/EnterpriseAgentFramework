@@ -1,7 +1,7 @@
 import type { Ref } from 'vue'
 import type { ChatResponse } from '@/types/chat'
 import type { WorkflowWorkingCopyState } from '@/types/workflow'
-import type { WorkflowDebugSessionView, WorkflowDebugRunResult, WorkflowProposalEditResult, WorkflowNodeDebugResult } from '@/types/workflow'
+import type { WorkflowDebugSessionView, WorkflowDebugRunResult, WorkflowNodeDebugResult } from '@/types/workflow'
 import type { CanvasNode, CanvasEdge } from '@/types/studio'
 
 export interface UseWorkflowStudioSessionLifecycleDeps {
@@ -15,7 +15,6 @@ export interface UseWorkflowStudioSessionLifecycleDeps {
   debugRunResult: Ref<WorkflowDebugRunResult | WorkflowDebugSessionView | null>
   debugSession: Ref<WorkflowDebugSessionView | null>
   debugResult: Ref<ChatResponse | null>
-  aiEditPreview: Ref<WorkflowProposalEditResult | null>
   validation: Ref<unknown>
   visualDirty: Ref<boolean>
   historyPast: Ref<string[]>
@@ -43,7 +42,6 @@ export function useWorkflowStudioSessionLifecycle({
   debugRunResult,
   debugSession,
   debugResult,
-  aiEditPreview,
   validation,
   visualDirty,
   historyPast,
@@ -71,7 +69,6 @@ export function useWorkflowStudioSessionLifecycle({
     debugSession.value = null
     debugResult.value = null
     forgetDebugSession()
-    aiEditPreview.value = null
     validation.value = null
     visualDirty.value = false
     historyPast.value = []

@@ -1,11 +1,16 @@
 package com.enterprise.ai.reach.spring;
 
+import com.enterprise.ai.reach.sdk.client.ReachAiClient;
 import com.enterprise.ai.reach.sdk.client.ReachAiClientConfig;
 import com.enterprise.ai.reach.sdk.client.ReachWorkflowClient;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -18,6 +23,31 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ReachWorkflowClientAutoConfigurationTest {
+
+    @Test
+    void autoConfiguresReachAiClientAndLoadsPersistedEnrollmentCredentials(@TempDir Path tempDir) throws Exception {
+        Path storePath = tempDir.resolve("demo.properties");
+        Files.write(storePath,
+                ("projectCode=demo\nappKey=enrolled-key\nappSecret=enrolled-secret\n").getBytes(StandardCharsets.UTF_8));
+        RecordingTransport transport = new RecordingTransport();
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(ReachAiRegistryAutoConfiguration.class))
+                .withBean(ReachAiRegistryTransport.class, () -> transport)
+                .withPropertyValues(
+                        "reachai.registry.enabled=false",
+                        "reachai.registry.url=https://reachai.example.com",
+                        "reachai.registry.credential-store-path=" + storePath.toAbsolutePath(),
+                        "reachai.project.code=demo")
+                .run(context -> {
+                    ReachAiClient client = context.getBean(ReachAiClient.class);
+                    assertNotNull(client);
+                    assertSame(context.getBean(ReachWorkflowClient.class), client.workflows());
+                    ReachWorkflowClient.WorkflowExecutionResult res = client.runWorkflow(
+                            "refund-flow", Collections.<String, Object>singletonMap("orderId", "ORD-9"));
+                    assertTrue(res.isSuccess());
+                    assertEquals("enrolled-key", transport.calls.get(0).headers.get("X-ReachAI-App-Key"));
+                });
+    }
 
     @Test
     void autoConfiguresReachWorkflowClientAndPreservesNullBodyOnGet() {

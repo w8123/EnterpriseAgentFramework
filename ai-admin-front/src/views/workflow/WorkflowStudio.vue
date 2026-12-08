@@ -1,6 +1,7 @@
 <template>
   <div class="studio-page">
     <StudioHeader
+      ref="studioHeaderRef"
       :display-name="studioDisplayName"
       :visibility-label="workflowVisibilityLabel"
       :validation-label="studioValidationLabel"
@@ -12,6 +13,8 @@
       :read-only="studioReadOnly"
       :can-publish="canPublishWorkflow"
       :code-defined="codeDefined"
+      :can-hot-tune="canHotTuneSdkWorkflow"
+      :hot-tune-count="sdkHotTuneOverrideCount"
       :view-only="!canWriteWorkflow"
       :trusted-page-draft="trustedPageDraftActive"
       :hide-run="!canDebugWorkflow"
@@ -22,6 +25,10 @@
       :release-checking="releaseChecking"
       :show-page-assistant-sync="isPageAssistantWorkflow && !!studio?.activeVersion"
       :page-assistant-syncing="pageAssistantSyncing"
+      :has-unsaved-changes="hasUnsavedLocalChanges"
+      :handoff-selected-nodes="handoffSelectedNodes"
+      :handoff-validation-issues="handoffValidationIssues"
+      :handoff-requirement="handoffRequirement || '<请在这里补充真实需求>'"
       @back="router.push('/workflows')"
       @run="handleStudioRun"
       @run-mode="handleStudioRunMode"
@@ -30,8 +37,24 @@
       @save="handleSaveStudio"
       @sync-page-assistant="syncPublishedPageAssistant()"
       @publish="publishWorkflow"
+      @hot-tune="sdkHotTuneDrawerOpen = true"
       @external-api="externalApiDrawerOpen = true"
+      @handoff-close="handleHandoffDialogClose"
     />
+
+    <div v-if="hasExternalUpdate" class="external-sync-banner" role="status">
+      <span class="external-sync-banner__copy">
+        {{ hasUnsavedLocalChanges
+          ? '检测到服务端草稿已被外部更新（如你的 AI 工具已提交修改），当前画布还有未保存的本地修改。'
+          : '检测到服务端草稿已被外部更新（如你的 AI 工具已提交修改），可立即刷新查看最新画布。' }}
+      </span>
+      <div class="external-sync-banner__actions">
+        <el-button size="small" type="primary" :loading="loading" @click="handleRefreshExternalUpdate">
+          {{ hasUnsavedLocalChanges ? '加载最新（覆盖本地）' : '刷新画布' }}
+        </el-button>
+        <el-button size="small" text @click="dismissExternalUpdate">稍后</el-button>
+      </div>
+    </div>
 
     <el-alert v-if="trustedPageDraftActive" type="info" :closable="false" show-icon
       title="受限页面草稿：节点与字段只读；如需改用其他动作，请从更多操作退出受限草稿后重新构建。保存后仍需校验、发布并绑定 Agent；该标识本身不授予执行权限。" />
@@ -41,11 +64,6 @@
       :class="{ 'property-collapsed': propertyPanelCollapsed }"
       :style="{ '--studio-property-width': `${propertyPanelWidth}px` }"
     >
-      <StudioPalette
-        :read-only="canvasReadOnly"
-        @open-search="nodeSearchOpen = true"
-      />
-
       <section class="canvas-wrap">
         <VueFlow
           v-model:nodes="nodes"
@@ -62,8 +80,6 @@
           :nodes-connectable="!canvasReadOnly"
           :selection-key-code="'Shift'"
           :multi-selection-key-code="'Shift'"
-          :selection-on-drag="boxSelectMode"
-          :pan-on-drag="!boxSelectMode"
           class="studio-canvas"
           @connect="onConnect"
           @node-click="onNodeClick"
@@ -74,7 +90,7 @@
           @nodes-change="handleCanvasNodesChange"
           @edges-change="handleCanvasEdgesChange"
         >
-          <Background />
+          <Background variant="dots" :gap="22" :size="1.2" />
           <MiniMap pannable zoomable />
           <StudioLoopContainerLayer
             :frames="loopContainerFrames"
@@ -134,8 +150,12 @@
           </template>
         </VueFlow>
 
+        <StudioPalette
+          :read-only="canvasReadOnly"
+          @open-search="nodeSearchOpen = true"
+        />
+
         <StudioCanvasToolbar
-          v-if="!canvasOperatorCollapsed"
           :read-only="canvasReadOnly"
           :can-undo="canUndo"
           :can-redo="canRedo"
@@ -143,10 +163,8 @@
           :can-paste="!!copiedNode"
           :has-selected-node="!!selectedNode"
           :layout-running="layoutRunning"
-          :box-select-mode="boxSelectMode"
           :rel-highlight-active="Boolean(highlightedRelNodeId)"
-          @search="openCanvasSearch"
-          @toggle-box-select="boxSelectMode = !boxSelectMode"
+          :zoom="viewport.zoom"
           @add-note="addCanvasNote"
           @toggle-rel-highlight="toggleToolbarRelHighlight"
           @undo="undoCanvas"
@@ -191,30 +209,7 @@
           </button>
         </div>
 
-        <StudioAiEditBar
-          v-if="!studioReadOnly && !aiEditMinimized"
-          v-model:instruction="aiEditInstruction"
-          v-model:model-instance-id="aiModelInstanceId"
-          :read-only="canvasReadOnly"
-          :loading="aiEditLoading"
-          :debug-open="debugOpen"
-          :preview="aiEditPreview"
-          :preview-failed="aiEditPreviewFailed"
-          :operation-groups="aiEditOperationGroups"
-          :model-options="authoringModelOptions"
-          :model-options-loading="modelOptionsLoading"
-          :model-options-load-error="modelOptionsLoadError"
-          :selected-model-label="selectedAiEditModelLabel"
-          :resolved-model-provider="selectedAiEditModel?.provider || ''"
-          @run="runAiAuthoring()"
-          @apply="applyAiEditPreview"
-          @clear="clearAiEditPreview"
-          @regenerate="regenerateAiAuthoring"
-          @minimize="aiEditMinimized = true"
-          @load-models="loadModelOptions"
-        />
-
-        <div v-if="canvasSearchOpen" class="canvas-search-panel">
+        <div v-if="canvasSearchOpen" class="canvas-search-panel glass-surface-shell">
           <el-input
             ref="canvasSearchInputRef"
             v-model="canvasSearchKeyword"
@@ -258,17 +253,12 @@
           @run-with-overrides="handleRunWithInspectorOverrides"
         />
         <StudioStatusBar
-          :tools-open="!canvasOperatorCollapsed"
           :inspector-panel="activeInspectorPanel"
           :validation-label="studioValidationLabel"
           :validation-tag-type="studioValidationTagType"
           :variable-count="graphVariables.length"
           :active-mock-count="activeDebugMockCount"
-          :ai-open="!studioReadOnly && !aiEditMinimized"
-          :hide-ai="studioReadOnly"
-          @toggle-tools="toggleCanvasOperator"
           @toggle-inspector="toggleInspectorPanel"
-          @toggle-ai="toggleAiEditBar"
         />
       </section>
 
@@ -279,7 +269,8 @@
         v-model:debug-message="nodeDebugMessage"
         v-model:debug-state-text="nodeDebugStateText"
         :read-only="canvasReadOnly"
-        :read-only-reason="trustedPageDraftActive ? '受限页面草稿的节点由已审核动作确定；如需修改，请重新构建。' : (canWriteWorkflow ? '' : '你的角色只能查看这个 Workflow，不能编辑或发布。')"
+        :read-only-reason="trustedPageDraftActive ? '受限页面草稿的节点由已审核动作确定；如需修改，请重新构建。' : (codeDefined ? '代码定义的 Workflow 保持拓扑与权限绑定只读；可点击「热调安全参数」微调白名单提示词与阈值。' : (canWriteWorkflow ? '' : '你的角色只能查看这个 Workflow，不能编辑或发布。'))"
+        :can-hot-tune="canHotTuneSdkWorkflow"
         :node="selectedNode"
         :edge="selectedEdge"
         :edge-label="edgeDisplayLabel(selectedEdge?.condition || selectedEdge?.label, selectedEdge) || ''"
@@ -287,7 +278,7 @@
         :edge-allows-custom-route="selectedEdgeAllowsCustomRoute"
         :canvas-nodes="nodes"
         :meta="workflowMeta"
-        :model-options="authoringModelOptions"
+        :model-options="llmModelOptions"
         :model-options-loading="modelOptionsLoading"
         :model-options-load-error="modelOptionsLoadError"
         :kind-color="kindColor"
@@ -304,6 +295,7 @@
         @rerun-from-node="selectedNode && handleRerunFromSelectedNode(selectedNode.id)"
         @use-last-run-state="applyLastRunStateToNodeTest()"
         @open-published-runs="openPublishedRuns"
+        @hot-tune="sdkHotTuneDrawerOpen = true"
       >
         <template #node-config="{ node }">
           <NodeConfigPanel
@@ -601,6 +593,16 @@
       :can-manage="canPublishWorkflow"
       :sample-inputs="externalApiSampleInputs"
     />
+    <WorkflowStudioSdkHotTuneDrawer
+      v-model="sdkHotTuneDrawerOpen"
+      :workflow-id="workflowId"
+      :base-revision="studio?.revision || ''"
+      :graph-spec-json="graphSpecJson"
+      :extra-json="studio?.extraJson || ''"
+      :selected-node-id="selectedNode?.id"
+      :can-write="canHotTuneSdkWorkflow"
+      @applied="handleSdkHotTuneApplied"
+    />
     <WorkflowStudioShortcutsDialog v-model="shortcutsDialogOpen" />
   </div>
 </template>
@@ -639,7 +641,6 @@ import type { RunDetail, RunSummary } from '@/types/runops'
 import type { ChatResponse } from '@/types/chat'
 import type {
   WorkflowDebugRunResult,
-  WorkflowProposalEditResult,
   WorkflowNodeDebugResult,
   WorkflowPublishRequest,
   WorkflowReleaseValidationItem,
@@ -657,7 +658,6 @@ import type {
   StudioVariableOption,
 } from '@/types/studio'
 import type { WorkflowConversationVariable } from '@/types/agent'
-import type { ModelInstance } from '@/types/model'
 import {
   createWorkflowCanvasNode,
   workflowCanvasToSaveRequest,
@@ -680,7 +680,6 @@ import {
   shouldDetachNodeFromLoop,
   type LoopNodeBox,
 } from '@/utils/studioLoop'
-import StudioAiEditBar from '@/views/workflow/studio-canvas/StudioAiEditBar.vue'
 import StudioInspector from '@/views/workflow/studio-canvas/StudioInspector.vue'
 import StudioHeader from '@/views/workflow/studio-canvas/StudioHeader.vue'
 import StudioPalette from '@/views/workflow/studio-canvas/StudioPalette.vue'
@@ -713,6 +712,7 @@ import WorkflowStudioSourceDrawer from '@/views/workflow/studio-overlays/Workflo
 import WorkflowStudioVersionsDialog from '@/views/workflow/studio-overlays/WorkflowStudioVersionsDialog.vue'
 import WorkflowStudioEnvDialog from '@/views/workflow/studio-overlays/WorkflowStudioEnvDialog.vue'
 import WorkflowStudioExternalApiDrawer from '@/views/workflow/studio-overlays/WorkflowStudioExternalApiDrawer.vue'
+import WorkflowStudioSdkHotTuneDrawer from '@/views/workflow/studio-overlays/WorkflowStudioSdkHotTuneDrawer.vue'
 import WorkflowStudioShortcutsDialog from '@/views/workflow/studio-overlays/WorkflowStudioShortcutsDialog.vue'
 import { upstreamNodeIds } from '@/utils/studioUpstream'
 import { buildWorkflowFile, downloadWorkflowFile } from '@/utils/workflowExchange'
@@ -735,8 +735,6 @@ import {
 import {
   useWorkflowStudioDebugRun,
 } from '@/views/workflow/composables/useWorkflowStudioDebugRun'
-import { useWorkflowStudioProposalContext } from '@/views/workflow/composables/useWorkflowStudioProposalContext'
-import { useWorkflowStudioProposalActions } from '@/views/workflow/composables/useWorkflowStudioProposalActions'
 import { useWorkflowStudioEvalLink } from '@/views/workflow/composables/useWorkflowStudioEvalLink'
 import { useWorkflowStudioHistory } from '@/views/workflow/composables/useWorkflowStudioHistory'
 import { useWorkflowStudioResources } from '@/views/workflow/composables/useWorkflowStudioResources'
@@ -746,12 +744,18 @@ import {
 } from '@/views/workflow/composables/useWorkflowStudioGraphAnalysis'
 import { formatJson, normalizeJson } from '@/views/workflow/composables/workflowStudioJson'
 import { captureInstructionForEmptyDraft } from '@/views/workflow/composables/workflowCaptureInstruction'
+import {
+  formatHandoffSelectedNodes,
+  formatHandoffValidationIssues,
+} from '@/views/workflow/composables/workflowStudioHandoffContext'
+import { useWorkflowStudioExternalSync } from '@/views/workflow/composables/useWorkflowStudioExternalSync'
 
 const route = useRoute()
 const router = useRouter()
-const { fitView, setCenter, zoomIn, zoomOut, getViewport, findNode, getSelectedNodes } = useVueFlow()
+const studioHeaderRef = ref<InstanceType<typeof StudioHeader> | null>(null)
+const handoffRequirement = ref('')
+const { fitView, setCenter, zoomIn, zoomOut, getViewport, viewport, findNode, getSelectedNodes, updateNodeInternals } = useVueFlow()
 const canvasNotes = ref<CanvasNote[]>([])
-const boxSelectMode = ref(false)
 const highlightedRelNodeId = ref<string | null>(null)
 const workflowId = computed(() => String(route.params.workflowId || route.params.id || ''))
 const studio = ref<WorkflowWorkingCopyState | null>(null)
@@ -809,41 +813,12 @@ const recentRuns = ref<RunSummary[]>([])
 const selectedDebugStepIndex = ref<number | null>(null)
 const currentDebugNodeId = ref('')
 const debugPlaybackToken = ref(0)
-const aiModelInstanceId = ref('')
-const aiEditInstruction = ref('')
-const aiEditLoading = ref(false)
-const aiEditMinimized = ref(false)
-const aiEditPreview = ref<WorkflowProposalEditResult | null>(null)
 const propertyPanelCollapsed = ref(true)
-const canvasOperatorCollapsed = ref(true)
 type InspectorPanel = 'validation' | 'variables'
 const activeInspectorPanel = ref<InspectorPanel | null>(null)
 
 function toggleInspectorPanel(panel: InspectorPanel) {
-  const nextPanel = activeInspectorPanel.value === panel ? null : panel
-  activeInspectorPanel.value = nextPanel
-  if (nextPanel) {
-    aiEditMinimized.value = true
-    canvasOperatorCollapsed.value = true
-  }
-}
-
-function toggleAiEditBar() {
-  const nextMinimized = !aiEditMinimized.value
-  aiEditMinimized.value = nextMinimized
-  if (!nextMinimized) {
-    activeInspectorPanel.value = null
-    canvasOperatorCollapsed.value = true
-  }
-}
-
-function toggleCanvasOperator() {
-  const nextCollapsed = !canvasOperatorCollapsed.value
-  canvasOperatorCollapsed.value = nextCollapsed
-  if (!nextCollapsed) {
-    activeInspectorPanel.value = null
-    aiEditMinimized.value = true
-  }
+  activeInspectorPanel.value = activeInspectorPanel.value === panel ? null : panel
 }
 
 const nodeSearchOpen = ref(false)
@@ -899,8 +874,7 @@ const {
   toolOptionsLoadError,
   graphNodeTypeCapabilitiesLoaded,
   availableTools,
-  authoringModelOptions,
-  selectedAiEditModel,
+  llmModelOptions,
   loadNodeTypes,
   loadToolOptions,
   loadModelOptions,
@@ -909,7 +883,6 @@ const {
   handleCredentialCreated,
 } = useWorkflowStudioResources({
   studio,
-  aiModelInstanceId,
   selectedToolName,
 })
 
@@ -936,13 +909,25 @@ const trustedPageDraftActive = computed(() => {
 })
 const canvasReadOnly = computed(() => studioReadOnly.value || trustedPageDraftActive.value)
 const codeDefined = computed(() => studio.value?.definitionAuthority === 'SDK')
+const canHotTuneSdkWorkflow = computed(() => codeDefined.value && canWriteWorkflow.value)
+const sdkHotTuneDrawerOpen = ref(false)
+const sdkHotTuneOverrideCount = computed(() => {
+  if (!codeDefined.value || !studio.value?.extraJson) return 0
+  try {
+    const parsed = JSON.parse(studio.value.extraJson)
+    const overrides = parsed?.sdkParamOverrides
+    return overrides && typeof overrides === 'object' ? Object.keys(overrides).length : 0
+  } catch {
+    return 0
+  }
+})
+
+async function handleSdkHotTuneApplied() {
+  await loadStudio()
+}
 const canPublishWorkflow = computed(() => !!studio.value && (!studioReadOnly.value || codeDefined.value)
   && hasPlatformResourcePermission(platformSessionUser.value?.permissionGrants,
     PLATFORM_PERMISSION_WORKFLOW_PUBLISH, 'PROJECT', null, studio.value.projectCode))
-
-const selectedAiEditModelLabel = computed(() =>
-  selectedAiEditModel.value ? modelOptionLabel(selectedAiEditModel.value) : '',
-)
 
 const sourceBufferChanged = computed(() =>
   graphSpecSourceBuffer.value !== graphSpecJson.value
@@ -972,6 +957,70 @@ const studioValidationTagType = computed(() => {
   if (graphLintWarnings.value.length || validation.value?.warnings?.length) return 'warning'
   return validation.value?.valid ? 'success' : 'info'
 })
+
+const hasUnsavedLocalChanges = computed(() => visualDirty.value || workflowMetaDirty())
+
+const handoffSelectedNodes = computed(() =>
+  formatHandoffSelectedNodes(nodes.value, selectedNodeId.value, multiSelectedNodes.value),
+)
+
+const handoffValidationIssues = computed(() =>
+  formatHandoffValidationIssues(graphLintErrors.value, validation.value?.errors || []),
+)
+
+const {
+  hasExternalUpdate,
+  checkExternalRevision,
+  dismissExternalUpdate,
+  resetExternalSync,
+  startExternalSyncListeners,
+} = useWorkflowStudioExternalSync({
+  workflowId,
+  studio,
+  loading,
+  saving,
+  enabled: computed(() => isPlatformAuthenticated.value),
+})
+
+let stopExternalSyncListeners: (() => void) | null = null
+
+async function handleRefreshExternalUpdate() {
+  if (hasUnsavedLocalChanges.value) {
+    try {
+      await ElMessageBox.confirm(
+        '刷新将加载服务端最新草稿并覆盖当前未保存的本地修改，确定继续吗？',
+        '加载最新草稿',
+        {
+          type: 'warning',
+          autofocus: false,
+          confirmButtonText: '加载最新（覆盖本地）',
+          cancelButtonText: '取消',
+        },
+      )
+    } catch {
+      return
+    }
+  }
+  resetExternalSync()
+  const refreshed = await loadStudio()
+  if (refreshed) {
+    await validateRuntime({ silent: true, syncCanvas: false })
+    ElMessage.success('已同步服务端最新草稿')
+  }
+}
+
+function handleHandoffDialogClose() {
+  void checkExternalRevision({ force: true })
+}
+
+/** 「沉淀成 Skill」创建空白 Workflow 后，把运行步骤带入「交给我的 AI」任务说明。 */
+function prefillAiHandoffFromRoute() {
+  const instruction = captureInstructionForEmptyDraft(route.query.aiInstruction, canWriteWorkflow.value,
+    studio.value?.graphSpecJson, nodes.value.map((node) => node.data.kind))
+  if (!instruction) return
+  handoffRequirement.value = instruction
+  void nextTick(() => studioHeaderRef.value?.openHandoff())
+}
 
 const saveBadgeText = computed(() => {
   if (saving.value) return '保存中'
@@ -1034,6 +1083,7 @@ function getWorkflowNodeMeasurement(nodeId: string): WorkflowNodeMeasurement | u
 
 async function waitForWorkflowNodeMeasurements() {
   await nextTick()
+  updateNodeInternals()
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
   await nextTick()
 }
@@ -1166,7 +1216,6 @@ const {
   debugRunResult,
   debugSession,
   debugResult,
-  aiEditPreview,
   validation,
   visualDirty,
   historyPast,
@@ -1533,7 +1582,6 @@ const {
   editGeneration,
   lastSavedAt,
   validation,
-  aiModelInstanceId,
   applyCanvasFromStudio,
   syncJsonFromCanvas,
   resetHistorySnapshot: () => resetHistorySnapshot(),
@@ -1598,15 +1646,12 @@ async function handleSaveStudio() {
   return saved
 }
 
-const {
-  resolveAiModelInstanceId,
-  toolToProposalResource,
-  knowledgeToProposalResource,
-} = useWorkflowStudioProposalContext({
-  aiModelInstanceId,
-  studio,
-  authoringModelOptions,
-})
+function resolveAiModelInstanceId() {
+  return workflowMeta.defaultModelInstanceId.trim()
+    || studio.value?.defaultModelInstanceId
+    || llmModelOptions.value[0]?.id
+    || ''
+}
 
 const {
   nodeDebugState: resolveNodeDebugState,
@@ -1754,43 +1799,6 @@ function openEvalOverview() {
   evalTargetOpen.value = false
   void router.push('/runops/evals')
 }
-
-const {
-  aiEditOperationGroups,
-  aiEditPreviewFailed,
-  runAiAuthoring,
-  regenerateAiAuthoring,
-  clearAiEditPreview,
-  applyAiEditPreview,
-} = useWorkflowStudioProposalActions({
-  workflowId,
-  studioReadOnly,
-  studio,
-  editGeneration,
-  graphSpecJson,
-  canvasJson,
-  nodes,
-  edges,
-  selectedNodeId,
-  selectedEdgeId,
-  activeTab,
-  validation,
-  aiEditInstruction,
-  aiEditLoading,
-  aiEditPreview,
-  availableTools,
-  knowledgeOptions,
-  resolveAiModelInstanceId,
-  toolToProposalResource,
-  knowledgeToProposalResource,
-  syncJsonFromCanvas,
-  canvasSnapshot,
-  applyCanvasFromStudio,
-  autoLayoutWorkflowCanvas,
-  fitCanvas: handleFitView,
-  ensurePanelValidationClear,
-})
-
 
 async function syncPublishedPageAssistant(options: { silent?: boolean } = {}) {
   const current = studio.value
@@ -2014,24 +2022,18 @@ onMounted(async () => {
     ElMessage.warning('旧扫描 API 查询模板已退场；请添加 API 节点并用“选择 API”，再由展示输出交互消费节点结果。原图保持不变。')
   }
   focusReferenceNode()
-  prefillAiInstructionFromRoute()
+  prefillAiHandoffFromRoute()
   resetHistorySnapshot()
   await validateRuntime({ silent: true, syncCanvas: false })
   window.addEventListener('resize', updateViewportWidth)
   window.addEventListener('keydown', handleStudioShortcut)
+  stopExternalSyncListeners = startExternalSyncListeners()
 })
-
-/** 「沉淀成 Skill」创建空白 Workflow 后，把运行步骤带到 AI 编辑栏供用户确认。 */
-function prefillAiInstructionFromRoute() {
-  const instruction = captureInstructionForEmptyDraft(route.query.aiInstruction, canWriteWorkflow.value,
-    studio.value?.graphSpecJson, nodes.value.map((node) => node.data.kind))
-  if (!instruction) return
-  aiEditInstruction.value = instruction
-  aiEditMinimized.value = false
-}
 
 onUnmounted(() => {
   clearPanelValidation()
+  stopExternalSyncListeners?.()
+  stopExternalSyncListeners = null
   window.removeEventListener('resize', updateViewportWidth)
   window.removeEventListener('keydown', handleStudioShortcut)
   disposeDebugConversation()
@@ -2106,6 +2108,8 @@ watch(
   workflowId,
   async (nextId, prevId) => {
     if (!nextId || nextId === prevId) return
+    handoffRequirement.value = ''
+    resetExternalSync()
     resetWorkflowSessionState()
     validationRequestError.value = ''
     await loadStudio()
@@ -3197,12 +3201,6 @@ function parseOptionalObject(value: string, label: string) {
   }
   return parsed as Record<string, unknown>
 }
-
-function modelOptionLabel(item: ModelInstance) {
-  return `${item.name || item.id} / ${item.provider || '-'} / ${item.modelName || '-'}`
-}
-
-
 </script>
 
 <style scoped lang="scss">
@@ -3210,6 +3208,30 @@ function modelOptionLabel(item: ModelInstance) {
 .inspect-panel {
   padding: 16px;
   background: var(--surface-glass-panel);
+}
+
+.external-sync-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 8px 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--status-info) 24%, var(--border-divider));
+  background: color-mix(in srgb, var(--status-info) 9%, var(--surface-solid-control));
+  color: var(--text-primary);
+  font-size: 12.5px;
+}
+
+.external-sync-banner__copy {
+  line-height: 1.5;
+}
+
+.external-sync-banner__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .node-panel {
@@ -3291,7 +3313,7 @@ function modelOptionLabel(item: ModelInstance) {
   min-height: 0;
   position: relative;
   display: grid;
-  grid-template-columns: 72px minmax(0, 1fr) var(--studio-property-width, 480px);
+  grid-template-columns: minmax(0, 1fr) var(--studio-property-width, 480px);
   overflow: hidden;
   transition: grid-template-columns 0.2s ease;
 }
@@ -3302,7 +3324,7 @@ function modelOptionLabel(item: ModelInstance) {
 }
 
 .studio-body.property-collapsed {
-  grid-template-columns: 72px minmax(0, 1fr) 58px;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .studio-page .canvas-wrap {
@@ -3358,10 +3380,13 @@ function modelOptionLabel(item: ModelInstance) {
 }
 
 .studio-canvas :deep(.vue-flow__minimap) {
-  right: 34px;
-  bottom: 34px;
-  border: 1px solid var(--border-divider);
-  border-color: var(--border-glass-edge);
+  right: 16px;
+  bottom: 16px;
+  z-index: 6;
+  width: 168px;
+  height: 108px;
+  margin: 0;
+  border: 1px solid var(--border-glass-edge);
   border-radius: 12px;
   background: var(--surface-glass-frost);
   box-shadow: var(--shadow-glass-frost);
@@ -3387,14 +3412,15 @@ function modelOptionLabel(item: ModelInstance) {
 
 .canvas-search-panel {
   position: absolute;
-  top: 76px;
-  right: 24px;
-  z-index: 5;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9;
   display: grid;
-  grid-template-columns: minmax(220px, 1fr) auto auto auto auto;
-  width: min(620px, calc(100% - 48px));
+  grid-template-columns: minmax(200px, 1fr) auto auto auto auto;
+  width: min(520px, calc(100% - 32px));
   margin: 0;
-  box-shadow: 0 14px 36px rgba(31, 41, 55, 0.12);
+  border-radius: 12px;
 }
 
 /* 现代双栏节点选择面板 (Linear / Dify 风格) */
@@ -3841,7 +3867,7 @@ function modelOptionLabel(item: ModelInstance) {
 @media (max-width: 1120px) {
   .studio-body,
   .studio-body.property-collapsed {
-    grid-template-columns: 74px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     height: auto;
   }
 
@@ -3849,32 +3875,16 @@ function modelOptionLabel(item: ModelInstance) {
     position: absolute;
     top: 0;
     right: 0;
-    z-index: 8;
+    z-index: 10;
     width: min(var(--studio-property-width, 480px), 90vw);
     height: 100%;
-    box-shadow: -16px 0 42px rgba(31, 41, 55, 0.12);
-  }
-
-  .studio-body.property-collapsed .property-panel {
-    width: 64px;
-  }
-
-  .ai-edit-bar.debug-drawer-open {
-    right: 22px;
+    box-shadow: -16px 0 42px color-mix(in srgb, var(--text-primary) 14%, transparent);
   }
 }
 
 @media (max-width: 760px) {
-  .studio-body,
-  .studio-body.property-collapsed {
-    grid-template-columns: 1fr;
-  }
-
-  .palette {
-    position: absolute;
-    z-index: 10;
-    width: 74px;
-    height: 100%;
+  .studio-canvas :deep(.vue-flow__minimap) {
+    display: none;
   }
 
   .workflow-inspector {

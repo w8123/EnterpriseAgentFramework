@@ -150,3 +150,27 @@ test('sync refuses sources that would remove publication safeguards', () => fixt
   assert.match(result.output, /源修订缺少同步规则/)
   assert.equal(git(target, ['status', '--porcelain=v1']), '')
 }))
+
+test('snapshot sync deletes removed binary assets and case-variant excluded paths without diff buffers', () => fixture(root => {
+  const { source, target, args } = syncFixture(root)
+  const assetPath = path.join('assets', 'old', 'sample.bin')
+  fs.mkdirSync(path.join(source, 'assets', 'old'), { recursive: true })
+  fs.writeFileSync(path.join(source, assetPath), Buffer.alloc(64 * 1024, 0x5a))
+  commit(source, 'add binary asset')
+  assert.equal(run(target, 'sync-open-source.mjs', [...args, '--apply']).status, 0)
+  commit(target, 'sync with binary asset')
+  assert.equal(fs.existsSync(path.join(target, assetPath)), true)
+
+  git(source, ['rm', '-q', assetPath])
+  write(source, 'REACHAI-WEBSITE/secret.txt', 'case variant website\n')
+  commit(source, 'delete binary asset and add case-variant website')
+
+  const applied = run(target, 'sync-open-source.mjs', [...args, '--apply'])
+  assert.equal(applied.status, 0, applied.output)
+  assert.equal(fs.existsSync(path.join(target, assetPath)), false)
+  assert.equal(fs.existsSync(path.join(target, 'REACHAI-WEBSITE', 'secret.txt')), false)
+  assert.equal(git(target, ['ls-files', '--', assetPath]), '')
+  assert.equal(run(target, 'check-open-source.mjs').status, 0)
+  commit(target, 'sync deletion')
+  assert.equal(run(target, 'check-open-source.mjs').status, 0)
+}))

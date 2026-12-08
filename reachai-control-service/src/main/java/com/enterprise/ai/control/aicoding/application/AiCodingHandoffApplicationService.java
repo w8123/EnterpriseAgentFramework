@@ -4,7 +4,6 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationCommand;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationView;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ConnectionView;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.HandoffPackageView;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.ActivationStatus;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskValues.ActorType;
@@ -49,48 +48,42 @@ public class AiCodingHandoffApplicationService {
     private final AiCodingCredentialPolicyService credentialPolicyService;
     private final AiCodingSecretDigester secretDigester;
     private final AiCodingActivationAttemptService attemptService;
-    private final AiCodingHandoffPromptFactory promptFactory;
-    private final AiCodingPowerShellBootstrapFactory powerShellBootstrapFactory;
 
-    @Transactional
-    public HandoffPackageView issue(
+    /** Legacy PowerShell handoff issuance is retired; callers must use the platform MCP connection. */
+    public Void issue(
             String taskId,
             String publicBaseUrl,
             String issuedBy) {
-        requireLegacyHandoffEnabled();
-        IssuedHandoff issued = issueInternal(taskId, issuedBy, false);
-        return promptFactory.build(publicBaseUrl, issued.task(), issued.handoff(), issued.activationCode());
+        throw retiredLegacyHandoff();
     }
 
     /** Issues a one-time activation for an MCP connection without creating a client-facing script. */
     @Transactional
     public ConnectionActivation issueForConnection(String taskId, String issuedBy) {
-        IssuedHandoff issued = issueInternal(taskId, issuedBy, true);
+        IssuedHandoff issued = issueInternal(taskId, issuedBy);
         return new ConnectionActivation(issued.handoff().getHandoffId(), issued.activationCode());
     }
 
     /** Issues a one-use code for the console; only an authenticated MCP connection can consume it. */
     @Transactional
     public ClaimCodeView issueClaimCode(String taskId, String issuedBy) {
-        IssuedHandoff issued = issueInternal(taskId, issuedBy, true);
+        IssuedHandoff issued = issueInternal(taskId, issuedBy);
         return new ClaimCodeView(issued.task().getTaskId(), issued.activationCode(),
                 issued.handoff().getActivationExpiresAt());
     }
 
     public record ClaimCodeView(String taskId, String activationCode, LocalDateTime activationExpiresAt) { }
 
-    private void requireLegacyHandoffEnabled() {
-        if (!properties.isLegacyHandoffEnabled()) {
-            throw new ResponseStatusException(HttpStatus.GONE,
-                    "legacy handoff is retired; use the platform MCP connection");
-        }
+    private static ResponseStatusException retiredLegacyHandoff() {
+        return new ResponseStatusException(HttpStatus.GONE,
+                "legacy handoff is retired; use the platform MCP connection");
     }
 
     public record ConnectionActivation(String handoffId, String activationCode) { }
 
     private record IssuedHandoff(AiCodingTaskEntity task, AiCodingTaskHandoffEntity handoff, String activationCode) { }
 
-    private IssuedHandoff issueInternal(String taskId, String issuedBy, boolean connectionClaim) {
+    private IssuedHandoff issueInternal(String taskId, String issuedBy) {
         AiCodingTaskEntity task = requireTask(taskId);
         if ("MANAGED_SANDBOX".equalsIgnoreCase(task.getExecutionMode())) {
             throw new IllegalStateException(
@@ -117,9 +110,7 @@ public class AiCodingHandoffApplicationService {
         handoff.setActivationCodeHash(secretDigester.digest(activationCode));
         handoff.setActivationStatus(ActivationStatus.ISSUED.name());
         handoff.setActivationAttempts(0);
-        if (connectionClaim) {
-            handoff.setClientSessionRef(MCP_ONLY_ISSUED_SESSION);
-        }
+        handoff.setClientSessionRef(MCP_ONLY_ISSUED_SESSION);
         handoff.setActivationExpiresAt(now.plus(
                 credentialPolicyService.handoffActivationTtl(task.getProjectId())));
         handoff.setIssuedBy(normalizedIssuedBy);
@@ -127,8 +118,7 @@ public class AiCodingHandoffApplicationService {
         handoff.setUpdatedAt(now);
         handoffMapper.insert(handoff);
 
-        task.setLastMessage((connectionClaim ? "任务连接已准备，等待 " : "交接包已签发，等待 ")
-                + task.getExecutorProvider() + " 对接");
+        task.setLastMessage("任务连接已准备，等待 " + task.getExecutorProvider() + " 对接");
         task.setUpdatedAt(now);
         requireTaskUpdate(task);
         appendEvent(
@@ -141,13 +131,12 @@ public class AiCodingHandoffApplicationService {
         return new IssuedHandoff(task, handoff, activationCode);
     }
 
-    @Transactional(noRollbackFor = ResponseStatusException.class)
+    /** Legacy PowerShell handoff activation is retired; callers must claim via the platform MCP connection. */
     public ActivationView activate(
             String handoffId,
             ActivationCommand command,
             String publicBaseUrl) {
-        requireLegacyHandoffEnabled();
-        return activateInternal(handoffId, command, publicBaseUrl, true);
+        throw retiredLegacyHandoff();
     }
 
     /** Activates an MCP-bound handoff without generating shell setup instructions. */
@@ -156,14 +145,6 @@ public class AiCodingHandoffApplicationService {
             String handoffId,
             ActivationCommand command,
             String publicBaseUrl) {
-        return activateInternal(handoffId, command, publicBaseUrl, false);
-    }
-
-    private ActivationView activateInternal(
-            String handoffId,
-            ActivationCommand command,
-            String publicBaseUrl,
-            boolean includeClientSetup) {
         if (command == null) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
@@ -178,9 +159,6 @@ public class AiCodingHandoffApplicationService {
                 requireText(handoffId, "handoffId"));
         if (handoff == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "handoff not found");
-        }
-        if (includeClientSetup && MCP_ONLY_ISSUED_SESSION.equals(handoff.getClientSessionRef())) {
-            throw new ResponseStatusException(HttpStatus.GONE, "this claim code requires the platform MCP connection");
         }
         AiCodingTaskEntity task = requireTask(handoff.getTaskId());
         ExecutionStatus executionStatus = status(task);
@@ -311,11 +289,7 @@ public class AiCodingHandoffApplicationService {
                 taskToken,
                 taskRoot,
                 tokenExpiresAt,
-                leaseExpiresAt,
-                includeClientSetup ? powerShellBootstrapFactory.clientSetup(
-                        task.getTaskId(),
-                        handoff.getHandoffId(),
-                        clientProvider) : null);
+                leaseExpiresAt);
     }
 
     public AiCodingTaskHandoffEntity latest(String taskId) {

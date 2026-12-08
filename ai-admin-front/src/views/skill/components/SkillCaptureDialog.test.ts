@@ -71,12 +71,12 @@ describe('SkillCaptureDialog', () => {
     expect(push).toHaveBeenCalledWith({ path: '/skills', query: { skillId: '4', versionId: '9' } })
   })
 
-  it('creates an empty workflow and hands the run steps to the Studio AI bar', async () => {
+  it('creates an empty workflow and hands the run steps to Studio handoff', async () => {
     mountDialog({ source: 'RUN', traceId: 't-1', canCreateWorkflow: true })
     await flushPromises()
 
     expect(previewAgentSkillCapture).toHaveBeenCalledWith({ source: 'RUN', callLogIds: undefined, traceId: 't-1' })
-    expect(document.body.textContent).toContain('创建 Workflow 会打开空白草稿，并将步骤带入 AI 编辑栏；当前 Skill 不会保存。')
+    expect(document.body.textContent).toContain('创建 Workflow 会打开空白草稿，并将步骤带入「交给我的 AI」任务说明；当前 Skill 不会保存。')
     const button = [...document.body.querySelectorAll('button')].find((item) => item.textContent?.includes('创建空白 Workflow'))
     button?.click()
     await flushPromises()

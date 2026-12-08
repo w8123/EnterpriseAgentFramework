@@ -65,25 +65,32 @@ public class SdkAgentRegistrationController {
                     receipts.add(Map.of("code", definition.code(), "revision", attempt.revision(), "status", "SUPERSEDED"));
                     continue;
                 }
-                var response = syncOne(project, definition);
                 long ownerRevision = definition.revision();
-                String diagnostic = response.getHeaders().getFirst(REGISTRY_ERROR_HEADER);
-                if (response.getStatusCode().is2xxSuccessful()) {
-                    if (!(response.getBody() instanceof Map<?, ?> result) || !(result.get("items") instanceof List<?> items)
-                            || items.size() != 1 || !(items.get(0) instanceof Map<?, ?> item)
-                            || !definition.code().equals(item.get("code")) || !(item.get("revision") instanceof Number rev)
-                            || rev.longValue() < definition.revision()
-                            || !Set.of("CREATED", "UPDATED", "UNCHANGED", "STALE").contains(Objects.toString(item.get("status"), ""))) {
-                        response = error(HttpStatus.BAD_GATEWAY, "SDK_AGENT_SERVICE_UNAVAILABLE", "Invalid Runtime registration receipt.");
+                String diagnostic = "SDK_AGENT_SERVICE_UNAVAILABLE";
+                ResponseEntity<Object> response = null;
+                try {
+                    response = syncOne(project, definition);
+                    diagnostic = response.getHeaders().getFirst(REGISTRY_ERROR_HEADER);
+                    if (response.getStatusCode().is2xxSuccessful()) {
+                        if (!(response.getBody() instanceof Map<?, ?> result) || !(result.get("items") instanceof List<?> items)
+                                || items.size() != 1 || !(items.get(0) instanceof Map<?, ?> item)
+                                || !definition.code().equals(item.get("code")) || !(item.get("revision") instanceof Number rev)
+                                || rev.longValue() < definition.revision()
+                                || !Set.of("CREATED", "UPDATED", "UNCHANGED", "STALE").contains(Objects.toString(item.get("status"), ""))) {
+                            response = error(HttpStatus.BAD_GATEWAY, "SDK_AGENT_SERVICE_UNAVAILABLE", "Invalid Runtime registration receipt.");
+                            diagnostic = "SDK_AGENT_SERVICE_UNAVAILABLE";
+                        } else {
+                            ownerRevision = rev.longValue();
+                            diagnostic = "REGISTERED";
+                            receipts.add(item);
+                        }
+                    } else if (diagnostic == null || diagnostic.isBlank()) {
                         diagnostic = "SDK_AGENT_SERVICE_UNAVAILABLE";
-                    } else {
-                        ownerRevision = rev.longValue();
-                        diagnostic = "REGISTERED";
-                        receipts.add(item);
                     }
+                } finally {
+                    attempts.finish(project.projectId(), definition.code(), attempt, ownerRevision, diagnostic);
                 }
-                attempts.finish(project.projectId(), definition.code(), attempt, ownerRevision, diagnostic);
-                if (!response.getStatusCode().is2xxSuccessful() && firstError == null) firstError = response;
+                if (response != null && !response.getStatusCode().is2xxSuccessful() && firstError == null) firstError = response;
             }
             return firstError != null ? firstError : ResponseEntity.ok(Map.of("items", receipts));
         } catch (java.io.IOException invalid) {

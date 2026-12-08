@@ -4,11 +4,13 @@
       <article
         v-for="note in notes"
         :key="note.id"
-        class="studio-sticky-note"
+        class="studio-sticky-note nopan nodrag nowheel"
         :class="[`is-${note.color || 'yellow'}`, { 'is-dragging': draggingId === note.id }]"
         :style="noteStyle(note)"
+        @pointerdown.stop
         @mousedown.stop
         @click.stop
+        @wheel.stop
       >
         <header
           class="sticky-note-head"
@@ -45,6 +47,7 @@
           placeholder="记录节点分工、边界假设或待办说明..."
           aria-label="便签内容"
           @input="handleTextInput(note.id, $event)"
+          @keydown.stop
         />
       </article>
     </div>
@@ -145,7 +148,8 @@ function handleTextInput(id: string, event: Event) {
 .studio-sticky-note-layer {
   position: absolute;
   inset: 0;
-  z-index: 3;
+  // 必须高于 .vue-flow__viewport (z-index: 4)，否则画布拖拽层会吞掉便签的点击、输入与拖动事件；同时低于 MiniMap (6) 与浮岛 (8)。
+  z-index: 5;
   overflow: hidden;
   pointer-events: none;
 }

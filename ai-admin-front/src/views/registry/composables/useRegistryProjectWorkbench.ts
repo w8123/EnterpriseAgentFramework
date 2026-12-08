@@ -2,6 +2,7 @@ import { computed, type Ref } from 'vue'
 import {
   Collection,
   Grid,
+  Key,
   MagicStick,
   Operation,
   Star,
@@ -21,6 +22,7 @@ export interface UseRegistryProjectWorkbenchDeps {
   goPageAssistantWizard: () => void
   goSdkAccessWizard: () => void
   goCapabilityRetrofit?: () => void
+  openResourceGrants?: () => void
 }
 
 export function useRegistryProjectWorkbench(deps: UseRegistryProjectWorkbenchDeps) {
@@ -77,6 +79,16 @@ export function useRegistryProjectWorkbench(deps: UseRegistryProjectWorkbenchDep
           disabled: !deps.project.value,
           action: deps.goPageActionGovernance,
         },
+        ...(deps.isSdkBackedProject.value && deps.openResourceGrants
+          ? [{
+              title: '项目资源授权',
+              desc: '配置本项目业务代码（ReachAiClient）与代码 Agent/Workflow 可调用的模型别名、知识库别名与只读执行器。',
+              icon: Key,
+              tone: 'green',
+              disabled: !deps.project.value?.id,
+              action: deps.openResourceGrants,
+            }]
+          : []),
       ],
     },
     {

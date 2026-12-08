@@ -152,4 +152,23 @@ class ReachWorkflowTest {
         assertEquals("west", definition.getGraphSpec().getEnv().get("region"));
         assertThrows(IllegalStateException.class, definition::getMethodSteps);
     }
+
+    static class SpringCglibLikeProxy extends Refunds {
+        @Override
+        public Quote quoteOrder(String orderNo) {
+            return super.quoteOrder(orderNo);
+        }
+    }
+
+    @Test
+    void resolvesAnnotatedMethodAcrossSpringCglibSubclassProxy() {
+        SpringCglibLikeProxy proxied = new SpringCglibLikeProxy();
+        ReachWorkflow<String, Quote> workflow = ReachWorkflow.define("proxied-refund", String.class, Quote.class)
+                .inputName("orderId")
+                .step("calculate", proxied::quoteOrder)
+                .build();
+        JsonNode graph = new ObjectMapper().valueToTree(workflow.getGraphSpec());
+        assertEquals("refund.order", graph.at("/nodes/0/ref/name").asText());
+        assertEquals("params.orderId", graph.at("/nodes/0/config/inputMapping/orderNo").asText());
+    }
 }

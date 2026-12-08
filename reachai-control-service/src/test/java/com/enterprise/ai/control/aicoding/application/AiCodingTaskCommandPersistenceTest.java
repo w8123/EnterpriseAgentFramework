@@ -75,8 +75,7 @@ class AiCodingTaskCommandPersistenceTest {
                 sql.getMapper(AiCodingTaskHandoffMapper.class), events, new AiCodingTaskProperties(),
                 mock(AiCodingCredentialPolicyService.class),
                 mock(com.enterprise.ai.control.aicoding.security.AiCodingSecretDigester.class),
-                mock(com.enterprise.ai.control.aicoding.security.AiCodingActivationAttemptService.class),
-                mock(AiCodingHandoffPromptFactory.class), mock(AiCodingPowerShellBootstrapFactory.class)));
+                mock(com.enterprise.ai.control.aicoding.security.AiCodingActivationAttemptService.class)));
         var projects = mock(CapabilityProjectOnboardingClient.class);
         when(projects.getProjectById(7L)).thenReturn(Map.of("id", 7L, "projectCode", "orders"));
         provider = mock(AiCodingTaskKindProvider.class);

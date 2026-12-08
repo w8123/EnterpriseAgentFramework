@@ -87,6 +87,20 @@ class McpEndpointControllerTest {
     }
 
     @Test
+    void platformEndpointInitializeReturnsPlatformHandshakeInstructions() {
+        ConnectionIdentity identity = new ConnectionIdentity(19L, "CODEX", null);
+        when(platformService.authenticate("secret-key")).thenReturn(identity);
+        when(platformService.instructions(identity)).thenReturn("新对话首次确认：是否要在 ReachAI 平台中为你处理？");
+
+        ResponseEntity<?> response = controller.platformJsonRpc(legacyRequest(false), Map.of(
+                "jsonrpc", "2.0", "id", 2, "method", "initialize",
+                "params", Map.of("protocolVersion", "2025-11-25")));
+
+        assertEquals(200, response.getStatusCode().value());
+        assertEquals("新对话首次确认：是否要在 ReachAI 平台中为你处理？", result(response).get("instructions"));
+    }
+
+    @Test
     void platformEndpointUsesItsOwnCredentialDomainAndToolCatalog() {
         ConnectionIdentity identity = new ConnectionIdentity(19L, "CODEX", null);
         when(platformService.authenticate("secret-key")).thenReturn(identity);

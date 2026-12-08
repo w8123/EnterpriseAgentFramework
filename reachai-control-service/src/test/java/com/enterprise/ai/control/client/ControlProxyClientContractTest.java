@@ -127,16 +127,6 @@ class ControlProxyClientContractTest {
         assertMapping(debugWorkflowRun, RequestMethod.POST, "/api/workflows/studio/debug-run");
         assertEquals(ResponseEntity.class, debugWorkflowRun.getReturnType());
 
-        Method generateWorkflowProposal = RuntimeProxyClient.class
-                .getMethod("generateWorkflowProposal", Map.class);
-        assertMapping(generateWorkflowProposal, RequestMethod.POST, "/api/workflows/studio/proposals/generate");
-        assertEquals(ResponseEntity.class, generateWorkflowProposal.getReturnType());
-
-        Method editWorkflowProposal = RuntimeProxyClient.class
-                .getMethod("editWorkflowProposal", Map.class);
-        assertMapping(editWorkflowProposal, RequestMethod.POST, "/api/workflows/studio/proposals/edit");
-        assertEquals(ResponseEntity.class, editWorkflowProposal.getReturnType());
-
         Method createWorkflowAiCodingWorkflow = RuntimeProxyClient.class
                 .getMethod("createWorkflowAiCodingWorkflow", Map.class);
         assertMapping(createWorkflowAiCodingWorkflow, RequestMethod.POST, "/api/workflows/ai-coding/workflows");

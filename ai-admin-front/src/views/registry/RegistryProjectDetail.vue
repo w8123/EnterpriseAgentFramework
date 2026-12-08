@@ -115,7 +115,8 @@
       </LiquidGlassNotice>
 
       <SdkAgentReadinessPanel v-if="projectSection === 'overview' && isSdkBackedProject && project && project.projectCode === projectCode && projectCode"
-        :project-id="project.id" :project-code="projectCode" />
+        :project-id="project.id" :project-code="projectCode" :show-resource-grants-action="true"
+        :refresh-trigger="sdkReadinessRefresh" @open-resource-grants="openResourceGrants" />
       <section v-if="projectSection === 'overview'" class="workbench-grid" aria-label="项目工作入口">
         <LiquidGlassCard
           v-for="group in workbenchGroups"
@@ -669,6 +670,16 @@
       </template>
     </GlassDialog>
 
+    <ProjectResourceGrantsDrawer
+      v-model="resourceGrantsDrawerVisible"
+      :project-id="project?.id || null"
+      :project-code="project?.projectCode || projectCode"
+      :can-write="canWriteProject"
+      :initial-model-alias="resourceGrantsInitialModelAlias"
+      :initial-executor-alias="resourceGrantsInitialExecutorAlias"
+      @saved="sdkReadinessRefresh++"
+    />
+
   </div>
 </template>
 
@@ -724,6 +735,7 @@ import { useRegistryProjectDetailUiState } from '@/views/registry/composables/us
 import { useRegistryProjectWorkbench } from '@/views/registry/composables/useRegistryProjectWorkbench'
 import ProjectRouteMissingState from '@/views/registry/components/ProjectRouteMissingState.vue'
 import SdkAgentReadinessPanel from '@/views/registry/components/SdkAgentReadinessPanel.vue'
+import ProjectResourceGrantsDrawer from '@/views/registry/components/ProjectResourceGrantsDrawer.vue'
 import ProjectWorkbenchLoadErrorState from '@/views/registry/components/ProjectWorkbenchLoadErrorState.vue'
 import ProjectBizIndexCard from '@/views/registry/components/ProjectBizIndexCard.vue'
 import { platformSessionUser } from '@/auth/platformSession'
@@ -741,6 +753,16 @@ const aiCodingDialogTab = ref<'overview' | 'endpoints' | 'credentials'>('overvie
 const editOpenapiFileInput = ref<HTMLInputElement | null>(null)
 const instancePage = ref(1)
 const instancePageSize = ref(10)
+const resourceGrantsDrawerVisible = ref(false)
+const resourceGrantsInitialModelAlias = ref('')
+const resourceGrantsInitialExecutorAlias = ref('')
+const sdkReadinessRefresh = ref(0)
+
+function openResourceGrants(payload?: { modelAlias?: string; executorAlias?: string }) {
+  resourceGrantsInitialModelAlias.value = payload?.modelAlias || ''
+  resourceGrantsInitialExecutorAlias.value = payload?.executorAlias || ''
+  resourceGrantsDrawerVisible.value = true
+}
 
 let loadAiCodingAccessFn: (projectId: number) => Promise<void> = async () => {}
 
@@ -883,6 +905,7 @@ const { workbenchGroups } = useRegistryProjectWorkbench({
   goPageAssistantWizard,
   goSdkAccessWizard,
   goCapabilityRetrofit,
+  openResourceGrants: () => openResourceGrants(),
 })
 
 const headerMetaItems = computed<HeaderMetaItem[]>(() => {

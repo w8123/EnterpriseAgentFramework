@@ -4,7 +4,6 @@ import { effectScope, ref, type EffectScope, type Ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useWorkflowStudioResources as createWorkflowStudioResources, type UseWorkflowStudioResourcesDeps } from './useWorkflowStudioResources'
 import { useWorkflowStudioPersistence } from './useWorkflowStudioPersistence'
-import { useWorkflowStudioProposalContext } from './useWorkflowStudioProposalContext'
 import type { WorkflowWorkingCopyState } from '@/types/workflow'
 
 const mocks = vi.hoisted(() => ({
@@ -82,19 +81,18 @@ function workingCopy(overrides: Partial<WorkflowWorkingCopyState> = {}): Workflo
 
 function savingResourceFixture() {
   const studio = ref<WorkflowWorkingCopyState | null>(workingCopy())
-  const aiModelInstanceId = ref('')
   const editGeneration = ref(0)
-  const resources = useWorkflowStudioResources({ studio, aiModelInstanceId, selectedToolName: ref('') })
+  const resources = useWorkflowStudioResources({ studio, selectedToolName: ref('') })
   const persistence = useWorkflowStudioPersistence({
     workflowId: ref('orders'), studioReadOnly: ref(false), saving: ref(false), loading: ref(false), studio,
     graphSpecJson: ref(workingCopy().graphSpecJson), canvasJson: ref('{}'),
     nodes: ref([{ id: 'llm_1', data: { kind: 'llm' } }, { id: 'knowledge_1', data: { kind: 'knowledge' } }]),
     workflowMeta: { name: 'Orders', keySlug: '', workflowKind: 'GENERAL', description: '', defaultModelInstanceId: 'model-orders' },
-    visualDirty: ref(true), editGeneration, lastSavedAt: ref(''), validation: ref(null), aiModelInstanceId,
+    visualDirty: ref(true), editGeneration, lastSavedAt: ref(''), validation: ref(null),
     applyCanvasFromStudio: vi.fn(), syncJsonFromCanvas: vi.fn(), resetHistorySnapshot: vi.fn(),
     loadCredentialOptions: resources.loadCredentialOptions, clearWorkflowDocumentState: vi.fn(),
   })
-  return { studio, aiModelInstanceId, editGeneration, resources, ...persistence }
+  return { studio, editGeneration, resources, ...persistence }
 }
 
 describe('useWorkflowStudioResources owner catalogs', () => {
@@ -109,7 +107,7 @@ describe('useWorkflowStudioResources owner catalogs', () => {
 
   it('requires a project and loads methods from their owner without API graph hints', async () => {
     const studio = ref<WorkflowWorkingCopyState | null>(null)
-    const resources = useWorkflowStudioResources({ studio, aiModelInstanceId: ref(''), selectedToolName: ref('tool-a') })
+    const resources = useWorkflowStudioResources({ studio, selectedToolName: ref('tool-a') })
     await resources.loadToolOptions()
     expect(mocks.listAllBusinessMethods).not.toHaveBeenCalled()
     studio.value = workingCopy()
@@ -121,7 +119,7 @@ describe('useWorkflowStudioResources owner catalogs', () => {
 
   it('reports a failed owner read and does not turn it into a successful empty catalog', async () => {
     mocks.listAllBusinessMethods.mockRejectedValueOnce(new Error('owner unavailable'))
-    const resources = useWorkflowStudioResources({ studio: ref(workingCopy()), aiModelInstanceId: ref(''), selectedToolName: ref('') })
+    const resources = useWorkflowStudioResources({ studio: ref(workingCopy()), selectedToolName: ref('') })
     await resources.loadToolOptions()
     expect(resources.availableTools.value).toEqual([])
     expect(resources.toolOptionsLoadError.value).toBe(true)
@@ -136,7 +134,7 @@ describe('useWorkflowStudioResources owner catalogs', () => {
     tool('foreign', 2),
   ])('rejects an unowned or foreign method response: %j', async (record) => {
     mocks.listAllBusinessMethods.mockResolvedValueOnce([record])
-    const resources = useWorkflowStudioResources({ studio: ref(workingCopy()), aiModelInstanceId: ref(''), selectedToolName: ref('') })
+    const resources = useWorkflowStudioResources({ studio: ref(workingCopy()), selectedToolName: ref('') })
     await resources.loadToolOptions()
     expect(resources.availableTools.value).toEqual([])
     expect(resources.toolOptionsLoadError.value).toBe(true)
@@ -147,7 +145,7 @@ describe('useWorkflowStudioResources owner catalogs', () => {
     const pendingCredentials = deferred<{ data: { credentialRef: string }[] }>()
     mocks.listAllBusinessMethods.mockReturnValueOnce(pending.promise)
     mocks.listWorkflowCredentials.mockReturnValueOnce(pendingCredentials.promise)
-    const resources = useWorkflowStudioResources({ studio: ref(workingCopy()), aiModelInstanceId: ref(''), selectedToolName: ref('') })
+    const resources = useWorkflowStudioResources({ studio: ref(workingCopy()), selectedToolName: ref('') })
     const load = resources.loadToolOptions()
     const credentials = resources.loadCredentialOptions()
     ;(platformSessionId as Ref<string>).value = 'session-b'
@@ -172,7 +170,6 @@ describe('useWorkflowStudioResources owner catalogs', () => {
     const studio = ref({ projectId: 1, projectCode: 'orders' } as WorkflowWorkingCopyState)
     const resources = useWorkflowStudioResources({
       studio,
-      aiModelInstanceId: ref(''),
       selectedToolName: ref(''),
     })
 
@@ -195,7 +192,7 @@ describe('useWorkflowStudioResources owner catalogs', () => {
   it('does not load optional model or knowledge catalogs for a method/API graph', async () => {
     const resources = useWorkflowStudioResources({
       studio: ref({ workflowId: 'orders', projectId: 1, projectCode: 'orders' } as WorkflowWorkingCopyState),
-      aiModelInstanceId: ref(''), selectedToolName: ref(''),
+      selectedToolName: ref(''),
     })
     await resources.loadGraphResourceOptions(['start', 'userInput', 'tool', 'variable', 'end'])
     expect(mocks.getModelInstances).not.toHaveBeenCalled()
@@ -205,7 +202,7 @@ describe('useWorkflowStudioResources owner catalogs', () => {
   it('loads the model catalog only when the graph uses a model-backed node', async () => {
     const resources = useWorkflowStudioResources({
       studio: ref({ workflowId: 'orders', projectId: 1, projectCode: 'orders' } as WorkflowWorkingCopyState),
-      aiModelInstanceId: ref(''), selectedToolName: ref(''),
+      selectedToolName: ref(''),
     })
     await resources.loadGraphResourceOptions(['parameter', 'classifier', 'llm'])
     await resources.loadGraphResourceOptions(['llm'])
@@ -217,7 +214,7 @@ describe('useWorkflowStudioResources owner catalogs', () => {
     mocks.getModelInstances.mockRejectedValue(new Error('catalog unavailable'))
     const resources = useWorkflowStudioResources({
       studio: ref({ workflowId: 'orders', projectId: 1, projectCode: 'orders' } as WorkflowWorkingCopyState),
-      aiModelInstanceId: ref(''), selectedToolName: ref(''),
+      selectedToolName: ref(''),
     })
     await resources.loadGraphResourceOptions(['knowledge', 'knowledgeWrite', 'llm'])
     expect(mocks.getKnowledgeList).toHaveBeenCalledTimes(1)
@@ -229,7 +226,7 @@ describe('useWorkflowStudioResources owner catalogs', () => {
 
   it('does not prefetch before the working copy is loaded and reloads resources for another project', async () => {
     const studio = ref<WorkflowWorkingCopyState | null>(null)
-    const resources = useWorkflowStudioResources({ studio, aiModelInstanceId: ref(''), selectedToolName: ref('') })
+    const resources = useWorkflowStudioResources({ studio, selectedToolName: ref('') })
     await resources.loadGraphResourceOptions(['llm', 'knowledge'])
     expect(mocks.getModelInstances).not.toHaveBeenCalled()
     expect(mocks.getKnowledgeList).not.toHaveBeenCalled()
@@ -247,7 +244,7 @@ describe('useWorkflowStudioResources owner catalogs', () => {
     mocks.getModelInstances.mockReturnValueOnce(models.promise)
     mocks.getKnowledgeList.mockReturnValueOnce(knowledge.promise)
     const studio = ref({ workflowId: 'orders', projectId: 1, projectCode: 'orders' } as WorkflowWorkingCopyState)
-    const resources = useWorkflowStudioResources({ studio, aiModelInstanceId: ref(''), selectedToolName: ref('') })
+    const resources = useWorkflowStudioResources({ studio, selectedToolName: ref('') })
     const oldLoad = resources.loadGraphResourceOptions(['llm', 'knowledge'])
     studio.value = { workflowId: 'billing', projectId: 2, projectCode: 'billing' } as WorkflowWorkingCopyState
     await resources.loadGraphResourceOptions(['tool'])
@@ -292,33 +289,9 @@ describe('useWorkflowStudioResources owner catalogs', () => {
     expect.soft(fixture.resources.knowledgeOptions.value.map(item => item.code)).toEqual(['orders-kb'])
     expect(fixture.resources.modelOptionsLoading.value).toBe(false)
     expect(fixture.resources.modelOptionsLoadError.value).toBe(false)
-    expect(fixture.aiModelInstanceId.value).toBe('')
-    expect(fixture.resources.selectedAiEditModel.value?.id).toBe('model-orders')
     await fixture.resources.loadGraphResourceOptions(['llm', 'knowledge'])
     expect(mocks.getModelInstances).toHaveBeenCalledTimes(1)
     expect(mocks.getKnowledgeList).toHaveBeenCalledTimes(1)
-  })
-
-  it('preserves the default choice during a pending model refresh and resolves the current Workflow default', async () => {
-    const models = deferred<{ data: unknown[] }>()
-    mocks.getModelInstances.mockReturnValueOnce(models.promise)
-    const studio = ref(workingCopy({ defaultModelInstanceId: 'model-orders' }))
-    const aiModelInstanceId = ref('model-override')
-    const resources = useWorkflowStudioResources({ studio, aiModelInstanceId, selectedToolName: ref('') })
-    const context = useWorkflowStudioProposalContext({ studio, aiModelInstanceId, authoringModelOptions: resources.authoringModelOptions })
-    const load = resources.loadModelOptions()
-    aiModelInstanceId.value = ''
-    models.resolve({ data: [
-      { id: 'model-orders', modelType: 'LLM', status: 'ACTIVE' },
-      { id: 'model-next', modelType: 'LLM', status: 'ACTIVE' },
-    ] })
-    await load
-    expect(aiModelInstanceId.value).toBe('')
-    expect(resources.selectedAiEditModel.value?.id).toBe('model-orders')
-    expect(context.resolveAiModelInstanceId()).toBe('model-orders')
-    studio.value = { ...studio.value, defaultModelInstanceId: 'model-next' }
-    expect(resources.selectedAiEditModel.value?.id).toBe('model-next')
-    expect(context.resolveAiModelInstanceId()).toBe('model-next')
   })
 
   it.each([

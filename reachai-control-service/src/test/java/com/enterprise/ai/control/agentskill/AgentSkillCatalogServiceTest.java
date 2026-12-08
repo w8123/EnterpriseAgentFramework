@@ -42,7 +42,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
                 "spring.datasource.hikari.transaction-isolation=TRANSACTION_READ_COMMITTED",
                 "spring.sql.init.mode=always",
                 "spring.sql.init.schema-locations=classpath:agent-skill-test-schema.sql",
-                "spring.data.redis.repositories.enabled=false",
                 "eaf.embed-token.secret=test-only-agent-skill-key",
                 "reachai.ai-coding-task.secret-pepper=test-only-agent-skill-pepper",
                 "reachai.auth.local.bootstrap-admin.enabled=false",

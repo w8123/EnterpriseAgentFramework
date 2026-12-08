@@ -78,6 +78,7 @@ const access = usePlatformAiAccess({
 watch(() => props.modelValue, (open) => {
   if (open) {
     tab.value = 'setup'
+    access.clientId.value = null
     access.clearCreated()
     void Promise.all([access.loadConnections(), access.loadCapabilities()])
   } else {

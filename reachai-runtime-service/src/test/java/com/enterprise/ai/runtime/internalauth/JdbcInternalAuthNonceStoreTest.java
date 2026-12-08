@@ -119,10 +119,13 @@ class JdbcInternalAuthNonceStoreTest {
         assertTrue(store.tryConsume("control", "first", now, 600, 100));
         clearInvocations(observed);
         assertTrue(store.tryConsume("control", "second", now + 1, 600, 100));
-        verify(observed, times(1)).update(contains("INSERT INTO runtime_internal_auth_nonce"),
-                eq("second"), eq("control"), any(Timestamp.class), any(Timestamp.class), eq(100));
+        verify(observed, times(1)).queryForObject(contains("SELECT COUNT(1) FROM runtime_internal_auth_nonce"),
+                eq(Integer.class), any(Timestamp.class));
+        verify(observed, times(1)).update(eq("INSERT INTO runtime_internal_auth_nonce (nonce, caller, created_at) VALUES (?, ?, ?)"),
+                eq("second"), eq("control"), any(Timestamp.class));
         verify(observed, never()).update(startsWith("DELETE"), any(Timestamp.class));
-        verify(observed, never()).queryForObject(anyString(), eq(Integer.class));
+        verify(observed, never()).update(argThat((String sql) -> sql != null && sql.toUpperCase().contains("INSERT") && sql.toUpperCase().contains("SELECT")),
+                any(), any(), any(), any(), any());
     }
 
     @Test
@@ -147,7 +150,7 @@ class JdbcInternalAuthNonceStoreTest {
                     new SQLException("deadlock", "40001", 1213));
             return call.callRealMethod();
         }).when(observed).update(contains("INSERT INTO runtime_internal_auth_nonce"),
-                eq("retry"), eq("control"), any(Timestamp.class), any(Timestamp.class), eq(100));
+                eq("retry"), eq("control"), any(Timestamp.class));
         var store = new JdbcInternalAuthNonceStore(observed);
         long now = 1_700_000_000_000L;
         assertTrue(store.tryConsume("control", "retry", now, 600, 100));
@@ -164,7 +167,7 @@ class JdbcInternalAuthNonceStoreTest {
             attempts.incrementAndGet();
             throw new CannotAcquireLockException("deadlock", new SQLException("deadlock", "40001", 1213));
         }).when(observed).update(contains("INSERT INTO runtime_internal_auth_nonce"),
-                eq("retry"), eq("control"), any(Timestamp.class), any(Timestamp.class), eq(100));
+                eq("retry"), eq("control"), any(Timestamp.class));
         var store = new JdbcInternalAuthNonceStore(observed);
         assertThrows(CannotAcquireLockException.class, () -> store.tryConsume("control", "retry", 1_700_000_000_000L, 600, 100));
         assertEquals(3, attempts.get());
@@ -192,7 +195,7 @@ class JdbcInternalAuthNonceStoreTest {
             attempts.incrementAndGet();
             throw new CannotAcquireLockException("lock timeout", new SQLException("lock timeout", "HY000", 1205));
         }).when(observed).update(contains("INSERT INTO runtime_internal_auth_nonce"),
-                eq("timeout"), eq("control"), any(Timestamp.class), any(Timestamp.class), eq(100));
+                eq("timeout"), eq("control"), any(Timestamp.class));
         var store = new JdbcInternalAuthNonceStore(observed);
         assertThrows(CannotAcquireLockException.class, () -> store.tryConsume("control", "timeout", 1_700_000_000_000L, 600, 100));
         assertEquals(1, attempts.get());

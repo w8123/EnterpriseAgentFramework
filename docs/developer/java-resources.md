@@ -1,6 +1,6 @@
-# 在业务 Java 代码中调用模型与知识库
+# 在业务 Java 代码中调用模型、知识库与工作流
 
-订单系统可以在普通 Service、Agent 工具或 Workflow 的业务方法中注入 `ReachAiResources`。调用方使用项目内的别名。平台管理员决定每个别名可以访问哪个具体资源，模型凭据只保存在 ReachAI。服务端依据项目签名授权，后台任务也可使用。
+订单系统可以在普通 Service、Agent 工具或 Workflow 的业务方法中直接注入 Starter 自动装配的统一客户端 **`ReachAiClient`**（也可继续按需单独注入 `ReachAiResources` 或 `ReachWorkflowClient`）。调用方只使用项目内的资源别名与流程编码，平台管理员决定每个别名映射到哪个具体资源，模型凭据始终保存在 ReachAI。服务端依据项目签名授权，后台任务也可使用。
 
 ## 让管理员给项目授权
 
@@ -23,37 +23,46 @@ reachai:
 
 `workspace-id` 绑定项目可访问的工作区。读取工作区共享库时此项必填，并须与知识库现有工作区相同。读取项目库时可省略，知识服务始终核对项目归属。
 
-例如，保存为 `project-resources.yml` 后，可在原 Control 启动命令末尾追加 `--spring.config.additional-location=file:./project-resources.yml`。保留部署现有的附加配置位置。按部署方式重启全部 Control 实例。也可在不重启 Control 的情况下，由具备对应项目平台写权限的管理员通过 `GET/PUT/DELETE /api/platform/project-resource-grants/{projectCode}` 动态维护数据库授权覆盖（表 `control_project_resource_grant`，叠加在 YAML 基线之上并记审计）。撤销授权时删除对应别名或动态覆盖。相同项目编码关联的数字 ID 发生变化时，既有授权自动失效。
+例如，保存为 `project-resources.yml` 后，可在原 Control 启动命令末尾追加 `--spring.config.additional-location=file:./project-resources.yml`。保留部署现有的附加配置位置。按部署方式重启全部 Control 实例。
 
-此外，业务代码可直接注入或创建 Java 8 客户端 `ReachWorkflowClient`，通过项目精确正文签名调用本项目已发布 Workflow（`run`、`stream`、`start`、`getExecution`、`signal`/`approve`/`reject`、`cancel`），无需先把 Workflow 发布到 MCP。
+**推荐免重启可视化配置**：具备对应项目写权限的管理员可直接打开管理端「**项目详情 → 项目资源 → 项目资源授权**」（或在代码 Agent 缺模型/执行器授权提示处一键打开），也可以调用 `GET/PUT/DELETE /api/platform/project-resource-grants/{projectCode}` 动态维护数据库授权（表 `control_project_resource_grant`，并记审计）。保存动态授权后即以当前别名清单为准，在界面删除任意别名（含原 YAML 基线中的别名）立即撤权生效；点击「恢复 YAML 基线」删除动态记录后回退到 YAML 基线。相同项目编码关联的数字 ID 发生变化时，既有授权自动失效。
+
+此外，业务代码通过统一的 `ReachAiClient`（或其底层 `ReachWorkflowClient`）即可对本项目已发布 Workflow 发起同步 `run` / 强类型 `runWorkflow(ReachWorkflow, input)` / `bindWorkflow(...)`、SSE 流式 `stream`、多轮 `RunOptions.conversationId(...)`、异步 `start` + `awaitCompletion`、有界并发批处理 `runBatch`、`signal`/`approve`/`reject` 与 `cancel`，无需先把 Workflow 发布到 MCP；需要跨系统或携带员工/应用连接身份调用 MCP / A2A 资产时，同样从 `reachAi.publishedToolsAsEmployee(...)`、`reachAi.publishedToolsAsApp(...)` 或 `reachAi.publishedAgent(...)` 获取对应客户端。
 
 代码定义的 Agent、Workflow 会固定发布时使用的模型、知识库或托管执行器绑定。运行需要这些资源时，Runtime 向 Control 复核项目、原别名与实际目标。撤销别名、将别名改指其他资源，或者 Control 暂时不可达，都会阻止后续受该授权保护的调用。更换资源应重新同步并发布。已经发出的供应商请求按原调用完成。
 
 ## 在业务方法里调用
 
-引入与平台版本匹配的 `com.enterprise.ai:reachai-spring-boot2-starter`，并按[Java 接入](java-starter.md)配置 ReachAI 地址、项目编码和项目凭据。以下示例运行于 JDK 8 或以上。
+引入与平台版本匹配的 `com.enterprise.ai:reachai-spring-boot2-starter`，并按[Java 接入](java-starter.md)配置 ReachAI 地址、项目编码和项目凭据（或一次性 Enrollment Token）。以下示例运行于 JDK 8 或以上，推荐统一注入 `ReachAiClient`：
 
 ```java
+import com.enterprise.ai.reach.sdk.client.ReachAiClient;
 import com.enterprise.ai.reach.sdk.client.ReachAiResources;
+import com.enterprise.ai.reach.sdk.client.ReachWorkflowClient;
+import java.util.Collections;
 import java.util.List;
 import org.springframework.stereotype.Service;
 
 @Service
 public class ReturnPolicyService {
-    private final ReachAiResources resources;
+    private final ReachAiClient reachAi;
 
-    public ReturnPolicyService(ReachAiResources resources) {
-        this.resources = resources;
+    public ReturnPolicyService(ReachAiClient reachAi) {
+        this.reachAi = reachAi;
     }
 
     public List<ReachAiResources.Evidence> evidence(String question) {
-        return resources.search("return-policy", question, 5);
+        return reachAi.searchKnowledge("return-policy", question, 5);
     }
 
     public Summary summarize(String approvedOrderFacts) {
-        return resources.generateJson("order-summary",
+        return reachAi.generateJson("order-summary",
                 "根据订单事实生成一个 JSON 对象，字段 summary 是一段中文简述。订单事实：" + approvedOrderFacts,
                 Summary.class);
+    }
+
+    public ReachWorkflowClient.WorkflowExecutionResult triggerReview(String orderId) {
+        return reachAi.runWorkflow("order-refund-check", Collections.singletonMap("orderId", orderId));
     }
 
     public static class Summary {
@@ -61,6 +70,8 @@ public class ReturnPolicyService {
     }
 }
 ```
+
+原有直接注入 `ReachAiResources` 与 `ReachWorkflowClient` 的写法继续保持完全兼容。
 
 `generate(alias, prompt)` 返回文本。`generateJson(alias, prompt, type)` 要求供应商支持 JSON 对象输出，在应用侧映射到 DTO；字段必填、金额范围等业务约束由业务方法校验。生成的 JSON 无法解析或映射时抛出异常。单次生成输入最多 16,000 个 UTF-16 代码单元，输出最多 2,048 个 token，有更小的实例上限时使用实例上限。
 

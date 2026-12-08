@@ -9,10 +9,11 @@
     scope-hint="按你当前的账号权限授权，权限减少时自动收紧。"
     :prompt="access.installPrompt.value"
     :creating="access.creating.value"
-    :can-create="!!access.form.label.trim()"
+    :can-create="!!access.selectedClient.value && !!access.form.label.trim()"
     disabled-reason="请在「凭据设置」中填写凭据名称。"
     :error="access.createError.value"
     :try-phrases="access.tryPhrases.value"
+    try-hint="新开对话直接说需求即可；若未明确提到 ReachAI，AI 会在首次对话时先向你确认是否使用 ReachAI 处理。"
     @create="access.createConnection"
     @done="access.clearCreated"
   >
@@ -25,7 +26,7 @@
             class="credential-name-input"
             source="backdrop"
             maxlength="128"
-            :placeholder="`例如：我的 ${access.selectedClient.value.label}`"
+            :placeholder="access.selectedClient.value ? `例如：我的 ${access.selectedClient.value.label}` : '例如：我的 AI 工具'"
             aria-label="凭据名称"
             :aria-invalid="!access.form.label.trim()"
             :disabled="access.creating.value"
@@ -47,9 +48,6 @@
         </label>
       </div>
     </template>
-    <template v-if="showStatus" #footer>
-      <AiAccessStatusBar :items="access.statusItems.value" class="platform-ai-setup__status" />
-    </template>
   </AiAccessSetup>
 </template>
 
@@ -61,15 +59,13 @@ import {
   type LiquidGlassSource,
 } from '@/components/common/liquid-glass'
 import AiAccessSetup from './AiAccessSetup.vue'
-import AiAccessStatusBar from './AiAccessStatusBar.vue'
 import { PLATFORM_AI_TOOL_OPTIONS } from './aiAccess'
 import type { UsePlatformAiAccessReturn } from './usePlatformAiAccess'
 
 const props = withDefaults(defineProps<{
   access: UsePlatformAiAccessReturn
   cardSource?: LiquidGlassSource
-  showStatus?: boolean
-}>(), { cardSource: 'wallpaper', showStatus: true })
+}>(), { cardSource: 'wallpaper' })
 
 const toolKind = computed({
   get: () => props.access.toolKind.value,
@@ -93,15 +89,6 @@ const ttlDays = computed({
 </script>
 
 <style scoped lang="scss">
-.platform-ai-setup__status {
-  gap: 4px 16px;
-
-  :deep(.ai-status-bar__item) { flex: 0 0 auto; gap: 5px; padding: 0; border: 0; }
-  :deep(.ai-status-bar__label) { color: var(--text-secondary); font-size: 12px; }
-  :deep(.ai-status-bar__value) { font-size: 12px; }
-  :deep(.ai-status-bar__value:not(.is-ok):not(.is-warn):not(.is-danger)) { color: var(--text-primary); }
-}
-
 .scope-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));

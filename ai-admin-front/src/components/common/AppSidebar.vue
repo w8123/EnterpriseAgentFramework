@@ -421,7 +421,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
+import { computed, ref, watch, type ComponentPublicInstance } from 'vue'
 import { ElPopover, type MenuInstance } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -438,7 +438,6 @@ import {
   SwitchButton,
   User,
 } from '@element-plus/icons-vue'
-import { logoutPlatform } from '@/api/platformAuth'
 import { platformSessionUser } from '@/auth/platformSession'
 import { DARK_THEME_ENTRY_READY, useTheme } from '@/composables/useTheme'
 import { supportsLiquidGlassRefraction } from '@/composables/liquidGlass'
@@ -448,10 +447,13 @@ import { useProjectStore } from '@/store/project'
 import { usePageProjectScope } from '@/composables/usePageProjectScope'
 import { resolveActiveMenu, resolveOpenGroups } from './sidebarMenu'
 import RoleSwitchDialog from './RoleSwitchDialog.vue'
-import { AI_APPROVALS_PATH, findSidebarWorkspace, type SidebarWorkspaceKey } from './sidebarWorkspaces'
+import { AI_APPROVALS_PATH } from './sidebarWorkspaces'
 import { useSidebarWorkspace } from '@/composables/useSidebarWorkspace'
 import { useWorkflowApprovalCount } from '@/composables/useWorkflowApprovalCount'
 import { useSidebarKeyboardNavigation } from './useSidebarKeyboardNavigation'
+import { useSidebarMenuGroups } from './useSidebarMenuGroups'
+import { useSidebarProjectScope } from './useSidebarProjectScope'
+import { useSidebarFooterPopover } from './useSidebarFooterPopover'
 
 const { count: workflowApprovalCount } = useWorkflowApprovalCount()
 
@@ -490,10 +492,6 @@ const {
 const glassTextureEnabled = computed(() => !reduceTransparency.value)
 const darkThemeEntryReady = DARK_THEME_ENTRY_READY
 const themeModeIcons = { light: Sunny, dark: Moon, system: Monitor }
-const footerPopoverOptions = {
-  strategy: 'fixed' as const,
-  modifiers: [{ name: 'preventOverflow', options: { padding: 12, altAxis: true, tether: false } }],
-}
 const refractionSupported = supportsLiquidGlassRefraction()
 const collapsed = computed(() => props.collapsed)
 const hideProjectPanel = computed(() => props.hideProjectPanel)
@@ -508,321 +506,66 @@ const {
 } = useSidebarWorkspace()
 // 从链接进入其他工作台的页面时，侧栏跟着切过去。
 watch(activeMenu, followActiveMenu, { immediate: true })
-const DEFAULT_COLLAPSED_GROUP_LABELS = new Set(['AI 资产', '运行与治理', '平台资源'])
 
-function findGroupForIndex(index: string): string | null {
-  let currentGroup: string | null = null
-  for (const entry of visibleSidebarMenu.value) {
-    if (entry.kind === 'group') {
-      currentGroup = entry.label
-    } else if (entry.kind === 'item') {
-      if (entry.index === index) return currentGroup
-      if (entry.children?.some(child => child.index === index)) return currentGroup
-    }
-  }
-  return null
-}
+const workspaceKey = computed(() => currentWorkspace.value.key)
+const {
+  isGroupClosed,
+  toggleGroup,
+  displayedSidebarMenu,
+} = useSidebarMenuGroups(visibleSidebarMenu, activeMenu, workspaceKey, collapsed)
 
-const activeGroupLabel = computed(() => findGroupForIndex(activeMenu.value))
-const manualGroupStates = ref<Map<string, boolean>>(new Map())
-const groupKey = (label: string) => `${currentWorkspace.value.key}:${label}`
-
-watch(activeGroupLabel, (group) => {
-  if (group) {
-    const key = groupKey(group)
-    const next = new Map(manualGroupStates.value)
-    next.set(key, true)
-    manualGroupStates.value = next
-  }
-}, { immediate: true })
-
-const isGroupClosed = (label: string) => {
-  const key = groupKey(label)
-  const manual = manualGroupStates.value.get(key)
-  if (manual !== undefined) {
-    return !manual
-  }
-  if (activeGroupLabel.value === label) {
-    return false
-  }
-  return DEFAULT_COLLAPSED_GROUP_LABELS.has(label)
-}
-
-function toggleGroup(label: string) {
-  const key = groupKey(label)
-  const currentlyClosed = isGroupClosed(label)
-  const next = new Map(manualGroupStates.value)
-  next.set(key, currentlyClosed)
-  manualGroupStates.value = next
-}
-const displayedSidebarMenu = computed(() => {
-  if (collapsed.value) return visibleSidebarMenu.value
-  let groupClosed = false
-  return visibleSidebarMenu.value.filter(entry => {
-    if (entry.kind === 'group') {
-      groupClosed = isGroupClosed(entry.label)
-      return true
-    }
-    return !groupClosed
-  })
-})
 const profileName = computed(() => (
   platformSessionUser.value?.displayName?.trim() || platformSessionUser.value?.username || '个人'
 ))
-const roleSwitchOpen = ref(false)
 const sidebarMenuRef = ref<MenuInstance>()
 const { setMenuNode, tabindex, isMenuOpen, onMenuFocus, onMenuKeydown, scheduleMenuSync } = useSidebarKeyboardNavigation(
   sidebarMenuRef, displayedSidebarMenu, collapsed, activeMenu,
 )
-const activeFooterPanel = ref<'profile' | 'settings' | null>(null)
-const loggingOut = ref(false)
-const retryingProjectOptions = ref(false)
-const NO_PROJECT_VALUE = '__reachai_no_project__'
-const ALL_SCOPE_VALUE = 'all'
-const usesPageProjectScope = computed(() => Boolean(
-  pageProjectScope?.isRouteConnected.value && pageProjectScope.isActive.value,
-))
-const sidebarProjectOptions = computed(() => (
-  usesPageProjectScope.value && pageProjectScope
-    ? pageProjectScope.readableProjects.value
-    : projectStore.projects
-))
-const sidebarCanSelectAll = computed(() => (
-  usesPageProjectScope.value && pageProjectScope
-    ? pageProjectScope.canSelectAll.value
-    : false
-))
-const sidebarProjectSelection = computed(() => (
-  usesPageProjectScope.value && pageProjectScope
-    ? pageProjectScope.selection.value
-    : projectStore.currentProject?.id ?? NO_PROJECT_VALUE
-))
-const sidebarProjectLoading = computed(() => (
-  usesPageProjectScope.value && pageProjectScope
-    ? pageProjectScope.isCatalogLoading.value
-    : projectStore.loading
-))
-const sidebarProjectPlaceholder = computed(() => (
-  usesPageProjectScope.value && pageProjectScope
-    ? pageProjectScope.currentScopeLabel.value
-    : '平台范围'
-))
-const sidebarHasResolvedScope = computed(() => (
-  usesPageProjectScope.value && pageProjectScope
-    ? pageProjectScope.selection.value !== null
-    : projectStore.currentProject !== null
-))
-const sidebarProjectPillLabel = computed(() => {
-  if (usesPageProjectScope.value && pageProjectScope) {
-    if (pageProjectScope.selection.value === ALL_SCOPE_VALUE) {
-      return `全部 ${pageProjectScope.resourceLabel.value}`
-    }
-    if (pageProjectScope.selection.value !== null) return '项目级'
-    return '范围未确认'
-  }
-  return projectStore.currentProject ? '项目级' : '平台级'
-})
 
-function sidebarProjectOptionDisabled(project: { projectCode?: string | null }) {
-  return Boolean(
-    usesPageProjectScope.value
-      && pageProjectScope?.requiresProjectCode.value
-      && !project.projectCode?.trim(),
-  )
-}
+const {
+  NO_PROJECT_VALUE,
+  ALL_SCOPE_VALUE,
+  usesPageProjectScope,
+  sidebarProjectOptions,
+  sidebarCanSelectAll,
+  sidebarProjectSelection,
+  sidebarProjectLoading,
+  sidebarProjectPlaceholder,
+  sidebarHasResolvedScope,
+  sidebarProjectPillLabel,
+  sidebarProjectOptionDisabled,
+  sidebarProjectOptionLabel,
+  sidebarProjectOptionHint,
+  projectCatalogFeedback,
+  projectCatalogFeedbackTone,
+  projectCatalogFeedbackRole,
+  projectRetryLabel,
+  showProjectRetry,
+  projectRetryButtonLabel,
+  retryingProjectOptions,
+  handleProjectChange,
+  handleProjectVisibleChange,
+  retryProjectOptions,
+} = useSidebarProjectScope({ hideProjectPanel, projectStore, pageProjectScope })
 
-function sidebarProjectOptionLabel(project: { name: string; projectCode?: string | null }) {
-  return sidebarProjectOptionDisabled(project)
-    ? `${project.name}（未配置项目编码）`
-    : project.name
-}
-
-function sidebarProjectOptionHint(project: { id: number; projectCode?: string | null }) {
-  return project.projectCode?.trim() || (
-    usesPageProjectScope.value && pageProjectScope?.requiresProjectCode.value
-      ? '未配置项目编码'
-      : `ID ${project.id}`
-  )
-}
-const projectCatalogFeedback = computed(() => {
-  if (usesPageProjectScope.value && pageProjectScope) {
-    if (pageProjectScope.feedbackMessage.value) return pageProjectScope.feedbackMessage.value
-    if (pageProjectScope.hasCatalogError.value) return '项目列表暂时无法刷新'
-    if (projectStore.status === 'loading') {
-      return projectStore.hasLoadedSuccessfully ? '正在刷新项目列表…' : '正在加载项目列表…'
-    }
-    return ''
-  }
-  if (retryingProjectOptions.value) return '正在重试项目列表…'
-  if (projectStore.status === 'error') {
-    return projectStore.hasLoadedSuccessfully
-      ? '项目列表暂时无法刷新'
-      : (projectStore.errorMessage || '项目列表加载失败')
-  }
-  if (projectStore.status === 'ready' && !projectStore.projects.length) {
-    return '暂无可用项目，当前为平台范围'
-  }
-  if (projectStore.status === 'loading') {
-    return projectStore.hasLoadedSuccessfully ? '正在刷新项目列表…' : '正在加载项目列表…'
-  }
-  if (projectStore.status === 'idle') return '正在加载项目列表…'
-  return ''
-})
-const projectCatalogFeedbackTone = computed(() => {
-  if (usesPageProjectScope.value && pageProjectScope) {
-    if (pageProjectScope.hasCatalogError.value || pageProjectScope.status.value === 'blocked') return 'is-error'
-    return 'is-loading'
-  }
-  if (projectStore.status === 'error') return 'is-error'
-  if (projectStore.status === 'ready' && !projectStore.projects.length) return 'is-empty'
-  return 'is-loading'
-})
-const projectCatalogFeedbackRole = computed(() => (
-  (usesPageProjectScope.value && pageProjectScope
-    ? pageProjectScope.hasCatalogError.value || pageProjectScope.status.value === 'blocked'
-    : projectStore.status === 'error') ? 'alert' : 'status'
-))
-const projectRetryLabel = computed(() => (
-  usesPageProjectScope.value && pageProjectScope
-    ? (pageProjectScope.recoveryLabel.value || '重试加载项目列表')
-    : '重试加载项目列表'
-))
-const showProjectRetry = computed(() => (
-  usesPageProjectScope.value && pageProjectScope
-    ? pageProjectScope.recoveryAction.value === 'retry-catalog'
-      || pageProjectScope.recoveryAction.value === 'retry-normalization'
-    : projectStore.status === 'error'
-))
-const projectRetryButtonLabel = computed(() => {
-  if (sidebarProjectLoading.value || retryingProjectOptions.value) return '正在重试…'
-  return projectRetryLabel.value === '重试加载项目列表'
-    ? '重试'
-    : projectRetryLabel.value
-})
-
-function ensureProjectOptionsLoaded() {
-  if (!hideProjectPanel.value && !usesPageProjectScope.value && projectStore.status === 'idle') {
-    void projectStore.fetchProjects()
-  }
-}
-
-onMounted(() => {
-  ensureProjectOptionsLoaded()
-})
-
-watch(hideProjectPanel, () => {
-  ensureProjectOptionsLoaded()
-})
+const {
+  footerPopoverOptions,
+  activeFooterPanel,
+  loggingOut,
+  roleSwitchOpen,
+  sidebarFooterRef,
+  footerPopoverContentRef,
+  toggleFooterPanel,
+  openRoleSwitch,
+  switchWorkspace,
+  focusFooterPanel,
+  closeFooterPanel,
+  openMyAiConnections,
+  handleLogout,
+} = useSidebarFooterPopover({ collapsed, router, setWorkspace })
 
 function toggleSidebarCollapse() {
   emit('toggle-collapse')
-}
-
-function handleProjectChange(value: number | string | null | undefined) {
-  if (usesPageProjectScope.value && pageProjectScope) {
-    if (value === ALL_SCOPE_VALUE) {
-      void pageProjectScope.selectScope(ALL_SCOPE_VALUE)
-    } else if (typeof value === 'number') {
-      void pageProjectScope.selectScope(value)
-    }
-    return
-  }
-  projectStore.selectCurrentProject(
-    typeof value === 'number' ? value : null,
-  )
-}
-
-function handleProjectVisibleChange(visible: boolean) {
-  if (visible) {
-    if (usesPageProjectScope.value && pageProjectScope) {
-      void pageProjectScope.refreshCatalog()
-    } else {
-      void projectStore.fetchProjects()
-    }
-  }
-}
-
-async function retryProjectOptions() {
-  if (projectStore.loading || retryingProjectOptions.value) return
-  retryingProjectOptions.value = true
-  try {
-    if (usesPageProjectScope.value && pageProjectScope) {
-      if (pageProjectScope.recoveryAction.value === 'retry-normalization') {
-        await pageProjectScope.retryScope()
-      } else if (pageProjectScope.recoveryAction.value === 'retry-catalog') {
-        await pageProjectScope.retryCatalog()
-      }
-    } else {
-      await projectStore.fetchProjects()
-    }
-  } finally {
-    retryingProjectOptions.value = false
-  }
-}
-
-function toggleFooterPanel(panel: 'profile' | 'settings') {
-  activeFooterPanel.value = activeFooterPanel.value ? null : panel
-}
-
-function openRoleSwitch() {
-  activeFooterPanel.value = null
-  roleSwitchOpen.value = true
-}
-
-async function switchWorkspace(key: SidebarWorkspaceKey) {
-  setWorkspace(key)
-  await router.push(findSidebarWorkspace(key)?.home ?? '/dashboard')
-}
-
-// 浮层挂到 body，避免被侧栏的裁切和玻璃变换限制。
-const sidebarFooterRef = ref<HTMLElement>()
-const footerPopoverContentRef = ref<HTMLElement>()
-function focusFooterPanel() {
-  footerPopoverContentRef.value?.querySelector<HTMLElement>('.footer-popover-title')?.focus({ preventScroll: true })
-}
-function closeFooterPanel() {
-  const entry = sidebarFooterRef.value?.querySelector<HTMLElement>('.footer-entry.active')
-  activeFooterPanel.value = null
-  entry?.focus({ preventScroll: true })
-}
-function closeFooterPanelOnOutsidePointer(event: PointerEvent) {
-  const target = event.target as Node | null
-  if (target && (sidebarFooterRef.value?.contains(target) || footerPopoverContentRef.value?.contains(target))) return
-  activeFooterPanel.value = null
-}
-function closeFooterPanelOnEscape(event: KeyboardEvent) {
-  if (event.key === 'Escape') closeFooterPanel()
-}
-function unbindFooterPanelDismiss() {
-  document.removeEventListener('pointerdown', closeFooterPanelOnOutsidePointer, true)
-  document.removeEventListener('keydown', closeFooterPanelOnEscape)
-}
-watch(activeFooterPanel, (panel) => {
-  unbindFooterPanelDismiss()
-  if (!panel) return
-  document.addEventListener('pointerdown', closeFooterPanelOnOutsidePointer, true)
-  document.addEventListener('keydown', closeFooterPanelOnEscape)
-})
-watch(collapsed, () => { activeFooterPanel.value = null })
-onBeforeUnmount(unbindFooterPanelDismiss)
-
-async function openMyAiConnections() {
-  activeFooterPanel.value = null
-  await router.push('/me/ai-connections')
-}
-
-async function handleLogout() {
-  if (loggingOut.value) return
-  loggingOut.value = true
-  try {
-    await logoutPlatform()
-    activeFooterPanel.value = null
-    await router.replace('/login')
-  } catch {
-    // Keep the live cookie session available so the user can retry.
-  } finally {
-    loggingOut.value = false
-  }
 }
 </script>
 

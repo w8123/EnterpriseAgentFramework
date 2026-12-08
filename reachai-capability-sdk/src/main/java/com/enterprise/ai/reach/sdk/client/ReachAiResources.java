@@ -114,7 +114,11 @@ public final class ReachAiResources {
                 stream.write(body);
             }
             int status = connection.getResponseCode();
-            if (status != 200) throw new IOException("ReachAI resource request returned HTTP " + status);
+            if (status != 200) {
+                String errorDetail = readBoundedError(connection.getErrorStream());
+                String suffix = errorDetail.isEmpty() ? "" : ": " + errorDetail;
+                throw new IOException("ReachAI resource request returned HTTP " + status + suffix);
+            }
             try (InputStream stream = connection.getInputStream()) {
                 ByteArrayOutputStream result = new ByteArrayOutputStream();
                 byte[] buffer = new byte[4096];
@@ -127,6 +131,24 @@ public final class ReachAiResources {
             }
         } finally {
             connection.disconnect();
+        }
+    }
+
+    private static String readBoundedError(InputStream errorStream) {
+        if (errorStream == null) return "";
+        try (InputStream stream = errorStream) {
+            ByteArrayOutputStream result = new ByteArrayOutputStream();
+            byte[] buffer = new byte[1024];
+            int count;
+            while ((count = stream.read(buffer)) != -1 && result.size() < 4096) {
+                int toWrite = Math.min(count, 4096 - result.size());
+                result.write(buffer, 0, toWrite);
+            }
+            String text = new String(result.toByteArray(), StandardCharsets.UTF_8)
+                    .replace('\r', ' ').replace('\n', ' ').trim();
+            return text.length() > 512 ? text.substring(0, 512) + "..." : text;
+        } catch (IOException ignored) {
+            return "";
         }
     }
 

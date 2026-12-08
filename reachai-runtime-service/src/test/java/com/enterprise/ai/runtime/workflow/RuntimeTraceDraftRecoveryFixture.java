@@ -9,8 +9,6 @@ import com.enterprise.ai.runtime.support.RuntimeQueryTestDatabase;
 import com.enterprise.ai.runtime.trace.*;
 import com.enterprise.ai.runtime.workflow.aicoding.RuntimeWorkflowAiCodingService;
 import com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalEditService;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalGenerationService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.context.support.GenericApplicationContext;
 
@@ -39,8 +37,7 @@ final class RuntimeTraceDraftRecoveryFixture {
                 () -> new RuntimeWorkflowVersionPublicController(context.getBean(RuntimeWorkflowManagementService.class)));
         context.registerBean(RuntimeWorkflowPublicController.class, () -> new RuntimeWorkflowPublicController(
                 context.getBean(RuntimeWorkflowManagementService.class), mock(RuntimeWorkflowStudioService.class),
-                mock(RuntimeWorkflowDebugService.class), mock(RuntimeWorkflowProposalGenerationService.class),
-                mock(RuntimeWorkflowProposalEditService.class), new RuntimeWorkflowNodeCapabilityRegistry()));
+                mock(RuntimeWorkflowDebugService.class), new RuntimeWorkflowNodeCapabilityRegistry()));
         context.registerBean(RuntimeWorkflowAiCodingPublicController.class,
                 () -> new RuntimeWorkflowAiCodingPublicController(context.getBean(RuntimeWorkflowAiCodingService.class)));
         context.registerBean(RuntimePublicController.class, () -> new RuntimePublicController(

@@ -12,6 +12,9 @@ const scenario: AiPromptScenario = {
   variables: [
     { name: 'projectCode', label: '项目编码' },
     { name: 'workflowKey', label: 'Workflow 标识', required: true },
+    { name: 'selectedNodes', label: '当前选中节点' },
+    { name: 'validationIssues', label: '当前草稿阻断项' },
+    { name: 'requirement', label: '具体需求' },
   ],
   template: `${PLATFORM_PREAMBLE}
 
@@ -19,7 +22,9 @@ const scenario: AiPromptScenario = {
 
 任务：修改、调试或发布当前 Workflow
 上下文：projectCode="{{projectCode}}"，workflowKey="{{workflowKey}}"
-我的需求：<请在这里补充真实需求>`,
+当前选中节点：{{selectedNodes}}
+当前草稿阻断项：{{validationIssues}}
+我的需求：{{requirement}}`,
 }
 
 export default scenario

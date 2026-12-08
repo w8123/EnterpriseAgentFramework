@@ -30,5 +30,15 @@ class SdkAgentRegistrationAttemptsTest {
         ledger.finish(7, "order", newer, 2, "SDK_AGENT_MODEL_GRANT_REQUIRED");
         assertTrue(ledger.pending(7, "mall").isEmpty());
         assertEquals(3, ledger.begin(7, "mall", "order", 2, "test").revision());
+
+        // Concurrent same-revision replicas: replica A succeeds after replica B started,
+        // and replica B's late transient failure must not overwrite REGISTERED.
+        var replicaA = ledger.begin(7, "mall", "concurrent", 5, "chat");
+        var replicaB = ledger.begin(7, "mall", "concurrent", 5, "chat");
+        assertEquals(1, replicaA.sequence());
+        assertEquals(2, replicaB.sequence());
+        ledger.finish(7, "concurrent", replicaA, 5, "REGISTERED");
+        ledger.finish(7, "concurrent", replicaB, 5, "SDK_AGENT_SERVICE_UNAVAILABLE");
+        assertTrue(ledger.pending(7, "mall").isEmpty());
     }
 }

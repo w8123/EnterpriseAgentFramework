@@ -13,7 +13,6 @@ import org.springframework.util.StringUtils;
 import java.time.LocalDateTime;
 import java.security.MessageDigest;
 import java.util.HexFormat;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -213,15 +212,18 @@ public class RuntimeSdkWorkflowSyncService implements RuntimeHostWorkflowSourceP
         Map<String, Map<String, Object>> existingOverrides = RuntimeSdkWorkflowHotTuneSupport.extractOverrides(extra);
         String effectiveGraphSpecJson = item.graphSpecJson();
         if (!existingOverrides.isEmpty()) {
-            extra.put("sdkBaseGraphSpecJson", item.graphSpecJson());
             RuntimeSdkWorkflowHotTuneSupport.ReapplyResult reapplied =
                     RuntimeSdkWorkflowHotTuneSupport.reapplySurvivingOverrides(item.graphSpecJson(), existingOverrides, json);
             effectiveGraphSpecJson = reapplied.effectiveGraphSpecJson();
             if (reapplied.survivingOverrides().isEmpty()) {
                 extra.remove(RuntimeSdkWorkflowHotTuneSupport.EXTRA_KEY);
+                extra.remove(RuntimeSdkWorkflowHotTuneSupport.BASE_GRAPH_KEY);
             } else {
+                extra.put(RuntimeSdkWorkflowHotTuneSupport.BASE_GRAPH_KEY, item.graphSpecJson());
                 extra.put(RuntimeSdkWorkflowHotTuneSupport.EXTRA_KEY, reapplied.survivingOverrides());
             }
+        } else {
+            extra.remove(RuntimeSdkWorkflowHotTuneSupport.BASE_GRAPH_KEY);
         }
         var draft = new RuntimeWorkflowDefinitionEntity();
         draft.setKeySlug(item.keySlug()); draft.setName(item.name()); draft.setDescription(item.description());

@@ -597,20 +597,6 @@ public class ControlRuntimePublicController {
         return runtimeProxyClient.debugWorkflowRun(body);
     }
 
-    @PostMapping("/api/workflows/studio/proposals/generate")
-    public ResponseEntity<Object> generateWorkflowProposal(@RequestBody Map<String, Object> body) {
-        PlatformAuthenticatedSession session = requireRuntimePermission(PlatformPermissions.WORKFLOW_WRITE);
-        requireWorkflowPayload(session, PlatformPermissions.WORKFLOW_WRITE, body);
-        return runtimeProxyClient.generateWorkflowProposal(body);
-    }
-
-    @PostMapping("/api/workflows/studio/proposals/edit")
-    public ResponseEntity<Object> editWorkflowProposal(@RequestBody Map<String, Object> body) {
-        PlatformAuthenticatedSession session = requireRuntimePermission(PlatformPermissions.WORKFLOW_WRITE);
-        requireWorkflowPayload(session, PlatformPermissions.WORKFLOW_WRITE, body);
-        return runtimeProxyClient.editWorkflowProposal(body);
-    }
-
     @PostMapping("/api/workflows/ai-coding/workflows")
     public ResponseEntity<Object> createWorkflowAiCodingWorkflow(
             @RequestBody Map<String, Object> body,

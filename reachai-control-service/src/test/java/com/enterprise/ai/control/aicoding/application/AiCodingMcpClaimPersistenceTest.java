@@ -68,8 +68,7 @@ class AiCodingMcpClaimPersistenceTest {
         when(policies.taskTokenTtl(7L)).thenReturn(Duration.ofHours(1));
         var handoffs = new AiCodingHandoffApplicationService(tasks, handoffMapper,
                 sql.getMapper(AiCodingTaskEventMapper.class), properties, policies, digester,
-                new AiCodingActivationAttemptService(handoffMapper), mock(AiCodingHandoffPromptFactory.class),
-                mock(AiCodingPowerShellBootstrapFactory.class));
+                new AiCodingActivationAttemptService(handoffMapper));
         var claims = new AiCodingConnectionClaimService(tasks, handoffs);
         var guard = new AiCodingTaskTokenGuard(tasks, handoffMapper, digester, properties);
         var session = new PlatformAuthenticatedSession(new PlatformPrincipal(7L, "builder", "Builder"),
@@ -86,10 +85,6 @@ class AiCodingMcpClaimPersistenceTest {
             String handoffId = handoffs.latest("task-1").getHandoffId();
             assertEquals(410, assertThrows(ResponseStatusException.class,
                     () -> handoffs.activate(handoffId, legacyCommand, "https://example.test")).getStatusCode().value());
-            properties.setLegacyHandoffEnabled(true);
-            assertEquals(410, assertThrows(ResponseStatusException.class,
-                    () -> handoffs.activate(handoffId, legacyCommand, "https://example.test")).getStatusCode().value());
-            properties.setLegacyHandoffEnabled(false);
             assertEquals(410, assertThrows(ResponseStatusException.class,
                     () -> handoffs.issue("task-1", "https://example.test", "builder")).getStatusCode().value());
             assertEquals(401, assertThrows(ResponseStatusException.class,

@@ -361,6 +361,57 @@ class CapabilityToolExecutionServiceTest {
                 "secret", pinnedToken, "bzjs10", "qmssmp.team.search", System.currentTimeMillis()));
     }
 
+    @Test
+    void routesPinnedImplementationRevisionToMatchingOnlineInstance() {
+        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
+        RegistrySecurityService securityService = mock(RegistrySecurityService.class);
+        com.enterprise.ai.agent.registry.ProjectInstanceMapper instanceMapper =
+                mock(com.enterprise.ai.agent.registry.ProjectInstanceMapper.class);
+        CapturingInvoker invoker = new CapturingInvoker(Map.of("statusCode", 200, "body", Map.of("ok", true)));
+        CapabilityToolExecutionService service = new CapabilityToolExecutionService(
+                com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper),
+                invoker, securityService, mock(CapabilitySourceContractGuard.class));
+        service.setProjectInstanceMapper(instanceMapper);
+
+        ToolDefinitionEntity tool = tool("orders:refund.quote", true);
+        tool.setProjectId(7L);
+        tool.setProjectCode("orders");
+        tool.setBaseUrl("http://legacy-gateway:8080");
+        tool.setContextPath("");
+        tool.setSourceLocation("sdk:orders:refund.quote");
+        tool.setCapabilityMetadataJson("{\"implementationRevision\":\"policy-v2\"}");
+        tool.setEndpointPath("/reachai/capabilities/refund.quote/revisions/policy-v2/invoke");
+        when(mapper.selectOne(any())).thenReturn(tool);
+
+        RegistryCredentialEntity credential = new RegistryCredentialEntity();
+        credential.setProjectCode("orders");
+        credential.setAppKey("orders-key");
+        credential.setAppSecret("secret");
+        when(securityService.findPrimaryActiveCredential("orders")).thenReturn(Optional.of(credential));
+
+        com.enterprise.ai.agent.registry.ProjectInstanceEntity oldPod = new com.enterprise.ai.agent.registry.ProjectInstanceEntity();
+        oldPod.setProjectId(7L);
+        oldPod.setProjectCode("orders");
+        oldPod.setBaseUrl("http://pod-v1:8080");
+        oldPod.setStatus("ONLINE");
+        oldPod.setLastHeartbeatAt(java.time.LocalDateTime.now());
+        oldPod.setMetadataJson("{\"methodRevisions\":{\"refund.quote\":\"policy-v1\"}}");
+
+        com.enterprise.ai.agent.registry.ProjectInstanceEntity newPod = new com.enterprise.ai.agent.registry.ProjectInstanceEntity();
+        newPod.setProjectId(7L);
+        newPod.setProjectCode("orders");
+        newPod.setBaseUrl("http://pod-v2:8080");
+        newPod.setStatus("ONLINE");
+        newPod.setLastHeartbeatAt(java.time.LocalDateTime.now());
+        newPod.setMetadataJson("{\"methodRevisions\":{\"refund.quote\":\"policy-v2\"}}");
+
+        when(instanceMapper.selectList(any())).thenReturn(java.util.List.of(oldPod, newPod));
+
+        service.execute("orders:refund.quote", Map.of("input", Map.of("orderId", "O-1")));
+        assertEquals("http://pod-v2:8080/reachai/capabilities/refund.quote/revisions/policy-v2/invoke",
+                invoker.invocation.url());
+    }
+
     private ToolDefinitionEntity tool(String qualifiedName, boolean enabled) {
         ToolDefinitionEntity entity = new ToolDefinitionEntity();
         entity.setId(9L);

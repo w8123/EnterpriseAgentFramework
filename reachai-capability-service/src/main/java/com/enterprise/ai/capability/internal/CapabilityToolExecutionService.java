@@ -1,7 +1,11 @@
 package com.enterprise.ai.capability.internal;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionEntity;
+import com.enterprise.ai.agent.registry.ProjectInstanceEntity;
+import com.enterprise.ai.agent.registry.ProjectInstanceMapper;
 import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodCatalogService;
+import com.enterprise.ai.capability.catalog.scan.CapabilityProjectInstanceOnlineSupport;
 import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodInvocationProjection;
 import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodDefinition;
 import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodExecutionRevision;
@@ -22,6 +26,7 @@ import org.springframework.web.client.HttpClientErrorException;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +45,7 @@ public class CapabilityToolExecutionService {
     private final CapabilityHttpToolInvoker invoker;
     private final RegistrySecurityService registrySecurityService;
     private final CapabilitySourceContractGuard sourceContractGuard;
+    private volatile ProjectInstanceMapper projectInstanceMapper;
 
     @Autowired
     public CapabilityToolExecutionService(BusinessMethodCatalogService businessMethods,
@@ -50,6 +56,11 @@ public class CapabilityToolExecutionService {
         this.invoker = invoker;
         this.registrySecurityService = registrySecurityService;
         this.sourceContractGuard = sourceContractGuard;
+    }
+
+    @Autowired(required = false)
+    public void setProjectInstanceMapper(ProjectInstanceMapper projectInstanceMapper) {
+        this.projectInstanceMapper = projectInstanceMapper;
     }
 
     public Map<String, Object> execute(String qualifiedName, Map<String, Object> request) {
@@ -76,7 +87,7 @@ public class CapabilityToolExecutionService {
         input = input == null ? Map.of() : input;
         ConsoleBusinessMethodInputValidator.ValidationResult inputValidation = validateConsoleInput(tool, input, constraints);
         String method = StringUtils.hasText(tool.getHttpMethod()) ? tool.getHttpMethod().trim().toUpperCase() : "POST";
-        String url = buildUrl(tool);
+        String url = buildUrl(definition, tool);
         if (!StringUtils.hasText(url)) {
             throw new IllegalStateException("Tool definition endpoint is missing: " + qualifiedName);
         }
@@ -351,12 +362,77 @@ public class CapabilityToolExecutionService {
         });
     }
 
-    private String buildUrl(ToolDefinitionEntity tool) {
+    private String buildUrl(BusinessMethodDefinition definition, ToolDefinitionEntity tool) {
+        String baseUrl = resolveRevisionAwareBaseUrl(definition, tool);
         StringBuilder url = new StringBuilder();
-        appendUrlPart(url, tool.getBaseUrl());
+        appendUrlPart(url, baseUrl);
         appendUrlPart(url, tool.getContextPath());
         appendUrlPart(url, tool.getEndpointPath());
         return url.toString();
+    }
+
+    private String resolveRevisionAwareBaseUrl(BusinessMethodDefinition definition, ToolDefinitionEntity tool) {
+        String fallbackBaseUrl = tool.getBaseUrl();
+        ProjectInstanceMapper instances = this.projectInstanceMapper;
+        if (instances == null || definition == null || !StringUtils.hasText(tool.getProjectCode())) {
+            return fallbackBaseUrl;
+        }
+        Object rawRevision = definition.declaration() == null || definition.declaration().metadata() == null
+                ? null : definition.declaration().metadata().get("implementationRevision");
+        String revision = rawRevision == null ? null : String.valueOf(rawRevision).trim();
+        if (!StringUtils.hasText(revision)) {
+            return fallbackBaseUrl;
+        }
+        String methodName = invocationCapabilityName(tool);
+        if (!StringUtils.hasText(methodName)) {
+            return fallbackBaseUrl;
+        }
+        try {
+            LocalDateTime now = LocalDateTime.now();
+            var query = Wrappers.<ProjectInstanceEntity>lambdaQuery()
+                    .eq(ProjectInstanceEntity::getProjectCode, tool.getProjectCode().trim())
+                    .eq(ProjectInstanceEntity::getStatus, "ONLINE")
+                    .gt(ProjectInstanceEntity::getLastHeartbeatAt,
+                            now.minusMinutes(CapabilityProjectInstanceOnlineSupport.HEARTBEAT_ONLINE_MINUTES));
+            if (tool.getProjectId() != null) {
+                query.eq(ProjectInstanceEntity::getProjectId, tool.getProjectId());
+            }
+            List<ProjectInstanceEntity> online = instances.selectList(query
+                    .orderByDesc(ProjectInstanceEntity::getLastHeartbeatAt)
+                    .orderByDesc(ProjectInstanceEntity::getId));
+            if (online == null || online.isEmpty()) {
+                return fallbackBaseUrl;
+            }
+            for (ProjectInstanceEntity instance : online) {
+                if (instance == null || !StringUtils.hasText(instance.getBaseUrl())
+                        || !StringUtils.hasText(instance.getMetadataJson())) {
+                    continue;
+                }
+                if (!"ONLINE".equals(CapabilityProjectInstanceOnlineSupport.statusOrNull(instance, now))) {
+                    continue;
+                }
+                if (matchesMethodRevision(instance.getMetadataJson(), methodName, revision)) {
+                    return instance.getBaseUrl().trim();
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall back smoothly to the accepted tool base URL when instance lookup fails.
+        }
+        return fallbackBaseUrl;
+    }
+
+    private static boolean matchesMethodRevision(String metadataJson, String methodName, String expectedRevision) {
+        try {
+            var root = METADATA_MAPPER.readTree(metadataJson);
+            var revisions = root == null ? null : root.get("methodRevisions");
+            if (revisions == null || !revisions.isObject()) {
+                return false;
+            }
+            var observed = revisions.get(methodName);
+            return observed != null && observed.isTextual() && expectedRevision.equals(observed.textValue().trim());
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private Map<String, Object> invocationMetadata(BusinessMethodDefinition definition, ToolDefinitionEntity tool,

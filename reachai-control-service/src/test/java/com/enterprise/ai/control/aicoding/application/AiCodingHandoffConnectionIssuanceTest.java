@@ -1,6 +1,5 @@
 package com.enterprise.ai.control.aicoding.application;
 
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.HandoffPackageView;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationClient;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationCommand;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskEntity;
@@ -17,15 +16,15 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class AiCodingHandoffConnectionIssuanceTest {
@@ -38,12 +37,10 @@ class AiCodingHandoffConnectionIssuanceTest {
     private final AiCodingTaskEventMapper events = mock(AiCodingTaskEventMapper.class);
     private final AiCodingCredentialPolicyService policies = mock(AiCodingCredentialPolicyService.class);
     private final AiCodingSecretDigester digester = mock(AiCodingSecretDigester.class);
-    private final AiCodingHandoffPromptFactory prompts = mock(AiCodingHandoffPromptFactory.class);
-    private final AiCodingPowerShellBootstrapFactory powershell = mock(AiCodingPowerShellBootstrapFactory.class);
     private final AiCodingTaskProperties properties = mock(AiCodingTaskProperties.class);
     private final AiCodingHandoffApplicationService service = new AiCodingHandoffApplicationService(
             tasks, handoffs, events, properties, policies, digester,
-            mock(AiCodingActivationAttemptService.class), prompts, powershell);
+            mock(AiCodingActivationAttemptService.class));
 
     @Test
     void connectionIssuanceRecordsTheSameHandoffWithoutBuildingScripts() {
@@ -68,24 +65,18 @@ class AiCodingHandoffConnectionIssuanceTest {
         verify(events).insert(event.capture());
         assertEquals("HANDOFF_ISSUED", event.getValue().getEventType());
         assertEquals("builder", event.getValue().getActorName());
-        verifyNoInteractions(prompts, powershell);
     }
 
     @Test
-    void otherTaskKindsCanStillBuildTheExistingHandoffPackage() {
-        when(properties.isLegacyHandoffEnabled()).thenReturn(true);
-        AiCodingTaskEntity task = task();
-        when(tasks.selectById("T-1")).thenReturn(task);
-        when(tasks.updateById(task)).thenReturn(1);
-        when(policies.handoffActivationTtl(7L)).thenReturn(Duration.ofHours(1));
-        when(digester.generate("rhc_")).thenReturn("rhc-fixture");
-        when(digester.digest("rhc-fixture")).thenReturn("fixture-digest");
-        HandoffPackageView packageView = mock(HandoffPackageView.class);
-        when(prompts.build(eq("https://reachai.test"), eq(task), any(), eq("rhc-fixture")))
-                .thenReturn(packageView);
-
-        assertEquals(packageView, service.issue("T-1", "https://reachai.test", "builder"));
-        verify(prompts).build(eq("https://reachai.test"), eq(task), any(), eq("rhc-fixture"));
+    void legacyHandoffIssueAndActivateAreAlwaysGone() {
+        assertEquals(410, assertThrows(ResponseStatusException.class,
+                () -> service.issue("T-1", "https://reachai.test", "builder")).getStatusCode().value());
+        assertEquals(410, assertThrows(ResponseStatusException.class,
+                () -> service.activate("H-1", new ActivationCommand(
+                        AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
+                        "rhc-fixture", new ActivationClient("CODEX", "legacy")),
+                        "https://reachai.test")).getStatusCode().value());
+        verifyNoInteractions(tasks, handoffs, events);
     }
 
     @Test
@@ -113,8 +104,6 @@ class AiCodingHandoffConnectionIssuanceTest {
         var activated = service.activateForConnection("H-1", command, "https://reachai.test");
 
         assertEquals("rtt-fixture", activated.taskToken());
-        assertNull(activated.clientSetup());
-        verifyNoInteractions(powershell, prompts);
     }
 
     private static AiCodingTaskEntity task() {

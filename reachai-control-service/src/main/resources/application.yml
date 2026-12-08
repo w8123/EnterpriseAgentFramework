@@ -219,10 +219,6 @@ reachai:
       enabled: ${REACHAI_EMBED_CORS_ENABLED:false}
 
 management:
-  health:
-    # Control 不使用 Redis，不让 Redis 是否在线影响健康检查。
-    redis:
-      enabled: false
   endpoints:
     web:
       exposure:

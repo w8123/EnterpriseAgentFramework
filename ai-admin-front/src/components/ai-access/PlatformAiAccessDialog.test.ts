@@ -106,12 +106,14 @@ describe('PlatformAiAccessDialog', () => {
     expect(mocks.capabilities).toHaveBeenCalledTimes(1)
     expect(mocks.calls).not.toHaveBeenCalled()
     expect(mocks.listApprovals).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain('使用中的凭据')
+    expect(document.body.textContent).not.toContain('使用中的凭据')
     expect(document.body.textContent).not.toContain('今日调用')
     expect(document.body.textContent).not.toContain('待我审核')
+    expect(document.querySelector('.ai-setup__connection')).toBeNull()
 
     ;(document.querySelector('[data-tool-kind="CODEX"] input') as HTMLInputElement).click()
     await flushPromises()
+    expect(document.querySelector('.ai-setup__connection')).not.toBeNull()
     button('获取安装提示词').click()
     await flushPromises()
 
@@ -141,6 +143,9 @@ describe('PlatformAiAccessDialog', () => {
     await wrapper!.setProps({ modelValue: true })
     await flushPromises()
     expect(document.body.textContent).not.toContain('rpi_one_time_secret')
+    expect(document.querySelector('.ai-setup__connection')).toBeNull()
+    ;(document.querySelector('[data-tool-kind="CODEX"] input') as HTMLInputElement).click()
+    await flushPromises()
     expect(document.querySelector('[data-testid="get-install-prompt"]')).not.toBeNull()
   })
 

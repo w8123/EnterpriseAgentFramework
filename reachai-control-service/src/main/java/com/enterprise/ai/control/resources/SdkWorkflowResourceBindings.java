@@ -61,7 +61,7 @@ public class SdkWorkflowResourceBindings {
                         String nestedKey = "INTENT_CLASSIFIER".equals(type) ? "classifierConfig" : "PARAMETER_EXTRACT".equals(type) ? "parameterConfig" : null;
                         SdkResourceBinding selected = nestedKey != null && config.path(nestedKey) instanceof ObjectNode child
                                 ? model(project, child, models) : null;
-                        if (config.has("modelInstanceId")) selected = model(project, config, models);
+                        if (config.hasNonNull("modelInstanceId")) selected = model(project, config, models);
                         if (selected == null) selected = defaultModel;
                         if (!SdkWorkflowResourceAccess.requiresModel(type, config)) continue;
                         if (selected == null) throw invalid();

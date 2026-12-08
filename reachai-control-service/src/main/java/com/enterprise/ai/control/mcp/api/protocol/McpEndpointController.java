@@ -266,7 +266,7 @@ public class McpEndpointController {
     private interface Caller {
         List<Map<String, Object>> visibleTools();
 
-        /** Text for the initialize result; only an employee connection has any. */
+        /** Text for the initialize result, if this credential domain provides handshake guidance. */
         default String instructions() {
             return null;
         }
@@ -391,6 +391,11 @@ public class McpEndpointController {
         @Override
         public List<Map<String, Object>> visibleTools() {
             return platformService.visibleTools(identity);
+        }
+
+        @Override
+        public String instructions() {
+            return platformService.instructions(identity);
         }
 
         @Override

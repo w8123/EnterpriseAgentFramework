@@ -90,6 +90,27 @@ const access = usePlatformAiAccess({
 </script>
 
 <style scoped lang="scss">
+.ai-tool-access :deep(.liquid-glass-tabs) {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  min-height: 0;
+}
 .ai-tool-access :deep(.el-tabs__header) { margin-bottom: 16px; }
 .ai-tool-access :deep(.el-tabs__item) { gap: 7px; }
+.ai-tool-access :deep(.el-tabs__content) {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+.ai-tool-access :deep(.el-tab-pane) {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+.ai-tool-access :deep(.el-tab-pane > .liquid-glass-card) {
+  flex: 1 0 auto;
+}
 </style>

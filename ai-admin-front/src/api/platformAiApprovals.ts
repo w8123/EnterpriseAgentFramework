@@ -27,7 +27,16 @@ export function reviewPlatformAiApproval(id: string) {
 }
 
 export function decidePlatformAiApproval(id: string, expectedDigest: string, approve: boolean) {
-  const decision = approve ? 'approve' : 'reject'
-  return controlRequest.post<PlatformAiApproval>(`/api/me/ai-approvals/${encodeURIComponent(id)}/${decision}`,
-    { expectedDigest }, { errorFeedback: 'local' })
+  if (approve) {
+    return controlRequest.post<PlatformAiApproval>(
+      `/api/me/ai-approvals/${encodeURIComponent(id)}/approve`,
+      { expectedDigest },
+      { errorFeedback: 'local' },
+    )
+  }
+  return controlRequest.post<PlatformAiApproval>(
+    `/api/me/ai-approvals/${encodeURIComponent(id)}/reject`,
+    { expectedDigest },
+    { errorFeedback: 'local' },
+  )
 }

@@ -8,14 +8,14 @@
             v-for="tool in tools"
             :key="tool.value"
             class="ai-setup__tool"
-            :class="{ active: selectedTool.value === tool.value, 'is-locked': creating }"
+            :class="{ active: selectedTool?.value === tool.value, 'is-locked': creating }"
             :data-tool-kind="tool.value"
           >
             <input
               type="radio"
               :name="radioName"
               :value="tool.value"
-              :checked="selectedTool.value === tool.value"
+              :checked="selectedTool?.value === tool.value"
               :disabled="creating"
               @change="selectTool(tool)"
             >
@@ -25,19 +25,19 @@
               <el-icon v-else :size="22"><Connection /></el-icon>
             </span>
             <strong>{{ tool.label }}</strong>
-            <el-icon v-if="selectedTool.value === tool.value" class="ai-setup__selected" aria-hidden="true"><Check /></el-icon>
+            <el-icon v-if="selectedTool?.value === tool.value" class="ai-setup__selected" aria-hidden="true"><Check /></el-icon>
           </label>
         </div>
       </section>
 
-      <section v-if="!scopeSummary" class="ai-setup__required-scope">
+      <section v-if="selectedTool && !scopeSummary" class="ai-setup__required-scope">
         <h2>{{ scopeTitle }}</h2>
         <p v-if="scopeHint" class="ai-setup__hint">{{ scopeHint }}</p>
         <slot name="scope" />
       </section>
     </template>
 
-    <section class="ai-setup__connection" :class="{ 'is-result': !!prompt }" :aria-labelledby="connectionTitleId">
+    <section v-if="selectedTool" class="ai-setup__connection" :class="{ 'is-result': !!prompt }" :aria-labelledby="connectionTitleId">
       <div class="ai-setup__pair" aria-hidden="true">
         <span class="ai-setup__tool-icon">
           <span v-if="selectedTool.monochrome" class="ai-setup__monochrome-icon" :style="{ maskImage: `url(${JSON.stringify(selectedTool.icon)})` }" />
@@ -118,6 +118,7 @@
     <footer v-if="tryPhrases.length || $slots.footer" class="ai-setup__footer">
       <section v-if="tryPhrases.length" class="ai-setup__examples" aria-label="接入后，试着说">
         <h3>接入后，试着说</h3>
+        <p v-if="tryHint" class="ai-setup__examples-hint">{{ tryHint }}</p>
         <ul>
           <li v-for="phrase in tryPhrases" :key="phrase">{{ phrase }}</li>
         </ul>
@@ -147,18 +148,24 @@ const props = withDefaults(defineProps<{
   disabledReason?: string
   error?: string
   tryPhrases?: string[]
-}>(), { scopeHint: '', scopeSummary: '', tools: () => AI_TOOL_OPTIONS, cardSource: 'wallpaper', prompt: null, creating: false, canCreate: true, disabledReason: '', error: '', tryPhrases: () => [] })
+  tryHint?: string
+}>(), { scopeHint: '', scopeSummary: '', tools: () => AI_TOOL_OPTIONS, cardSource: 'wallpaper', prompt: null, creating: false, canCreate: true, disabledReason: '', error: '', tryPhrases: () => [], tryHint: '' })
 
 const emit = defineEmits<{ (event: 'create'): void; (event: 'done'): void }>()
 const toolKind = defineModel<AiToolKind>('toolKind', { required: true })
-const clientId = defineModel<AiClientId>('clientId')
-const selectedTool = computed(() => props.tools.find(tool => tool.value === clientId.value)
-  ?? props.tools.find(tool => tool.value === toolKind.value) ?? props.tools[0]!)
+const clientId = defineModel<AiClientId | null>('clientId')
+const selectedTool = computed<AiToolOption | null>(() => {
+  if (clientId.value === null) return null
+  if (clientId.value !== undefined) {
+    return props.tools.find(tool => tool.value === clientId.value) ?? null
+  }
+  return props.tools.find(tool => tool.value === toolKind.value) ?? props.tools[0] ?? null
+})
 const radioName = `ai-setup-tool-${useId()}`
 const toolsTitleId = useId()
 const connectionTitleId = useId()
 const disabledReasonId = useId()
-const materialName = computed(() => selectedTool.value.manual ? '接入配置' : '安装提示词')
+const materialName = computed(() => selectedTool.value?.manual ? '接入配置' : '安装提示词')
 const toolsHeading = ref<HTMLElement>()
 const connectionHeading = ref<HTMLElement>()
 const promptPreview = ref<HTMLDetailsElement>()
@@ -207,7 +214,7 @@ async function finish() {
 <style scoped lang="scss">
 .ai-setup {
   box-sizing: border-box;
-  max-inline-size: 70rem;
+  width: 100%;
   padding: clamp(12px, 2vw, 28px);
   container-type: inline-size;
 }
@@ -361,6 +368,7 @@ details[open] > summary .ai-setup__chevron { transform: rotate(180deg); }
 }
 .ai-setup__examples { min-width: 0; color: var(--text-secondary); }
 .ai-setup__examples h3 { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.7; }
+.ai-setup__examples-hint { margin: 2px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.6; }
 .ai-setup__examples ul { display: grid; gap: 4px; margin: 6px 0 0; padding-inline-start: 18px; font-size: 12px; line-height: 1.8; }
 .ai-setup__examples li { overflow-wrap: anywhere; }
 .ai-setup :is(summary, a, pre):focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }

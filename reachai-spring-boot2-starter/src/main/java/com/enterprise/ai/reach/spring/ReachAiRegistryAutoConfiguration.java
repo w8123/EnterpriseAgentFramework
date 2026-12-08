@@ -2,6 +2,7 @@ package com.enterprise.ai.reach.spring;
 
 import com.enterprise.ai.reach.sdk.graph.ReachAgentGraph;
 import com.enterprise.ai.reach.sdk.agent.ReachAgent;
+import com.enterprise.ai.reach.sdk.client.ReachAiClient;
 import com.enterprise.ai.reach.sdk.client.ReachAiClientConfig;
 import com.enterprise.ai.reach.sdk.client.ReachAiResources;
 import com.enterprise.ai.reach.sdk.client.ReachWorkflowClient;
@@ -83,22 +84,36 @@ public class ReachAiRegistryAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public ReachAiResources reachAiResources(ReachAiRegistryProperties properties, ReachAiRegistryTransport transport) {
-        return new ReachAiResources(() -> ReachAiClientConfig.builder()
-                .endpoint(properties.getRegistry().getUrl()).projectCode(properties.getProject().getCode())
-                .appKey(properties.getRegistry().getAppKey()).appSecret(properties.getRegistry().getAppSecret()).build(),
+    public ReachAiResources reachAiResources(ReachAiRegistryClient registryClient, ReachAiRegistryTransport transport) {
+        return new ReachAiResources(() -> buildClientConfig(registryClient.getProperties()),
                 (url, headers, bytes) -> transport.exchange("POST", url, headers, bytes));
     }
 
     @Bean
     @ConditionalOnMissingBean
-    public ReachWorkflowClient reachWorkflowClient(ReachAiRegistryProperties properties, ReachAiRegistryTransport transport) {
-        return new ReachWorkflowClient(() -> ReachAiClientConfig.builder()
-                .endpoint(properties.getRegistry().getUrl()).projectCode(properties.getProject().getCode())
-                .appKey(properties.getRegistry().getAppKey()).appSecret(properties.getRegistry().getAppSecret()).build(),
+    public ReachWorkflowClient reachWorkflowClient(ReachAiRegistryClient registryClient, ReachAiRegistryTransport transport) {
+        return new ReachWorkflowClient(() -> buildClientConfig(registryClient.getProperties()),
                 (method, url, headers, bytes) -> transport.exchange(
                         method, url, headers, "GET".equalsIgnoreCase(method) ? null : bytes),
                 null);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public ReachAiClient reachAiClient(ReachAiRegistryClient registryClient,
+                                       ReachAiResources resources,
+                                       ReachWorkflowClient workflowClient) {
+        return new ReachAiClient(() -> buildClientConfig(registryClient.getProperties()),
+                resources, workflowClient);
+    }
+
+    private static ReachAiClientConfig buildClientConfig(ReachAiRegistryProperties properties) {
+        return ReachAiClientConfig.builder()
+                .endpoint(properties.getRegistry().getUrl())
+                .projectCode(properties.getProject().getCode())
+                .appKey(properties.getRegistry().getAppKey())
+                .appSecret(properties.getRegistry().getAppSecret())
+                .build();
     }
 
     @Bean

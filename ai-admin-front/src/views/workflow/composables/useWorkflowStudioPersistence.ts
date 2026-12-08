@@ -27,7 +27,6 @@ export interface UseWorkflowStudioPersistenceDeps {
   editGeneration: Readonly<Ref<number>>
   lastSavedAt: Ref<string>
   validation: Ref<unknown>
-  aiModelInstanceId: Ref<string>
   applyCanvasFromStudio: (state: WorkflowWorkingCopyState) => void
   syncJsonFromCanvas: () => void
   resetHistorySnapshot: () => void
@@ -53,7 +52,6 @@ export function useWorkflowStudioPersistence({
   editGeneration,
   lastSavedAt,
   validation,
-  aiModelInstanceId,
   applyCanvasFromStudio,
   syncJsonFromCanvas,
   resetHistorySnapshot,
@@ -115,9 +113,6 @@ export function useWorkflowStudioPersistence({
       const loadedState = canonicalizeWorkingCopyState(data, requestedWorkflowId)
       studio.value = loadedState
       syncWorkflowMetaFromStudio(loadedState)
-      if (!aiModelInstanceId.value && loadedState.defaultModelInstanceId) {
-        aiModelInstanceId.value = loadedState.defaultModelInstanceId
-      }
       graphSpecJson.value = formatJson(loadedState.graphSpecJson || '{"schemaVersion":2,"nodes":[],"edges":[],"entryNodeId":"","exitNodeIds":[]}')
       canvasJson.value = formatJson(loadedState.canvasJson || '{"schemaVersion":1,"layoutVersion":1,"nodes":[],"edges":[]}')
       applyCanvasFromStudio(loadedState)

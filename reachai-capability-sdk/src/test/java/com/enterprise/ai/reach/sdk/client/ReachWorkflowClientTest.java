@@ -217,6 +217,58 @@ class ReachWorkflowClientTest {
         assertTrue(!ReachWorkflowClient.verifyWebhookSignature("whsec_demo", ts, raw + "!", validSig));
     }
 
+    static class TypedService {
+        @com.enterprise.ai.reach.sdk.annotation.ReachCapability(name = "approval.check")
+        public ApprovalDto check(@com.enterprise.ai.reach.sdk.annotation.ReachParam(name = "ticketNo") String ticketNo) {
+            throw new AssertionError("host only");
+        }
+    }
+
+    @Test
+    void runTypedSupportsDtosPendingApprovalBusinessRefusalAndConversationId() {
+        TypedService service = new TypedService();
+        com.enterprise.ai.reach.sdk.workflow.ReachWorkflow<String, ApprovalDto> wf =
+                com.enterprise.ai.reach.sdk.workflow.ReachWorkflow.define("approval-check", String.class, ApprovalDto.class)
+                        .inputName("ticketNo")
+                        .step("check", service::check)
+                        .build();
+
+        final int[] step = {0};
+        ReachWorkflowClient client = new ReachWorkflowClient(
+                () -> config,
+                (method, url, headers, body) -> {
+                    String payload = new String(body, StandardCharsets.UTF_8);
+                    assertTrue(payload.contains("\"conversationId\":\"conv-1\""));
+                    int current = step[0]++;
+                    if (current == 0) {
+                        return "{\"code\":200,\"data\":{\"executionId\":\"e1\",\"traceId\":\"t1\",\"status\":\"COMPLETED\","
+                                + "\"success\":true,\"waiting\":false,\"structuredOutput\":{\"approved\":true,\"ticketNo\":\"TK-1\"}}}";
+                    }
+                    if (current == 1) {
+                        return "{\"code\":200,\"data\":{\"executionId\":\"e2\",\"traceId\":\"t2\",\"status\":\"WAITING_INPUT\","
+                                + "\"success\":true,\"waiting\":true,\"interactionId\":\"int-9\"}}";
+                    }
+                    return "{\"code\":200,\"data\":{\"executionId\":\"e3\",\"traceId\":\"t3\",\"status\":\"FAILED\","
+                            + "\"success\":false,\"waiting\":false,\"code\":\"CAPABILITY_BUSINESS_REFUSED\","
+                            + "\"errorMessage\":\"无法查询该单据，请核对单号。\"}}";
+                },
+                (url, headers, body, consumer) -> { });
+
+        ReachWorkflowClient.RunOptions opts = ReachWorkflowClient.RunOptions.defaults().conversationId("conv-1");
+        com.enterprise.ai.reach.sdk.workflow.ReachWorkflowResult<ApprovalDto> ok = client.runTyped(wf, "TK-1", opts);
+        assertTrue(ok.isSuccess());
+        assertEquals("TK-1", ok.getOutput().ticketNo);
+
+        com.enterprise.ai.reach.sdk.workflow.ReachWorkflowResult<ApprovalDto> pending = client.runTyped(wf, "TK-2", opts);
+        assertTrue(pending.isPending());
+        assertEquals("int-9", pending.getApprovalId());
+
+        com.enterprise.ai.reach.sdk.workflow.ReachWorkflowResult<ApprovalDto> refused = client.runTyped(wf, "TK-3", opts);
+        assertTrue(!refused.isSuccess());
+        assertEquals("CAPABILITY_BUSINESS_REFUSED", refused.getErrorCode());
+        assertEquals("无法查询该单据，请核对单号。", refused.getPublicMessage());
+    }
+
     public static class ApprovalDto {
         public boolean approved;
         public String ticketNo;

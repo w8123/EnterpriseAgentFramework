@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.platform;
 
+import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService;
 import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService.EmployeeOwner;
 import org.junit.jupiter.api.Test;
 
@@ -7,6 +8,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -132,5 +134,84 @@ class EmployeePortalSessionServiceTest {
         doThrow(new PlatformEmbedTokenException("revoked")).when(revocations).requireActive(anyString(), anyString());
         assertTrue(portal.resolve(session.value()).isEmpty());
         assertTrue(portal.redeem(ticket.value()).isEmpty());
+    }
+
+    @Test
+    void sessionByDigestResolvesLiveSessionsAndStaysConsistentAcrossLifecycle() {
+        var ticket = service.issueTicket(OWNER);
+        String ticketDigest = AiToolConnectionService.sha256Hex(ticket.value());
+        assertTrue(service.sessionByDigest(ticketDigest).isEmpty(), "tickets are never indexed as sessions");
+        assertEquals(0, service.sessionDigestIndexSize());
+
+        var session = service.redeem(ticket.value()).orElseThrow();
+        String digest = AiToolConnectionService.sha256Hex(session.value());
+        assertEquals(session, service.sessionByDigest(digest).orElseThrow());
+        assertEquals(1, service.sessionDigestIndexSize());
+
+        assertTrue(service.sessionByDigest(null).isEmpty());
+        assertTrue(service.sessionByDigest("not-a-sha256-digest").isEmpty());
+        assertTrue(service.sessionByDigest("A".repeat(64)).isEmpty());
+        assertTrue(service.sessionByDigest("0".repeat(64)).isEmpty());
+
+        service.end(session.value());
+        assertTrue(service.sessionByDigest(digest).isEmpty());
+        assertEquals(0, service.sessionDigestIndexSize());
+    }
+
+    @Test
+    void sessionByDigestCleansUpExpiredAndRevokedSessionsFromDigestIndex() {
+        var revocations = mock(PlatformEmbedBusinessSessionRevocation.class);
+        AtomicReference<Instant> clockNow = new AtomicReference<>(now);
+        var portal = new EmployeePortalSessionService(new Clock() {
+            @Override public ZoneOffset getZone() { return ZoneOffset.UTC; }
+            @Override public Clock withZone(java.time.ZoneId zone) { return this; }
+            @Override public Instant instant() { return clockNow.get(); }
+        }, revocations);
+
+        var claims = new PlatformEmbedTokenClaims();
+        claims.setProjectCode("yudao-erp");
+        claims.setBusinessSessionId("b".repeat(32));
+        claims.setExpiresAt(now.plusSeconds(600).getEpochSecond());
+        var grant = EmployeePortalSessionService.ChatGrant.of(claims);
+
+        var revokedSession = portal.redeem(portal.issueTicket(OWNER, grant).value()).orElseThrow();
+        var expiringSession = portal.redeem(portal.issueTicket(OWNER).value()).orElseThrow();
+        String revokedDigest = AiToolConnectionService.sha256Hex(revokedSession.value());
+        String expiringDigest = AiToolConnectionService.sha256Hex(expiringSession.value());
+        assertEquals(2, portal.sessionDigestIndexSize());
+
+        doThrow(new PlatformEmbedTokenException("revoked")).when(revocations).requireActive(anyString(), anyString());
+        assertTrue(portal.sessionByDigest(revokedDigest).isEmpty());
+        assertEquals(1, portal.sessionDigestIndexSize());
+
+        clockNow.set(now.plus(EmployeePortalSessionService.SESSION_TTL));
+        assertTrue(portal.sessionByDigest(expiringDigest).isEmpty());
+        assertEquals(0, portal.sessionDigestIndexSize());
+    }
+
+    @Test
+    void capacityEvictionAndLargeScaleSessionByDigestStayConsistentAndFast() {
+        String firstDigest = null;
+        for (int i = 0; i < 10_000; i++) {
+            var s = service.redeem(service.issueTicket(OWNER).value()).orElseThrow();
+            if (i == 0) {
+                firstDigest = AiToolConnectionService.sha256Hex(s.value());
+            }
+        }
+        assertEquals(10_000, service.sessionCount());
+        assertEquals(10_000, service.sessionDigestIndexSize());
+
+        var extraTicket = service.issueTicket(OWNER);
+        assertThrows(IllegalStateException.class, () -> service.redeem(extraTicket.value()));
+
+        // Advance past SESSION_TTL so all 10,000 existing sessions expire and get evicted on next redeem
+        now = now.plus(EmployeePortalSessionService.SESSION_TTL);
+        var fresh = service.redeem(service.issueTicket(OWNER).value()).orElseThrow();
+        String freshDigest = AiToolConnectionService.sha256Hex(fresh.value());
+
+        assertTrue(service.sessionByDigest(firstDigest).isEmpty());
+        assertEquals(fresh, service.sessionByDigest(freshDigest).orElseThrow());
+        assertEquals(1, service.sessionCount());
+        assertEquals(1, service.sessionDigestIndexSize());
     }
 }

@@ -6,8 +6,6 @@ import com.enterprise.ai.runtime.workflow.RuntimeWorkflowRevisionConflictExcepti
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowRevisionFormatException;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowKeySlugConflictException;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowStudioService;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalEditService;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalGenerationService;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -33,9 +31,7 @@ class RuntimeWorkflowRevisionExceptionHandlerTest {
         RuntimeWorkflowPublicController controller = new RuntimeWorkflowPublicController(
                 workflowService,
                 mock(RuntimeWorkflowStudioService.class),
-                mock(RuntimeWorkflowDebugService.class),
-                mock(RuntimeWorkflowProposalGenerationService.class),
-                mock(RuntimeWorkflowProposalEditService.class));
+                mock(RuntimeWorkflowDebugService.class));
 
         MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new RuntimeWorkflowRevisionExceptionHandler())
@@ -90,9 +86,7 @@ class RuntimeWorkflowRevisionExceptionHandlerTest {
         RuntimeWorkflowPublicController controller = new RuntimeWorkflowPublicController(
                 mock(RuntimeWorkflowManagementService.class),
                 studioService,
-                mock(RuntimeWorkflowDebugService.class),
-                mock(RuntimeWorkflowProposalGenerationService.class),
-                mock(RuntimeWorkflowProposalEditService.class));
+                mock(RuntimeWorkflowDebugService.class));
         return MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new RuntimeWorkflowRevisionExceptionHandler())
                 .build();

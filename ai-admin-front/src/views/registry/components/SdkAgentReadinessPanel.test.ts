@@ -132,4 +132,32 @@ describe('SDK Agent readiness in the project workbench', () => {
     expect(view.get('[role=alert]').text()).toContain('暂时无法核对')
     expect(view.text()).not.toContain('mall:myOrder')
   })
+  it('hides completely when hideWhenEmpty is enabled and project uses hybrid mode with zero code agents', async () => {
+    api.agents.mockResolvedValue({ data: [] })
+    registrations.mockResolvedValue({ data: { projectId: 1, projectCode: 'mall', items: [] } })
+    view = mount(SdkAgentReadinessPanel, {
+      props: { projectId: 1, projectCode: 'mall', hideWhenEmpty: true },
+      global: { plugins: [ElementPlus], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+    expect(view.find('.sdk-readiness').exists()).toBe(false)
+  })
+  it('emits open-resource-grants with missing model alias when clicking grant shortcut', async () => {
+    api.agents.mockResolvedValue({ data: [] })
+    registrations.mockResolvedValue({
+      data: {
+        projectId: 1,
+        projectCode: 'mall',
+        items: [{ code: 'stock', revision: 7, diagnostic: 'SDK_AGENT_MODEL_GRANT_REQUIRED', modelAlias: 'catalog', currentModelStatus: 'NOT_GRANTED' }],
+      },
+    })
+    view = mount(SdkAgentReadinessPanel, {
+      props: { projectId: 1, projectCode: 'mall', hideWhenEmpty: true, showResourceGrantsAction: true },
+      global: { plugins: [ElementPlus], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await flushPromises()
+    const grantBtn = view.findAll('button').find((b) => b.text().includes('立即授权此模型别名'))!
+    await grantBtn.trigger('click')
+    expect(view.emitted('open-resource-grants')).toEqual([[{ modelAlias: 'catalog' }]])
+  })
 })

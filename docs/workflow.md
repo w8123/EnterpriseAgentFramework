@@ -37,11 +37,11 @@ Handler 注册表、发布校验、Studio 可配置节点与 AI 编辑共用能�
 ## 编辑与调试
 
 - Studio 直接编辑当前工作副本；保存、校验、冲突确认和异步响应都绑定当前文档、路由与编辑代次，旧结果不能覆盖新页面。
-- AI 生成使用 `/api/workflows/studio/proposals/generate`，编辑使用 `/api/workflows/studio/proposals/edit`；候选必须经过确定性 mutation 和 GraphSpec 校验，再预览应用。
+- AI 生成与修改 Workflow 统一通过右上角「交给我的 AI」（平台 MCP，底层走 `/api/workflows/{workflowId}/ai-coding/{context|validate|patch|run|publish}`）交由用户自己的编码 Agent 执行；交接时自动带入当前选中节点与草稿阻断项，外部保存修改后 Studio 回到聚焦时自动检测修订号变更并提示刷新画布，不静默覆盖未保存修改。
 - 参数取值必须来自已声明的输入、变量或真实候选列表；找不到时返回明确的无结果，不让模型补造业务 ID。
 - 连线的成功、失败、为空、非空和分支名须对应实际执行语义；知识无依据时按证据策略回答。
 
-提案生成分别维护模型 JSON 解码、提示词与页面助手约束；生成服务负责候选编排、资源归一化、校验和修复。返回的画布布局统一由布局服务从修复后的 GraphSpec 派生，新增或移除节点以最终图为准，不再维护第二份画布执行配置。
+AI 补丁经确定性 mutation 与 GraphSpec 校验后写入工作副本，返回的画布布局统一由布局服务从规范化后的 GraphSpec 派生，新增或移除节点以最终图为准，不再维护第二份画布执行配置。
 
 普通沙箱 Debug 不自动获得真实业务调用身份。整稿只读试运行由 Control 核实平台权限、项目、每个目标的只读声明、连接与 ACL，再签名工作副本修订、图 hash、目标与截止时间；Runtime 复读并逐次核对，以 `STUDIO_PROJECT_TEST` 执行。
 

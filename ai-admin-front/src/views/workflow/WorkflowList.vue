@@ -154,11 +154,6 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="执行引擎" width="130">
-            <template #default="{ row }">
-              <span class="muted">{{ formatWorkflowExecutionEngineLabel(row.executionEngine) }}</span>
-            </template>
-          </el-table-column>
           <el-table-column label="状态" width="112">
             <template #default="{ row }">
               <span class="status-pill" :class="workflowStatusClass(row.status)">
@@ -357,23 +352,16 @@
             </el-button>
           </div>
         </el-form-item>
-        <div class="create-form-grid">
-          <el-form-item label="类型">
-            <el-select v-model="createForm.workflowKind">
-              <el-option
-                v-for="item in WORKFLOW_KIND_SELECT_OPTIONS"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="执行引擎">
-            <el-select v-model="createForm.executionEngine">
-              <el-option label="GraphSpec" value="GRAPH_SPEC" />
-            </el-select>
-          </el-form-item>
-        </div>
+        <el-form-item label="类型">
+          <el-select v-model="createForm.workflowKind" class="create-kind-select">
+            <el-option
+              v-for="item in WORKFLOW_KIND_SELECT_OPTIONS"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
         <el-form-item label="描述">
           <el-input
             v-model="createForm.description"
@@ -434,7 +422,6 @@ import {
   WORKFLOW_STATUS_SELECT_OPTIONS,
   WORKFLOW_KIND_SELECT_OPTIONS,
   formatWorkflowCreationChannelLabel,
-  formatWorkflowExecutionEngineLabel,
   formatWorkflowKindLabel,
   formatWorkflowDefinitionAuthorityLabel,
   formatWorkflowStatusLabel,
@@ -573,7 +560,6 @@ const createForm = reactive<{
   keySlug: string
   projectId: number | null
   workflowKind: string
-  executionEngine: string
   description: string
   templateKey: string
 }>({
@@ -581,7 +567,6 @@ const createForm = reactive<{
   keySlug: '',
   projectId: null,
   workflowKind: 'GENERAL',
-  executionEngine: 'GRAPH_SPEC',
   description: '',
   templateKey: '',
 })
@@ -1281,7 +1266,6 @@ function openCreateDialog(imported: WorkflowFile | null = null, report: ForeignI
     ? { id: resolution.project.id, projectCode: resolution.project.projectCode }
     : null
   createForm.workflowKind = imported?.workflow.workflowKind || 'GENERAL'
-  createForm.executionEngine = 'GRAPH_SPEC'
   createForm.description = imported?.workflow.description || ''
   createForm.templateKey = ''
   importedFile.value = imported
@@ -1752,13 +1736,8 @@ function workflowStatusClass(status?: string | null) {
   gap: 2px;
 }
 
-.create-form-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.create-project-select {
+.create-project-select,
+.create-kind-select {
   width: 100%;
 }
 
@@ -1827,10 +1806,6 @@ function workflowStatusClass(status?: string | null) {
 }
 
 @media (max-width: 760px) {
-  .create-form-grid {
-    grid-template-columns: 1fr;
-  }
-
   .empty-illustration {
     width: min(100%, 240px);
     height: 176px;

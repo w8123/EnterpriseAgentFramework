@@ -46,7 +46,6 @@ describe('useWorkflowStudioPersistence', () => {
       editGeneration: ref(0),
       lastSavedAt: ref(''),
       validation: ref(null),
-      aiModelInstanceId: ref(''),
       applyCanvasFromStudio: vi.fn(),
       syncJsonFromCanvas: vi.fn(),
       resetHistorySnapshot: vi.fn(),

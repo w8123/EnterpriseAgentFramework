@@ -129,4 +129,16 @@ describe('StudioPropertyPanel', () => {
       expect(scroll.scrollTop).toBe(0)
     } finally { wrapper.unmount() }
   })
+
+  it('renders a compact floating summary pill when collapsed and emits expand on click', async () => {
+    const wrapper = render(null, { collapsed: true })
+    try {
+      const pill = wrapper.get('.property-collapsed-pill')
+      expect(pill.text()).toContain('画布摘要')
+      expect(pill.text()).toContain('0 节点')
+      expect(wrapper.find('.property-panel').exists()).toBe(false)
+      await pill.trigger('click')
+      expect(wrapper.emitted('update:collapsed')).toEqual([[false]])
+    } finally { wrapper.unmount() }
+  })
 })

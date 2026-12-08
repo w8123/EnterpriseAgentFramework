@@ -138,7 +138,7 @@ function persistenceFixture() {
     studio: ref<WorkflowWorkingCopyState | null>(document()), graphSpecJson: ref(document().graphSpecJson),
     canvasJson: ref('{}'), nodes: ref<unknown[]>([]),
     workflowMeta: { name: 'wf-a', keySlug: '', workflowKind: 'GENERAL', description: '', defaultModelInstanceId: '' },
-    visualDirty: ref(true), editGeneration: ref(0), lastSavedAt: ref(''), validation: ref(null), aiModelInstanceId: ref(''),
+    visualDirty: ref(true), editGeneration: ref(0), lastSavedAt: ref(''), validation: ref(null),
     applyCanvasFromStudio: vi.fn(), syncJsonFromCanvas: vi.fn(), resetHistorySnapshot: vi.fn(),
     loadCredentialOptions: vi.fn(async () => undefined), clearWorkflowDocumentState: vi.fn(),
   }

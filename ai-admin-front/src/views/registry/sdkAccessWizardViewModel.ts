@@ -3,7 +3,7 @@ import type { ProjectInstance } from '@/types/registry'
 
 const repositoryDocsUrl = 'https://github.com/w8123/EnterpriseAgentFramework/blob/main'
 export const integrationGuideUrl = `${repositoryDocsUrl}/docs/integration.md`
-export const embedGuideUrl = `${repositoryDocsUrl}/docs/guides/embed-chat.md`
+export const embedGuideUrl = `${repositoryDocsUrl}/docs/developer/embed-chat.md`
 export const sdkGuideUrls = {
   java: `${repositoryDocsUrl}/reachai-spring-boot2-starter/README.md`,
   csharp: `${repositoryDocsUrl}/reachai-dotnet/README.md`,

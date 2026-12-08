@@ -6,10 +6,6 @@ import com.enterprise.ai.runtime.workflow.RuntimeWorkflowWriteCommand;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowManagementService;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowSearchPage;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowStudioService;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalEditRequest;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalEditService;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalGenerationRequest;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalGenerationService;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -46,10 +42,6 @@ class RuntimeWorkflowPublicControllerTest {
         Method workingCopy = RuntimeWorkflowPublicController.class.getDeclaredMethod("workingCopy", String.class);
         Method saveWorkingCopy = RuntimeWorkflowPublicController.class.getDeclaredMethod(
                 "saveWorkingCopy", String.class, RuntimeWorkflowWorkingCopySaveRequest.class);
-        Method generateProposal = RuntimeWorkflowPublicController.class.getDeclaredMethod(
-                "generateWorkflowProposal", RuntimeWorkflowProposalGenerationRequest.class);
-        Method editProposal = RuntimeWorkflowPublicController.class.getDeclaredMethod(
-                "editWorkflowProposal", RuntimeWorkflowProposalEditRequest.class);
 
         assertArrayEquals(new String[]{"/api/workflows"}, list.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[]{"/api/workflows/search"}, search.getAnnotation(GetMapping.class).value());
@@ -61,10 +53,6 @@ class RuntimeWorkflowPublicControllerTest {
                 workingCopy.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[]{"/api/workflows/{id}/working-copy"},
                 saveWorkingCopy.getAnnotation(PutMapping.class).value());
-        assertArrayEquals(new String[]{"/api/workflows/studio/proposals/generate"},
-                generateProposal.getAnnotation(PostMapping.class).value());
-        assertArrayEquals(new String[]{"/api/workflows/studio/proposals/edit"},
-                editProposal.getAnnotation(PostMapping.class).value());
 
         List<String> methodNames = Arrays.stream(RuntimeWorkflowPublicController.class.getDeclaredMethods())
                 .map(Method::getName)
@@ -73,6 +61,8 @@ class RuntimeWorkflowPublicControllerTest {
         assertFalse(methodNames.contains("saveStudio"));
         assertFalse(methodNames.contains("generateWorkflowStudioDraft"));
         assertFalse(methodNames.contains("editWorkflowStudioDraft"));
+        assertFalse(methodNames.contains("generateWorkflowProposal"));
+        assertFalse(methodNames.contains("editWorkflowProposal"));
     }
 
     @Test
@@ -98,9 +88,7 @@ class RuntimeWorkflowPublicControllerTest {
         RuntimeWorkflowPublicController controller = new RuntimeWorkflowPublicController(
                 mock(RuntimeWorkflowManagementService.class),
                 studioService,
-                mock(RuntimeWorkflowDebugService.class),
-                mock(RuntimeWorkflowProposalGenerationService.class),
-                mock(RuntimeWorkflowProposalEditService.class));
+                mock(RuntimeWorkflowDebugService.class));
         RuntimeWorkflowWorkingCopySaveRequest request = new RuntimeWorkflowWorkingCopySaveRequest(
                 "{\"schemaVersion\":2,\"nodes\":[],\"edges\":[],\"exitNodeIds\":[]}", "{}", null);
         RuntimeWorkflowStudioService.WorkflowWorkingCopyState state = workingCopyState();
@@ -124,9 +112,7 @@ class RuntimeWorkflowPublicControllerTest {
         return new RuntimeWorkflowPublicController(
                 service,
                 mock(RuntimeWorkflowStudioService.class),
-                mock(RuntimeWorkflowDebugService.class),
-                mock(RuntimeWorkflowProposalGenerationService.class),
-                mock(RuntimeWorkflowProposalEditService.class));
+                mock(RuntimeWorkflowDebugService.class));
     }
 
     private RuntimeWorkflowDefinitionView workflow(String id) {

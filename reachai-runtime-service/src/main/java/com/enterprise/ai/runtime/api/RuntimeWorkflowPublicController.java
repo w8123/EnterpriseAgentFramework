@@ -7,12 +7,6 @@ import com.enterprise.ai.runtime.workflow.RuntimeWorkflowDebugService;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowReleaseValidationResult;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowSearchPage;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowStudioService;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalEditRequest;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalEditService;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalEditView;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalGenerationRequest;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalGenerationService;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalGenerationView;
 import com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityDescriptor;
 import com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,31 +29,22 @@ public class RuntimeWorkflowPublicController {
     private final RuntimeWorkflowManagementService workflowManagementService;
     private final RuntimeWorkflowStudioService studioService;
     private final RuntimeWorkflowDebugService debugService;
-    private final RuntimeWorkflowProposalGenerationService proposalGenerationService;
-    private final RuntimeWorkflowProposalEditService proposalEditService;
     private final RuntimeWorkflowNodeCapabilityRegistry nodeCapabilityRegistry;
 
     public RuntimeWorkflowPublicController(RuntimeWorkflowManagementService workflowManagementService,
-                                                  RuntimeWorkflowStudioService studioService,
-                                                  RuntimeWorkflowDebugService debugService,
-                                                   RuntimeWorkflowProposalGenerationService proposalGenerationService,
-                                                   RuntimeWorkflowProposalEditService proposalEditService) {
-        this(workflowManagementService, studioService, debugService,
-                proposalGenerationService, proposalEditService, new RuntimeWorkflowNodeCapabilityRegistry());
+                                           RuntimeWorkflowStudioService studioService,
+                                           RuntimeWorkflowDebugService debugService) {
+        this(workflowManagementService, studioService, debugService, new RuntimeWorkflowNodeCapabilityRegistry());
     }
 
     @Autowired
     public RuntimeWorkflowPublicController(RuntimeWorkflowManagementService workflowManagementService,
-                                                  RuntimeWorkflowStudioService studioService,
-                                                  RuntimeWorkflowDebugService debugService,
-                                                   RuntimeWorkflowProposalGenerationService proposalGenerationService,
-                                                   RuntimeWorkflowProposalEditService proposalEditService,
-                                                  RuntimeWorkflowNodeCapabilityRegistry nodeCapabilityRegistry) {
+                                           RuntimeWorkflowStudioService studioService,
+                                           RuntimeWorkflowDebugService debugService,
+                                           RuntimeWorkflowNodeCapabilityRegistry nodeCapabilityRegistry) {
         this.workflowManagementService = workflowManagementService;
         this.studioService = studioService;
         this.debugService = debugService;
-        this.proposalGenerationService = proposalGenerationService;
-        this.proposalEditService = proposalEditService;
         this.nodeCapabilityRegistry = nodeCapabilityRegistry == null
                 ? new RuntimeWorkflowNodeCapabilityRegistry()
                 : nodeCapabilityRegistry;
@@ -174,18 +159,6 @@ public class RuntimeWorkflowPublicController {
     public ResponseEntity<RuntimeWorkflowDebugService.DebugRunResult> debugWorkflowRun(
             @RequestBody RuntimeWorkflowDebugService.DebugRunRequest request) {
         return ResponseEntity.ok(debugService.debugRun(request));
-    }
-
-    @PostMapping("/api/workflows/studio/proposals/generate")
-    public ResponseEntity<RuntimeWorkflowProposalGenerationView> generateWorkflowProposal(
-            @RequestBody RuntimeWorkflowProposalGenerationRequest request) {
-        return ResponseEntity.ok(proposalGenerationService.generate(request));
-    }
-
-    @PostMapping("/api/workflows/studio/proposals/edit")
-    public ResponseEntity<RuntimeWorkflowProposalEditView> editWorkflowProposal(
-            @RequestBody RuntimeWorkflowProposalEditRequest request) {
-        return ResponseEntity.ok(proposalEditService.edit(request));
     }
 
     @PutMapping("/api/workflows/{id}")

@@ -311,12 +311,6 @@ public interface RuntimeProxyClient {
     @RequestMapping(method = RequestMethod.POST, path = "/api/workflows/studio/debug-run")
     ResponseEntity<Object> debugWorkflowRun(@RequestBody Map<String, Object> body);
 
-    @RequestMapping(method = RequestMethod.POST, path = "/api/workflows/studio/proposals/generate")
-    ResponseEntity<Object> generateWorkflowProposal(@RequestBody Map<String, Object> body);
-
-    @RequestMapping(method = RequestMethod.POST, path = "/api/workflows/studio/proposals/edit")
-    ResponseEntity<Object> editWorkflowProposal(@RequestBody Map<String, Object> body);
-
     @RequestMapping(method = RequestMethod.POST, path = "/api/workflows/ai-coding/workflows")
     ResponseEntity<Object> createWorkflowAiCodingWorkflow(@RequestBody Map<String, Object> body);
 

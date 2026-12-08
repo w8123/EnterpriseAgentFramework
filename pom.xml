@@ -37,7 +37,6 @@
 
         <!-- AgentScope -->
         <agentscope.version>2.0.0</agentscope.version>
-        <langgraph4j.version>1.8.27</langgraph4j.version>
 
         <!-- Data layer (MySQL 8.0+ required) -->
         <mysql-connector-j.version>9.7.0</mysql-connector-j.version>
@@ -46,7 +45,6 @@
         <db-scheduler.version>16.12.0</db-scheduler.version>
 
         <!-- Utilities -->
-        <hutool.version>5.8.48</hutool.version>
         <lombok.version>1.18.48</lombok.version>
         <minio.version>8.6.0</minio.version>
 
@@ -113,13 +111,6 @@
                 <version>${agentscope.version}</version>
             </dependency>
 
-            <!-- LangGraph4j -->
-            <dependency>
-                <groupId>org.bsc.langgraph4j</groupId>
-                <artifactId>langgraph4j-core</artifactId>
-                <version>${langgraph4j.version}</version>
-            </dependency>
-
             <!-- MyBatis-Plus -->
             <dependency>
                 <groupId>com.baomidou</groupId>
@@ -139,13 +130,6 @@
                 <groupId>io.milvus</groupId>
                 <artifactId>milvus-sdk-java</artifactId>
                 <version>${milvus-sdk.version}</version>
-            </dependency>
-
-            <!-- Hutool -->
-            <dependency>
-                <groupId>cn.hutool</groupId>
-                <artifactId>hutool-all</artifactId>
-                <version>${hutool.version}</version>
             </dependency>
 
             <!-- S3-compatible document source/artifact storage -->

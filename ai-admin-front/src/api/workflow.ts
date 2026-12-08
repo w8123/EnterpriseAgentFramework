@@ -11,8 +11,6 @@ import type {
   WorkflowDebugRunRequest,
   WorkflowDebugRunResult,
   WorkflowReadOnlyTrialResult,
-  WorkflowProposalEditRequest,
-  WorkflowProposalEditResult,
   PageAssistantAttachContext,
   PageAssistantWorkflowAttachRequest,
   PageAssistantWorkflowAttachmentResult,
@@ -41,8 +39,6 @@ export interface AgentDraftEditContext {
   revision: string
   base: AgentConfigVersion | null
 }
-
-const WORKFLOW_AI_AUTHORING_TIMEOUT_MS = 300000
 
 export function listAgents(params?: {
   projectId?: number
@@ -141,8 +137,8 @@ export function getWorkflow(id: string) {
   return controlRequest.get<WorkflowWorkingCopy>(`/api/workflows/${encodeURIComponent(id)}`)
 }
 
-export function getWorkflowWorkingCopy(id: string) {
-  return controlRequest.get<WorkflowWorkingCopyState>(`/api/workflows/${encodeURIComponent(id)}/working-copy`)
+export function getWorkflowWorkingCopy(id: string, config?: AxiosRequestConfig) {
+  return controlRequest.get<WorkflowWorkingCopyState>(`/api/workflows/${encodeURIComponent(id)}/working-copy`, config)
 }
 
 export function createWorkflow(data: WorkflowWorkingCopyInput) {
@@ -160,20 +156,25 @@ export function saveWorkflowWorkingCopy(id: string, data: SaveWorkflowWorkingCop
   )
 }
 
+export interface SdkWorkflowParamOverridesRequest {
+  baseRevision: string
+  overrides: Record<string, Record<string, unknown>>
+}
+
+export function applySdkWorkflowParamOverrides(id: string, data: SdkWorkflowParamOverridesRequest) {
+  return controlRequest.put<WorkflowWorkingCopy>(
+    `/api/workflows/${encodeURIComponent(id)}/sdk-param-overrides`,
+    data,
+    { errorFeedback: 'local' },
+  )
+}
+
 export function getWorkflowGraphNodeTypes() {
   return controlRequest.get<WorkflowGraphNodeTypeDescriptor[]>('/api/workflows/graph-node-types')
 }
 
 export function validateWorkflowRuntime(data: WorkflowRuntimeValidationRequest) {
   return controlRequest.post<WorkflowRuntimeValidationResult>('/api/workflows/runtime-validation', data)
-}
-
-export function editWorkflowProposal(data: WorkflowProposalEditRequest) {
-  return controlRequest.post<WorkflowProposalEditResult>(
-    '/api/workflows/studio/proposals/edit',
-    data,
-    { timeout: WORKFLOW_AI_AUTHORING_TIMEOUT_MS },
-  )
 }
 
 export function debugWorkflowNode(data: WorkflowNodeDebugRequest) {

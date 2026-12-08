@@ -16,6 +16,7 @@ import { platformSessionUser } from '@/auth/platformSession'
 import type { SidebarWorkspaceKey } from '@/components/common/sidebarWorkspaces'
 import { platformAiSetup } from '@/views/me/platformAiSetup'
 import {
+  aiToolLabel,
   buildInstallPrompt,
   isToday,
   PLATFORM_AI_TOOL_OPTIONS,
@@ -96,8 +97,10 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
   const revokingId = ref<number | null>(null)
   const created = ref<CreatedPlatformAiConnection | null>(null)
   const toolKind = ref<AiToolKind>('OTHER')
-  const clientId = ref<AiClientId>('WORKBUDDY')
-  const selectedClient = computed(() => PLATFORM_AI_TOOL_OPTIONS.find(tool => tool.value === clientId.value)!)
+  const clientId = ref<AiClientId | null>(null)
+  const selectedClient = computed(() => (
+    clientId.value ? PLATFORM_AI_TOOL_OPTIONS.find(tool => tool.value === clientId.value) ?? null : null
+  ))
   const createdClientId = ref<AiClientId>('CLAUDE_CODE')
   const form = reactive<{ label: string; ttlDays: number }>({ label: '', ttlDays: 180 })
 
@@ -113,9 +116,16 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
   let ownerGeneration = 0
   let createGeneration = 0
 
-  watch(clientId, (_value, previous) => {
-    const previousLabel = PLATFORM_AI_TOOL_OPTIONS.find(tool => tool.value === previous)?.label
-    if (!form.label.trim() || form.label === `我的 ${previousLabel}`) {
+  watch(clientId, (value, previous) => {
+    const previousLabel = previous ? PLATFORM_AI_TOOL_OPTIONS.find(tool => tool.value === previous)?.label : undefined
+    if (!value || !selectedClient.value) {
+      if (previousLabel && form.label === `我的 ${previousLabel}`) {
+        form.label = ''
+      }
+      createError.value = ''
+      return
+    }
+    if (!form.label.trim() || (previousLabel && form.label === `我的 ${previousLabel}`)) {
       form.label = `我的 ${selectedClient.value.label}`
     }
     createError.value = ''
@@ -176,11 +186,16 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     error: call.errorCode,
   })))
 
+  const activeConnections = computed(() => connections.value.filter(item => item.status === 'ACTIVE'))
+  const activeToolNames = computed(() => [
+    ...new Set(activeConnections.value.map(item => item.label?.trim() || aiToolLabel(item.toolKind))),
+  ].join('、'))
+
   const statusItems = computed<AiAccessStatusItem[]>(() => {
     const items: AiAccessStatusItem[] = [
       {
         label: '使用中的凭据',
-        value: loading.value ? '加载中' : error.value ? '加载失败' : connections.value.filter(item => item.status === 'ACTIVE').length,
+        value: loading.value ? '加载中' : error.value ? '加载失败' : activeConnections.value.length,
         tone: error.value ? 'danger' : undefined,
       },
     ]
@@ -271,6 +286,8 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
 
   async function createConnection() {
     if (creating.value) return
+    const selectedClientId = clientId.value
+    if (!selectedClientId || !selectedClient.value) return
     const label = form.label.trim()
     if (!label) {
       createError.value = '请输入凭据名称。'
@@ -280,7 +297,6 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     if (owner === null) return
     const generation = ownerGeneration
     const currentCreateGeneration = ++createGeneration
-    const selectedClientId = clientId.value
     creating.value = true
     createError.value = ''
     try {
@@ -334,6 +350,7 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     createGeneration += 1
     connections.value = []
     created.value = null
+    clientId.value = null
     creating.value = false
     loading.value = false
     revokingId.value = null
@@ -376,6 +393,8 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     toolDescriptions,
     capabilityGroups,
     credentialRows,
+    activeConnections,
+    activeToolNames,
     callRecords,
     statusItems,
     tryPhrases,

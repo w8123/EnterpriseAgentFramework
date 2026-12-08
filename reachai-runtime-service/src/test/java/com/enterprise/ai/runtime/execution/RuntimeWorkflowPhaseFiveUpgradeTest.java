@@ -278,6 +278,31 @@ class RuntimeWorkflowPhaseFiveUpgradeTest {
         assertTrue(reapplied.effectiveGraphSpecJson().contains("保留热调提示词"));
         assertEquals(1, reapplied.survivingOverrides().size());
         assertTrue(reapplied.survivingOverrides().containsKey("llm_1"));
+
+        // 4) Out-of-range numeric values are rejected, and scoreThreshold normalizes to similarityThreshold.
+        var badTemp = assertThrows(RuntimeWorkflowEditingException.class, () ->
+                RuntimeSdkWorkflowHotTuneSupport.validateAndApply(baseGraph,
+                        Map.of("llm_1", Map.of("temperature", 3.5)), objectMapper));
+        assertEquals("SDK_HOT_TUNE_VALUE_INVALID", badTemp.getCode());
+
+        String kbGraph = """
+                {
+                  "schemaVersion": 2,
+                  "entryNodeId": "kb_1",
+                  "exitNodeIds": ["kb_1"],
+                  "nodes": [
+                    {"id": "kb_1", "type": "KNOWLEDGE_RETRIEVAL", "config": {"knowledgeConfig": {"knowledgeBaseCodes": ["policy"], "topK": 5}}}
+                  ],
+                  "edges": []
+                }
+                """;
+        String kbTuned = RuntimeSdkWorkflowHotTuneSupport.validateAndApply(kbGraph,
+                Map.of("kb_1", Map.of("topK", 8, "scoreThreshold", 0.65)), objectMapper);
+        var kbNode = objectMapper.readTree(kbTuned).at("/nodes/0/config");
+        assertEquals(8, kbNode.path("topK").asInt());
+        assertEquals(8, kbNode.path("knowledgeConfig").path("topK").asInt());
+        assertEquals(0.65, kbNode.path("similarityThreshold").asDouble(), 0.0001);
+        assertEquals(0.65, kbNode.path("knowledgeConfig").path("similarityThreshold").asDouble(), 0.0001);
     }
 
     @Test

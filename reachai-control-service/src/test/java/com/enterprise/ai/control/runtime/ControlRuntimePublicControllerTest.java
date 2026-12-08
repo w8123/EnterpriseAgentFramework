@@ -86,10 +86,6 @@ class ControlRuntimePublicControllerTest {
                 .getDeclaredMethod("debugWorkflowNode", Map.class);
         Method debugWorkflowRun = ControlRuntimePublicController.class
                 .getDeclaredMethod("debugWorkflowRun", Map.class);
-        Method generateWorkflowProposal = ControlRuntimePublicController.class
-                .getDeclaredMethod("generateWorkflowProposal", Map.class);
-        Method editWorkflowProposal = ControlRuntimePublicController.class
-                .getDeclaredMethod("editWorkflowProposal", Map.class);
         Method createWorkflowAiCodingWorkflow = ControlRuntimePublicController.class
                 .getDeclaredMethod("createWorkflowAiCodingWorkflow", Map.class, String.class);
         Method workflowAiCodingContext = ControlRuntimePublicController.class
@@ -199,10 +195,6 @@ class ControlRuntimePublicControllerTest {
                 debugWorkflowNode.getAnnotation(PostMapping.class).value());
         assertArrayEquals(new String[] {"/api/workflows/studio/debug-run"},
                 debugWorkflowRun.getAnnotation(PostMapping.class).value());
-        assertArrayEquals(new String[] {"/api/workflows/studio/proposals/generate"},
-                generateWorkflowProposal.getAnnotation(PostMapping.class).value());
-        assertArrayEquals(new String[] {"/api/workflows/studio/proposals/edit"},
-                editWorkflowProposal.getAnnotation(PostMapping.class).value());
         assertArrayEquals(new String[] {"/api/workflows/ai-coding/workflows"},
                 createWorkflowAiCodingWorkflow.getAnnotation(PostMapping.class).value());
         assertArrayEquals(new String[] {"/api/workflows/{workflowId}/ai-coding/context"},
@@ -801,24 +793,6 @@ class ControlRuntimePublicControllerTest {
         assertEquals(run, controller.debugWorkflowRun(request));
         verify(runtimeProxyClient).debugWorkflowNode(request);
         verify(runtimeProxyClient).debugWorkflowRun(request);
-    }
-
-    @Test
-    void delegatesWorkflowProposalRoutesToRuntimeService() {
-        RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
-        Map<String, Object> request = Map.of("prompt", "draft an order workflow");
-        ResponseEntity<Object> generated = ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED)
-                .body(Map.of("code", "RUNTIME_WORKFLOW_STUDIO_DRAFT_PENDING"));
-        ResponseEntity<Object> edited = ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED)
-                .body(Map.of("code", "RUNTIME_WORKFLOW_STUDIO_DRAFT_PENDING"));
-        when(runtimeProxyClient.generateWorkflowProposal(request)).thenReturn(generated);
-        when(runtimeProxyClient.editWorkflowProposal(request)).thenReturn(edited);
-
-        assertEquals(generated, controller.generateWorkflowProposal(request));
-        assertEquals(edited, controller.editWorkflowProposal(request));
-        verify(runtimeProxyClient).generateWorkflowProposal(request);
-        verify(runtimeProxyClient).editWorkflowProposal(request);
     }
 
     @Test

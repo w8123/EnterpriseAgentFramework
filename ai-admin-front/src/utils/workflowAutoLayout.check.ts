@@ -204,5 +204,139 @@ const shuffledLayout = await autoLayoutWorkflowNodes(
 )
 assert.deepEqual(positionsById(shuffledLayout), positionsById(linearLayout), 'input order must not affect positions')
 
+// Regression 1: visual top-to-bottom branch order must win over alphabetical handle names
+// and over downstream convergence pull (e.g. policy_consult above hardware/else, evidence above no_evidence).
+const procurementIntent = canvasNode('intent', 'classifier')
+procurementIntent.data.classifierConfig = {
+  inputExpression: 'input',
+  classes: [
+    { id: 'policy_consult', label: '采购制度咨询', keywords: [] },
+    { id: 'hardware', label: '硬件采购', keywords: [] },
+    { id: 'software', label: '软件采购', keywords: [] },
+    { id: 'service', label: '服务采购', keywords: [] },
+  ],
+  defaultRoute: 'else',
+}
+const procurementKb = canvasNode('kb', 'knowledge')
+procurementKb.data.knowledgeConfig = {
+  knowledgeBaseCodes: [],
+  query: 'input',
+  evidencePolicy: 'REQUIRED',
+}
+const procurementCond = canvasNode('cond', 'condition')
+procurementCond.data.conditionConfig = {
+  groups: [{ id: 'need_more', label: '缺少关键信息需补全', logic: 'AND', conditions: [] }],
+  defaultRoute: 'else',
+}
+const procurementNodes = [
+  canvasNode('start', 'start'),
+  procurementIntent,
+  procurementKb,
+  canvasNode('policy_llm', 'llm'),
+  canvasNode('policy_ans', 'answer'),
+  canvasNode('fallback_ans', 'answer'),
+  canvasNode('doc', 'documentExtract'),
+  canvasNode('extract', 'llm'),
+  canvasNode('clean', 'code'),
+  procurementCond,
+  canvasNode('inter', 'interaction'),
+  canvasNode('approve', 'approval'),
+  canvasNode('ans_ok', 'answer'),
+  canvasNode('ans_rej', 'answer'),
+  canvasNode('end', 'end'),
+]
+const procurementEdges = [
+  canvasEdge('e-start-intent', 'start', 'intent'),
+  canvasEdge('e-intent-policy', 'intent', 'kb', 'policy_consult'),
+  canvasEdge('e-intent-hw', 'intent', 'doc', 'hardware'),
+  canvasEdge('e-intent-sw', 'intent', 'doc', 'software'),
+  canvasEdge('e-intent-svc', 'intent', 'doc', 'service'),
+  canvasEdge('e-intent-else', 'intent', 'doc', 'else'),
+  canvasEdge('e-kb-ev', 'kb', 'policy_llm', 'evidence'),
+  canvasEdge('e-kb-no', 'kb', 'fallback_ans', 'no_evidence'),
+  canvasEdge('e-llm-ans', 'policy_llm', 'policy_ans'),
+  canvasEdge('e-fb-end', 'fallback_ans', 'end'),
+  canvasEdge('e-doc-ext', 'doc', 'extract'),
+  canvasEdge('e-ext-cln', 'extract', 'clean'),
+  canvasEdge('e-cln-cnd', 'clean', 'cond'),
+  canvasEdge('e-cnd-need', 'cond', 'inter', 'need_more'),
+  canvasEdge('e-cnd-else', 'cond', 'approve', 'else'),
+  canvasEdge('e-inter-cln', 'inter', 'clean'),
+  canvasEdge('e-app-ok', 'approve', 'ans_ok', 'approved'),
+  canvasEdge('e-app-rej', 'approve', 'ans_rej', 'rejected'),
+  canvasEdge('e-ok-end', 'ans_ok', 'end'),
+  canvasEdge('e-rej-end', 'ans_rej', 'end'),
+]
+const procurementMeasurements: Record<string, WorkflowNodeMeasurement> = {
+  start: { width: 220, height: 120 },
+  intent: {
+    width: 300,
+    height: 380,
+    sourceHandleCenters: { policy_consult: 115, hardware: 170, software: 225, service: 280, else: 335 },
+  },
+  kb: {
+    width: 240,
+    height: 260,
+    sourceHandleCenters: { evidence: 165, no_evidence: 220 },
+  },
+  policy_llm: { width: 240, height: 150 },
+  policy_ans: { width: 240, height: 160 },
+  fallback_ans: { width: 240, height: 160 },
+  doc: { width: 240, height: 150 },
+  extract: { width: 240, height: 150 },
+  clean: { width: 240, height: 150 },
+  cond: {
+    width: 300,
+    height: 240,
+    sourceHandleCenters: { need_more: 145, else: 200 },
+  },
+  inter: { width: 240, height: 160 },
+  approve: {
+    width: 280,
+    height: 200,
+    sourceHandleCenters: { approved: 120, rejected: 175 },
+  },
+  ans_ok: { width: 240, height: 150 },
+  ans_rej: { width: 240, height: 150 },
+  end: { width: 220, height: 120 },
+}
+
+for (const [label, opts] of [
+  ['measured handles', { measurements: procurementMeasurements }],
+  ['unmeasured fallback handles', {}],
+] as const) {
+  const layout = await autoLayoutWorkflowNodes(procurementNodes, procurementEdges, opts)
+  const byId = new Map(layout.map((node) => [node.id, node]))
+  assert.ok(
+    byId.get('kb')!.position.y < byId.get('doc')!.position.y,
+    `${label}: policy_consult (kb) must stay above hardware/else (doc): kb=${byId.get('kb')!.position.y}, doc=${byId.get('doc')!.position.y}`,
+  )
+  assert.equal(
+    byId.get('kb')!.position.x,
+    byId.get('doc')!.position.x,
+    `${label}: kb and doc should sit in the same column immediately after intent`,
+  )
+  assert.ok(
+    byId.get('policy_llm')!.position.y < byId.get('fallback_ans')!.position.y,
+    `${label}: evidence (policy_llm) must stay above no_evidence (fallback_ans): llm=${byId.get('policy_llm')!.position.y}, fb=${byId.get('fallback_ans')!.position.y}`,
+  )
+  assert.ok(
+    byId.get('inter')!.position.y < byId.get('approve')!.position.y,
+    `${label}: need_more (inter) must stay above else (approve): inter=${byId.get('inter')!.position.y}, approve=${byId.get('approve')!.position.y}`,
+  )
+  assert.ok(
+    byId.get('ans_ok')!.position.y < byId.get('ans_rej')!.position.y,
+    `${label}: approved (ans_ok) must stay above rejected (ans_rej)`,
+  )
+  if (opts.measurements) {
+    const cleanCenter = byId.get('clean')!.position.y + procurementMeasurements.clean.height / 2
+    const condCenter = byId.get('cond')!.position.y + procurementMeasurements.cond.height / 2
+    assert.ok(
+      Math.abs(cleanCenter - condCenter) <= 2,
+      `${label}: clean and cond centers should align cleanly: clean=${cleanCenter}, cond=${condCenter}`,
+    )
+  }
+}
+
 assert.ok(linearById.get('start') && linearById.get('end'))
 console.log('workflow auto layout assertions passed')

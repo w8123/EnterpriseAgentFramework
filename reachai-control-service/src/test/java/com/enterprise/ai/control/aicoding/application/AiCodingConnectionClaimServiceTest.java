@@ -50,7 +50,7 @@ class AiCodingConnectionClaimServiceTest {
         when(handoffs.latest("T-1")).thenReturn(issued);
         LocalDateTime lease = LocalDateTime.now().plusMinutes(5);
         when(handoffs.activateForConnection(eq("h1"), any(), eq("https://r"))).thenReturn(
-                new ActivationView("s", "T-1", "v1", "rtt_secret", "root", lease.plusDays(1), lease, null));
+                new ActivationView("s", "T-1", "v1", "rtt_secret", "root", lease.plusDays(1), lease));
 
         var view = service.claim("T-1", " rhc_code ", identity, "https://r");
 
@@ -83,7 +83,7 @@ class AiCodingConnectionClaimServiceTest {
         when(handoffs.issueForConnection("T-1", "builder")).thenReturn(
                 new AiCodingHandoffApplicationService.ConnectionActivation("h2", "rhc_auto"));
         when(handoffs.activateForConnection(eq("h2"), any(), eq("https://r"))).thenReturn(
-                new ActivationView("s", "T-1", "v1", "rtt", "root", LocalDateTime.now(), LocalDateTime.now(), null));
+                new ActivationView("s", "T-1", "v1", "rtt", "root", LocalDateTime.now(), LocalDateTime.now()));
         service.claimAsCreator("T-1", identity, "https://r");
         verify(handoffs).activateForConnection(eq("h2"), any(), eq("https://r"));
     }
@@ -99,7 +99,7 @@ class AiCodingConnectionClaimServiceTest {
         when(handoffs.issueForConnection("T-1", "builder")).thenReturn(
                 new AiCodingHandoffApplicationService.ConnectionActivation("h2", "rhc_auto"));
         when(handoffs.activateForConnection(eq("h2"), any(), eq("https://r"))).thenReturn(
-                new ActivationView("s", "T-1", "v1", "rtt", "root", LocalDateTime.now(), LocalDateTime.now(), null));
+                new ActivationView("s", "T-1", "v1", "rtt", "root", LocalDateTime.now(), LocalDateTime.now()));
         service.claimAsCreator("T-1", identity, "https://r");
         verify(handoffs).activateForConnection(eq("h2"), any(), eq("https://r"));
     }
@@ -123,7 +123,7 @@ class AiCodingConnectionClaimServiceTest {
         when(handoffs.issueForConnection("T-1", "builder")).thenReturn(
                 new AiCodingHandoffApplicationService.ConnectionActivation("h2", "rhc_auto"));
         when(handoffs.activateForConnection(eq("h2"), any(), eq("https://r"))).thenReturn(
-                new ActivationView("s", "T-1", "v1", "rtt", "root", LocalDateTime.now(), LocalDateTime.now(), null));
+                new ActivationView("s", "T-1", "v1", "rtt", "root", LocalDateTime.now(), LocalDateTime.now()));
         service.claimAsCreator("T-1", identity, "https://r");
         ArgumentCaptor<ActivationCommand> command = ArgumentCaptor.forClass(ActivationCommand.class);
         verify(handoffs).activateForConnection(eq("h2"), command.capture(), eq("https://r"));

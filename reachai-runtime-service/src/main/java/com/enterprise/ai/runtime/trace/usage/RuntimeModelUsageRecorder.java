@@ -18,7 +18,6 @@ public class RuntimeModelUsageRecorder {
     public static final String SOURCE_AGENT = "AGENT";
     public static final String SOURCE_AGENT_COMPACTION = "AGENT_COMPACTION";
     public static final String SOURCE_WORKFLOW_NODE = "WORKFLOW_NODE";
-    public static final String SOURCE_WORKFLOW_AUTHORING = "WORKFLOW_AUTHORING";
     public static final String SOURCE_PROJECT_EVAL = "PROJECT_EVAL";
 
     private static final Logger log = LoggerFactory.getLogger(RuntimeModelUsageRecorder.class);

@@ -575,11 +575,12 @@ function formatRuntimeMessage(item: StudioRuntimeValidationItem): string {
 <style scoped lang="scss">
 .workflow-inspector {
   position: absolute;
-  left: 18px;
+  left: 50%;
   right: auto;
-  bottom: 72px;
-  z-index: 6;
-  width: min(760px, calc(100% - 36px));
+  bottom: 66px;
+  transform: translateX(-50%);
+  z-index: 9;
+  width: min(720px, calc(100% - 32px));
   pointer-events: none;
 }
 

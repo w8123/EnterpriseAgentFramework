@@ -10,7 +10,6 @@ import com.enterprise.ai.control.aicoding.application.AiCodingManagedExecutionSe
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.AnswerQuestionCommand;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.AcceptanceVerificationView;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.CreateTaskCommand;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.HandoffIssueCommand;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskDetailView;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskView;
 import jakarta.servlet.http.HttpServletRequest;
@@ -173,7 +172,6 @@ public class AiCodingTaskConsoleController {
     @PostMapping("/{taskId}/handoffs")
     public ResponseEntity<?> issueHandoff(
             @PathVariable String taskId,
-            @RequestBody(required = false) HandoffIssueCommand command,
             HttpServletRequest request) {
         TaskDetailView detail = requireTask(request, taskId, true);
         if ("PROJECT_ONBOARDING".equals(detail.task().taskKind())) {
@@ -182,10 +180,11 @@ public class AiCodingTaskConsoleController {
                     "code", "PROJECT_ONBOARDING_MCP_REQUIRED",
                     "message", "项目接入请使用已连接 ReachAI 的 AI 工具，通过通用 MCP 发起或继续任务。"));
         }
-        return ResponseEntity.ok(handoffService.issue(
+        handoffService.issue(
                 taskId,
                 AiCodingRequestSupport.publicBaseUrl(request),
-                session(request).user().getUsername()));
+                session(request).user().getUsername());
+        return ResponseEntity.status(HttpStatus.GONE).build();
     }
 
     @PostMapping("/{taskId}/questions/{questionId}/answer")

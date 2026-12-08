@@ -4,14 +4,6 @@ import type {
   AgentWorkflowDebugRunResult,
   AgentWorkflowDebugStepResult,
   ExecutableDebugMessage,
-  WorkflowProposalEditRequest as BaseWorkflowProposalEditRequest,
-  WorkflowProposalEditResult as BaseWorkflowProposalEditResult,
-  WorkflowProposalEditOperation,
-  WorkflowProposalEditOperationType,
-  WorkflowProposalGenerationRequest as BaseWorkflowProposalGenerationRequest,
-  WorkflowProposalGenerationResult as BaseWorkflowProposalGenerationResult,
-  WorkflowProposalPlaceholder,
-  WorkflowProposalResource,
 } from './agent'
 import type { UiRequestPayload } from './interaction'
 
@@ -170,15 +162,6 @@ export interface WorkflowRuntimeValidationResult {
 }
 
 export type { WorkflowGraphNodeTypeDescriptor } from './agent'
-export type {
-  WorkflowProposalPlaceholder,
-  WorkflowProposalResource,
-}
-export type WorkflowProposalGenerationRequest = BaseWorkflowProposalGenerationRequest
-export type WorkflowProposalGenerationResult = BaseWorkflowProposalGenerationResult
-export type WorkflowProposalEditRequest = BaseWorkflowProposalEditRequest
-export type WorkflowProposalEditResult = BaseWorkflowProposalEditResult
-export type { WorkflowProposalEditOperation, WorkflowProposalEditOperationType }
 
 export interface WorkflowDebugBaseRequest {
   workflowId?: string

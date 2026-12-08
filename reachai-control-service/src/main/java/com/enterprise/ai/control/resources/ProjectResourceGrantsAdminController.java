@@ -1,12 +1,15 @@
 package com.enterprise.ai.control.resources;
 
 import com.enterprise.ai.common.dto.ApiResult;
+import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingClient;
 import com.enterprise.ai.control.identity.PlatformAuthAuditService;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.identity.PlatformRequestAuthorization;
+import feign.FeignException;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -22,6 +25,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /** Platform management API for dynamic project model, executor and knowledge alias grants. */
 @RestController
@@ -32,11 +36,18 @@ public class ProjectResourceGrantsAdminController {
     private static final String PROJECT_CODE_PATTERN = "[a-z0-9][a-z0-9_-]{0,95}";
     private static final String ALIAS_PATTERN = "[a-z][a-z0-9_-]{0,63}";
     private static final String EXECUTOR_ALIAS_PATTERN = "[a-z0-9][a-z0-9_-]{0,95}";
+    private static final String WORKSPACE_ID_PATTERN = "[A-Za-z0-9][A-Za-z0-9_.-]{0,63}";
 
     private final PlatformRequestAuthorization requestAuthorization;
     private final ProjectResourceGrants grants;
     private final ProjectResourceGrantStore store;
     private final PlatformAuthAuditService auditService;
+    private volatile CapabilityProjectOnboardingClient capabilityProjectClient;
+
+    @Autowired(required = false)
+    public void setCapabilityProjectClient(CapabilityProjectOnboardingClient capabilityProjectClient) {
+        this.capabilityProjectClient = capabilityProjectClient;
+    }
 
     public record UpsertGrantRequest(
             Long projectId,
@@ -88,20 +99,22 @@ public class ProjectResourceGrantsAdminController {
         String code = validateProjectCode(projectCode);
         PlatformAuthenticatedSession actor = requestAuthorization.requireResourcePermission(
                 request, PlatformPermissions.PLATFORM_WRITE, "PROJECT", null, code);
-        if (body == null || body.projectId() == null || body.projectId() <= 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "projectId must be positive");
+        if (body == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "request body is required");
         }
+        Long authoritativeProjectId = resolveCanonicalProjectId(code, body.projectId());
+        String workspaceId = sanitizeWorkspaceId(body.workspaceId());
         Map<String, String> models = sanitizeModels(body.models());
         Map<String, String> executors = sanitizeExecutors(body.executors());
         Map<String, Long> knowledge = sanitizeKnowledge(body.knowledge());
         try {
             String actorName = actor.user() == null ? null : actor.user().getUsername();
-            store.upsert(body.projectId(), code, body.workspaceId(), models, executors, knowledge, actorName);
+            store.upsert(authoritativeProjectId, code, workspaceId, models, executors, knowledge, actorName);
         } catch (IllegalArgumentException invalid) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, invalid.getMessage(), invalid);
         }
         auditService.record(actor, "PROJECT_RESOURCE_GRANT_UPDATED", "PROJECT", code, Map.of(
-                "projectId", body.projectId(),
+                "projectId", authoritativeProjectId,
                 "modelCount", models.size(),
                 "executorCount", executors.size(),
                 "knowledgeCount", knowledge.size()));
@@ -115,6 +128,58 @@ public class ProjectResourceGrantsAdminController {
                 new LinkedHashMap<>(effective.getKnowledge()),
                 grants.getProjects().containsKey(code),
                 true)));
+    }
+
+    private Long resolveCanonicalProjectId(String projectCode, Long requestedProjectId) {
+        CapabilityProjectOnboardingClient client = this.capabilityProjectClient;
+        if (client == null) {
+            if (requestedProjectId == null || requestedProjectId <= 0) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "projectId must be positive");
+            }
+            return requestedProjectId;
+        }
+        Map<String, Object> project;
+        try {
+            project = client.getProjectByCode(projectCode);
+        } catch (FeignException.NotFound notFound) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + projectCode);
+        } catch (FeignException unavailable) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "unable to verify project identity");
+        }
+        if (project == null || project.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + projectCode);
+        }
+        Long actualId = parseLong(project.get("id"));
+        if (actualId == null) {
+            actualId = parseLong(project.get("projectId"));
+        }
+        String actualCode = project.get("projectCode") == null ? null : String.valueOf(project.get("projectCode")).trim();
+        if (actualId == null || actualId <= 0 || !projectCode.equals(actualCode)) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "invalid project identity from capability service");
+        }
+        if (requestedProjectId != null && !Objects.equals(actualId, requestedProjectId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "projectId does not match projectCode");
+        }
+        return actualId;
+    }
+
+    private static Long parseLong(Object value) {
+        if (value instanceof Number number) return number.longValue();
+        if (value == null) return null;
+        try {
+            return Long.parseLong(String.valueOf(value).trim());
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private static String sanitizeWorkspaceId(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String trimmed = raw.trim();
+        if (!trimmed.matches(WORKSPACE_ID_PATTERN)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid workspaceId");
+        }
+        return trimmed;
     }
 
     @DeleteMapping("/{projectCode}")

@@ -42,10 +42,24 @@ public class SdkAgentRegistrationAttempts {
     }
 
     public void finish(long projectId, String code, Attempt attempt, long ownerRevision, String diagnostic) {
+        if ("REGISTERED".equals(diagnostic)) {
+            // A successful registration for the current revision wins over concurrent same-revision
+            // retries (even if a sibling replica incremented attempt_number), while never overwriting
+            // a higher source_revision.
+            db.update("""
+                    UPDATE control_sdk_agent_registration_attempt
+                       SET diagnostic = ?, source_revision = GREATEST(source_revision, ?)
+                     WHERE project_id = ? AND agent_code = ? AND source_revision = ?
+                    """, diagnostic, ownerRevision, projectId, code, attempt.revision());
+            return;
+        }
+        // Failure diagnostics only apply to the latest matching attempt and never downgrade a
+        // revision that has already reached REGISTERED.
         db.update("""
                 UPDATE control_sdk_agent_registration_attempt
                    SET diagnostic = ?, source_revision = GREATEST(source_revision, ?)
                  WHERE project_id = ? AND agent_code = ? AND source_revision = ? AND attempt_number = ?
+                   AND diagnostic <> 'REGISTERED'
                 """, diagnostic, ownerRevision, projectId, code, attempt.revision(), attempt.sequence());
     }
 

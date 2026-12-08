@@ -10,7 +10,7 @@
 
 | 范围 | 当前实现边界与待验条件 |
 | --- | --- |
-| Java 代码定义与本地运行 | Java 8 应用可通过 Starter 登记 Agent 与 Workflow 草稿（`ReachWorkflow.define(...)` 与全节点 `ReachGraph.workflow(...)`），并通过自动装配的 `ReachWorkflowClient` 或 MCP/A2A 客户端调用资产；Studio 源码抽屉支持实时导出 Java / Python / Node.js 代码；Agent 可绑定获准项目的 Codex 只读分析执行器。JDK 17 `reachai-workflow-jvm` 进程内运行仅限只读方法链/只读图，含写操作、人工审批或未桥接平台节点的流程须走平台编排；SDK 参数热调（`RuntimeSdkWorkflowHotTuneSupport`）的管理端控制台入口及新版 Studio / Agent 概览手册截图待补齐与刷新 |
+| Java 代码定义与本地运行 | Java 8 应用主推混合模式（`@ReachCapability` 业务方法 + Starter 自动装配的统一 `ReachAiClient` 调用平台模型/知识库/工作流），同时可选通过代码登记 Agent 与 Workflow 草稿（`ReachWorkflow.define(...)` 与全节点 `ReachGraph.workflow(...)`）；管理端已打通「项目详情 → 项目资源授权」动态别名配置抽屉与 Workflow Studio「参数热调」白名单热调抽屉；Studio 源码抽屉支持实时导出 Java / Python / Node.js 代码；Agent 可绑定获准项目的 Codex 只读分析执行器。JDK 17 `reachai-workflow-jvm` 进程内运行仅限只读方法链/只读图，含写操作、人工审批或未桥接平台节点的流程须走平台编排；新版 Studio / 项目资源授权 / Agent 概览手册截图待在一键体验环境重拍 |
 | 多语言 SDK（C# / Python / Node.js / PHP / Go） | 五种语言 SDK（ASP.NET Core 10、FastAPI、Express、原生 PHP/Laravel 8+/ThinkPHP 6–8、Go `net/http`）均已完成共享签名协议向量、参数契约、身份桥、Embed 换票、会话撤销与业务索引的单元/模拟联调（其中 Python / Node.js 亦提供 `ReachWorkflowClient` 与 `ReachGraph`，PHP 提供主动感知中间件）。其他非官方适配 Web 框架暂先通过 OpenAPI 导入接入；多进程/多副本部署需由宿主注入共享原子 Nonce 存储并保障登出撤销可靠重试，各语言真实生产业务系统与目标环境仍需端到端验收 |
 | 业务方法、HTTP API 与「接入即可用」 | 业务方法与 HTTP API 拥有独立 owner、来源接纳、Console 受控试运行、「接入进度」向导与固定版本引用（验收须覆盖下表 U1–U4）。「发布给员工和助手」支持将已接纳的 `GET`/`POST`/`PUT`/`PATCH`/`DELETE` 接口包装为单步流程并由本项目模型建议中文名（加入后需重新发布 MCP 服务生效）；批量导入默认直接接纳只读 `GET` 并将 `POST` 按 `WRITE` 防护；显式分页契约缺省自动补第 1 页每页 10 条。真实生产环境的大批量生成与调用仍需端到端验收 |
 | 接口鉴权与内网热白名单 | 支持「登录换令牌」（校验 HTTP 200 包裹业务错误，定时续期，仅只读/幂等请求遇 401 重登重试一次；更新凭据后本项目 `ACTIVE` 只读查询流程自动用新凭据）。内网或本机接口调用与接口文档导入共用「接口鉴权 · 内网地址白名单」（支持限定端口与项目、5 秒热生效、固定 IP 连接池防 DNS Rebinding，云元数据与平台自身端口永不放行；Runtime 不可用时导入不额外放行），已有库需先执行 `upgrade-20261112-http-egress-host.sql` 与 `upgrade-20261206-audit-hardening.sql` |
@@ -19,7 +19,7 @@
 
 | 范围 | 当前实现边界与待验条件 |
 | --- | --- |
-| 流式 LLM、多模态与沙箱节点 | Agent/Embed 与 Studio 工作副本均支持逐块 `message.delta` Token 流式与硬中断取消；`LLM` 支持嵌套 `outputSchema` 递归校验、多轮记忆窗口、OpenAI 多模态图片（URL / Base64 / `reachai-file://`）及 1–6 轮有界只读 `agentTools` ReAct 循环；`CODE` 支持受限 GraalJS 与隔离 `python -I -S`（带并发信号量保护） / HTTP Sidecar 沙箱；`DOCUMENT_EXTRACT` 支持纯内存文本/表格及经知识服务无持久化 Docling 解析 PDF/Office/图片；`MCP_CALL` 支持受控 Streamable HTTP 外部 MCP 调用；23 类 Studio 节点已收敛为 `STABLE`（`INTERACTION` 开放 `PRESENT_OUTPUT` / `COLLECT_INPUT` / `USER_CHOICE` / `CONFIRM_ACTION` 四变体，`REVIEW_EDIT` 与 `CUSTOM` 保持关闭）；引擎支持 2–8 路无条件出边隐式 DAG 并发扇出自动汇合。真实外部 Docling 容器解析二进制文档、真实多模态/工具模型供应商联调与反向代理流式 flush 配置仍需在目标环境核验 |
+| 流式 LLM、多模态与沙箱节点 | Agent/Embed 与 Studio 工作副本均支持逐块 `message.delta` Token 流式输出（其中经 `RuntimeModelStreamHttpClient` 透传的模型流支持硬中断取消；GraphSpec 节点边界及 OpenFeign 同步调用采用节点边界协作式取消，不强行中断进行中的同步 socket 且不回滚已发生的外部副作用）；`LLM` 支持嵌套 `outputSchema` 递归校验、多轮记忆窗口、OpenAI 多模态图片（URL / Base64 / `reachai-file://`）及 1–6 轮有界只读 `agentTools` ReAct 循环；`CODE` 支持受限 GraalJS 与隔离 `python -I -S`（带并发信号量保护） / HTTP Sidecar 沙箱；`DOCUMENT_EXTRACT` 支持纯内存文本/表格及经知识服务无持久化 Docling 解析 PDF/Office/图片；`MCP_CALL` 支持受控 Streamable HTTP 外部 MCP 调用；23 类 Studio 节点已收敛为 `STABLE`（`INTERACTION` 开放 `PRESENT_OUTPUT` / `COLLECT_INPUT` / `USER_CHOICE` / `CONFIRM_ACTION` 四变体，`REVIEW_EDIT` 与 `CUSTOM` 保持关闭）；引擎支持 2–8 路无条件出边隐式 DAG 并发扇出自动汇合。真实外部 Docling 容器解析二进制文档、真实多模态/工具模型供应商联调与反向代理流式 flush 配置仍需在目标环境核验 |
 | 持久对话变量、对外 API 与项目驱动执行 | GraphSpec `conversation.*` 跨轮次变量（需 `upgrade-20261206-workflow-conversation.sql`）、项目签名 Workflow API（跨实例幂等、单号反查、OTLP Trace，需 `upgrade-20261206-project-workflow-executions.sql`）、单工作流对外开关与命名多 API Key 限流（需 `upgrade-20261206-workflow-external-api.sql` 与 `upgrade-20261206-workflow-api-keys.sql`）、员工个人页工作流应用、自动化入站 Webhook 触发（需 `upgrade-20261206-automation-webhook-trigger.sql`）及项目资源动态授权表（需 `upgrade-20261205-project-resource-grants.sql`）已通过测试与本地五服务联调；目标生产库建表、OTLP Collector 实网推送与员工个人页真实业务会话联调仍待验收 |
 | 人工确认超时与外部 IM 卡片审批 | `HUMAN_APPROVAL` 支持超时自动走 `route:timeout` 分支、安全 Markdown 渲染及飞书 / 钉钉 / 企业微信交互卡片推送与签名回调（`POST /api/v1/webhooks/approvals/{interactionId}`）；真实企业飞书/钉钉/企微机器人的公网回调与卡片交互仍需实网联调，相关手册截图待在一键体验环境重拍 |
 | Agent 全能力模式、重复只读与风险下限 | 开启「可使用本项目全部已接入能力」后仅对业务页面已验证员工生效（控制台调试不提供，每轮有查找与调用上限），需 Control 与 Runtime 同时升级并在真实业务系统端到端验收读写与审批。结构化计划仅允许重复调用经核验的只读 Workflow，写操作及副作用不明节点不可重复。新发布 Workflow 与新 MCP 修订均冻结业务方法风险下限；缺少风险下限的旧版本在绑定 Agent 或发布 MCP 前须先重新发布，含原始 HTTP、外部 MCP 或页面动作的自由 Workflow 暂不发布到 MCP |
@@ -46,9 +46,9 @@
 
 ## 5. 平台 AI 连接与 AI Coding 边界
 
-- **覆盖率与待开放项**：平台 AI 连接（`/mcp/platform`）已开放 **329 / 399** 项管理端请求链路，控制台 39 处浏览器本地存储已全部由 `scripts/report-platform-ai-coverage.mjs` 归类校验（无须与 AI 共享的隐藏业务状态）。除明确属于人类秘密生成、人工批准签署、不受限交互调试与 A2A 冻结的红线入口外，当前仍待迁移开放的仅有：**AI 编码凭据策略读取、页面副驾驶 Agent 一键创建发布、直接从模板一步创建模型实例（现可先读模板再走新建审核）、业务用户资料修改**，以及 Page Workbench 旧版无修订交付入口的修订化改造。
+- **覆盖率与待开放项**：平台 AI 连接（`/mcp/platform`）已关联 **327 / 458** 项管理端请求链路（`unresolvedSites = 0`），控制台 **44** 处浏览器本地存储已全部由 `scripts/report-platform-ai-coverage.mjs` 归类校验（无须与 AI 共享的隐藏业务状态）。除明确属于人类秘密生成、人工批准签署、不受限交互调试、独立员工门户会话与 A2A 冻结的红线入口外，当前 `not-yet` 仍待迁移开放的 **37** 个接口集中于：**AI 编码凭据策略读取、页面副驾驶 Agent 一键创建发布、模型价格/连接复用与模板一步创建（现可先读模板再走新建审核）、业务用户资料修改、使用费用/路由耗时/主动感知统计与重新归纳、内网出站白名单与项目资源授权/SDK 就绪与参数热调读取、直达流程沉淀查询与起草、业务系统自动评测配置与出题/运行及 EvalOps v2 裁判套件、HTTP API 流程批量生成/凭据刷新/命名建议、Workflow 对外 API 只读状态与 Key 吊销、记忆身份关联列表及页面动作影响面审核记录读取**（另 `GET /api/mcp/employee-access/by-project`、`GET /ai/knowledge/external/providers` 等只读聚合入口暂未单列开放）。
 - **部署与协同要求**：启用平台 AI 写入审核须为所有 Control 实例注入相同的 `REACHAI_PLATFORM_AI_APPROVAL_KEY_ID` 与 `REACHAI_PLATFORM_AI_APPROVAL_KEY_BASE64`；`/mcp/platform/uploads` 临时上传目录位于单机本地（多 Control 实例不共享，入口 Nginx 请求体上限须 ≥20 MB）；Control、Runtime 与 Knowledge 须协同升级以启用签名目录与修订校验接口。
-- **AI Coding 任务与客户端验收**：源码默认关闭旧版 PowerShell 交接包（返回 `410`），改由平台 MCP 与一次性领取码绑定连接；Java SDK 跨平台安装器在 macOS 目标环境、Claude Code / Codex 真实多服务部署环境下的完整领取、续接与发布验收，以及新版员工个人页与交接弹窗的手册截图刷新仍待完成。
+- **AI Coding 任务与客户端验收**：旧版 PowerShell 交接包已彻底下线（旧入口固定返回 `410`），改由平台 MCP 与一次性领取码绑定连接；Java SDK 跨平台安装器在 macOS 目标环境、Claude Code / Codex 真实多服务部署环境下的完整领取、续接与发布验收，以及新版员工个人页与交接弹窗的手册截图刷新仍待完成。
 
 ## 业务能力验收
 

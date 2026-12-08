@@ -19,7 +19,6 @@ import {
   validateMetricStrip,
   validatePageHeader,
   validateStatusTag,
-  validateWizardDialog,
   validateWorkbenchPanel
 } from './glass-component-contract/validators.mjs'
 import {
@@ -63,8 +62,6 @@ for (const relativePath of componentFiles) {
       failures.push(`${relativePath} is missing; FilterBar component contract unavailable`)
     } else if (relativePath.endsWith('DataTableShell.vue')) {
       failures.push(`${relativePath} is missing; DataTableShell component contract unavailable`)
-    } else if (relativePath.endsWith('WizardDialog.vue')) {
-      failures.push(`${relativePath} is missing; WizardDialog progression contract unavailable`)
     } else {
       failures.push(`${relativePath} is missing`)
     }
@@ -91,8 +88,6 @@ for (const relativePath of componentFiles) {
     failures.push(...(await validateCommonStatusTag(source, relativePath)))
   } else if (relativePath.endsWith('AppDialog.vue')) {
     failures.push(...(await validateAppDialog(source, relativePath)))
-  } else if (relativePath.endsWith('WizardDialog.vue')) {
-    failures.push(...(await validateWizardDialog(source, relativePath)))
   } else if (relativePath.endsWith('AppDrawer.vue')) {
     failures.push(...(await validateAppDrawer(source, relativePath)))
   } else if (relativePath.endsWith('.vue')) {

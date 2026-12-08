@@ -284,10 +284,55 @@ public final class ReachWorkflow<I, O> extends ReachAgentGraph {
             ClassLoader loader = reference.getClass().getClassLoader();
             Class<?> owner = Class.forName(lambda.getImplClass().replace('/', '.'), false, loader);
             MethodType signature = MethodType.fromMethodDescriptorString(lambda.getImplMethodSignature(), loader);
-            return owner.getDeclaredMethod(lambda.getImplMethodName(), signature.parameterArray());
+            return resolveAnnotatedMethod(owner, lambda.getImplMethodName(), signature.parameterArray());
         } catch (ReflectiveOperationException | ClassCastException error) {
             throw new IllegalArgumentException("Expected a direct reference to an @ReachCapability method", error);
         }
+    }
+
+    /**
+     * Resolves the declared method even when the captured target bean is wrapped by a Spring CGLIB or JDK proxy.
+     */
+    private static Method resolveAnnotatedMethod(Class<?> owner, String methodName, Class<?>[] parameterTypes)
+            throws NoSuchMethodException {
+        Method fallback = null;
+        for (Class<?> cursor = owner; cursor != null && cursor != Object.class; cursor = cursor.getSuperclass()) {
+            try {
+                Method candidate = cursor.getDeclaredMethod(methodName, parameterTypes);
+                if (candidate.getAnnotation(ReachCapability.class) != null) {
+                    return candidate;
+                }
+                if (fallback == null) {
+                    fallback = candidate;
+                }
+            } catch (NoSuchMethodException ignored) {
+                // Continue walking superclass hierarchy (e.g. CGLIB proxy -> target class).
+            }
+        }
+        Method ifaceMethod = findAnnotatedOnInterfaces(owner, methodName, parameterTypes);
+        if (ifaceMethod != null) {
+            return ifaceMethod;
+        }
+        if (fallback != null) {
+            return fallback;
+        }
+        return owner.getDeclaredMethod(methodName, parameterTypes);
+    }
+
+    private static Method findAnnotatedOnInterfaces(Class<?> type, String methodName, Class<?>[] parameterTypes) {
+        for (Class<?> cursor = type; cursor != null && cursor != Object.class; cursor = cursor.getSuperclass()) {
+            for (Class<?> iface : cursor.getInterfaces()) {
+                try {
+                    Method candidate = iface.getMethod(methodName, parameterTypes);
+                    if (candidate.getAnnotation(ReachCapability.class) != null) {
+                        return candidate;
+                    }
+                } catch (NoSuchMethodException ignored) {
+                    // Try next interface.
+                }
+            }
+        }
+        return null;
     }
 
     private static Class<?> box(Class<?> type) {

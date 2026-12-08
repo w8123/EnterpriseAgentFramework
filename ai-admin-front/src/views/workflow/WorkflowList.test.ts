@@ -960,4 +960,39 @@ describe('WorkflowList project scope integration', () => {
     expect(mocks.deleteWorkflow).not.toHaveBeenCalled()
   })
 
+  it('omits the redundant execution engine column and create-dialog field while still submitting GRAPH_SPEC', async () => {
+    authenticate(['project-a'], ['project-a'])
+    mocks.listWorkflows.mockResolvedValue({ data: [createWorkflow('wf-1', 1, 'project-a')] })
+
+    const mounted = await mountWorkflowList('/workflows?projectId=1&projectCode=project-a')
+    const columnLabels = mounted.workflowWrapper
+      .findAll('[data-column-label]')
+      .map((column) => column.attributes('data-column-label'))
+    expect(columnLabels).not.toContain('执行引擎')
+
+    const workflowVm = mounted.workflowWrapper.vm as unknown as {
+      createForm: { name: string; keySlug: string }
+      openCreateDialog: () => void
+      submitCreateWorkflow: () => Promise<void>
+    }
+    workflowVm.openCreateDialog()
+    await settle()
+
+    const formLabels = mounted.workflowWrapper
+      .findAllComponents({ name: 'ElFormItem' })
+      .map((item) => item.attributes('label'))
+    expect(formLabels).toContain('类型')
+    expect(formLabels).not.toContain('执行引擎')
+    expect(mounted.workflowWrapper.find('[data-value="GRAPH_SPEC"]').exists()).toBe(false)
+
+    workflowVm.createForm.name = 'No Engine Field'
+    workflowVm.createForm.keySlug = 'no-engine-field'
+    await workflowVm.submitCreateWorkflow()
+    await settle()
+
+    expect(mocks.createWorkflow).toHaveBeenCalledWith(expect.objectContaining({
+      executionEngine: 'GRAPH_SPEC',
+    }))
+  })
+
 })

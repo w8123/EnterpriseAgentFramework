@@ -30,6 +30,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -60,6 +61,12 @@ class McpPlatformProtocolServiceTest {
         var guide = fixture.service.callTool(reader, "reachai_integration_guide", Map.of("topic", "workflow-draft", "projectCode", "orders"));
         assertTrue(guide.success());
         assertTrue(guide.output().toString().contains("reachai_workflow_preview_patch"));
+        assertTrue(guide.output().toString().contains("是否要在 ReachAI 平台中处理"));
+        assertNull(fixture.service.instructions(null));
+        String handshake = fixture.service.instructions(reader);
+        assertTrue(handshake.contains("新对话首次确认"));
+        assertTrue(handshake.contains("是否要在 ReachAI 平台中为你处理"));
+        assertTrue(handshake.contains("reachai_integration_guide"));
         assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader, "reachai_workflow_create_draft", Map.of("name", "草稿")));
         assertFalse(fixture.service.callTool(reader, "reachai_integration_guide", Map.of("topic", "../secrets")).success());
         var names = fixture.service.visibleTools(identity("*")).stream().map(item -> item.get("name")).toList();

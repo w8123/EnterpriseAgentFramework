@@ -214,4 +214,22 @@ class RegistryOperationsCompatibilityControllerTest {
         assertEquals(7L, graph.at("/nodes/1/config/sdkResourceAccess/projectId").asLong());
     }
 
+    @Test
+    void explicitNullTopLevelModelDoesNotClobberNestedClassifierModelAlias() throws Exception {
+        var project = new CapabilityProjectRequestVerificationGateway.VerifiedProject(7L, "orders", 3L, "hash");
+        var resources = mock(ProjectWorkflowResourceResolver.class);
+        var json = new ObjectMapper();
+        var bindings = new SdkWorkflowResourceBindings(json, resources);
+        when(resources.modelBinding(project, "classifier-alias"))
+                .thenReturn(com.enterprise.ai.common.resources.SdkResourceBinding.model("classifier-alias", "llm-cls-1"));
+        byte[] source = """
+                {"graphs":[{"graphSpec":{"nodes":[{"id":"cls","type":"INTENT_CLASSIFIER",
+                "config":{"modelInstanceId":null,"strategy":null,"classifierConfig":{"modelInstanceId":"classifier-alias","strategy":"LLM"}}}]}}]}
+                """.getBytes(StandardCharsets.UTF_8);
+        byte[] resolved = bindings.resolve(project, source);
+        var node = json.readTree(resolved).at("/graphs/0/graphSpec/nodes/0/config");
+        assertEquals("llm-cls-1", node.path("modelInstanceId").asText());
+        assertEquals("classifier-alias", node.at("/sdkResourceAccess/bindings/0/alias").asText());
+    }
+
 }

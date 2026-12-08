@@ -1,5 +1,6 @@
 import type { ELK, ElkNode, ElkPort } from 'elkjs/lib/elk-api'
 import type { CanvasEdge, CanvasNode } from '@/types/studio'
+import { interactionChoiceRouteItems, isMultiSelectUserChoice } from '@/utils/studio/ports'
 
 export const WORKFLOW_LAYOUT_COLUMN_GAP = 88
 export const WORKFLOW_LAYOUT_ROW_GAP = 56
@@ -7,6 +8,7 @@ export const WORKFLOW_LAYOUT_COMPONENT_GAP = 96
 export const WORKFLOW_LAYOUT_MARGIN = 80
 
 export const WORKFLOW_LAYOUT_DEFAULT_HANDLE_KEY = '__default__'
+const ERROR_HANDLE_KEY = '__error__'
 const DEFAULT_NODE_WIDTH = 240
 const DEFAULT_NODE_HEIGHT = 156
 const WIDE_NODE_WIDTH = 300
@@ -33,6 +35,7 @@ type SizedCanvasNode = {
   width: number
   height: number
   measurement: WorkflowNodeMeasurement
+  semanticSourceOrder: string[]
 }
 
 type LayoutPortMaps = {
@@ -48,9 +51,119 @@ function compareText(left?: string, right?: string) {
   return String(left || '').localeCompare(String(right || ''), 'en')
 }
 
-function compareEdges(left: CanvasEdge, right: CanvasEdge) {
-  return compareText(left.source, right.source)
-    || compareText(left.sourceHandle, right.sourceHandle)
+/**
+ * Mirrors the top-to-bottom source handle order rendered on StudioNodeCard so
+ * branch sorting stays faithful to the card even before DOM handle bounds exist.
+ */
+function semanticSourceHandleOrder(node: CanvasNode): string[] {
+  const data = node.data
+  const order: string[] = []
+  const push = (id?: string | null) => {
+    const trimmed = id?.trim()
+    if (trimmed && !order.includes(trimmed)) order.push(trimmed)
+  }
+
+  if (data.kind === 'classifier') {
+    for (const item of data.classifierConfig?.classes || []) push(item.id)
+    push(data.classifierConfig?.defaultRoute || 'else')
+  } else if (data.kind === 'condition') {
+    for (const group of data.conditionConfig?.groups || []) push(group.id)
+    push(data.conditionConfig?.defaultRoute || 'else')
+    if (!order.length) {
+      for (const port of data.outputs || []) {
+        const extended = port as { id?: string; name?: string; key?: string }
+        push(extended.id || extended.name || extended.key)
+      }
+      if (!order.length) push('else')
+    }
+  } else if (data.kind === 'knowledge' && data.knowledgeConfig?.evidencePolicy === 'REQUIRED') {
+    push('evidence')
+    push('no_evidence')
+  } else if (data.kind === 'approval') {
+    push('approved')
+    push('rejected')
+    if (data.approvalConfig?.onTimeout === 'route_timeout') push('timeout')
+  } else if (data.kind === 'interaction') {
+    const config = data.interactionConfig
+    if (config?.interactionType === 'CONFIRM_ACTION') {
+      push('confirm')
+      push('reject')
+    } else if (config?.interactionType === 'USER_CHOICE' && !isMultiSelectUserChoice(config)) {
+      for (const item of interactionChoiceRouteItems(config)) push(item.routeId)
+    }
+  }
+
+  if (!order.length) {
+    push(WORKFLOW_LAYOUT_DEFAULT_HANDLE_KEY)
+  }
+  push(ERROR_HANDLE_KEY)
+  return order
+}
+
+function resolveHandleCenterY(
+  sizedNode: Pick<SizedCanvasNode, 'height' | 'measurement' | 'semanticSourceOrder'>,
+  side: 'source' | 'target',
+  handleKey: string,
+): number {
+  const centers = side === 'source'
+    ? sizedNode.measurement.sourceHandleCenters
+    : sizedNode.measurement.targetHandleCenters
+  const direct = centers?.[handleKey]
+  if (Number.isFinite(direct)) return Number(direct)
+
+  if (side === 'source') {
+    if (handleKey === ERROR_HANDLE_KEY) {
+      return Math.max(sizedNode.height * 0.5 + 12, sizedNode.height - 18)
+    }
+    const routeKeys = sizedNode.semanticSourceOrder.filter(
+      (key) => key !== WORKFLOW_LAYOUT_DEFAULT_HANDLE_KEY && key !== ERROR_HANDLE_KEY,
+    )
+    const routeIndex = routeKeys.indexOf(handleKey)
+    if (routeIndex >= 0 && routeKeys.length > 1) {
+      const top = Math.min(sizedNode.height * 0.42, Math.max(44, sizedNode.height - routeKeys.length * 38))
+      const bottom = Math.max(top + 20, sizedNode.height - 24)
+      return top + ((bottom - top) * routeIndex) / (routeKeys.length - 1)
+    }
+  }
+
+  const availableCenters = Object.values(centers || {}).filter(Number.isFinite)
+  return availableCenters.length === 1 ? Number(availableCenters[0]) : sizedNode.height / 2
+}
+
+function compareSourceHandleKeys(
+  sizedNode: SizedCanvasNode | undefined,
+  leftKey: string,
+  rightKey: string,
+): number {
+  if (leftKey === rightKey) return 0
+  if (sizedNode) {
+    const leftY = resolveHandleCenterY(sizedNode, 'source', leftKey)
+    const rightY = resolveHandleCenterY(sizedNode, 'source', rightKey)
+    if (Math.abs(leftY - rightY) > 0.5) return leftY - rightY
+
+    const leftIdx = sizedNode.semanticSourceOrder.indexOf(leftKey)
+    const rightIdx = sizedNode.semanticSourceOrder.indexOf(rightKey)
+    if (leftIdx >= 0 && rightIdx >= 0 && leftIdx !== rightIdx) return leftIdx - rightIdx
+    if (leftIdx >= 0 && rightIdx < 0) return -1
+    if (leftIdx < 0 && rightIdx >= 0) return 1
+  }
+  if (leftKey === ERROR_HANDLE_KEY) return 1
+  if (rightKey === ERROR_HANDLE_KEY) return -1
+  return compareText(leftKey, rightKey)
+}
+
+function compareEdges(
+  left: CanvasEdge,
+  right: CanvasEdge,
+  sizedById?: Map<string, SizedCanvasNode>,
+) {
+  if (left.source !== right.source) return compareText(left.source, right.source)
+  const handleOrder = compareSourceHandleKeys(
+    sizedById?.get(left.source),
+    normalizedHandleKey(left.sourceHandle),
+    normalizedHandleKey(right.sourceHandle),
+  )
+  return handleOrder
     || compareText(left.target, right.target)
     || compareText(left.targetHandle, right.targetHandle)
     || compareText(left.id, right.id)
@@ -86,10 +199,35 @@ function validMeasurement(
   }
 }
 
-function stableNodeOrder(nodes: CanvasNode[], edges: CanvasEdge[]) {
+function buildSizedNodeMap(
+  nodes: CanvasNode[],
+  measurements: Record<string, WorkflowNodeMeasurement>,
+): Map<string, SizedCanvasNode> {
+  return new Map(
+    nodes.map((node) => {
+      const measurement = validMeasurement(node, measurements)
+      return [
+        node.id,
+        {
+          node,
+          width: measurement.width,
+          height: measurement.height,
+          measurement,
+          semanticSourceOrder: semanticSourceHandleOrder(node),
+        },
+      ]
+    }),
+  )
+}
+
+function stableNodeOrder(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  sizedById?: Map<string, SizedCanvasNode>,
+) {
   const byId = new Map(nodes.map((node) => [node.id, node]))
   const outgoing = new Map<string, CanvasEdge[]>()
-  for (const edge of edges.slice().sort(compareEdges)) {
+  for (const edge of edges.slice().sort((left, right) => compareEdges(left, right, sizedById))) {
     outgoing.set(edge.source, [...(outgoing.get(edge.source) || []), edge])
   }
 
@@ -113,7 +251,11 @@ function stableNodeOrder(nodes: CanvasNode[], edges: CanvasEdge[]) {
   return ordered
 }
 
-function weaklyConnectedComponents(nodes: CanvasNode[], edges: CanvasEdge[]) {
+function weaklyConnectedComponents(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  sizedById?: Map<string, SizedCanvasNode>,
+) {
   const neighbors = new Map<string, Set<string>>()
   for (const node of nodes) neighbors.set(node.id, new Set())
   for (const edge of edges) {
@@ -123,7 +265,7 @@ function weaklyConnectedComponents(nodes: CanvasNode[], edges: CanvasEdge[]) {
 
   const components: CanvasNode[][] = []
   const visited = new Set<string>()
-  const ordered = stableNodeOrder(nodes, edges)
+  const ordered = stableNodeOrder(nodes, edges, sizedById)
   for (const node of ordered) {
     if (visited.has(node.id)) continue
     const componentIds = new Set<string>()
@@ -144,20 +286,6 @@ function weaklyConnectedComponents(nodes: CanvasNode[], edges: CanvasEdge[]) {
   return components
 }
 
-function handleCenter(
-  measurement: WorkflowNodeMeasurement,
-  side: 'source' | 'target',
-  handleKey: string,
-) {
-  const centers = side === 'source'
-    ? measurement.sourceHandleCenters
-    : measurement.targetHandleCenters
-  const direct = centers?.[handleKey]
-  if (Number.isFinite(direct)) return Number(direct)
-  const availableCenters = Object.values(centers || {}).filter(Number.isFinite)
-  return availableCenters.length === 1 ? Number(availableCenters[0]) : measurement.height / 2
-}
-
 function createPorts(
   sizedNode: SizedCanvasNode,
   componentEdges: CanvasEdge[],
@@ -167,12 +295,15 @@ function createPorts(
     componentEdges
       .filter((edge) => edge.source === sizedNode.node.id)
       .map((edge) => normalizedHandleKey(edge.sourceHandle)),
-  )).sort(compareText)
+  )).sort((left, right) => compareSourceHandleKeys(sizedNode, left, right))
   const targetKeys = Array.from(new Set(
     componentEdges
       .filter((edge) => edge.target === sizedNode.node.id)
       .map((edge) => normalizedHandleKey(edge.targetHandle)),
-  )).sort(compareText)
+  )).sort((left, right) => {
+    const dy = resolveHandleCenterY(sizedNode, 'target', left) - resolveHandleCenterY(sizedNode, 'target', right)
+    return Math.abs(dy) > 0.5 ? dy : compareText(left, right)
+  })
   const maps: LayoutPortMaps = { source: new Map(), target: new Map() }
   const ports: ElkPort[] = []
 
@@ -180,7 +311,7 @@ function createPorts(
     const id = `port-${nodeIndex}-${side}-${portIndex}`
     const centerY = Math.min(
       sizedNode.height - 1,
-      Math.max(1, handleCenter(sizedNode.measurement, side, handleKey)),
+      Math.max(1, resolveHandleCenterY(sizedNode, side, handleKey)),
     )
     ports.push({
       id,
@@ -190,6 +321,7 @@ function createPorts(
       y: centerY,
       layoutOptions: {
         'elk.port.side': side === 'source' ? 'EAST' : 'WEST',
+        'elk.port.index': String(portIndex),
       },
     })
     maps[side].set(handleKey, id)
@@ -204,15 +336,12 @@ async function layoutComponent(
   elk: ELK,
   nodes: CanvasNode[],
   edges: CanvasEdge[],
-  measurements: Record<string, WorkflowNodeMeasurement>,
+  sizedById: Map<string, SizedCanvasNode>,
   columnGap: number,
   rowGap: number,
 ) {
-  const orderedNodes = stableNodeOrder(nodes, edges)
-  const sizedNodes = orderedNodes.map((node) => {
-    const measurement = validMeasurement(node, measurements)
-    return { node, width: measurement.width, height: measurement.height, measurement }
-  })
+  const orderedNodes = stableNodeOrder(nodes, edges, sizedById)
+  const sizedNodes = orderedNodes.map((node) => sizedById.get(node.id)!)
   const portMaps = new Map<string, LayoutPortMaps>()
   const children: ElkNode[] = sizedNodes.map((sizedNode, nodeIndex) => {
     const { ports, maps } = createPorts(sizedNode, edges, nodeIndex)
@@ -227,11 +356,14 @@ async function layoutComponent(
       },
     }
   })
-  const elkEdges = edges.slice().sort(compareEdges).map((edge, index) => ({
-    id: `edge-${index}`,
-    sources: [portMaps.get(edge.source)?.source.get(normalizedHandleKey(edge.sourceHandle)) || edge.source],
-    targets: [portMaps.get(edge.target)?.target.get(normalizedHandleKey(edge.targetHandle)) || edge.target],
-  }))
+  const elkEdges = edges
+    .slice()
+    .sort((left, right) => compareEdges(left, right, sizedById))
+    .map((edge, index) => ({
+      id: `edge-${index}`,
+      sources: [portMaps.get(edge.source)?.source.get(normalizedHandleKey(edge.sourceHandle)) || edge.source],
+      targets: [portMaps.get(edge.target)?.target.get(normalizedHandleKey(edge.targetHandle)) || edge.target],
+    }))
   const graph: ElkNode = {
     id: 'workflow-layout-root',
     children,
@@ -242,10 +374,15 @@ async function layoutComponent(
       'elk.edgeRouting': 'ORTHOGONAL',
       'elk.spacing.nodeNode': String(rowGap),
       'elk.layered.spacing.nodeNodeBetweenLayers': String(columnGap),
+      'elk.layered.layering.strategy': 'LONGEST_PATH_SOURCE',
       'elk.layered.cycleBreaking.strategy': 'DEPTH_FIRST',
       'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
-      'elk.layered.nodePlacement.strategy': 'SIMPLE',
+      'elk.layered.nodePlacement.strategy': 'BRANDES_KOEPF',
+      'elk.layered.nodePlacement.bk.fixedAlignment': 'BALANCED',
       'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
+      'elk.layered.considerModelOrder.portModelOrder': 'true',
+      'elk.layered.considerModelOrder.crossingCounterPortInfluence': '100',
+      'elk.layered.considerModelOrder.crossingCounterNodeInfluence': '10',
       'elk.padding': '[top=0,left=0,bottom=0,right=0]',
     },
   }
@@ -253,11 +390,12 @@ async function layoutComponent(
   const result = await elk.layout(graph)
   const positions = new Map<string, { x: number; y: number; width: number; height: number }>()
   for (const child of result.children || []) {
+    const sized = sizedById.get(child.id)
     positions.set(child.id, {
       x: Math.round(child.x || 0),
       y: Math.round(child.y || 0),
-      width: child.width || validMeasurement(nodes.find((node) => node.id === child.id)!, measurements).width,
-      height: child.height || validMeasurement(nodes.find((node) => node.id === child.id)!, measurements).height,
+      width: child.width || sized?.width || DEFAULT_NODE_WIDTH,
+      height: child.height || sized?.height || DEFAULT_NODE_HEIGHT,
     })
   }
   return positions
@@ -277,6 +415,7 @@ export async function autoLayoutWorkflowNodes(
   const componentGap = options.componentGap ?? WORKFLOW_LAYOUT_COMPONENT_GAP
   const margin = options.margin ?? WORKFLOW_LAYOUT_MARGIN
   const measurements = options.measurements || {}
+  const sizedById = buildSizedNodeMap(nodes, measurements)
   const nodeIds = new Set(nodes.map((node) => node.id))
   const validEdges = edges.filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target))
   const layoutEdges: CanvasEdge[] = [...validEdges]
@@ -295,7 +434,7 @@ export async function autoLayoutWorkflowNodes(
       })
     }
   }
-  const components = weaklyConnectedComponents(nodes, layoutEdges)
+  const components = weaklyConnectedComponents(nodes, layoutEdges, sizedById)
   const positions = new Map<string, { x: number; y: number }>()
   let nextComponentY = margin
   const { default: ELKConstructor } = await import('elkjs/lib/elk.bundled.js')
@@ -310,7 +449,7 @@ export async function autoLayoutWorkflowNodes(
         elk,
         component,
         componentEdges,
-        measurements,
+        sizedById,
         columnGap,
         rowGap,
       )

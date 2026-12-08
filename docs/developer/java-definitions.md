@@ -68,9 +68,9 @@ public RefundQuote quote(@ReachParam(name = "orderId") String orderId) {
 
 删除 Bean 或者停止其中一个实例后，平台保留已登记资产和历史运行。退役时应先核对 Agent 和发布连接的依赖，再停用对应入口。
 
-旧的 `ReachGraph.agent(...)` 仍按 Workflow 图登记。纯业务方法链推荐用 `ReachWorkflow.define(...)`；需要在 Java 代码中直接编排完整工作流图（结构化/视觉/只读工具循环 `LLM`、`DOCUMENT_EXTRACT`、`IF_ELSE`、`INTENT_CLASSIFIER`、`VARIABLE_ASSIGN` 多操作符、`HTTP_REQUEST`、`CODE`、`LIST_OPERATOR`、`LOOP`、`PARALLEL`、`SUB_WORKFLOW`、`HUMAN_APPROVAL`、中间 `ANSWER` 及节点重试/超时/容错策略）时，可使用 Java 8 DSL `ReachGraph.workflow(...)` 与路径辅助类 `ReachVars`，也可在 Workflow Studio 的「Workflow 源码」抽屉导出 Java / Python / TypeScript 代码。JDK 17 模块 `reachai-workflow-jvm` 除线性 `ReachJvmWorkflows` 外，另提供 `ReachJvmGraphRunner` 用于进程内本地只读执行与单测验证 `ReachGraph`（支持分支、模板、文档抽取、显式只读工具绑定及可选本地模型/知识桥接，含审批或写操作的节点本地拒绝）。代码同步的 Workflow 骨架与权限绑定保持只读，平台层支持通过 `applySdkParamOverrides` 对白名单安全参数（Prompt、温度、检索 `topK`、回复模板、审批文案）做受控热调并在后续 SDK 同步中自动保留存活项。使用 `ReachAgent.define(...)` 声明会出现在 Agent 列表的智能体。
+旧的 `ReachGraph.agent(...)` 仍按 Workflow 图登记。纯业务方法链推荐用 `ReachWorkflow.define(...)`；需要在 Java 代码中直接编排完整工作流图（结构化/视觉/只读工具循环 `LLM`、`DOCUMENT_EXTRACT`、`IF_ELSE`、`INTENT_CLASSIFIER`、`VARIABLE_ASSIGN` 多操作符、`HTTP_REQUEST`、`CODE`、`LIST_OPERATOR`、`LOOP`、`PARALLEL`、`SUB_WORKFLOW`、`HUMAN_APPROVAL`、中间 `ANSWER` 及节点重试/超时/容错策略）时，可使用 Java 8 DSL `ReachGraph.workflow(...)` 与路径辅助类 `ReachVars`，也可在 Workflow Studio 的「Workflow 源码」抽屉导出 Java / Python / TypeScript 代码。JDK 17 模块 `reachai-workflow-jvm` 除线性 `ReachJvmWorkflows` 外，另提供 `ReachJvmGraphRunner` 用于进程内本地只读执行与单测验证 `ReachGraph`（支持分支、模板、文档抽取、显式只读工具绑定及可选本地模型/知识桥接，含审批或写操作的节点本地拒绝）。代码同步的 Workflow 骨架与权限绑定保持只读，平台层支持在 Workflow Studio 通过顶栏「参数热调」抽屉（对应 `PUT /api/workflows/{id}/sdk-param-overrides`）对白名单安全参数（Prompt、温度、检索 `topK` 与 `similarityThreshold`、回复模板、审批文案）做受控热调或一键恢复代码默认，并在后续 SDK 同步中自动保留存活项。使用 `ReachAgent.define(...)` 声明会出现在 Agent 列表的智能体。
 
-Spring Boot Starter 会自动装配 `ReachWorkflowClient` Bean（按 `reachai.registry.*` 与 `reachai.project.code` 签名鉴权），业务服务可直接 `@Autowired ReachWorkflowClient` 对本项目已发布 Workflow 发起同步 `run(...)`、SSE Token 流式 `stream(...)`、异步 `start(...)` + `awaitCompletion(...)`、有界并发批处理 `runBatch(...)`、挂起恢复 `signal(...)` / `approve(...)` / `reject(...)` 或 `cancel(...)`，并可通过 `RunOptions` 传入 `idempotencyKey` 与 `businessKey`。
+Spring Boot Starter 会自动装配统一门面 `ReachAiClient`（同时保留 `ReachWorkflowClient` 与 `ReachAiResources` Bean，均自动感知 Enrollment 持久化凭据与静态凭据），业务服务可直接 `@Autowired ReachAiClient` 对本项目已发布 Workflow 发起同步 `runWorkflow(...)`、强类型 `runWorkflow(ReachWorkflow, input)` / `bindWorkflow(...)`、SSE Token 流式 `workflows().stream(...)`、多轮 `RunOptions.conversationId(...)`、异步 `start(...)` + `awaitCompletion(...)`、有界并发批处理 `runBatch(...)`、挂起恢复 `signal(...)` / `approve(...)` / `reject(...)` 或 `cancel(...)`，并可通过 `RunOptions` 传入 `idempotencyKey` 与 `businessKey`。
 
 升级旧的 SDK 流程时，先给项目授权原来使用的模型和知识库，再登记和发布新修订。旧快照如果缺少可验证的资源绑定，会在使用该资源时被拒绝。项目知识库授权仅开放检索，含 `KNOWLEDGE_WRITE` 的 SDK 图会在登记时被拒绝。完整兼容规则见 [SDK 接入协议](../contracts/sdk-protocol.md)。
 
@@ -84,7 +84,7 @@ Spring Boot Starter 会自动装配 `ReachWorkflowClient` Bean（按 `reachai.re
 
 如果旧审批必须在过渡期继续执行旧规则，给新规则使用新的方法编码，让两套方法同时出现在项目的完整同步清单中，并在接收流量的副本提供对应实现。未声明修订的方法保留原调用方式。
 
-发布代码 Workflow 时，在「发布 Workflow 版本」窗口核对每个声明修订的业务方法。项目接入工作台也会显示当前代码所需修订，以及已发布 Agent 实际固定的 Workflow 版本。点击「刷新心跳」可重新统计最近 5 分钟在线的实例。匹配数表示这些实例上报了所需方法和修订，其他修订或缺失该版本路由计入「无对应修订」。旧 SDK 或清单读取失败计入「未知」。完成滚动升级后再刷新；平台继续按原回调地址调用，混部期间到达其他修订仍可能失败。
+发布代码 Workflow 时，在「发布 Workflow 版本」窗口核对每个声明修订的业务方法。项目详情（以及存在代码 Agent 或待处理登记时的接入工作台）也会显示当前代码所需修订，以及已发布 Agent 实际固定的 Workflow 版本。点击「刷新心跳」可重新统计最近 5 分钟在线的实例。匹配数表示这些实例上报了所需方法和修订，其他修订或缺失该版本路由计入「无对应修订」。旧 SDK 或清单读取失败计入「未知」。当各在线实例分别上报独立可达地址时，平台在派发带 `implementationRevision` 锁定的调用时会优先路由至匹配该修订的在线实例；若多副本共用同一网关入口地址，则仍按网关地址转发，混部期间到达其他修订仍可能返回 409。
 
 同一项目的并发副本使用不同的 `reachai.project.instance-id`。可用 Pod 名称或实例槽位标识；未配置时 Starter 在进程启动时生成唯一标识，重启后的旧记录在心跳过期后退出统计。
 

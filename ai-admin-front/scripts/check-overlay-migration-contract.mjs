@@ -118,11 +118,6 @@ if (/\.el-message-box\s*\{/.test(components)) {
   errors.push('src/styles/_components.scss: 确认框材质必须由 _overlays.scss 统一管理')
 }
 
-const wizard = readFileSync(resolve(srcRoot, 'components/common/WizardDialog.vue'), 'utf8')
-if (!wizard.includes('body-class="app-dialog__body--delegated-scroll"')) {
-  errors.push('src/components/common/WizardDialog.vue: 向导弹窗必须委托内部滚动，避免双滚动条')
-}
-
 if (errors.length > 0) {
   console.error('Overlay migration contract failed:')
   for (const error of errors) console.error(`- ${error}`)

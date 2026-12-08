@@ -60,7 +60,7 @@ public class RuntimeProxyExceptionHandler {
                 && exception.getMessage().toLowerCase(Locale.ROOT)
                 .contains("read timed out");
         String message = timedOut
-                ? "Workflow AI 编排超时，当前工作副本未变更。请缩小修改范围后重新生成；如持续失败，请检查 Runtime 与模型服务。"
+                ? "ReachAI Runtime 请求超时，当前操作可能尚未完成。请稍后重试；如持续失败，请检查 Runtime 与模型服务。"
                 : "ReachAI Runtime 暂时不可用，当前工作副本未变更。请稍后重试。";
         return ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT)
                 .body(ApiResult.fail(HttpStatus.GATEWAY_TIMEOUT.value(), message));

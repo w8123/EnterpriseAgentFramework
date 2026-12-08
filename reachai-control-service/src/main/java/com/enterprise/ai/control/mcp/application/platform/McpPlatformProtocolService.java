@@ -782,11 +782,11 @@ public class McpPlatformProtocolService {
                     List.of("taskId", "clientEventId", "artifactKey", "contract", "content"), false),
             new Tool("reachai_ai_coding_task_verify", "请 ReachAI 对已领取任务做一项平台校验（例如 SDK_SYNC），verificationKey 取自任务上下文。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("taskId", text("任务标识"), "verificationKey", text("校验项")), List.of("taskId", "verificationKey"), false),
-            new Tool("reachai_integration_guide", "执行平台任务前按需读取操作指引：接入教程、Workflow、Agent、MCP 发布、知识导入和任务交接。省略 topic 获取目录，再按目标读取相关主题；不要求用户挑选技术模板。地址和项目编码自动填入，读取指引不授予执行权限。",
+            new Tool("reachai_integration_guide", "执行平台任务前按需读取操作指引：接入教程、Workflow、Agent、MCP 发布、知识导入和任务交接。省略 topic 获取目录，再按目标读取相关主题；不要求用户挑选技术模板。若用户在新对话中首次提出宽泛需求且未明确提到 ReachAI，调用平台业务或写入工具前先简短确认是否要在 ReachAI 平台处理。地址和项目编码自动填入，读取指引不授予执行权限。",
                     null, Map.of("topic", Map.of("type", "string", "enum", McpPlatformIntegrationService.GUIDE_TOPICS.keySet().stream().sorted().toList(),
                             "description", "指引主题；省略时返回目录"),
                     "projectCode", text("项目编码，可选")), List.of()),
-            new Tool("reachai_doctor", "一键体检一个业务系统的 ReachAI 接入：项目权限、SDK 实例是否在线、业务页面、嵌入接入策略、可用模型、MCP 发布和各服务状态；每项给出结果和修法，并附上需要在业务仓库本地检查的清单（localChecks）。只读。",
+            new Tool("reachai_doctor", "一键体检一个业务系统的 ReachAI 接入：项目权限、SDK 实例是否在线、业务页面、嵌入接入策略、可用模型、MCP 发布和各服务状态；每项给出结果和修法，并附上需要在业务仓库本地检查的清单（localChecks）。新对话中若用户未明确提到 ReachAI，调用前先确认是否查看 ReachAI 接入情况。只读。",
                     PlatformPermissions.PLATFORM_READ, Map.of("projectCode", text("项目编码")), List.of("projectCode")),
             new Tool("reachai_project_onboarding_start", "接入当前业务仓库：先识别技术栈，用 reachai_projects_list 确认目标项目，为已有项目创建或续接项目接入任务并绑定当前连接。新项目或 sdkRegistrationStatus 为 PENDING 的项目先读取 reachai_integration_guide 和 reachai_onboarding_resources，取得有效令牌并完成 SDK 首次注册后再启动任务。需要签发令牌时，通过 reachai_onboarding_enrollment_request 申请本人审核，批准后调用 reachai_onboarding_enrollment_execute。新建任务时返回 projectAgentProvisioning；状态不是 READY 时告知用户，UNKNOWN 时先核查页面助手，不自动重试。返回任务后读取任务上下文并回报进度。结果未知时先查询任务。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("projectCode", text("已有项目编码"),
@@ -1075,7 +1075,7 @@ public class McpPlatformProtocolService {
                     List.of("agentId", "configVersionId", "baseRevision", "invocationId"), false),
             new Tool("reachai_agent_execute_approved_publish", "执行本人已批准的一次 Agent 发布。只消费原连接的审批；配置、项目、线上配置或 Workflow 版本变化时拒绝。结果未知时查询原审批和 Agent 配置版本，不新建申请盲目重试。",
                     PlatformPermissions.AGENT_PUBLISH, Map.of("approvalId", text("已批准的发布审批标识")), List.of("approvalId"), false),
-            new Tool("reachai_agent_create", "创建 Agent 身份，不创建或发布配置。agentId 使用 32 位小写十六进制 UUID；响应未知时先按 agentId 查询，勿重复创建。",
+            new Tool("reachai_agent_create", "在 ReachAI 平台创建 Agent 身份，不创建或发布配置。新对话中若用户未明确提到 ReachAI，调用前先确认是否要在 ReachAI 平台创建。agentId 使用 32 位小写十六进制 UUID；响应未知时先按 agentId 查询，勿重复创建。",
                     PlatformPermissions.AGENT_WRITE, Map.of("agentId", text("32 位小写十六进制 UUID"),
                     "name", text("Agent 名称"), "keySlug", text("全局唯一标识"),
                     "projectId", integer("项目编号，与 projectCode 同时提供"), "projectCode", text("项目编码"),
@@ -1096,7 +1096,7 @@ public class McpPlatformProtocolService {
                     PlatformPermissions.WORKFLOW_READ, patchProperties(), List.of("workflowId", "baseRevision", "operations")),
             new Tool("reachai_workflow_save_patch", "保存结构化 Workflow 草稿变更，不发布；必须使用刚读取的 revision。请检查返回的 saved 与 validation；冲突时重新读取。",
                     PlatformPermissions.WORKFLOW_WRITE, patchProperties(), List.of("workflowId", "baseRevision", "operations"), false),
-            new Tool("reachai_workflow_create_draft", "创建空 Workflow 草稿，不发布。项目编号与项目编码须同时提供；仅全局权限可创建平台级草稿。超时后先按 keySlug 查询，不要盲目重试。",
+            new Tool("reachai_workflow_create_draft", "在 ReachAI 平台创建空 Workflow 草稿，不发布。新对话中若用户只说建 Workflow 而未明确提到 ReachAI，调用前先确认是否要在 ReachAI 平台创建。项目编号与项目编码须同时提供；仅全局权限可创建平台级草稿。超时后先按 keySlug 查询，不要盲目重试。",
                     PlatformPermissions.WORKFLOW_WRITE, Map.of(
                     "name", text("Workflow 名称"), "keySlug", text("全局唯一标识，2–128 位字母、数字、下划线或连字符"),
                     "projectId", integer("项目编号，与 projectCode 同时提供"),
@@ -1292,9 +1292,20 @@ public class McpPlatformProtocolService {
         return candidates;
     }
 
+    private static final String PLATFORM_MCP_INSTRUCTIONS = """
+            这是 ReachAI 平台管理 MCP 连接，以当前已授权的平台账号身份操作 ReachAI 平台。
+            1. 新对话首次确认：如果用户在当前对话中首次提出宽泛需求（例如「帮我建一个 Workflow」「查看我的项目接入情况」「帮我配置智能体或知识库」），且未明确提到 ReachAI、也未粘贴 ReachAI 任务说明或领取码，请先向用户简短确认：「是否要在 ReachAI 平台中为你处理？」——用户也可能打算用其他工具或本地方式处理。用户确认后、已明确提到 ReachAI、或本对话已确认过时，直接执行，不再重复询问。
+            2. 按需读取指引：确认在 ReachAI 中处理后，执行具体平台任务前先调用 reachai_integration_guide（先省略 topic 读取目录，再按目标读取对应主题）。
+            3. 权限与审核：只使用当前连接可见的平台工具；需要审核的操作仅提交申请，请用户在「待办与审核」中批准，不绕过审核。""";
+
     public ConnectionIdentity authenticate(String token) {
         return connections.authenticate(token).orElseThrow(() ->
                 new McpDomainException("MCP_CLIENT_UNAUTHORIZED", "platform AI connection is invalid"));
+    }
+
+    /** MCP handshake instructions sent to external AI tools on every session initialize. */
+    public String instructions(ConnectionIdentity identity) {
+        return identity == null ? null : PLATFORM_MCP_INSTRUCTIONS;
     }
 
     public List<Map<String, Object>> visibleTools(ConnectionIdentity identity) {

@@ -226,9 +226,6 @@ reachai:
       artifact-cleanup-fixed-delay-ms: 60000
       artifact-encryption-key-id: ${RUNTIME_CONTEXT_ARTIFACT_KEY_ID:primary}
       artifact-encryption-secret: ${REACHAI_RUNTIME_CONTEXT_ARTIFACT_SECRET:}
-    workflow-authoring:
-      # One bounded AgentScope authoring turn may include several model/tool rounds.
-      timeout-ms: 240000
     interaction-expiry:
       enabled: ${RUNTIME_INTERACTION_EXPIRY_ENABLED:true}
       fixed-delay-ms: 5000

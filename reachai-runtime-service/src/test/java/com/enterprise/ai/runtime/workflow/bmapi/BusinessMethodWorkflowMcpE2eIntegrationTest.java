@@ -3976,7 +3976,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                             new JdbcInternalAuthNonceStore(database.jdbc())), runtimeAuth);
             MockMvc runtimeMvc = MockMvcBuilders.standaloneSetup(
                             writeWorkflowAgent.identities, writeWorkflowAgent.configurations, writeWorkflowAgent.drafts, writeWorkflowAgent.executions,
-                            new RuntimeWorkflowPublicController(management, studio, debug, null, null),
+                            new RuntimeWorkflowPublicController(management, studio, debug),
                             new RuntimeWorkflowVersionPublicController(management),
                             new RuntimeWorkflowCredentialPublicController(workflowCredentials),
                             new RuntimePublicController(traceQuery, null, null, runOpsQuery,

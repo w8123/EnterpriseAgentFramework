@@ -1,5 +1,17 @@
 <template>
+  <el-button
+    v-if="appearance === 'toolbar'"
+    v-bind="$attrs"
+    :size="size"
+    :type="type"
+    :icon="MagicStick"
+    :disabled="disabled"
+    aria-haspopup="dialog"
+    :data-testid="`ai-handoff-button-${scenario}`"
+    @click="open"
+  >{{ label }}</el-button>
   <LiquidGlassButton
+    v-else
     v-bind="$attrs"
     :source="source"
     :size="size"
@@ -18,7 +30,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { MagicStick } from '@element-plus/icons-vue'
 import { LiquidGlassButton, type LiquidGlassSource } from '@/components/common/liquid-glass'
 import AiHandoffDialog from './AiHandoffDialog.vue'
@@ -32,14 +44,33 @@ const props = withDefaults(defineProps<{
   label?: string
   missingHint?: string
   source?: LiquidGlassSource
+  appearance?: 'glass' | 'toolbar'
   size?: 'small' | 'default' | 'large'
   type?: 'primary' | 'default'
   disabled?: boolean
   /** 打开前准备上下文（例如先创建任务、签发领取码）；返回 false 则不打开。 */
   beforeOpen?: () => Promise<boolean | void> | boolean | void
-}>(), { context: () => ({}), label: '交给我的 AI', missingHint: '', source: 'wallpaper', size: 'default', type: 'default', disabled: false, beforeOpen: undefined })
+}>(), {
+  context: () => ({}),
+  label: '交给我的 AI',
+  missingHint: '',
+  source: 'wallpaper',
+  appearance: 'glass',
+  size: 'default',
+  type: 'default',
+  disabled: false,
+  beforeOpen: undefined,
+})
+
+const emit = defineEmits<{
+  close: []
+}>()
 
 const visible = ref(false)
+
+watch(visible, (next, prev) => {
+  if (prev && !next) emit('close')
+})
 
 async function open() {
   if (props.beforeOpen) {
@@ -48,4 +79,6 @@ async function open() {
   }
   visible.value = true
 }
+
+defineExpose({ open })
 </script>

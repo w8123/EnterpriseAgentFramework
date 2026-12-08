@@ -52,7 +52,9 @@
 
     <main v-else-if="!project || isSdkBackedProject" class="access-workbench">
       <SdkAgentReadinessPanel v-if="project && project.projectCode === projectCode && projectCode"
-        :project-id="project.id" :project-code="projectCode" />
+        :project-id="project.id" :project-code="projectCode" :hide-when-empty="true"
+        :show-resource-grants-action="true" :refresh-trigger="sdkReadinessRefresh"
+        @open-resource-grants="openResourceGrants" />
       <section v-show="accessMode === 'manual'" class="manual-access-pane wizard-shell">
         <section class="step-progress access-progress--refined" aria-label="SDK 接入步骤">
           <div class="access-progress">
@@ -204,6 +206,11 @@
               <p v-else>沿用上一步的 SDK 初始化代码。C# 用 Attribute，Python 用装饰器，Node.js 和 Go 用 SDK 注册方法。用实际业务处理器替换示例，声明准确的入参、出参和副作用。</p>
               <p>依赖当前用户的方法应声明业务身份必需。写方法要声明真实副作用，后续按项目的审批策略验收。仅接入页面对话时，按原有能力范围核对。</p>
               <el-link :href="sdkLanguage === 'java' ? integrationGuideUrl + '#java-系统' : sdkGuideUrl" type="primary" target="_blank" rel="noopener noreferrer">查看当前技术栈的业务方法示例</el-link>
+            </section>
+            <section v-if="sdkLanguage === 'java'" class="config-section">
+              <h3>在业务代码中调用平台资源与工作流（混合模式）</h3>
+              <p>Starter 会自动装配统一入口 <code>ReachAiClient</code>：业务方法继续写在代码里，复杂编排可在 Workflow Studio 完成，业务 Service 注入 <code>ReachAiClient</code> 即可按别名调用模型/知识库或触发已发布工作流（需先在项目详情的「项目资源授权」配置别名）。</p>
+              <CodeSnippetBlock variant="guide" title="Java · 注入 ReachAiClient 统一调用" :code="javaUnifiedClientSnippet" @copy="copyText" />
             </section>
             <el-checkbox v-model="manualChecks.capabilities">我已核对本次开放范围并完成所需的能力声明</el-checkbox>
             </template>
@@ -687,6 +694,15 @@
     </AppDrawer>
     <AiHandoffDialog v-model="claimDialogVisible" scenario="ai-coding-task"
       :context="{ taskId: onboardingClaim?.taskId, claimCode: onboardingClaim?.activationCode }" />
+    <ProjectResourceGrantsDrawer
+      v-model="resourceGrantsDrawerVisible"
+      :project-id="project?.id || null"
+      :project-code="project?.projectCode || projectCode"
+      :can-write="canWriteProject"
+      :initial-model-alias="resourceGrantsModelAlias"
+      :initial-executor-alias="resourceGrantsExecutorAlias"
+      @saved="sdkReadinessRefresh++"
+    />
   </div>
 </template>
 
@@ -723,7 +739,10 @@ import HeaderModeSwitch, { type HeaderModeOption } from '@/components/common/Hea
 import PageHeader from '@/components/common/PageHeader.vue'
 import ProjectRouteMissingState from '@/views/registry/components/ProjectRouteMissingState.vue'
 import SdkAgentReadinessPanel from '@/views/registry/components/SdkAgentReadinessPanel.vue'
+import ProjectResourceGrantsDrawer from '@/views/registry/components/ProjectResourceGrantsDrawer.vue'
 import ProjectWorkbenchLoadErrorState from '@/views/registry/components/ProjectWorkbenchLoadErrorState.vue'
+import { platformSessionUser } from '@/auth/platformSession'
+import { hasPlatformResourcePermission, PLATFORM_PERMISSION_WRITE } from '@/auth/platformAccess'
 import SdkArtifactInstall from '@/views/registry/components/SdkArtifactInstall.vue'
 import SdkBusinessConnectionIllustration from '@/views/registry/components/SdkBusinessConnectionIllustration.vue'
 import SdkBusinessHeartbeatSignal from '@/views/registry/components/SdkBusinessHeartbeatSignal.vue'
@@ -761,6 +780,29 @@ const javaCapabilitySnippet = `@ReachCapability(
 public OrderView query(@ReachParam(name = "orderId", required = true) String orderId) {
     return orderService.findVisibleOrder(orderId);
 }`
+
+const javaUnifiedClientSnippet = `@Autowired
+private ReachAiClient reachAi;
+
+// 1. 按项目授权别名调用大模型与本地知识库（密钥保存在平台）
+String summary = reachAi.generate("order-summary", "归纳订单事实：" + orderSummary);
+List<ReachAiResources.Evidence> docs = reachAi.searchKnowledge("return-policy", question, 5);
+
+// 2. 触发本项目在 Studio 或代码中已发布的 Workflow
+ReachWorkflowClient.WorkflowExecutionResult res = reachAi.runWorkflow(
+    "order-refund-check",
+    Collections.singletonMap("orderId", orderId));`
+
+const resourceGrantsDrawerVisible = ref(false)
+const resourceGrantsModelAlias = ref('')
+const resourceGrantsExecutorAlias = ref('')
+const sdkReadinessRefresh = ref(0)
+
+function openResourceGrants(payload?: { modelAlias?: string; executorAlias?: string }) {
+  resourceGrantsModelAlias.value = payload?.modelAlias || ''
+  resourceGrantsExecutorAlias.value = payload?.executorAlias || ''
+  resourceGrantsDrawerVisible.value = true
+}
 
 const accessModeOptions: HeaderModeOption[] = [
   { value: 'ai-coding', label: 'AI Coding 接入' },
@@ -821,9 +863,29 @@ const {
   accessMode,
 })
 
+const canWriteProject = computed(() => hasPlatformResourcePermission(
+  platformSessionUser.value?.permissionGrants, PLATFORM_PERMISSION_WRITE, 'PROJECT', null, projectCode.value,
+))
+
 const detectedSdkLanguageLabel = computed(() => sdkAccessLanguageOptions.find(
   (option) => option.value === detectedSdkLanguage.value,
 )?.label || '')
+
+const userPickedLanguageForProject = ref('')
+watch(projectCode, () => {
+  userPickedLanguageForProject.value = ''
+})
+watch(detectedSdkLanguage, (detected) => {
+  if (!detected || userPickedLanguageForProject.value === projectCode.value) return
+  if (sdkLanguage.value !== detected) {
+    sdkLanguage.value = detected
+  }
+}, { immediate: true })
+watch(sdkLanguage, () => {
+  if (projectCode.value && detectedSdkLanguage.value && sdkLanguage.value !== detectedSdkLanguage.value) {
+    userPickedLanguageForProject.value = projectCode.value
+  }
+})
 
 const { csharpManifest, csharpLoading, pythonManifest, pythonLoading,
   nodeManifest, nodeLoading, goManifest, goLoading, phpManifest, phpLoading } =
@@ -835,7 +897,7 @@ const selectedSdkManifest = computed(() => ({
   node: nodeManifest.value,
   go: goManifest.value,
   php: phpManifest.value,
-}[sdkLanguage.value] ?? aiOnboardingManifest.value))
+}[sdkLanguage.value] ?? null))
 const selectedSdkLoading = computed(() => ({
   java: false,
   csharp: csharpLoading.value,

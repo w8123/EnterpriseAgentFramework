@@ -6,8 +6,6 @@ import com.enterprise.ai.runtime.api.*;
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
 import com.enterprise.ai.runtime.internalauth.VerifiedInternalServiceAuth;
 import com.enterprise.ai.runtime.support.RuntimeQueryTestDatabase;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalEditService;
-import com.enterprise.ai.runtime.workflow.proposal.RuntimeWorkflowProposalGenerationService;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -98,8 +96,7 @@ class RuntimeWorkflowManagementPersistenceTest {
         management = transactional(new RuntimeWorkflowManagementService(definitions, releases, validation));
         var studio = transactional(new RuntimeWorkflowStudioService(management, releases, json));
         var controller = new RuntimeWorkflowPublicController(management, studio,
-                mock(RuntimeWorkflowDebugService.class), mock(RuntimeWorkflowProposalGenerationService.class),
-                mock(RuntimeWorkflowProposalEditService.class));
+                mock(RuntimeWorkflowDebugService.class));
         // Cross-service test fixtures bring an XML converter onto the classpath;
         // this JSON public-boundary suite must not depend on converter ordering.
         // Spring Boot's MVC mapper ignores unknown request properties (the

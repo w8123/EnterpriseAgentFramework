@@ -1,7 +1,20 @@
 <template>
-  <aside class="property-panel" :class="{ resizing, 'has-node': !!node && !edge }">
+  <button
+    v-if="collapsed"
+    class="property-collapsed-pill glass-surface-shell liquid-glass-host"
+    type="button"
+    aria-label="展开属性面板"
+    @click="emit('update:collapsed', false)"
+  >
+    <LiquidGlassLayer :bezel="12" :depth="20" />
+    <span class="property-collapsed-inner">
+      <el-icon class="collapsed-arrow"><ArrowLeft /></el-icon>
+      <strong>{{ node?.data.label || (edge ? edgeLabel : '') || '画布摘要' }}</strong>
+      <em>{{ node ? nodeKindLabel(node.data.kind) : edge ? '连线' : `${nodeCount} 节点` }}</em>
+    </span>
+  </button>
+  <aside v-else class="property-panel" :class="{ resizing, 'has-node': !!node && !edge }">
     <div
-      v-if="!collapsed"
       class="property-resizer"
       role="separator"
       aria-orientation="vertical"
@@ -12,23 +25,23 @@
     <button
       class="property-toggle"
       type="button"
-      :aria-label="collapsed ? '展开属性面板' : '收起属性面板'"
-      @click="emit('update:collapsed', !collapsed)"
+      aria-label="收起属性面板"
+      @click="emit('update:collapsed', true)"
     >
-      <el-icon><ArrowRight v-if="!collapsed" /><ArrowLeft v-else /></el-icon>
+      <el-icon><ArrowRight /></el-icon>
     </button>
-    <div v-if="collapsed" class="property-compact">
-      <strong>{{ node?.data.label || (edge ? edgeLabel : '') || '画布摘要' }}</strong>
-      <span>{{ node ? nodeKindLabel(node.data.kind) : edge ? '连线' : `${nodeCount} 节点` }}</span>
-    </div>
-    <div v-else ref="propertyContent" class="property-content">
+    <div ref="propertyContent" class="property-content">
       <LiquidGlassNotice
         v-if="readOnly"
         class="readonly-alert"
         :title="readOnlyReason || '此 Workflow 由其他入口维护，只读展示。请从原创建入口更新。'"
         type="warning"
         source="backdrop"
-      />
+      >
+        <template v-if="canHotTune" #actions>
+          <LiquidGlassButton size="small" @click="emit('hot-tune')">热调安全参数</LiquidGlassButton>
+        </template>
+      </LiquidGlassNotice>
 
       <div v-if="edge" class="edge-property">
         <div class="property-heading">
@@ -314,7 +327,8 @@ import {
   type StudioPropertyTab,
   type StudioWorkflowMeta,
 } from './studioPropertyPanel'
-import { LiquidGlassNotice, LiquidGlassTabs } from '@/components/common/liquid-glass'
+import { LiquidGlassButton, LiquidGlassNotice, LiquidGlassTabs } from '@/components/common/liquid-glass'
+import LiquidGlassLayer from '@/components/common/LiquidGlassLayer.vue'
 
 const props = defineProps<{
   collapsed: boolean
@@ -323,6 +337,7 @@ const props = defineProps<{
   readOnly: boolean
   /** 只读原因；不传时按「由其他入口维护」提示。 */
   readOnlyReason?: string
+  canHotTune?: boolean
   node: CanvasNode | null
   edge: CanvasEdge | null
   edgeLabel: string
@@ -357,6 +372,7 @@ const emit = defineEmits<{
   'rerun-from-node': []
   'use-last-run-state': []
   'open-published-runs': []
+  'hot-tune': []
 }>()
 
 const { nodeKindLabel } = useWorkflowStudioNodeMetadata()
@@ -553,6 +569,74 @@ onBeforeUnmount(() => stopResize?.())
 .node-property-delete:hover {
   color: var(--status-danger);
 }
+.property-collapsed-pill {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  max-width: 240px;
+  padding: 0 12px 0 9px;
+  border-radius: 10px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.property-collapsed-pill:hover {
+  border-color: var(--border-focus);
+  color: var(--text-primary);
+}
+
+.property-collapsed-pill:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.property-collapsed-inner {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.collapsed-arrow {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.property-collapsed-pill:hover .collapsed-arrow {
+  color: var(--brand-primary);
+}
+
+.property-collapsed-inner strong {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.property-collapsed-inner em {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--el-fill-color-light);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 500;
+  line-height: 1.2;
+}
+
 .property-toggle {
   position: absolute;
   top: 27px;
@@ -564,43 +648,20 @@ onBeforeUnmount(() => stopResize?.())
   height: 28px;
   padding: 0;
   border: 1px solid var(--border-subtle);
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
 }
 .property-toggle:hover {
   color: var(--brand-primary);
   border-color: var(--border-focus);
+  background: var(--el-fill-color-light);
 }
 .property-toggle:focus-visible {
   outline: 2px solid var(--border-focus);
-  outline-offset: 3px;
-}
-.property-compact {
-  display: flex;
-  height: 100%;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  padding: 70px 8px 14px;
-  color: var(--text-muted);
-  writing-mode: vertical-rl;
-  text-orientation: mixed;
-}
-.property-compact strong,
-.property-compact span {
-  overflow: hidden;
-  max-height: 220px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.property-compact strong {
-  color: var(--text-primary);
-  font-size: 13px;
-}
-.property-compact span {
-  font-size: 12px;
+  outline-offset: 2px;
 }
 .node-property-tabs {
   display: flex;

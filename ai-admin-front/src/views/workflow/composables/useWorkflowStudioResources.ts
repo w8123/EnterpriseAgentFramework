@@ -17,7 +17,6 @@ import { normalizeActiveModelInstances } from '@/utils/modelSelection'
 
 export interface UseWorkflowStudioResourcesDeps {
   studio: Ref<WorkflowWorkingCopyState | null>
-  aiModelInstanceId: Ref<string>
   selectedToolName: Ref<string>
 }
 
@@ -78,20 +77,9 @@ export function useWorkflowStudioResources(deps: UseWorkflowStudioResourcesDeps)
       && method.projectCode === deps.studio.value?.projectCode),
   )
 
-  const authoringModelOptions = computed(() => {
+  const llmModelOptions = computed(() => {
     const llmOptions = modelOptions.value.filter((item) => item.modelType === 'LLM')
     return llmOptions.length ? llmOptions : modelOptions.value
-  })
-
-  const selectedAiEditModel = computed(() => {
-    const id = deps.aiModelInstanceId.value
-      || deps.studio.value?.defaultModelInstanceId
-      || authoringModelOptions.value[0]?.id
-      || ''
-    if (!id) return null
-    return authoringModelOptions.value.find((item) => item.id === id)
-      || modelOptions.value.find((item) => item.id === id)
-      || null
   })
 
   const selectedToolInfo = computed(() =>
@@ -240,8 +228,7 @@ export function useWorkflowStudioResources(deps: UseWorkflowStudioResourcesDeps)
     toolOptionsLoadError,
     graphNodeTypeCapabilitiesLoaded,
     availableTools,
-    authoringModelOptions,
-    selectedAiEditModel,
+    llmModelOptions,
     selectedToolInfo,
     loadNodeTypes,
     loadToolOptions,

@@ -163,16 +163,6 @@ public interface RuntimeAutomationOccurrenceMapper extends BaseMapper<RuntimeAut
 
     @Update("""
             UPDATE runtime_automation_occurrence
-            SET status = 'SKIPPED', last_error_code = #{errorCode}, last_error_message = #{errorMessage},
-                completed_at = UTC_TIMESTAMP(6), updated_at = UTC_TIMESTAMP(6)
-            WHERE id = #{id} AND status IN ('PENDING', 'RETRY')
-            """)
-    int skipPending(@Param("id") Long id,
-                    @Param("errorCode") String errorCode,
-                    @Param("errorMessage") String errorMessage);
-
-    @Update("""
-            UPDATE runtime_automation_occurrence
             SET status = 'CANCELLED', last_error_code = 'AUTOMATION_CANCELLED',
                 last_error_message = #{reason}, completed_at = UTC_TIMESTAMP(6), updated_at = UTC_TIMESTAMP(6)
             WHERE id = #{id} AND status IN ('PENDING', 'RETRY')
@@ -187,17 +177,6 @@ public interface RuntimeAutomationOccurrenceMapper extends BaseMapper<RuntimeAut
             WHERE automation_id = #{automationId} AND status IN ('PENDING', 'RETRY')
             """)
     int cancelPendingForAutomation(@Param("automationId") Long automationId);
-
-    @Select("""
-            SELECT COUNT(*)
-            FROM runtime_automation_occurrence
-            WHERE automation_id = #{automationId}
-              AND id <> #{occurrenceId}
-              AND status IN ('LEASED', 'RUNNING')
-              AND leased_until >= UTC_TIMESTAMP(6)
-            """)
-    int countOtherActive(@Param("automationId") Long automationId,
-                         @Param("occurrenceId") Long occurrenceId);
 
     @Update("""
             UPDATE runtime_automation_occurrence

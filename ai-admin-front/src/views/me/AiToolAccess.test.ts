@@ -74,11 +74,17 @@ afterEach(() => {
 })
 
 describe('AI 工具接入 (console)', () => {
-  it('defaults to WorkBuddy and a 180-day credential', async () => {
+  it('shows only the AI tool list initially and reveals the 180-day connection config after selecting a tool', async () => {
     await mountPage()
     const tools = document.querySelectorAll('.ai-setup__tool')
     expect(tools[0].getAttribute('data-tool-kind')).toBe('WORKBUDDY')
+    expect((tools[0].querySelector('input') as HTMLInputElement).checked).toBe(false)
+    expect(document.querySelector('.ai-setup__connection')).toBeNull()
+
+    ;(tools[0].querySelector('input') as HTMLInputElement).click()
+    await flushPromises()
     expect((tools[0].querySelector('input') as HTMLInputElement).checked).toBe(true)
+    expect(document.querySelector('.ai-setup__connection')).not.toBeNull()
     expect(wrapper!.text()).toContain('有效期 180 天')
     button('生成接入配置').click()
     await flushPromises()
@@ -154,6 +160,8 @@ describe('AI 工具接入 (console)', () => {
   it('preserves a custom credential name when switching clients and locks the selection during creation', async () => {
     mocks.create.mockReturnValue(new Promise(() => {}))
     await mountPage()
+    ;(document.querySelector('[data-tool-kind="WORKBUDDY"] input') as HTMLInputElement).click()
+    await flushPromises()
     wrapper!.get<HTMLDetailsElement>('.ai-setup__scope').element.open = true
     const input = document.querySelector('input[aria-label="凭据名称"]') as HTMLInputElement
     input.value = '办公电脑'
@@ -186,8 +194,11 @@ describe('AI 工具接入 (console)', () => {
 
   it('shows the install prompt once, with the secret only as an environment variable value', async () => {
     await mountPage()
+    ;(document.querySelector('[data-tool-kind="CODEX"] input') as HTMLInputElement).click()
+    await flushPromises()
     expect(wrapper!.get<HTMLDetailsElement>('.ai-setup__scope').element.open).toBe(false)
-    await startCreate()
+    button('获取安装提示词').click()
+    await flushPromises()
 
     expect(mocks.create).toHaveBeenCalledWith({ label: '我的 Codex', toolKind: 'CODEX', ttlDays: 180 })
     const prompt = document.querySelector('[data-testid="install-prompt"]')?.textContent ?? ''
@@ -197,6 +208,7 @@ describe('AI 工具接入 (console)', () => {
     expect(prompt).toContain('需要审核的操作先提交审核')
     expect(prompt).toContain('reachai_integration_guide')
     expect(prompt).toContain('先省略 topic 读取目录')
+    expect(prompt).toContain('简短确认是否要在 ReachAI 平台中处理')
     expect(prompt).not.toContain('写操作会先提交审核')
     expect(JSON.stringify(localStorage)).not.toContain('rpi_one_time_secret')
     expect(JSON.stringify(sessionStorage)).not.toContain('rpi_one_time_secret')
@@ -298,6 +310,23 @@ describe('AI 工具接入 (console)', () => {
     expect(document.activeElement).toBe(search.element)
     expect(catalog.get('.ai-capabilities__mode').text()).toContain('提交修改')
     expect(catalog.find('.ai-capabilities__mode.is-read').exists()).toBe(false)
+  })
+
+  it('keeps the setup tab free of connected banners and telemetry counters while showing the new-chat hint', async () => {
+    owner.value = { userId: 7, username: 'admin', roles: ['PLATFORM_ADMIN'], permissions: ['*'] }
+    mocks.list.mockResolvedValue({ data: [connection] })
+    mocks.capabilities.mockResolvedValue({ data: [
+      { name: 'reachai_project_onboarding_start', description: '接入业务系统', readOnly: false },
+    ] })
+    const workspace = useSidebarWorkspace()
+    workspace.setWorkspace('developer')
+    await mountPage()
+
+    expect(document.querySelector('[data-testid="platform-ai-connected-notice"]')).toBeNull()
+    expect(wrapper!.get('.ai-setup').text()).not.toContain('使用中的凭据')
+    expect(wrapper!.get('.ai-setup').text()).not.toContain('今日调用')
+    expect(wrapper!.get('.ai-setup').text()).not.toContain('待我审核')
+    expect(wrapper!.get('.ai-setup__examples').text()).toContain('新开对话直接说需求即可；若未明确提到 ReachAI，AI 会在首次对话时先向你确认是否使用 ReachAI 处理')
   })
 
   it('provides portable Codex and Claude Code setup without embedding a secret', () => {

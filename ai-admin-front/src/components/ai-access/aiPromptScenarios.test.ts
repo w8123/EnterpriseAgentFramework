@@ -72,9 +72,18 @@ describe('aiPromptScenarios', () => {
     expect(missingAiPromptVariables(scenario, { projectCode: 'orders' }).map(item => item.name)).toEqual(['workflowKey'])
     expect(missingAiPromptVariables(scenario, { workflowKey: 'wf-order-sync' })).toEqual([])
 
-    const text = renderAiPrompt(scenario, { projectCode: 'orders', workflowKey: 'wf-order-sync' })
+    const text = renderAiPrompt(scenario, {
+      projectCode: 'orders',
+      workflowKey: 'wf-order-sync',
+      selectedNodes: 'score_py（Python 评分，code）',
+      validationIssues: '[score_py] 缺少输出字段',
+      requirement: '修复评分节点输出',
+    })
     expect(text).toContain('reachai_integration_guide（topic="workflow-draft"，projectCode="orders"）')
     expect(text).toContain('workflowKey="wf-order-sync"')
+    expect(text).toContain('当前选中节点：score_py（Python 评分，code）')
+    expect(text).toContain('当前草稿阻断项：[score_py] 缺少输出字段')
+    expect(text).toContain('我的需求：修复评分节点输出')
     expect(text).not.toMatch(/\{\{/)
   })
 

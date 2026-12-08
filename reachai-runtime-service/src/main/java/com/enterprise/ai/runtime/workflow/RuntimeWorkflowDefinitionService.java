@@ -251,22 +251,21 @@ public class RuntimeWorkflowDefinitionService {
             throw new IllegalArgumentException("仅代码定义（SDK）的 Workflow 使用参数热调接口");
         }
         Map<String, Object> extra = RuntimeSdkWorkflowHotTuneSupport.parseExtra(current.getExtraJson(), HOT_TUNE_JSON);
-        String baseGraph = extra.get("sdkBaseGraphSpecJson") instanceof String raw && StringUtils.hasText(raw)
+        String baseGraph = extra.get(RuntimeSdkWorkflowHotTuneSupport.BASE_GRAPH_KEY) instanceof String raw && StringUtils.hasText(raw)
                 ? raw
                 : current.getGraphSpecJson();
-        if (!extra.containsKey("sdkBaseGraphSpecJson") && StringUtils.hasText(baseGraph)) {
-            extra.put("sdkBaseGraphSpecJson", baseGraph);
-        }
-        String mergedGraph = RuntimeSdkWorkflowHotTuneSupport.validateAndApply(baseGraph, overrides, HOT_TUNE_JSON);
+        Map<String, Map<String, Object>> normalizedOverrides =
+                RuntimeSdkWorkflowHotTuneSupport.normalizeOverrides(overrides);
+        String mergedGraph = RuntimeSdkWorkflowHotTuneSupport.validateAndApply(baseGraph, normalizedOverrides, HOT_TUNE_JSON);
         mergedGraph = documentCanonicalizer.canonicalizeGraphSpecJson(mergedGraph);
-        if (overrides == null || overrides.isEmpty()) {
+        if (normalizedOverrides.isEmpty()) {
             extra.remove(RuntimeSdkWorkflowHotTuneSupport.EXTRA_KEY);
+            extra.remove(RuntimeSdkWorkflowHotTuneSupport.BASE_GRAPH_KEY);
         } else {
-            Map<String, Object> copy = new LinkedHashMap<>();
-            overrides.forEach((k, v) -> {
-                if (k != null && v != null && !v.isEmpty()) copy.put(k.trim(), new LinkedHashMap<>(v));
-            });
-            extra.put(RuntimeSdkWorkflowHotTuneSupport.EXTRA_KEY, copy);
+            if (StringUtils.hasText(baseGraph)) {
+                extra.put(RuntimeSdkWorkflowHotTuneSupport.BASE_GRAPH_KEY, baseGraph);
+            }
+            extra.put(RuntimeSdkWorkflowHotTuneSupport.EXTRA_KEY, normalizedOverrides);
         }
         try {
             current.setExtraJson(HOT_TUNE_JSON.writeValueAsString(extra));

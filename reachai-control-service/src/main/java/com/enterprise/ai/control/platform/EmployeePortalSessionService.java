@@ -5,6 +5,8 @@ import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionServic
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -42,6 +44,7 @@ public class EmployeePortalSessionService {
 
     private final Map<String, Entry> tickets = new ConcurrentHashMap<>();
     private final Map<String, Entry> sessions = new ConcurrentHashMap<>();
+    private final Map<String, String> sessionsByDigest = new ConcurrentHashMap<>();
     private final SecureRandom secureRandom = new SecureRandom();
     private final ReentrantReadWriteLock sessionCommitGate = new ReentrantReadWriteLock();
     private final Clock clock;
@@ -95,15 +98,21 @@ public class EmployeePortalSessionService {
 
     /** Used only for pending confirmations: never persist a live portal bearer token. */
     public Optional<Issued> sessionByDigest(String digest) {
-        if (digest == null || !digest.matches("[0-9a-f]{64}")) return Optional.empty();
-        for (String token : sessions.keySet()) {
-            if (java.security.MessageDigest.isEqual(
-                    AiToolConnectionService.sha256Hex(token).getBytes(java.nio.charset.StandardCharsets.US_ASCII),
-                    digest.getBytes(java.nio.charset.StandardCharsets.US_ASCII))) {
-                return session(token);
-            }
+        if (digest == null || !digest.matches("[0-9a-f]{64}")) {
+            return Optional.empty();
         }
-        return Optional.empty();
+        String token = sessionsByDigest.get(digest);
+        if (token == null) {
+            return Optional.empty();
+        }
+        Optional<Issued> resolved = session(token);
+        if (resolved.isEmpty() || !MessageDigest.isEqual(
+                AiToolConnectionService.sha256Hex(resolved.get().value()).getBytes(StandardCharsets.US_ASCII),
+                digest.getBytes(StandardCharsets.US_ASCII))) {
+            sessionsByDigest.remove(digest, token);
+            return Optional.empty();
+        }
+        return resolved;
     }
 
     /** The live session behind a portal token, with its chat grant and expiry. */
@@ -111,23 +120,31 @@ public class EmployeePortalSessionService {
         if (token == null || token.isBlank()) {
             return Optional.empty();
         }
-        Entry entry = sessions.get(token.trim());
+        String trimmed = token.trim();
+        Entry entry = sessions.get(trimmed);
         if (entry == null) {
             return Optional.empty();
         }
         if (entry.expired(clock.instant()) || !active(entry.chat())) {
-            sessions.remove(token.trim());
+            removeSessionEntry(trimmed, entry);
             return Optional.empty();
         }
-        return Optional.of(new Issued(token.trim(), entry.expiresAt(), entry.owner(), entry.chat()));
+        return Optional.of(new Issued(trimmed, entry.expiresAt(), entry.owner(), entry.chat()));
     }
 
     public void end(String token) {
         if (token != null) {
+            String trimmed = token.trim();
             var lock = sessionCommitGate.writeLock();
             lock.lock();
-            try { sessions.remove(token.trim()); }
-            finally { lock.unlock(); }
+            try {
+                Entry removed = sessions.remove(trimmed);
+                if (removed != null && removed.tokenDigest() != null) {
+                    sessionsByDigest.remove(removed.tokenDigest(), trimmed);
+                }
+            } finally {
+                lock.unlock();
+            }
         }
     }
 
@@ -158,10 +175,26 @@ public class EmployeePortalSessionService {
         });
     }
 
+    int sessionDigestIndexSize() {
+        return sessionsByDigest.size();
+    }
+
+    int sessionCount() {
+        return sessions.size();
+    }
+
     private Issued put(Map<String, Entry> store, EmployeeOwner owner, ChatGrant chat, Duration ttl) {
         Instant now = clock.instant();
         if (store.size() >= MAX_ENTRIES) {
-            store.values().removeIf(entry -> entry.expired(now));
+            if (store == sessions) {
+                for (Map.Entry<String, Entry> item : sessions.entrySet()) {
+                    if (item.getValue().expired(now)) {
+                        removeSessionEntry(item.getKey(), item.getValue());
+                    }
+                }
+            } else {
+                store.values().removeIf(entry -> entry.expired(now));
+            }
             if (store.size() >= MAX_ENTRIES) {
                 throw new IllegalStateException("too many open employee portal sessions");
             }
@@ -172,8 +205,20 @@ public class EmployeePortalSessionService {
             expiresAt = chat.sourceExpiresAt();
         }
         if (!now.isBefore(expiresAt)) throw new PlatformEmbedTokenException("embed token is expired");
-        store.put(value, new Entry(owner, chat, expiresAt));
+        if (store == sessions) {
+            String digest = AiToolConnectionService.sha256Hex(value);
+            sessions.put(value, new Entry(owner, chat, expiresAt, digest));
+            sessionsByDigest.put(digest, value);
+        } else {
+            store.put(value, new Entry(owner, chat, expiresAt, null));
+        }
         return new Issued(value, expiresAt, owner, chat);
+    }
+
+    private void removeSessionEntry(String token, Entry entry) {
+        if (sessions.remove(token, entry) && entry.tokenDigest() != null) {
+            sessionsByDigest.remove(entry.tokenDigest(), token);
+        }
     }
 
     private boolean active(ChatGrant chat) {
@@ -193,7 +238,7 @@ public class EmployeePortalSessionService {
         return HexFormat.of().formatHex(bytes);
     }
 
-    private record Entry(EmployeeOwner owner, ChatGrant chat, Instant expiresAt) {
+    private record Entry(EmployeeOwner owner, ChatGrant chat, Instant expiresAt, String tokenDigest) {
         boolean expired(Instant now) {
             return !now.isBefore(expiresAt);
         }

@@ -1,7 +1,10 @@
 package com.enterprise.ai.reach.sdk.client;
 
 import com.enterprise.ai.reach.sdk.auth.ReachAiProjectRequestSigner;
+import com.enterprise.ai.reach.sdk.capability.ReachBusinessRefusal;
 import com.enterprise.ai.reach.sdk.workflow.ReachWorkflow;
+import com.enterprise.ai.reach.sdk.workflow.ReachWorkflowCall;
+import com.enterprise.ai.reach.sdk.workflow.ReachWorkflowResult;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -72,16 +75,86 @@ public final class ReachWorkflowClient {
 
     @SuppressWarnings("unchecked")
     public <I, O> WorkflowExecutionResult run(ReachWorkflow<I, O> workflow, I input) {
+        return run(workflow, input, RunOptions.defaults());
+    }
+
+    @SuppressWarnings("unchecked")
+    public <I, O> WorkflowExecutionResult run(ReachWorkflow<I, O> workflow, I input, RunOptions options) {
         Objects.requireNonNull(workflow, "workflow");
-        Map<String, Object> inputMap;
-        if (input == null) {
-            inputMap = Collections.<String, Object>emptyMap();
-        } else if (workflow.isInputWrapped() && workflow.getInputName() != null) {
-            inputMap = Collections.<String, Object>singletonMap(workflow.getInputName(), input);
-        } else {
-            inputMap = json.convertValue(input, Map.class);
+        Map<String, Object> inputMap = toWorkflowInputMap(workflow, input);
+        return run(workflow.getCode(), inputMap, options);
+    }
+
+    /**
+     * Executes a code-declared {@link ReachWorkflow} and maps the published execution outcome into
+     * a strongly typed {@link ReachWorkflowResult}, preserving waiting/approval states and
+     * {@link ReachBusinessRefusal} public messages consistently with {@link ReachAiPublishedTools#bind}.
+     */
+    public <I, O> ReachWorkflowResult<O> runTyped(ReachWorkflow<I, O> workflow, I input) {
+        return runTyped(workflow, input, RunOptions.defaults());
+    }
+
+    public <I, O> ReachWorkflowResult<O> runTyped(ReachWorkflow<I, O> workflow, I input, RunOptions options) {
+        Objects.requireNonNull(workflow, "workflow");
+        WorkflowExecutionResult raw;
+        try {
+            raw = run(workflow, input, options);
+        } catch (RuntimeException failure) {
+            return ReachWorkflowResult.failure("WORKFLOW_TRANSPORT_ERROR", null, null, failure);
         }
-        return run(workflow.getCode(), inputMap, RunOptions.defaults());
+        String runId = raw.getExecutionId();
+        String traceId = raw.getTraceId();
+        if (raw.isBusinessRefused()) {
+            return ReachWorkflowResult.refused(new ReachBusinessRefusal(raw.getPublicMessage()), runId, traceId);
+        }
+        if (raw.isWaiting()) {
+            String waitingId = firstText(raw.getInteractionId(), runId);
+            if (waitingId != null) {
+                return ReachWorkflowResult.pending(waitingId, runId, traceId);
+            }
+            return ReachWorkflowResult.failure("WORKFLOW_WAITING_ID_MISSING", runId, traceId, null);
+        }
+        if (!raw.isSuccess()) {
+            String code = firstText(raw.getCode(), "WORKFLOW_EXECUTION_FAILED");
+            Exception cause = raw.getErrorMessage() == null ? null : new IllegalStateException(raw.getErrorMessage());
+            return ReachWorkflowResult.failure(code, runId, traceId, cause);
+        }
+        Class<O> outputType = workflow.getOutputType();
+        if (raw.getStructuredOutput() != null) {
+            try {
+                return ReachWorkflowResult.success(raw.structuredOutputAs(outputType), runId, traceId);
+            } catch (RuntimeException mismatch) {
+                return ReachWorkflowResult.failure("WORKFLOW_OUTPUT_CONTRACT_MISMATCH", runId, traceId, mismatch);
+            }
+        }
+        if (outputType == String.class) {
+            @SuppressWarnings("unchecked")
+            O textOutput = (O) raw.getAnswer();
+            return ReachWorkflowResult.success(textOutput, runId, traceId);
+        }
+        return ReachWorkflowResult.failure("WORKFLOW_OUTPUT_MISSING", runId, traceId, null);
+    }
+
+    /** Binds a code-declared {@link ReachWorkflow} to a reusable typed {@link ReachWorkflowCall}. */
+    public <I, O> ReachWorkflowCall<I, O> bind(ReachWorkflow<I, O> workflow) {
+        return bind(workflow, RunOptions.defaults());
+    }
+
+    public <I, O> ReachWorkflowCall<I, O> bind(ReachWorkflow<I, O> workflow, RunOptions baseOptions) {
+        Objects.requireNonNull(workflow, "workflow");
+        final RunOptions effective = baseOptions == null ? RunOptions.defaults() : baseOptions;
+        return input -> runTyped(workflow, input, effective);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <I, O> Map<String, Object> toWorkflowInputMap(ReachWorkflow<I, O> workflow, I input) {
+        if (input == null) {
+            return Collections.<String, Object>emptyMap();
+        }
+        if (workflow.isInputWrapped() && workflow.getInputName() != null) {
+            return Collections.<String, Object>singletonMap(workflow.getInputName(), input);
+        }
+        return json.convertValue(input, Map.class);
     }
 
     public WorkflowExecutionResult start(String workflowCode, Map<String, Object> inputs) {
@@ -241,9 +314,20 @@ public final class ReachWorkflowClient {
                 }));
             }
             List<BatchItemResult> results = new ArrayList<BatchItemResult>(batchInputs.size());
+            boolean interrupted = false;
             for (int i = 0; i < futures.size(); i++) {
+                if (interrupted) {
+                    futures.get(i).cancel(true);
+                    results.add(new BatchItemResult(i, false, null, "Batch execution interrupted"));
+                    continue;
+                }
                 try {
                     results.add(futures.get(i).get());
+                } catch (InterruptedException ex) {
+                    interrupted = true;
+                    Thread.currentThread().interrupt();
+                    futures.get(i).cancel(true);
+                    results.add(new BatchItemResult(i, false, null, "Batch execution interrupted"));
                 } catch (Exception ex) {
                     results.add(new BatchItemResult(i, false, null, ex.getMessage()));
                 }
@@ -331,6 +415,9 @@ public final class ReachWorkflowClient {
                 .callbackUrl(base.getCallbackUrl())
                 .callbackSecret(base.getCallbackSecret())
                 .webhookFormat(base.getWebhookFormat());
+        if (base.getConversationId() != null && !base.getConversationId().trim().isEmpty()) {
+            copy.conversationId(base.getConversationId().trim() + "#" + index);
+        }
         if (base.getIdempotencyKey() != null && !base.getIdempotencyKey().trim().isEmpty()) {
             copy.idempotencyKey(base.getIdempotencyKey().trim() + "#" + index);
         }
@@ -404,6 +491,9 @@ public final class ReachWorkflowClient {
         if (effective.getWebhookFormat() != null && !effective.getWebhookFormat().trim().isEmpty()) {
             body.put("webhookFormat", effective.getWebhookFormat().trim());
         }
+        if (effective.getConversationId() != null && !effective.getConversationId().trim().isEmpty()) {
+            body.put("conversationId", effective.getConversationId().trim());
+        }
         return body;
     }
 
@@ -452,6 +542,9 @@ public final class ReachWorkflowClient {
                 textOrNull(node, "errorMessage"),
                 textOrNull(node, "idempotencyKey"),
                 textOrNull(node, "businessKey"),
+                textOrNull(node, "conversationId"),
+                node.has("conversationVariables") && node.get("conversationVariables").isObject()
+                        ? node.get("conversationVariables") : null,
                 json);
     }
 
@@ -561,7 +654,9 @@ public final class ReachWorkflowClient {
             }
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) {
-                throw new IOException("ReachAI workflow stream returned HTTP " + status);
+                String errorText = readBounded(connection.getErrorStream());
+                String detail = errorText == null || errorText.trim().isEmpty() ? "" : ": " + truncateError(errorText);
+                throw new IOException("ReachAI workflow stream returned HTTP " + status + detail);
             }
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
@@ -620,6 +715,11 @@ public final class ReachWorkflowClient {
         }
     }
 
+    private static String truncateError(String raw) {
+        String singleLine = raw.replace('\r', ' ').replace('\n', ' ').trim();
+        return singleLine.length() > 512 ? singleLine.substring(0, 512) + "..." : singleLine;
+    }
+
     public static final class RunOptions {
         private Long versionId;
         private String message;
@@ -630,6 +730,7 @@ public final class ReachWorkflowClient {
         private String callbackUrl;
         private String callbackSecret;
         private String webhookFormat;
+        private String conversationId;
 
         public static RunOptions defaults() {
             return new RunOptions();
@@ -680,6 +781,11 @@ public final class ReachWorkflowClient {
             return this;
         }
 
+        public RunOptions conversationId(String conversationId) {
+            this.conversationId = conversationId;
+            return this;
+        }
+
         public Long getVersionId() { return versionId; }
         public String getMessage() { return message; }
         public Long getTimeoutMs() { return timeoutMs; }
@@ -689,6 +795,7 @@ public final class ReachWorkflowClient {
         public String getCallbackUrl() { return callbackUrl; }
         public String getCallbackSecret() { return callbackSecret; }
         public String getWebhookFormat() { return webhookFormat; }
+        public String getConversationId() { return conversationId; }
     }
 
     public static final class BatchItemResult {
@@ -730,6 +837,8 @@ public final class ReachWorkflowClient {
         private final String errorMessage;
         private final String idempotencyKey;
         private final String businessKey;
+        private final String conversationId;
+        private final JsonNode conversationVariables;
         private final ObjectMapper mapper;
 
         WorkflowExecutionResult(String executionId,
@@ -751,6 +860,8 @@ public final class ReachWorkflowClient {
                                 String errorMessage,
                                 String idempotencyKey,
                                 String businessKey,
+                                String conversationId,
+                                JsonNode conversationVariables,
                                 ObjectMapper mapper) {
             this.executionId = executionId;
             this.traceId = traceId;
@@ -771,6 +882,8 @@ public final class ReachWorkflowClient {
             this.errorMessage = errorMessage;
             this.idempotencyKey = idempotencyKey;
             this.businessKey = businessKey;
+            this.conversationId = conversationId;
+            this.conversationVariables = conversationVariables;
             this.mapper = mapper;
         }
 
@@ -793,6 +906,20 @@ public final class ReachWorkflowClient {
         public String getErrorMessage() { return errorMessage; }
         public String getIdempotencyKey() { return idempotencyKey; }
         public String getBusinessKey() { return businessKey; }
+        public String getConversationId() { return conversationId; }
+        public JsonNode getConversationVariables() { return conversationVariables; }
+
+        public boolean isBusinessRefused() {
+            return !success && ReachBusinessRefusal.CODE.equals(code) && getPublicMessage() != null;
+        }
+
+        public String getPublicMessage() {
+            if (success || !ReachBusinessRefusal.CODE.equals(code)) {
+                return null;
+            }
+            String candidate = firstText(errorMessage, answer);
+            return ReachBusinessRefusal.isPublicMessage(candidate) ? candidate.trim() : null;
+        }
 
         public <T> T structuredOutputAs(Class<T> type) {
             Objects.requireNonNull(type, "type");
