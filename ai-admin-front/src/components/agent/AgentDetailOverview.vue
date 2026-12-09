@@ -103,6 +103,7 @@ function riskClass(value?: string) {
 <template>
   <div class="agent-overview-layout">
     <div class="agent-overview-main">
+      <slot name="before-main" />
       <WorkbenchPanel
         class="overview-panel decision-panel"
         title="对话与决策"

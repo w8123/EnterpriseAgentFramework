@@ -1,6 +1,6 @@
 import { controlRequest } from './request'
 
-export type PlatformAiToolKind = 'CODEX' | 'CLAUDE_CODE' | 'OTHER'
+export type PlatformAiToolKind = 'WORKBUDDY' | 'CODEX' | 'CLAUDE_CODE' | 'OTHER'
 
 export interface PlatformAiConnection {
   id: number
@@ -12,6 +12,7 @@ export interface PlatformAiConnection {
   expiresAt: string
   lastUsedAt?: string | null
   revokedAt?: string | null
+  permissionsOutdated?: boolean
 }
 
 export interface CreatedPlatformAiConnection {
@@ -29,6 +30,22 @@ export function createPlatformAiConnection(body: { label: string; toolKind: Plat
 
 export function revokePlatformAiConnection(id: number) {
   return controlRequest.post<PlatformAiConnection>(`/api/me/ai-connections/${id}/revoke`, null, { errorFeedback: 'local' })
+}
+
+export function enablePlatformAiConnection(id: number) {
+  return controlRequest.post<PlatformAiConnection>(`/api/me/ai-connections/${id}/enable`, null, { errorFeedback: 'local' })
+}
+
+export function updatePlatformAiConnection(id: number, body: { label: string; ttlDays: number }) {
+  return controlRequest.put<PlatformAiConnection>(`/api/me/ai-connections/${id}`, body, { errorFeedback: 'local' })
+}
+
+export function syncPlatformAiConnectionPermissions(id: number) {
+  return controlRequest.post<PlatformAiConnection>(`/api/me/ai-connections/${id}/sync-permissions`, null, { errorFeedback: 'local' })
+}
+
+export function deletePlatformAiConnection(id: number) {
+  return controlRequest.delete<void>(`/api/me/ai-connections/${id}`, { errorFeedback: 'local' })
 }
 
 /** 「我能办的事」: what a connection created now could do with this account's permissions. */

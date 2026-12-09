@@ -970,6 +970,207 @@ class McpPlatformProtocolServiceTest {
         assertFalse(result.output().toString().contains("private"));
     }
 
+    @Test
+    void readOnlyDiagnosticToolsEnforceCompositeAndGlobalPermissionsAndDispatchCleanly() {
+        var fixture = fixture();
+        var resourceGrants = mock(com.enterprise.ai.control.mcp.application.port.McpPlatformResourceGrantsReadPort.class);
+        var activityReads = mock(com.enterprise.ai.control.mcp.application.port.McpPlatformActivityReadPort.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(fixture.service, "resourceGrants", resourceGrants);
+        org.springframework.test.util.ReflectionTestUtils.setField(fixture.service, "activityReads", activityReads);
+        var opsReads = (com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort)
+                org.springframework.test.util.ReflectionTestUtils.getField(fixture.service, "opsReads");
+        var models = (com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort)
+                org.springframework.test.util.ReflectionTestUtils.getField(fixture.service, "models");
+        var modelWrites = (com.enterprise.ai.control.mcp.application.port.McpPlatformModelWritePort)
+                org.springframework.test.util.ReflectionTestUtils.getField(fixture.service, "modelWrites");
+
+        // 1. SDK readiness requires agent:read + workflow:read + platform:read
+        for (var partial : List.of(identity("agent:read", "workflow:read"), identity("agent:read", "platform:read"),
+                identity("workflow:read", "platform:read"))) {
+            assertTrue(fixture.service.visibleTools(partial).stream()
+                    .noneMatch(tool -> "reachai_agent_sdk_readiness".equals(tool.get("name"))));
+            assertThrows(McpDomainException.class,
+                    () -> fixture.service.callTool(partial, "reachai_agent_sdk_readiness", Map.of("agentId", "agent-1")));
+        }
+        var sdkActor = identity("agent:read", "workflow:read", "platform:read");
+        doReturn(ResponseEntity.ok(Map.of("ready", true))).when(fixture.reads).getAgentSdkReadiness(sdkActor.session(), "agent-1");
+        assertTrue(fixture.service.callTool(sdkActor, "reachai_agent_sdk_readiness", Map.of("agentId", "agent-1")).success());
+        verify(fixture.reads).getAgentSdkReadiness(sdkActor.session(), "agent-1");
+
+        // 2. SDK registration attempts requires agent:read + platform:read
+        assertThrows(McpDomainException.class, () -> fixture.service.callTool(identity("agent:read"),
+                "reachai_agent_sdk_registration_attempts", Map.of("projectId", 3L, "projectCode", "orders")));
+        var attemptsActor = identity("agent:read", "platform:read");
+        doReturn(ResponseEntity.ok(List.of(Map.of("agentKey", "sdk-order-agent"))))
+                .when(fixture.reads).listAgentSdkRegistrationAttempts(attemptsActor.session(), 3L, "orders");
+        assertTrue(fixture.service.callTool(attemptsActor, "reachai_agent_sdk_registration_attempts",
+                Map.of("projectId", 3, "projectCode", "orders")).success());
+        verify(fixture.reads).listAgentSdkRegistrationAttempts(attemptsActor.session(), 3L, "orders");
+
+        // 3 & 4. Workflow external API status & keys require workflow:read
+        var wfReader = identity("workflow:read");
+        doReturn(ResponseEntity.ok(Map.of("enabled", true))).when(fixture.reads).getWorkflowExternalApi(wfReader.session(), "wf-1");
+        doReturn(ResponseEntity.ok(List.of(Map.of("keyHint", "rk_***1234")))).when(fixture.reads).listWorkflowExternalApiKeys(wfReader.session(), "wf-1");
+        assertTrue(fixture.service.callTool(wfReader, "reachai_workflow_external_api_get", Map.of("workflowId", "wf-1")).success());
+        assertTrue(fixture.service.callTool(wfReader, "reachai_workflow_external_api_keys_list", Map.of("workflowId", "wf-1")).success());
+
+        // 5. HTTP egress hosts requires GLOBAL platform:admin (rejects project-scoped platform:admin)
+        var projectScopedAdmin = identity("platform:admin");
+        assertTrue(fixture.service.visibleTools(projectScopedAdmin).stream()
+                .noneMatch(tool -> "reachai_http_egress_hosts_list".equals(tool.get("name"))));
+        assertThrows(McpDomainException.class,
+                () -> fixture.service.callTool(projectScopedAdmin, "reachai_http_egress_hosts_list", Map.of()));
+        var globalAdmin = new ConnectionIdentity(19L, "CODEX", new PlatformAuthenticatedSession(
+                projectScopedAdmin.session().user(), "pai_global", LocalDateTime.now().plusHours(1),
+                List.of("ADMIN"), List.of("platform:admin"),
+                List.of(new PlatformPermissionGrant("platform:admin", "GLOBAL", "*"))));
+        doReturn(ResponseEntity.ok(List.of(Map.of("hostPattern", "erp.internal"))))
+                .when(fixture.reads).listHttpEgressHosts(globalAdmin.session());
+        assertTrue(fixture.service.callTool(globalAdmin, "reachai_http_egress_hosts_list", Map.of()).success());
+
+        // 6. Project resource grants requires platform:read
+        var platformReader = identity("platform:read");
+        doReturn(ResponseEntity.ok(Map.of("projectCode", "orders", "modelAliases", List.of("default"))))
+                .when(resourceGrants).getProjectResourceGrants(platformReader.session(), "orders");
+        assertTrue(fixture.service.callTool(platformReader, "reachai_project_resource_grants_get",
+                Map.of("projectCode", "orders")).success());
+        verify(resourceGrants).getProjectResourceGrants(platformReader.session(), "orders");
+
+        // 7-11. MCP usage cost, routes, activity, activity insights & employee access by project require mcp-hub:read
+        var hubReader = identity("mcp-hub:read");
+        doReturn(ResponseEntity.ok(Map.of("totalCost", "1.20"))).when(opsReads)
+                .read(eq(hubReader.session()), eq(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.Read.MCP_USAGE_COST), eq(null), any());
+        doReturn(ResponseEntity.ok(Map.of("directHitCount", 8))).when(opsReads)
+                .read(eq(hubReader.session()), eq(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.Read.MCP_USAGE_ROUTES), eq(null), any());
+        doReturn(ResponseEntity.ok(Map.of("projectCode", "orders", "publishedCount", 2))).when(opsReads)
+                .read(eq(hubReader.session()), eq(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.Read.EMPLOYEE_ACCESS_BY_PROJECT), eq(null), any());
+        doReturn(ResponseEntity.ok(Map.of("totalEvents", 42))).when(activityReads).report(hubReader.session(), 14, "orders");
+        doReturn(ResponseEntity.ok(List.of(Map.of("title", "高频查单")))).when(activityReads).insights(hubReader.session(), "orders");
+
+        assertTrue(fixture.service.callTool(hubReader, "reachai_mcp_usage_cost", Map.of("days", 7, "projectCode", "orders")).success());
+        assertTrue(fixture.service.callTool(hubReader, "reachai_mcp_usage_routes", Map.of("days", 7, "projectCode", "orders")).success());
+        assertTrue(fixture.service.callTool(hubReader, "reachai_mcp_employee_access_by_project", Map.of("projectCode", "orders")).success());
+        assertTrue(fixture.service.callTool(hubReader, "reachai_mcp_usage_activity", Map.of("days", 14, "projectCode", "orders")).success());
+        assertTrue(fixture.service.callTool(hubReader, "reachai_mcp_usage_activity_insights", Map.of("projectCode", "orders")).success());
+
+        // 12. Model price checks project-scoped model access first before reading price
+        var modelReader = identity("model:read");
+        when(models.get(modelReader.session(), "m-denied"))
+                .thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN, "denied"));
+        assertThrows(McpDomainException.class,
+                () -> fixture.service.callTool(modelReader, "reachai_model_price_get", Map.of("modelId", "m-denied")));
+        verify(modelWrites, never()).price("m-denied");
+
+        doReturn(ResponseEntity.ok(Map.of("id", "m-1", "projectCode", "orders"))).when(models).get(modelReader.session(), "m-1");
+        doReturn(ResponseEntity.ok(Map.of("modelId", "m-1", "inputPricePer1k", "0.002"))).when(modelWrites).price("m-1");
+        assertTrue(fixture.service.callTool(modelReader, "reachai_model_price_get", Map.of("modelId", "m-1")).success());
+        verify(modelWrites).price("m-1");
+
+        // All 12 new diagnostic tools are strictly read-only
+        var superUser = identity("*");
+        for (String toolName : List.of("reachai_agent_sdk_readiness", "reachai_agent_sdk_registration_attempts",
+                "reachai_workflow_external_api_get", "reachai_workflow_external_api_keys_list",
+                "reachai_http_egress_hosts_list", "reachai_project_resource_grants_get",
+                "reachai_mcp_usage_cost", "reachai_mcp_usage_routes",
+                "reachai_mcp_usage_activity", "reachai_mcp_usage_activity_insights",
+                "reachai_mcp_employee_access_by_project", "reachai_model_price_get")) {
+            assertNull(fixture.service.recordWriteIntent(superUser, toolName));
+            var descriptor = fixture.service.visibleTools(superUser).stream()
+                    .filter(item -> toolName.equals(item.get("name"))).findFirst().orElseThrow();
+            assertEquals(true, ((Map<?, ?>) descriptor.get("annotations")).get("readOnlyHint"));
+        }
+    }
+
+    @Test
+    void remainingReadOnlyDiagnosticToolsEnforceExactPermissionsAndDispatchCleanly() {
+        var fixture = fixture();
+        var aiCoding = (McpPlatformAiCodingService)
+                org.springframework.test.util.ReflectionTestUtils.getField(fixture.service, "aiCoding");
+        var embed = (McpPlatformEmbedService)
+                org.springframework.test.util.ReflectionTestUtils.getField(fixture.service, "embed");
+
+        // 1. AI coding credential policy admits platform:read OR workflow:read
+        var wfReader = identity("workflow:read");
+        doReturn(ResponseEntity.ok(Map.of("projectId", 3L, "mode", "PROJECT_SCOPED")))
+                .when(aiCoding).credentialPolicy(wfReader, 3L);
+        assertTrue(fixture.service.callTool(wfReader, "reachai_ai_coding_credential_policy_get", Map.of("projectId", 3)).success());
+        verify(aiCoding).credentialPolicy(wfReader, 3L);
+
+        // 2. Page action effect review requires embed:read + embed:manage + workflow:publish
+        for (var partial : List.of(identity("embed:read", "embed:manage"),
+                identity("embed:read", "workflow:publish"), identity("embed:manage", "workflow:publish"))) {
+            assertTrue(fixture.service.visibleTools(partial).stream()
+                    .noneMatch(tool -> "reachai_page_action_effect_review_get".equals(tool.get("name"))));
+            assertThrows(McpDomainException.class, () -> fixture.service.callTool(partial,
+                    "reachai_page_action_effect_review_get",
+                    Map.of("projectCode", "orders", "pageKey", "order-list", "actionKey", "fill-filter")));
+        }
+        var effectActor = identity("embed:read", "embed:manage", "workflow:publish");
+        doReturn(ResponseEntity.ok(Map.of("currentRevision", 2L)))
+                .when(embed).pageActionEffectReview(effectActor, "orders", "order-list", "fill-filter");
+        assertTrue(fixture.service.callTool(effectActor, "reachai_page_action_effect_review_get",
+                Map.of("projectCode", "orders", "pageKey", "order-list", "actionKey", "fill-filter")).success());
+        verify(embed).pageActionEffectReview(effectActor, "orders", "order-list", "fill-filter");
+
+        // 3. Personal memory identity links requires GLOBAL platform:admin AND GLOBAL identity:business-user:manage
+        var projectUserManager = identity("platform:admin", "identity:business-user:manage");
+        assertTrue(fixture.service.visibleTools(projectUserManager).stream()
+                .noneMatch(tool -> "reachai_personal_memory_identity_links".equals(tool.get("name"))));
+        assertThrows(McpDomainException.class, () -> fixture.service.callTool(projectUserManager,
+                "reachai_personal_memory_identity_links", Map.of("bindingId", 9)));
+        var globalUserAdmin = new ConnectionIdentity(19L, "CODEX", new PlatformAuthenticatedSession(
+                projectUserManager.session().user(), "pai_global_mem", LocalDateTime.now().plusHours(1),
+                List.of("ADMIN"), List.of("platform:admin", "identity:business-user:manage"),
+                List.of(new PlatformPermissionGrant("platform:admin", "GLOBAL", "*"),
+                        new PlatformPermissionGrant("identity:business-user:manage", "GLOBAL", "*"))));
+        doReturn(ResponseEntity.ok(Map.of("items", List.of(), "hasMore", false)))
+                .when(embed).personalMemoryIdentityLinks(globalUserAdmin, 9L, 10);
+        assertTrue(fixture.service.callTool(globalUserAdmin, "reachai_personal_memory_identity_links",
+                Map.of("bindingId", 9, "offset", 10)).success());
+        verify(embed).personalMemoryIdentityLinks(globalUserAdmin, 9L, 10);
+
+        // 4 & 5. Learned flows and pending learned flows require agent:read
+        var agentReader = identity("agent:read");
+        doReturn(ResponseEntity.ok(List.of(Map.of("flowKey", "direct-order-query"))))
+                .when(fixture.reads).listAgentLearnedFlows(agentReader.session(), "agent-1", 14);
+        doReturn(ResponseEntity.ok(List.of(Map.of("projectCode", "orders"))))
+                .when(fixture.reads).listPendingLearnedFlows(agentReader.session(), "orders", 30);
+        assertTrue(fixture.service.callTool(agentReader, "reachai_agent_learned_flows",
+                Map.of("agentId", "agent-1", "days", 14)).success());
+        assertTrue(fixture.service.callTool(agentReader, "reachai_learned_flows_pending",
+                Map.of("projectCode", "orders", "days", 30)).success());
+
+        // 6 & 7. Project evals summary admits project agent:evaluate; evaluator suites requires GLOBAL agent:evaluate
+        var scopedEval = identity("agent:evaluate");
+        doReturn(ResponseEntity.ok(Map.of("projects", List.of())))
+                .when(fixture.reads).getProjectEvalSummary(scopedEval.session(), "orders");
+        assertTrue(fixture.service.callTool(scopedEval, "reachai_project_evals_summary",
+                Map.of("projectCode", "orders")).success());
+        assertTrue(fixture.service.visibleTools(scopedEval).stream()
+                .noneMatch(tool -> "reachai_eval_evaluator_suites".equals(tool.get("name"))));
+        assertThrows(McpDomainException.class,
+                () -> fixture.service.callTool(scopedEval, "reachai_eval_evaluator_suites", Map.of()));
+
+        var globalEval = new ConnectionIdentity(19L, "CODEX", new PlatformAuthenticatedSession(
+                scopedEval.session().user(), "pai_global_eval", LocalDateTime.now().plusHours(1),
+                List.of("EVALUATOR"), List.of("agent:evaluate"),
+                List.of(new PlatformPermissionGrant("agent:evaluate", "GLOBAL", "*"))));
+        doReturn(ResponseEntity.ok(List.of(Map.of("suiteKey", "default-judge"))))
+                .when(fixture.reads).listEvalEvaluatorSuites(globalEval.session());
+        assertTrue(fixture.service.callTool(globalEval, "reachai_eval_evaluator_suites", Map.of()).success());
+
+        var superUser = identity("*");
+        for (String toolName : List.of("reachai_ai_coding_credential_policy_get",
+                "reachai_page_action_effect_review_get", "reachai_personal_memory_identity_links",
+                "reachai_agent_learned_flows", "reachai_learned_flows_pending",
+                "reachai_project_evals_summary", "reachai_eval_evaluator_suites")) {
+            assertNull(fixture.service.recordWriteIntent(superUser, toolName));
+            var descriptor = fixture.service.visibleTools(superUser).stream()
+                    .filter(item -> toolName.equals(item.get("name"))).findFirst().orElseThrow();
+            assertEquals(true, ((Map<?, ?>) descriptor.get("annotations")).get("readOnlyHint"));
+        }
+    }
+
     private static Fixture fixture() {
         var connections = mock(PlatformAiConnectionService.class);
         var reads = mock(McpPlatformReadPort.class);

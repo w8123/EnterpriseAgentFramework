@@ -11,8 +11,7 @@
         :collapsed="isProjectHeaderCollapsed"
       >
         <template #actions>
-          <AiHandoffButton v-if="canCreateProject" scenario="project-onboarding" />
-          <LiquidGlassButton v-if="canCreateProject" type="primary" :icon="Plus" source="wallpaper" @click="openAccessDialog('sdk')">接入项目</LiquidGlassButton>
+          <LiquidGlassButton v-if="canCreateProject" type="primary" :icon="Plus" source="wallpaper" @click="openAccessDialog('ai')">接入项目</LiquidGlassButton>
         </template>
       </PageHeader>
 
@@ -139,8 +138,8 @@
                   <p>{{ hasActiveFilters ? '试试其他关键词，或清除筛选查看全部项目。' : '通过 SDK 注册或 API 扫描接入你的第一个项目。' }}</p>
                 </div>
                 <div class="empty-actions">
-                  <el-button v-if="hasActiveFilters" @click="resetFilters">清除筛选</el-button>
-                  <el-button v-else-if="canCreateProject" type="primary" :icon="Plus" @click="openAccessDialog('sdk')">接入项目</el-button>
+                  <LiquidGlassButton v-if="hasActiveFilters" @click="resetFilters">清除筛选</LiquidGlassButton>
+                  <LiquidGlassButton v-else-if="canCreateProject" type="primary" :icon="Plus" @click="openAccessDialog('ai')">接入项目</LiquidGlassButton>
                 </div>
               </div>
             </div>
@@ -153,109 +152,151 @@
     <AppDialog
       v-model="accessDialogVisible"
       title="接入项目"
-      description="选择接入方式，配置项目与业务系统的连接信息。"
       class="project-access-dialog"
-      width="760px"
+      :width="accessDialogMode === 'ai' ? '680px' : '760px'"
+      align-center
       destroy-on-close
       :close-on-click-modal="!saving"
       :close-on-press-escape="!saving"
       :show-close="!saving"
     >
-      <LiquidGlassTabs v-model="accessDialogTab" class="access-dialog-tabs">
-        <el-tab-pane label="SDK 接入" name="sdk">
-          <el-form :model="sdkForm" label-position="top" :disabled="saving" novalidate class="project-access-form">
-            <div class="app-overlay-form-grid">
-              <el-form-item label="项目名称" required>
-                <el-input v-model="sdkForm.name" placeholder="如：智能客服平台" />
-              </el-form-item>
-              <el-form-item label="项目编码" required>
-                <el-input v-model="sdkForm.projectCode" placeholder="如：customer-service" />
-              </el-form-item>
-              <el-form-item label="环境">
-                <el-input v-model="sdkForm.environment" placeholder="dev / test / prod" />
-              </el-form-item>
-              <el-form-item label="负责人">
-                <el-input v-model="sdkForm.owner" placeholder="负责人姓名" />
-              </el-form-item>
-              <el-form-item label="可见性">
-                <LiquidGlassSelect v-model="sdkForm.visibility" dropdown-title="项目可见性" aria-label="项目可见性">
-                  <el-option v-for="opt in VISIBILITY_SELECT_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
-                </LiquidGlassSelect>
-              </el-form-item>
-              <el-form-item label="业务系统后端地址" required>
-                <el-input v-model="sdkForm.baseUrl" placeholder="http://localhost:8080" />
-                <small>填写 ReachAI 服务端可以访问的业务系统后端地址。</small>
-              </el-form-item>
-              <el-form-item label="业务技术栈">
-                <LiquidGlassSelect v-model="sdkForm.sdkLanguage" aria-label="业务技术栈" dropdown-title="业务技术栈">
-                  <el-option v-for="option in sdkAccessLanguageOptions" :key="option.value" v-bind="option" />
-                </LiquidGlassSelect>
-              </el-form-item>
-            </div>
-            <LiquidGlassNotice
-              title="创建后可在列表中继续接入"
-              type="info"
-              description="项目创建后显示为「待接入」。接入令牌在 72 小时内可成功使用一次，业务服务首次注册成功后，项目会变为「已注册」。"
+      <template #header="{ titleId }">
+        <div class="project-dialog-header">
+          <span :id="titleId" class="el-dialog__title">{{ accessDialogTitle }}</span>
+          <div class="project-dialog-header__actions">
+            <template v-if="accessDialogMode === 'ai'">
+              <LiquidGlassButton
+                link
+                size="small"
+                source="backdrop"
+                class="project-dialog-header__action"
+                data-testid="project-access-manual"
+                @click="switchAccessDialogMode('manual', 'sdk')"
+              >手动接入</LiquidGlassButton>
+              <span class="project-dialog-header__sep" aria-hidden="true" />
+              <LiquidGlassButton
+                link
+                size="small"
+                source="backdrop"
+                class="project-dialog-header__action"
+                data-testid="project-access-openapi"
+                @click="switchAccessDialogMode('manual', 'scan')"
+              >导入 OpenAPI</LiquidGlassButton>
+            </template>
+            <LiquidGlassButton
+              v-else
+              link
+              size="small"
               source="backdrop"
-            />
-            <LiquidGlassNotice
-              v-if="enrollmentError"
-              :title="enrollmentError"
-              type="error"
-              source="backdrop"
-            />
-          </el-form>
-        </el-tab-pane>
+              :icon="MagicStick"
+              :disabled="saving"
+              class="project-dialog-header__action"
+              data-testid="project-access-back-ai"
+              @click="switchAccessDialogMode('ai')"
+            >返回 AI 接入</LiquidGlassButton>
+          </div>
+        </div>
+      </template>
 
-        <el-tab-pane label="OpenAPI 导入" name="scan">
-          <el-form label-position="top" :disabled="saving" class="project-access-form">
-            <div class="app-overlay-form-grid">
-              <el-form-item label="项目名称" required class="app-overlay-form-grid__full">
-                <el-input v-model="scanForm.name" placeholder="如 legacy-crm" />
-              </el-form-item>
-              <el-form-item label="项目编码">
-                <el-input v-model="scanForm.projectCode" placeholder="如 order-service" />
-              </el-form-item>
-              <el-form-item label="接入方式">
-                <LiquidGlassSelect v-model="scanForm.projectKind" dropdown-title="接入方式" aria-label="扫描项目接入方式">
-                  <el-option v-for="opt in PROJECT_KIND_SELECT_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
-                </LiquidGlassSelect>
-              </el-form-item>
-              <el-form-item label="环境">
-                <el-input v-model="scanForm.environment" placeholder="dev / test / prod" />
-              </el-form-item>
-              <el-form-item label="负责人">
-                <el-input v-model="scanForm.owner" placeholder="负责人姓名" />
-              </el-form-item>
-              <el-form-item label="业务系统后端地址" required>
-                <el-input v-model="scanForm.baseUrl" placeholder="http://localhost:18602" />
-                <small>填写 ReachAI 服务端可以访问的业务系统后端地址。</small>
-              </el-form-item>
-              <el-form-item label="可见性">
-                <LiquidGlassSelect v-model="scanForm.visibility" dropdown-title="项目可见性" aria-label="扫描项目可见性">
-                  <el-option v-for="opt in VISIBILITY_SELECT_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
-                </LiquidGlassSelect>
-              </el-form-item>
-              <el-form-item label="OpenAPI 文档" class="app-overlay-form-grid__full" :required="scanForm.projectKind !== 'REGISTERED'">
-                <div class="openapi-document-picker">
-                  <input
-                    ref="openapiFileInput"
-                    type="file"
-                    class="openapi-document-input"
-                    :accept="OPENAPI_DOCUMENT_ACCEPT"
-                    aria-label="选择 OpenAPI 文档"
-                    @change="handleOpenApiFileChange"
-                  />
-                  <LiquidGlassButton @click="openapiFileInput?.click()">选择文件</LiquidGlassButton>
-                  <span class="form-hint">{{ scanForm.specFile || '未选择，支持 .json / .yaml / .yml，最大 5MB' }}</span>
-                </div>
-                <div class="form-hint">Java / Spring 项目推荐改用 SDK 接入；没有 SDK 的系统上传 Swagger / OpenAPI 导出的文档即可。</div>
-              </el-form-item>
-            </div>
-          </el-form>
-        </el-tab-pane>
-      </LiquidGlassTabs>
-      <template #footer>
+      <AiHandoffPanel
+        v-if="accessDialogMode === 'ai'"
+        :active="accessDialogVisible && accessDialogMode === 'ai'"
+        scenario="project-onboarding"
+      />
+
+      <template v-else>
+        <p class="project-dialog-subtitle">选择手动方式，配置项目与业务系统的连接信息。</p>
+        <LiquidGlassTabs v-model="accessDialogTab" class="access-dialog-tabs">
+          <el-tab-pane label="SDK 接入" name="sdk">
+            <el-form :model="sdkForm" label-position="top" :disabled="saving" novalidate class="project-access-form">
+              <div class="app-overlay-form-grid">
+                <el-form-item label="项目名称" required>
+                  <el-input v-model="sdkForm.name" placeholder="如：智能客服平台" />
+                </el-form-item>
+                <el-form-item label="项目编码" required>
+                  <el-input v-model="sdkForm.projectCode" placeholder="如：customer-service" />
+                </el-form-item>
+                <el-form-item label="环境">
+                  <el-input v-model="sdkForm.environment" placeholder="dev / test / prod" />
+                </el-form-item>
+                <el-form-item label="负责人">
+                  <el-input v-model="sdkForm.owner" placeholder="负责人姓名" />
+                </el-form-item>
+                <el-form-item label="可见性">
+                  <LiquidGlassSelect v-model="sdkForm.visibility" dropdown-title="项目可见性" aria-label="项目可见性">
+                    <el-option v-for="opt in VISIBILITY_SELECT_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
+                  </LiquidGlassSelect>
+                </el-form-item>
+                <el-form-item label="业务系统后端地址" required>
+                  <el-input v-model="sdkForm.baseUrl" placeholder="http://localhost:8080" />
+                  <small>填写 ReachAI 服务端可以访问的业务系统后端地址。</small>
+                </el-form-item>
+                <el-form-item label="业务技术栈">
+                  <LiquidGlassSelect v-model="sdkForm.sdkLanguage" aria-label="业务技术栈" dropdown-title="业务技术栈">
+                    <el-option v-for="option in sdkAccessLanguageOptions" :key="option.value" v-bind="option" />
+                  </LiquidGlassSelect>
+                </el-form-item>
+              </div>
+              <LiquidGlassNotice
+                title="创建后可在列表中继续接入"
+                type="info"
+                description="项目创建后显示为「待接入」。接入令牌在 72 小时内可成功使用一次，业务服务首次注册成功后，项目会变为「已注册」。"
+                source="backdrop"
+              />
+              <LiquidGlassNotice
+                v-if="enrollmentError"
+                :title="enrollmentError"
+                type="error"
+                source="backdrop"
+              />
+            </el-form>
+          </el-tab-pane>
+
+          <el-tab-pane label="OpenAPI 导入" name="scan">
+            <el-form label-position="top" :disabled="saving" class="project-access-form">
+              <div class="app-overlay-form-grid">
+                <el-form-item label="项目名称" required>
+                  <el-input v-model="scanForm.name" placeholder="如 legacy-crm" />
+                </el-form-item>
+                <el-form-item label="项目编码">
+                  <el-input v-model="scanForm.projectCode" placeholder="如 order-service" />
+                </el-form-item>
+                <el-form-item label="环境">
+                  <el-input v-model="scanForm.environment" placeholder="dev / test / prod" />
+                </el-form-item>
+                <el-form-item label="负责人">
+                  <el-input v-model="scanForm.owner" placeholder="负责人姓名" />
+                </el-form-item>
+                <el-form-item label="业务系统后端地址" required>
+                  <el-input v-model="scanForm.baseUrl" placeholder="http://localhost:18602" />
+                  <small>填写 ReachAI 服务端可以访问的业务系统后端地址。</small>
+                </el-form-item>
+                <el-form-item label="可见性">
+                  <LiquidGlassSelect v-model="scanForm.visibility" dropdown-title="项目可见性" aria-label="扫描项目可见性">
+                    <el-option v-for="opt in VISIBILITY_SELECT_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
+                  </LiquidGlassSelect>
+                </el-form-item>
+                <el-form-item label="OpenAPI 文档" class="app-overlay-form-grid__full" required>
+                  <div class="openapi-document-picker">
+                    <input
+                      ref="openapiFileInput"
+                      type="file"
+                      class="openapi-document-input"
+                      :accept="OPENAPI_DOCUMENT_ACCEPT"
+                      aria-label="选择 OpenAPI 文档"
+                      @change="handleOpenApiFileChange"
+                    />
+                    <LiquidGlassButton @click="openapiFileInput?.click()">选择文件</LiquidGlassButton>
+                    <span class="form-hint">{{ scanForm.specFile || '未选择，支持 .json / .yaml / .yml，最大 5MB' }}</span>
+                  </div>
+                  <div class="form-hint">Java / Spring 项目推荐改用 SDK 接入；没有 SDK 的系统上传 Swagger / OpenAPI 导出的文档即可。</div>
+                </el-form-item>
+              </div>
+            </el-form>
+          </el-tab-pane>
+        </LiquidGlassTabs>
+      </template>
+      <template v-if="accessDialogMode === 'manual'" #footer>
         <LiquidGlassButton :disabled="saving" @click="accessDialogVisible = false">取消</LiquidGlassButton>
         <LiquidGlassButton
           v-if="accessDialogTab === 'sdk'"
@@ -278,28 +319,74 @@
 
     <AppDialog
       v-model="enrollmentDialogVisible"
-      :title="enrollmentProject ? `SDK 接入 · ${enrollmentProject.name}` : 'SDK 接入'"
-      :description="enrollmentRegistered ? '业务服务已完成首次注册。' : '项目已保存在项目管理，当前待接入。业务服务首次注册成功后，状态会自动更新为「已注册」。'"
-      width="720px"
+      :title="enrollmentDialogTitle"
+      :width="enrollmentDialogMode === 'ai' && !enrollmentRegistered ? '680px' : '720px'"
+      align-center
       destroy-on-close
       :close-on-click-modal="!regenerating"
       :close-on-press-escape="!regenerating"
       :show-close="!regenerating"
       @close="clearEnrollment"
     >
-      <el-form label-width="120px" novalidate class="enrollment-dialog-form">
-        <LiquidGlassNotice v-if="retryEnrollmentError" :title="retryEnrollmentError" type="error" source="backdrop" />
-        <p v-if="!issuedEnrollment && !enrollmentRegistered">
-          已保存且仍有效的令牌可以继续使用。{{ canCreateProject ? '重新生成会使此前尚未使用的令牌失效。' : '需要新令牌时，请联系有项目写权限的管理员。' }}
-        </p>
-        <p v-if="!enrollmentRegistered" class="enrollment-ai-handoff">
-          <span>可按下方步骤手动接入，也可在业务代码仓库中把接入说明交给已连接 ReachAI 的 AI 工具。</span>
-          <AiHandoffButton
-            scenario="project-workbench-onboarding"
-            size="small"
+      <template #header="{ titleId }">
+        <div class="project-dialog-header">
+          <span :id="titleId" class="el-dialog__title">{{ enrollmentDialogTitle }}</span>
+          <div v-if="!enrollmentRegistered" class="project-dialog-header__actions">
+            <LiquidGlassButton
+              v-if="enrollmentDialogMode === 'ai'"
+              link
+              size="small"
+              source="backdrop"
+              class="project-dialog-header__action"
+              data-testid="enrollment-switch-manual"
+              @click="enrollmentDialogMode = 'manual'"
+            >手动接入与令牌</LiquidGlassButton>
+            <LiquidGlassButton
+              v-else
+              link
+              size="small"
+              source="backdrop"
+              :icon="MagicStick"
+              :disabled="regenerating"
+              class="project-dialog-header__action"
+              data-testid="enrollment-switch-ai"
+              @click="enrollmentDialogMode = 'ai'"
+            >返回 AI 接入</LiquidGlassButton>
+          </div>
+        </div>
+      </template>
+
+      <LiquidGlassNotice
+        v-if="enrollmentRegistered"
+        type="success"
+        title="业务服务已完成首次注册"
+        description="项目状态已更新为「已注册」，可以进入项目详情继续核对能力同步与页面对话。"
+        source="backdrop"
+      />
+
+      <AiHandoffPanel
+        v-else-if="enrollmentDialogMode === 'ai'"
+        :active="enrollmentDialogVisible && enrollmentDialogMode === 'ai' && !enrollmentRegistered"
+        scenario="project-workbench-onboarding"
+        :context="{ projectCode: enrollmentProject?.projectCode }"
+      >
+        <template #notice>
+          <LiquidGlassNotice
+            type="info"
             source="backdrop"
-            :context="{ projectCode: enrollmentProject?.projectCode }"
+            title="项目当前待接入"
+            description="在业务仓库把任务说明发给 AI，完成 SDK 安装、令牌配置并启动服务后，状态会自动更新为「已注册」。"
           />
+        </template>
+      </AiHandoffPanel>
+
+      <el-form v-else label-width="120px" novalidate class="enrollment-dialog-form">
+        <p class="project-dialog-subtitle">
+          项目已保存在项目管理，当前待接入。业务服务首次注册成功后，状态会自动更新为「已注册」。
+        </p>
+        <LiquidGlassNotice v-if="retryEnrollmentError" :title="retryEnrollmentError" type="error" source="backdrop" />
+        <p v-if="!issuedEnrollment">
+          已保存且仍有效的令牌可以继续使用。{{ canCreateProject ? '重新生成会使此前尚未使用的令牌失效。' : '需要新令牌时，请联系有项目写权限的管理员。' }}
         </p>
         <h3>1. 安装业务 SDK</h3>
         <el-form-item label="业务技术栈">
@@ -317,7 +404,7 @@
         <el-form-item label="项目编码">
           <el-input :model-value="enrollmentProject?.projectCode" readonly />
         </el-form-item>
-        <template v-if="issuedEnrollment && !enrollmentRegistered">
+        <template v-if="issuedEnrollment">
           <el-form-item label="失效时间">
             <el-input :model-value="formatDate(issuedEnrollment.expiresAt)" readonly />
           </el-form-item>
@@ -345,16 +432,22 @@
         <h3>3. 回到项目管理</h3>
         <p>显示「已注册」后，进入「项目详情 → 项目接入工作台」，继续声明业务方法、配置身份与网关、同步能力并验收。</p>
       </el-form>
-      <template #footer>
-        <template v-if="issuedEnrollment && !enrollmentRegistered">
-          <LiquidGlassButton @click="enrollmentTokenVisible = !enrollmentTokenVisible">
-            {{ enrollmentTokenVisible ? '隐藏接入令牌' : '显示接入令牌' }}
-          </LiquidGlassButton>
-          <LiquidGlassButton @click="copyEnrollmentToken">复制接入令牌</LiquidGlassButton>
+      <template v-if="enrollmentRegistered || enrollmentDialogMode === 'manual'" #footer>
+        <template v-if="enrollmentRegistered">
+          <LiquidGlassButton v-if="enrollmentProject?.projectCode" type="primary" @click="goRegisteredDetail">进入项目详情</LiquidGlassButton>
+          <LiquidGlassButton @click="enrollmentDialogVisible = false">关闭</LiquidGlassButton>
         </template>
-        <LiquidGlassButton v-if="enrollmentLanguage === 'java'" :type="issuedEnrollment && !enrollmentRegistered ? 'primary' : undefined" @click="copyEnrollmentSnippet">复制 Starter 配置</LiquidGlassButton>
-        <LiquidGlassButton v-if="!issuedEnrollment && !enrollmentRegistered && canCreateProject" type="primary" :loading="regenerating" @click="regenerateEnrollment">重新生成接入令牌</LiquidGlassButton>
-        <LiquidGlassButton :disabled="regenerating" @click="enrollmentDialogVisible = false">关闭</LiquidGlassButton>
+        <template v-else>
+          <template v-if="issuedEnrollment">
+            <LiquidGlassButton @click="enrollmentTokenVisible = !enrollmentTokenVisible">
+              {{ enrollmentTokenVisible ? '隐藏接入令牌' : '显示接入令牌' }}
+            </LiquidGlassButton>
+            <LiquidGlassButton @click="copyEnrollmentToken">复制接入令牌</LiquidGlassButton>
+          </template>
+          <LiquidGlassButton v-if="enrollmentLanguage === 'java'" :type="issuedEnrollment ? 'primary' : undefined" @click="copyEnrollmentSnippet">复制 Starter 配置</LiquidGlassButton>
+          <LiquidGlassButton v-if="!issuedEnrollment && canCreateProject" type="primary" :loading="regenerating" @click="regenerateEnrollment">重新生成接入令牌</LiquidGlassButton>
+          <LiquidGlassButton :disabled="regenerating" @click="enrollmentDialogVisible = false">关闭</LiquidGlassButton>
+        </template>
       </template>
     </AppDialog>
   </div>
@@ -367,6 +460,7 @@ import { useRouter } from 'vue-router'
 import { isAxiosError } from 'axios'
 import { ElMessage } from 'element-plus'
 import {
+  MagicStick,
   Plus,
   RefreshRight,
   Search,
@@ -376,7 +470,7 @@ import MetricStrip from '@/components/common/MetricStrip.vue'
 import type { MetricStripItem } from '@/components/common/glassWorkbench'
 import { LiquidGlassButton, LiquidGlassInput, LiquidGlassSelect, LiquidGlassTable, LiquidGlassNotice, LiquidGlassTabs } from '@/components/common/liquid-glass'
 import PageHeader from '@/components/common/PageHeader.vue'
-import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
+import AiHandoffPanel from '@/components/ai-access/AiHandoffPanel.vue'
 import { projectCapabilityWorkspaceLocation } from '@/views/capability/businessCapabilityRoutes'
 import SdkArtifactInstall from '@/views/registry/components/SdkArtifactInstall.vue'
 import { sdkGuideUrls } from '@/views/registry/sdkAccessWizardViewModel'
@@ -394,7 +488,6 @@ import { issueRegistryEnrollment } from '@/api/registry'
 import type { ScanProject, ScanProjectUpsertRequest } from '@/types/scanProject'
 import type { RegistryEnrollmentToken, RegistryProjectRegisterRequest } from '@/types/registry'
 import {
-  PROJECT_KIND_SELECT_OPTIONS,
   VISIBILITY_SELECT_OPTIONS,
   formatProjectKindLabel,
   formatScanStatusLabel,
@@ -416,8 +509,10 @@ const statusFilter = ref<ScanProjectListQuery['status'] | ScanProjectListQuery['
 const currentPage = ref(1)
 const pageSize = ref(10)
 const accessDialogVisible = ref(false)
+const accessDialogMode = ref<'ai' | 'manual'>('ai')
 const accessDialogTab = ref<'sdk' | 'scan'>('sdk')
 const enrollmentDialogVisible = ref(false)
+const enrollmentDialogMode = ref<'ai' | 'manual'>('ai')
 const issuedEnrollment = ref<RegistryEnrollmentToken | null>(null)
 const enrollmentProject = ref<(RegistryProjectRegisterRequest & { projectId?: number }) | null>(null)
 const enrollmentTokenVisible = ref(false)
@@ -459,8 +554,21 @@ async function loadSdkArtifacts() {
   }
 }
 
-watch(enrollmentDialogVisible, (visible) => {
-  if (visible && !sdkArtifactManifest.value) void loadSdkArtifacts()
+const accessDialogTitle = computed(() => {
+  if (accessDialogMode.value === 'ai') return '接入项目'
+  return accessDialogTab.value === 'scan' ? '导入 OpenAPI' : '手动接入项目'
+})
+
+const enrollmentDialogTitle = computed(() => {
+  if (!enrollmentProject.value) return '继续接入'
+  if (enrollmentDialogMode.value === 'ai' && !enrollmentRegistered.value) {
+    return `继续接入 · ${enrollmentProject.value.name}`
+  }
+  return `SDK 接入 · ${enrollmentProject.value.name}`
+})
+
+watch([enrollmentDialogVisible, enrollmentDialogMode], ([visible, mode]) => {
+  if (visible && mode === 'manual' && !sdkArtifactManifest.value) void loadSdkArtifacts()
 })
 
 /** 限制表格主体高度，使横向滚动条落在视口内（靠近浏览器窗口底部），无需先滚到卡片最底 */
@@ -562,6 +670,7 @@ function clearEnrollment() {
   enrollmentTokenVisible.value = false
   retryEnrollmentError.value = ''
   enrollmentRegistrationConfirmed.value = false
+  enrollmentDialogMode.value = 'ai'
 }
 
 async function copyEnrollmentToken() {
@@ -738,12 +847,24 @@ function handleSearch() {
   loadProjects()
 }
 
-function openAccessDialog(tab: 'sdk' | 'scan' = 'sdk') {
+function openAccessDialog(target: 'ai' | 'sdk' | 'scan' = 'ai') {
   enrollmentError.value = ''
   resetSdkForm()
   applyScanForm(createEmptyScanForm())
-  accessDialogTab.value = tab
+  if (target === 'ai') {
+    accessDialogMode.value = 'ai'
+    accessDialogTab.value = 'sdk'
+  } else {
+    accessDialogMode.value = 'manual'
+    accessDialogTab.value = target
+  }
   accessDialogVisible.value = true
+}
+
+function switchAccessDialogMode(mode: 'ai' | 'manual', tab?: 'sdk' | 'scan') {
+  if (saving.value) return
+  accessDialogMode.value = mode
+  if (tab) accessDialogTab.value = tab
 }
 
 async function saveSdkProject() {
@@ -772,6 +893,7 @@ async function saveSdkProject() {
     enrollmentTokenVisible.value = false
     ElMessage.success('已保存为待接入项目，接入令牌已生成')
     accessDialogVisible.value = false
+    enrollmentDialogMode.value = 'manual'
     enrollmentDialogVisible.value = true
     await showCreatedProject(data.projectCode)
   } catch (error) {
@@ -808,7 +930,16 @@ function continueEnrollment(project: ScanProject) {
     contextPath: project.contextPath || '',
   }
   enrollmentLanguage.value = project.sdkLanguage || 'java'
+  enrollmentDialogMode.value = 'ai'
   enrollmentDialogVisible.value = true
+}
+
+function goRegisteredDetail() {
+  const projectCode = enrollmentProject.value?.projectCode
+  enrollmentDialogVisible.value = false
+  if (projectCode) {
+    router.push(`/registry/projects/${encodeURIComponent(projectCode)}`)
+  }
 }
 
 async function regenerateEnrollment() {
@@ -858,7 +989,7 @@ async function handleOpenApiFileChange(event: Event) {
 }
 
 async function saveScanProject() {
-  if (!scanForm.name.trim() || !scanForm.baseUrl.trim() || (scanForm.projectKind !== 'REGISTERED' && !scanForm.specContent)) {
+  if (!scanForm.name.trim() || !scanForm.baseUrl.trim() || !scanForm.specContent) {
     ElMessage.warning('请填写项目名称、业务系统后端地址，并上传 OpenAPI 文档')
     return
   }
@@ -866,8 +997,9 @@ async function saveScanProject() {
   try {
     const payload = {
       ...scanForm,
-      specFile: scanForm.specContent ? scanForm.specFile || null : null,
-      specContent: scanForm.specContent || null,
+      projectKind: 'SCAN' as const,
+      specFile: scanForm.specFile || null,
+      specContent: scanForm.specContent,
       contextPath: scanForm.contextPath || '',
     }
     await createScanProject(payload)
@@ -1261,6 +1393,39 @@ function goDetail(project: ScanProject) {
   }
 }
 
+.project-dialog-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.project-dialog-header__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.project-dialog-header__action {
+  font-size: 13px;
+}
+
+.project-dialog-header__sep {
+  inline-size: 1px;
+  block-size: 12px;
+  background: var(--border-divider);
+}
+
+.project-dialog-subtitle {
+  margin: 0 0 16px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
 .access-dialog-tabs {
   margin-block-end: 0;
 }
@@ -1283,13 +1448,6 @@ function goDetail(project: ScanProject) {
 
 .project-access-form :deep(.el-radio-group) {
   flex-wrap: wrap;
-}
-
-.enrollment-ai-handoff {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
 }
 
 .enrollment-config-textarea :deep(.el-textarea__inner) {

@@ -98,7 +98,7 @@ export function useRegistryProjectDetailNavigation(deps: UseRegistryProjectDetai
 
   function goCapabilityRetrofit() {
     router.push({
-      name: 'CapabilityRetrofitWorkbench',
+      name: 'ProjectRetrofitRecords',
       params: { projectCode: deps.project.value?.projectCode || projectCode.value },
     })
   }

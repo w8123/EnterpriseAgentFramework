@@ -58,6 +58,24 @@ public class RuntimeAgentService {
 
     public record EmbedIdentityView(String id, String projectCode, String keySlug, Boolean enabled) { }
 
+    /** Lightweight Agent projection for Flow Evolution (1 SQL query, zero per-agent config/freshness N+1). */
+    public List<EvolutionAgentSummary> listEvolutionAgents(String projectCode) {
+        var query = Wrappers.<RuntimeAgentEntity>lambdaQuery()
+                .select(RuntimeAgentEntity::getId, RuntimeAgentEntity::getProjectId,
+                        RuntimeAgentEntity::getProjectCode, RuntimeAgentEntity::getName,
+                        RuntimeAgentEntity::getActiveConfigVersionId);
+        if (StringUtils.hasText(projectCode)) {
+            query.eq(RuntimeAgentEntity::getProjectCode, projectCode.trim());
+        }
+        return mapper.selectList(query).stream()
+                .map(a -> new EvolutionAgentSummary(
+                        a.getId(), a.getProjectId(), a.getProjectCode(), a.getName(), a.getActiveConfigVersionId()))
+                .toList();
+    }
+
+    public record EvolutionAgentSummary(String id, Long projectId, String projectCode, String name,
+                                        Long activeConfigVersionId) { }
+
     public Optional<RuntimeAgentView> findById(String id) {
         if (!StringUtils.hasText(id)) {
             return Optional.empty();

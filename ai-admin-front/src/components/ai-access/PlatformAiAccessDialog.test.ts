@@ -10,6 +10,10 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   create: vi.fn(),
   revoke: vi.fn(),
+  syncPermissions: vi.fn(),
+  enable: vi.fn(),
+  update: vi.fn(),
+  remove: vi.fn(),
   capabilities: vi.fn(),
   calls: vi.fn(),
   listApprovals: vi.fn(),
@@ -19,6 +23,10 @@ vi.mock('@/api/platformAiConnections', () => ({
   listPlatformAiConnections: mocks.list,
   createPlatformAiConnection: mocks.create,
   revokePlatformAiConnection: mocks.revoke,
+  syncPlatformAiConnectionPermissions: mocks.syncPermissions,
+  enablePlatformAiConnection: mocks.enable,
+  updatePlatformAiConnection: mocks.update,
+  deletePlatformAiConnection: mocks.remove,
   listPlatformAiCapabilities: mocks.capabilities,
   listPlatformAiCalls: mocks.calls,
 }))
@@ -82,6 +90,10 @@ beforeEach(() => {
   mocks.list.mockResolvedValue({ data: [] })
   mocks.create.mockResolvedValue({ data: { connection, token: 'rpi_one_time_secret' } })
   mocks.revoke.mockResolvedValue({ data: { ...connection, status: 'REVOKED' } })
+  mocks.syncPermissions.mockResolvedValue({ data: { ...connection, permissionsOutdated: false } })
+  mocks.enable.mockResolvedValue({ data: { ...connection, status: 'ACTIVE' } })
+  mocks.update.mockResolvedValue({ data: { ...connection, status: 'ACTIVE' } })
+  mocks.remove.mockResolvedValue({ data: undefined })
   mocks.capabilities.mockResolvedValue({ data: [] })
   mocks.calls.mockResolvedValue({ data: [] })
   mocks.listApprovals.mockResolvedValue({ data: [] })
@@ -163,6 +175,34 @@ describe('PlatformAiAccessDialog', () => {
     expect(mocks.revoke).toHaveBeenCalledWith(19)
     expect(mocks.list).toHaveBeenCalledTimes(2)
     expect(wrapper!.emitted('changed')).toEqual([[]])
+  })
+
+  it('enables, edits, and deletes non-active credentials inside the dialog and emits changed', async () => {
+    const revoked = { ...connection, id: 21, label: '已停用凭据', status: 'REVOKED' as const }
+    const expired = { ...connection, id: 22, label: '已过期凭据', status: 'EXPIRED' as const }
+    mocks.list.mockResolvedValue({ data: [revoked, expired] })
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+
+    await openDialog()
+    await openTab('访问凭据')
+    const rows = [...document.querySelectorAll('[data-testid="credential-row"]')]
+    expect([...rows[0].querySelectorAll('button')].map(item => item.textContent?.trim())).toEqual(['启用', '删除'])
+    expect([...rows[1].querySelectorAll('button')].map(item => item.textContent?.trim())).toEqual(['编辑', '删除'])
+
+    ;(rows[0].querySelectorAll('button')[0] as HTMLButtonElement).click()
+    await flushPromises()
+    expect(mocks.enable).toHaveBeenCalledWith(21)
+
+    ;(rows[1].querySelectorAll('button')[0] as HTMLButtonElement).click()
+    await flushPromises()
+    button('保存并恢复使用').click()
+    await flushPromises()
+    expect(mocks.update).toHaveBeenCalledWith(22, { label: '已过期凭据', ttlDays: 180 })
+
+    ;(rows[1].querySelectorAll('button')[1] as HTMLButtonElement).click()
+    await flushPromises()
+    expect(mocks.remove).toHaveBeenCalledWith(22)
+    expect(wrapper!.emitted('changed')).toHaveLength(3)
   })
 
   it('cancels in-flight secret creation safely when signed-in user changes', async () => {

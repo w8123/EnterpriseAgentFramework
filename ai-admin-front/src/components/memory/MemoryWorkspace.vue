@@ -77,16 +77,23 @@
       </div>
     </aside>
 
-    <section class="memory-main" aria-label="记忆内容">
-      <header class="memory-main__head">
-        <div class="memory-main__heading">
+    <section class="memory-main" :class="{ 'memory-main--mobile': isMobile }" aria-label="记忆内容">
+      <header v-if="!isMobile || page.items.length > 0 || Boolean(searchedKeyword)" class="memory-main__head" :class="{ 'memory-main__head--mobile': isMobile }">
+        <div v-if="!isMobile" class="memory-main__heading">
           <div class="memory-main__title"><h2>{{ selectionTitle }}</h2><span class="memory-main__count">{{ page.total }} 条</span></div>
           <p class="memory-main__hint">{{ selectionHint }}</p>
         </div>
+        <span v-else class="memory-main__count">{{ page.total }} 条记忆</span>
         <LiquidGlassButton source="backdrop" type="primary" :icon="Plus" @click="openCreate">新增记忆</LiquidGlassButton>
       </header>
 
-      <form class="memory-main__search" role="search" aria-label="搜索记忆" @submit.prevent="loadMemories">
+      <form
+        v-if="!isMobile || page.items.length > 3 || Boolean(searchedKeyword)"
+        class="memory-main__search"
+        role="search"
+        aria-label="搜索记忆"
+        @submit.prevent="loadMemories"
+      >
         <LiquidGlassInput
           v-model="keyword"
           source="backdrop"
@@ -94,9 +101,10 @@
           clearable
           placeholder="搜索记忆的标题或内容"
           aria-label="搜索记忆"
+          @change="isMobile ? loadMemories() : undefined"
           @clear="loadMemories"
         />
-        <LiquidGlassButton source="backdrop" native-type="submit">搜索</LiquidGlassButton>
+        <LiquidGlassButton v-if="!isMobile" source="backdrop" native-type="submit">搜索</LiquidGlassButton>
       </form>
 
       <div v-if="error && page.items.length" class="memory-main__error" role="alert">{{ error }}</div>
@@ -146,16 +154,16 @@
         </div>
       </div>
 
-      <footer class="memory-main__foot">
-        <span class="memory-main__privacy"><el-icon aria-hidden="true"><Lock /></el-icon><span>记忆用于个性化 AI 回答，请勿存入密码或密钥。</span></span>
+      <footer v-if="!isMobile || tree.total > 0" class="memory-main__foot">
+        <span v-if="!isMobile" class="memory-main__privacy"><el-icon aria-hidden="true"><Lock /></el-icon><span>记忆用于个性化 AI 回答，请勿存入密码或密钥。</span></span>
         <span class="memory-main__foot-actions">
-          <LiquidGlassButton v-if="api.exportJson" source="backdrop" link :icon="Download" @click="downloadExport">导出</LiquidGlassButton>
+          <LiquidGlassButton v-if="!isMobile && api.exportJson" source="backdrop" link :icon="Download" @click="downloadExport">导出</LiquidGlassButton>
           <LiquidGlassButton v-if="tree.total" source="backdrop" link type="danger" :loading="erasing" @click="eraseAll">{{ props.systemScoped ? '清空本系统记忆' : '清空全部' }}</LiquidGlassButton>
         </span>
       </footer>
     </section>
 
-    <AppDialog v-model="editorVisible" :title="editingId ? '编辑记忆' : '新增记忆'" width="560px">
+    <AppDialog v-model="editorVisible" :title="editingId ? '编辑记忆' : '新增记忆'" width="min(560px, 94vw)">
       <el-form label-position="top">
         <el-form-item label="放在哪里" required>
           <LiquidGlassSelect v-model="form.groupId" source="backdrop" style="width: 100%" placeholder="选择分组" aria-label="记忆分组">
@@ -166,7 +174,7 @@
         </el-form-item>
         <el-form-item label="标题（可选）"><el-input v-model="form.title" maxlength="256" /></el-form-item>
         <el-form-item label="内容" required>
-          <el-input v-model="form.content" type="textarea" :rows="5" maxlength="16000" show-word-limit />
+          <el-input v-model="form.content" type="textarea" :rows="5" maxlength="16000" show-word-limit placeholder="记下常用偏好或工作背景（请勿存入密码或密钥）" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -175,7 +183,7 @@
       </template>
     </AppDialog>
 
-    <AppDialog v-model="groupVisible" :title="groupForm.id ? '编辑分组' : `在「${groupForm.layerName}」下新建分组`" width="460px" @closed="restoreGroupFocus">
+    <AppDialog v-model="groupVisible" :title="groupForm.id ? '编辑分组' : `在「${groupForm.layerName}」下新建分组`" width="min(460px, 94vw)" @closed="restoreGroupFocus">
       <el-form label-position="top">
         <el-form-item label="分组名" required><el-input v-model="groupForm.name" maxlength="64" placeholder="例如：常用仓库、报表习惯" /></el-form-item>
         <el-form-item label="AI 什么时候用">
@@ -207,6 +215,7 @@ import {
   LiquidGlassSelect,
   type LiquidGlassSource,
 } from '@/components/common/liquid-glass'
+import { useMobileShell } from '@/utils/mobileShell'
 import type {
   PersonalMemory,
   PersonalMemoryApi,
@@ -219,6 +228,7 @@ import type {
 
 const props = defineProps<{ api: PersonalMemoryApi; source?: LiquidGlassSource; systemScoped?: boolean }>()
 const emit = defineEmits<{ (event: 'changed', total: number): void }>()
+const isMobile = useMobileShell()
 const api = props.api
 const navigationId = useId()
 const groupNavigationOpen = ref(false)
@@ -672,6 +682,8 @@ defineExpose({ reload })
 .memory-start :deep(.liquid-empty-state h3) { font-size: 18px; font-weight: 600; }
 .memory-start :deep(.liquid-empty-state p) { max-width: 38ch; color: var(--text-muted); font-size: 12px; }
 
+.memory-main__head--mobile { align-items: center; }
+.memory-main--mobile { gap: 12px; }
 @media (max-width: 1100px) {
   .memory-workspace.liquid-glass-card { grid-template-columns: 208px minmax(0, 1fr); }
   .memory-main { gap: 16px; padding: 20px; }

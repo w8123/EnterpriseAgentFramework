@@ -100,6 +100,7 @@ class PlatformAiConnectionServiceTest {
         assertEquals("pai_19", identity.session().sessionId());
         assertEquals(List.of("OPERATOR"), identity.session().roles());
         assertEquals(List.of(grant("workflow:read", "PROJECT", "orders")), identity.session().permissionGrants());
+        assertTrue(identity.permissionsOutdated());
         assertFalse(identity.session().hasResourcePermission("workflow:read", "PROJECT", null, "billing"));
         assertFalse(identity.session().hasResourcePermission("workflow:publish", "PROJECT", null, "orders"));
     }
@@ -146,6 +147,125 @@ class PlatformAiConnectionServiceTest {
         PlatformAiConnectionService.ConnectionView result = fixture.service.revoke(session(7L, List.of(), List.of()), 19L);
         assertEquals("REVOKED", result.status());
         verify(fixture.audit).record(any(), eq("PLATFORM_AI_CONNECTION_REVOKED"),
+                eq("PLATFORM_AI_CONNECTION"), eq("19"), any());
+    }
+
+    @Test
+    void onlyTheOwnerMayEnableRevokedConnectionAndTheActionIsAudited() {
+        Fixture fixture = fixture();
+        PlatformAiConnectionEntity connection = connection(19L, 7L);
+        connection.setStatus("REVOKED");
+        connection.setRevokedAt(LocalDateTime.now().minusMinutes(5));
+        when(fixture.mapper.selectById(19L)).thenReturn(connection);
+
+        ResponseStatusException denied = assertThrows(ResponseStatusException.class,
+                () -> fixture.service.enable(session(8L, List.of(), List.of()), 19L));
+        assertEquals(HttpStatus.NOT_FOUND, denied.getStatusCode());
+        verify(fixture.mapper, never()).update(any(), any());
+
+        when(fixture.mapper.update(any(), any())).thenReturn(1);
+        PlatformAiConnectionService.ConnectionView result = fixture.service.enable(session(7L, List.of(), List.of()), 19L);
+        assertEquals("ACTIVE", result.status());
+        assertEquals(null, result.revokedAt());
+        verify(fixture.audit).record(any(), eq("PLATFORM_AI_CONNECTION_ENABLED"),
+                eq("PLATFORM_AI_CONNECTION"), eq("19"), any());
+    }
+
+    @Test
+    void editingRenewsAnExpiredConnectionValidatesBoundsAndRejectsRevoked() {
+        Fixture fixture = fixture();
+        PlatformAiConnectionEntity connection = connection(19L, 7L);
+        connection.setExpiresAt(LocalDateTime.now().minusDays(2));
+        when(fixture.mapper.selectById(19L)).thenReturn(connection);
+        var owner = session(7L, List.of(), List.of());
+
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
+                () -> fixture.service.update(owner, 19L, new PlatformAiConnectionService.UpdateConnection("  ", 30))).getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
+                () -> fixture.service.update(owner, 19L, new PlatformAiConnectionService.UpdateConnection("续期凭据", 181))).getStatusCode());
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(ResponseStatusException.class,
+                () -> fixture.service.update(session(8L, List.of(), List.of()), 19L,
+                        new PlatformAiConnectionService.UpdateConnection("续期凭据", 30))).getStatusCode());
+
+        connection.setStatus("REVOKED");
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> fixture.service.update(owner, 19L,
+                        new PlatformAiConnectionService.UpdateConnection("续期凭据", 30))).getStatusCode());
+
+        connection.setStatus("ACTIVE");
+        when(fixture.mapper.update(any(), any())).thenReturn(1);
+        PlatformAiConnectionService.ConnectionView updated = fixture.service.update(
+                owner, 19L, new PlatformAiConnectionService.UpdateConnection(" 我的新 Codex ", 30));
+        assertEquals("我的新 Codex", updated.label());
+        assertEquals("ACTIVE", updated.status());
+        assertTrue(updated.expiresAt().isAfter(LocalDateTime.now().plusDays(29)));
+        verify(fixture.audit).record(any(), eq("PLATFORM_AI_CONNECTION_UPDATED"),
+                eq("PLATFORM_AI_CONNECTION"), eq("19"), any());
+    }
+
+    @Test
+    void deletingRejectsActiveConnectionsAndAuditsNonActiveDeletion() {
+        Fixture fixture = fixture();
+        PlatformAiConnectionEntity active = connection(19L, 7L);
+        when(fixture.mapper.selectById(19L)).thenReturn(active);
+        var owner = session(7L, List.of(), List.of());
+
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> fixture.service.delete(owner, 19L)).getStatusCode());
+        verify(fixture.mapper, never()).update(any(), any());
+
+        active.setStatus("REVOKED");
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(ResponseStatusException.class,
+                () -> fixture.service.delete(session(8L, List.of(), List.of()), 19L)).getStatusCode());
+
+        when(fixture.mapper.update(any(), any())).thenReturn(1);
+        fixture.service.delete(owner, 19L);
+        verify(fixture.audit).record(any(), eq("PLATFORM_AI_CONNECTION_DELETED"),
+                eq("PLATFORM_AI_CONNECTION"), eq("19"), any());
+    }
+
+    @Test
+    void detectsOutdatedPermissionSnapshotsAndSyncsWithoutChangingTokenDigest() throws Exception {
+        Fixture fixture = fixture();
+        PlatformAiConnectionEntity active = connection(19L, 7L);
+        active.setTokenHash("digest_unchanged");
+        active.setRolesJson("[\"OPERATOR\"]");
+        active.setGrantsJson(fixture.json.writeValueAsString(List.of(
+                grant("workflow:read", "PROJECT", "orders"),
+                grant("workflow:write", "PROJECT", "orders"))));
+        when(fixture.mapper.selectList(any())).thenReturn(List.of(active));
+        when(fixture.mapper.selectById(19L)).thenReturn(active);
+
+        // Permission shrinkage alone does not require manual sync (intersection already shrunk it).
+        var shrunkOwner = session(7L, List.of(grant("workflow:read", "PROJECT", "orders")), List.of("OPERATOR"));
+        assertFalse(fixture.service.list(shrunkOwner).get(0).permissionsOutdated());
+
+        // New permission or broader scope marks active connection as outdated.
+        var expandedOwner = session(7L, List.of(
+                grant("workflow:read", "GLOBAL", "*"),
+                grant("workflow:publish", "PROJECT", "orders")), List.of("OPERATOR", "DEVELOPER"));
+        assertTrue(fixture.service.list(expandedOwner).get(0).permissionsOutdated());
+
+        // Non-owner gets 404; revoked or expired connections get 409.
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(ResponseStatusException.class,
+                () -> fixture.service.syncPermissions(session(8L, List.of(), List.of()), 19L)).getStatusCode());
+        active.setStatus("REVOKED");
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> fixture.service.syncPermissions(expandedOwner, 19L)).getStatusCode());
+        active.setStatus("ACTIVE");
+        active.setExpiresAt(LocalDateTime.now().minusSeconds(1));
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> fixture.service.syncPermissions(expandedOwner, 19L)).getStatusCode());
+
+        // Active owner sync updates snapshot in place, keeps token digest, and clears outdated flag.
+        active.setExpiresAt(LocalDateTime.now().plusDays(7));
+        when(fixture.mapper.update(any(), any())).thenReturn(1);
+        PlatformAiConnectionService.ConnectionView synced = fixture.service.syncPermissions(expandedOwner, 19L);
+        assertFalse(synced.permissionsOutdated());
+        assertEquals("digest_unchanged", active.getTokenHash());
+        assertTrue(active.getRolesJson().contains("DEVELOPER"));
+        assertTrue(active.getGrantsJson().contains("workflow:publish"));
+        verify(fixture.audit).record(eq(expandedOwner), eq("PLATFORM_AI_CONNECTION_PERMISSIONS_SYNCED"),
                 eq("PLATFORM_AI_CONNECTION"), eq("19"), any());
     }
 

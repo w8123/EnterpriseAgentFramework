@@ -18,3 +18,21 @@ export function skillScopeLabel(skill: AgentSkillSummary) {
 export function skillPublisherTrustLabel(publisher: string) {
   return publisher === 'reachai' ? '内置可信' : '发布者未验证'
 }
+
+export function skillSourceLabel(sourceType?: string | null, publisher?: string | null) {
+  if (sourceType === 'BUILTIN' || publisher === 'reachai') return '官方内置'
+  return ({
+    RUN_CAPTURE: '运行沉淀',
+    MARKET: '市场引入',
+    GIT: 'Git 仓库',
+    UPLOAD: '本地上传',
+  } as Record<string, string>)[sourceType || ''] || '自定义'
+}
+
+export function skillActivationLabel(mode?: string | null) {
+  return ({
+    MODEL_SELECTED: '按需自动使用',
+    ALWAYS: '每次都使用',
+    EXPLICIT: '显式调用',
+  } as Record<string, string>)[mode || ''] || '按需使用'
+}

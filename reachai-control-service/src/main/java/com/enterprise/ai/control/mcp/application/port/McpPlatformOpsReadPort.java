@@ -12,7 +12,8 @@ import java.util.Map;
  */
 public interface McpPlatformOpsReadPort {
     enum Read {
-        MCP_OVERVIEW, MCP_USAGE, MCP_CALL_LOGS, MCP_CALL_LOG, EMPLOYEE_CONNECTIONS, EMPLOYEE_WRITE_APPROVALS, EMPLOYEE_WRITE_APPROVAL,
+        MCP_OVERVIEW, MCP_USAGE, MCP_USAGE_COST, MCP_USAGE_ROUTES, MCP_CALL_LOGS, MCP_CALL_LOG,
+        EMPLOYEE_CONNECTIONS, EMPLOYEE_ACCESS_BY_PROJECT, EMPLOYEE_WRITE_APPROVALS, EMPLOYEE_WRITE_APPROVAL,
         CONVERSATIONS, CONVERSATION
     }
     ResponseEntity<?> read(PlatformAuthenticatedSession actor, Read read, String id, Map<String, Object> query);

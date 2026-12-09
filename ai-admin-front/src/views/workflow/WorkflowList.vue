@@ -10,12 +10,6 @@
         :description="pageDescription"
         :collapsed="isWorkflowHeaderCollapsed"
       >
-        <template #tags>
-          <el-tag effect="light">{{ workflowScopeLabel }}</el-tag>
-          <el-tag v-if="workflowListStatus === 'success'" type="success" effect="light">
-            当前 {{ workflows.length }} 个 Workflow
-          </el-tag>
-        </template>
         <template #actions>
           <LiquidGlassButton source="wallpaper" v-if="projectScoped" @click="backToProject">返回项目</LiquidGlassButton>
           <AiHandoffButton
@@ -63,11 +57,9 @@
         :title="scopeStateTitle"
         :message="scopeFeedbackMessage"
         :status="scopeStatus"
-        :show-select-project="scopeNeedsChoice && appStore.sidebarCollapsed"
         :can-retry="scopeCanRetry"
         :retrying="scopeRetrying"
         :retry-label="scopeRecoveryLabel"
-        @select-project="openScopeSelector"
         @retry="retryScope"
       />
     </section>
@@ -85,6 +77,7 @@
     >
       <template #toolbar>
         <LiquidGlassFilterBar :loading="loading" :show-reset="false" @query="searchWorkflows">
+          <PageProjectScopeSelect class="filter-control is-project-scope" />
           <LiquidGlassInput
             v-model="keyword"
             class="search-input"
@@ -170,7 +163,7 @@
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="224" fixed="right">
+          <el-table-column label="操作" width="176" fixed="right">
             <template #default="{ row }">
               <div class="row-actions" @click.stop>
                 <el-button
@@ -181,14 +174,6 @@
                   @click.stop="openWorkflow(row)"
                 >
                   编排
-                </el-button>
-                <el-button
-                  link
-                  type="primary"
-                  size="small"
-                  @click.stop="openWorkflowApp(row)"
-                >
-                  运行页
                 </el-button>
                 <el-button
                   link
@@ -229,7 +214,7 @@
                       v-if="canCreateWorkflowInCurrentScope"
                       type="primary"
                       :icon="Plus"
-                      @click="openCreateDialog"
+                      @click="openCreateDialog()"
                     >
                       新建 Workflow
                     </el-button>
@@ -241,150 +226,31 @@
           </template>
         </el-table>
       </div>
-
     </LiquidGlassTable>
 
-    <AppDialog
-      v-model="createDialogVisible"
-      title="新建 Workflow"
-      width="min(720px, 94vw)"
-      destroy-on-close
-    >
-      <el-form label-position="top" class="create-form">
-        <div v-if="importedFile" class="create-import-summary">
-          <strong>导入：{{ importedFile.workflow.name || importedFile.workflow.keySlug || '工作流文件' }}</strong>
-          <span v-if="importReport">
-            来自 {{ importReport.sourceLabel }}：{{ importReport.converted }} 个节点已转换<template v-if="importReport.placeholders">，{{ importReport.placeholders }} 个需要你补上</template>。会创建为一个新草稿，模型用工作流默认模型。
-          </span>
-          <span v-else>会创建为一个新草稿，原来的模型选择已清空，用工作流默认模型。</span>
-          <ul v-if="importReport" class="create-import-notes" aria-label="节点转换结果">
-            <li v-for="(note, index) in importReport.notes" :key="`${note.node}-${index}`" :class="`is-${note.level}`">
-              <em>{{ note.level === 'todo' ? '要补' : note.level === 'review' ? '请看' : '已转' }}</em>
-              <b>{{ note.node }}</b>：{{ note.result }}
-            </li>
-            <li v-for="remark in importReport.remarks" :key="remark" class="is-review"><em>说明</em>{{ remark }}</li>
-          </ul>
-          <ul v-if="importDependencyLines.length">
-            <li v-for="line in importDependencyLines" :key="line">{{ line }}</li>
-          </ul>
-          <span v-if="importDependencyLines.length">如果当前项目没有这些，打开后在对应节点重新选择。</span>
-        </div>
-        <el-form-item v-else label="从哪里开始">
-          <div class="create-template-grid" role="radiogroup" aria-label="从哪里开始">
-            <button
-              type="button"
-              role="radio"
-              class="create-template-card"
-              :class="{ active: !createForm.templateKey }"
-              :aria-checked="!createForm.templateKey"
-              @click="selectTemplate('')"
-            >
-              <strong>空白</strong>
-              <span>从开始和结束两个节点搭起</span>
-            </button>
-            <button
-              v-for="item in WORKFLOW_TEMPLATES"
-              :key="item.key"
-              type="button"
-              role="radio"
-              class="create-template-card"
-              :class="{ active: createForm.templateKey === item.key }"
-              :aria-checked="createForm.templateKey === item.key"
-              @click="selectTemplate(item.key)"
-            >
-              <strong>{{ item.name }}</strong>
-              <span>{{ item.description }}</span>
-              <em>{{ item.tags.join(' · ') }}</em>
-            </button>
-          </div>
-          <p v-if="selectedTemplate" class="create-project-hint">创建后还要做：{{ selectedTemplate.setupHint }}</p>
-        </el-form-item>
-        <el-form-item label="名称" required>
-          <el-input
-            v-model="createForm.name"
-            maxlength="80"
-            show-word-limit
-            placeholder="订单页助手"
-            @blur="fillKeySlugFromName"
-          />
-        </el-form-item>
-        <el-form-item label="Key" required>
-          <el-input
-            v-model="createForm.keySlug"
-            maxlength="128"
-            placeholder="orders-page-assistant"
-          />
-        </el-form-item>
-        <el-form-item label="项目">
-          <el-select
-            v-model="createForm.projectId"
-            class="create-project-select"
-            :clearable="canCreatePlatformWorkflow"
-            :disabled="createProjectSelectDisabled"
-            :placeholder="createProjectPlaceholder"
-            :value-on-clear="null"
-            @update:model-value="handleCreateProjectSelection"
-            @clear="clearCreateProjectSelection"
-          >
-            <el-option
-              v-for="project in createProjectOptions"
-              :key="project.id"
-              :label="`${project.name} · ${project.projectCode}`"
-              :value="project.id"
-            >
-              <div class="create-project-option">
-                <span>{{ project.name }}</span>
-                <small>{{ project.projectCode }}</small>
-              </div>
-            </el-option>
-          </el-select>
-          <div v-if="createProjectHint || createCatalogRetryAvailable" class="create-project-feedback" aria-live="polite">
-            <p v-if="createProjectHint" class="create-project-hint">{{ createProjectHint }}</p>
-            <el-button
-              v-if="createCatalogRetryAvailable"
-              class="create-project-retry"
-              text
-              type="primary"
-              :loading="createCatalogRetrying"
-              @click="retryCreateCatalog"
-            >
-              重试加载项目目录
-            </el-button>
-          </div>
-        </el-form-item>
-        <el-form-item label="类型">
-          <el-select v-model="createForm.workflowKind" class="create-kind-select">
-            <el-option
-              v-for="item in WORKFLOW_KIND_SELECT_OPTIONS"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="描述">
-          <el-input
-            v-model="createForm.description"
-            type="textarea"
-            :rows="3"
-            maxlength="240"
-            show-word-limit
-            placeholder="可选"
-          />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <LiquidGlassButton :disabled="creating" @click="createDialogVisible = false">取消</LiquidGlassButton>
-        <LiquidGlassButton
-          type="primary"
-          :disabled="createSubmitDisabled"
-          :loading="creating"
-          @click="submitCreateWorkflow"
-        >
-          创建并进入编排
-        </LiquidGlassButton>
-      </template>
-    </AppDialog>
+    <WorkflowCreateDialog
+      v-model:visible="createDialogVisible"
+      :creating="creating"
+      :create-catalog-retrying="createCatalogRetrying"
+      :create-form="createForm"
+      :imported-file="importedFile"
+      :import-report="importReport"
+      :selected-template="selectedTemplate"
+      :import-dependency-lines="importDependencyLines"
+      :can-create-platform-workflow="canCreatePlatformWorkflow"
+      :create-project-options="createProjectOptions"
+      :create-project-select-disabled="createProjectSelectDisabled"
+      :create-project-placeholder="createProjectPlaceholder"
+      :create-project-hint="createProjectHint"
+      :create-catalog-retry-available="createCatalogRetryAvailable"
+      :create-submit-disabled="createSubmitDisabled"
+      @select-template="selectTemplate"
+      @fill-key-slug="fillKeySlugFromName"
+      @select-project="handleCreateProjectSelection"
+      @clear-project="clearCreateProjectSelection"
+      @retry-catalog="retryCreateCatalog"
+      @submit="submitCreateWorkflow"
+    />
 
     <WorkflowStudioExternalApiDrawer
       v-if="externalApiTarget"
@@ -398,24 +264,18 @@
 
 <script setup lang="ts">
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
-import AppDialog from '@/components/common/AppDialog.vue'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Upload } from '@element-plus/icons-vue'
-import { WORKFLOW_TEMPLATES, templateDocuments } from '@/utils/workflowTemplates'
-import { WORKFLOW_FILE_FORMAT, WORKFLOW_FILE_VERSION, parseWorkflowFile, stripEnvironmentBindings, workflowDependencies, type WorkflowFile } from '@/utils/workflowExchange'
-import { convertForeignWorkflow, type ForeignImportReport } from '@/utils/workflowForeignImport'
 import CollapsibleHeaderRegion from '@/components/common/CollapsibleHeaderRegion.vue'
 import MetricStrip from '@/components/common/MetricStrip.vue'
-import type { MetricStripItem } from '@/components/common/glassWorkbench'
 import { LiquidGlassButton, LiquidGlassFilterBar, LiquidGlassInput, LiquidGlassSelect, LiquidGlassTable, LiquidGlassPage } from '@/components/common/liquid-glass'
 import PageHeader from '@/components/common/PageHeader.vue'
+import PageProjectScopeSelect from '@/components/common/PageProjectScopeSelect.vue'
 import ProjectScopeState from '@/components/common/ProjectScopeState.vue'
-import { createWorkflow, deleteWorkflow, listWorkflows } from '@/api/workflow'
-import type { WorkflowWorkingCopy, WorkflowWorkingCopyInput } from '@/types/workflow'
-import type { ScanProject } from '@/types/scanProject'
-import { useAppStore } from '@/store/app'
+import { deleteWorkflow, listWorkflows } from '@/api/workflow'
+import type { WorkflowWorkingCopy } from '@/types/workflow'
 import { useCollapsiblePageHeader } from '@/composables/useCollapsiblePageHeader'
 import { usePageProjectScope } from '@/composables/usePageProjectScope'
 import {
@@ -432,13 +292,19 @@ import {
   PLATFORM_PERMISSION_WORKFLOW_PUBLISH,
   PLATFORM_PERMISSION_WORKFLOW_WRITE,
 } from '@/auth/platformAccess'
+import WorkflowCreateDialog from '@/views/workflow/components/WorkflowCreateDialog.vue'
 import WorkflowStudioExternalApiDrawer from '@/views/workflow/studio-overlays/WorkflowStudioExternalApiDrawer.vue'
+import { useWorkflowCreateDialog } from '@/views/workflow/composables/useWorkflowCreateDialog'
+import {
+  effectiveWorkflowKind,
+  extractWorkflowErrorMessage,
+  useWorkflowListPresentation,
+  workflowAvatarClass,
+  workflowInitial,
+  workflowKindTagType,
+  workflowStatusClass,
+} from '@/views/workflow/composables/useWorkflowListPresentation'
 import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
-import type {
-  ProjectScopeQueryReference,
-  ResolvedProjectScope,
-  ResolvedProjectScopeSuccess,
-} from '@/utils/projectScope'
 
 type WorkflowListStatus = 'idle' | 'loading' | 'success' | 'error'
 type WorkflowListParams = {
@@ -447,33 +313,17 @@ type WorkflowListParams = {
   workflowKind?: string
   status?: string
 }
-type WorkflowCreateScopeSnapshot = {
-  requestKey: string
-  sessionId: string
-  reference: ProjectScopeQueryReference
-  resolution: ResolvedProjectScopeSuccess
-}
-type WorkflowCreateProjectIdentity = {
-  id: number
-  projectCode: string
-}
 
 const router = useRouter()
-const appStore = useAppStore()
 const pageProjectScope = usePageProjectScope({ required: true })
 const scopeCanLoadData = pageProjectScope.canLoadData
 const scopeStatus = pageProjectScope.status
 const scopeFeedbackMessage = pageProjectScope.feedbackMessage
 const scopeRecoveryLabel = pageProjectScope.recoveryLabel
 const scopeRetrying = ref(false)
-const createCatalogRetrying = ref(false)
 
 const scopeStateTitle = computed(() => (
   scopeStatus.value === 'pending' ? '正在确认项目范围' : '需要确认项目范围'
-))
-const scopeNeedsChoice = computed(() => (
-  pageProjectScope.status.value === 'blocked'
-    && pageProjectScope.recoveryAction.value === 'select-project'
 ))
 const scopeCanRetry = computed(() => (
   (pageProjectScope.recoveryAction.value === 'retry-catalog'
@@ -537,9 +387,7 @@ function openExternalApi(row: WorkflowWorkingCopy) {
 const workflowListStatus = ref<WorkflowListStatus>('idle')
 const loading = computed(() => workflowListStatus.value === 'loading')
 const workflowErrorMessage = ref('')
-const creating = ref(false)
 const deletingWorkflowId = ref('')
-const createDialogVisible = ref(false)
 const workflows = ref<WorkflowWorkingCopy[]>([])
 const keyword = ref('')
 const appliedKeyword = ref('')
@@ -555,73 +403,46 @@ const appliedFilters = reactive({
   workflowKind: '',
   status: '',
 })
-const createForm = reactive<{
-  name: string
-  keySlug: string
-  projectId: number | null
-  workflowKind: string
-  description: string
-  templateKey: string
-}>({
-  name: '',
-  keySlug: '',
-  projectId: null,
-  workflowKind: 'GENERAL',
-  description: '',
-  templateKey: '',
-})
-const importInputRef = ref<HTMLInputElement | null>(null)
-const importedFile = ref<WorkflowFile | null>(null)
-const importReport = ref<ForeignImportReport | null>(null)
-const selectedTemplate = computed(() => WORKFLOW_TEMPLATES.find((item) => item.key === createForm.templateKey) || null)
-const importDependencyLines = computed(() => {
-  const deps = importedFile.value?.dependencies
-  if (!deps) return []
-  const lines: string[] = []
-  if (deps.tools.length) lines.push(`业务能力：${deps.tools.join('、')}`)
-  if (deps.knowledgeBases.length) lines.push(`知识库：${deps.knowledgeBases.join('、')}`)
-  if (deps.subWorkflows.length) lines.push(`子流程：${deps.subWorkflows.join('、')}`)
-  return lines
+
+let tableHeightRaf = 0
+let tableShellObserver: ResizeObserver | null = null
+let workflowDataGeneration = 0
+let isUnmounted = false
+
+const {
+  creating,
+  createDialogVisible,
+  createCatalogRetrying,
+  createForm,
+  importInputRef,
+  importedFile,
+  importReport,
+  selectedTemplate,
+  importDependencyLines,
+  createProjectOptions,
+  createProjectSelectDisabled,
+  createProjectPlaceholder,
+  createProjectHint,
+  createCatalogRetryAvailable,
+  createSubmitDisabled,
+  selectTemplate,
+  handleImportFile,
+  handleCreateProjectSelection,
+  clearCreateProjectSelection,
+  retryCreateCatalog,
+  openCreateDialog,
+  fillKeySlugFromName,
+  submitCreateWorkflow,
+} = useWorkflowCreateDialog({
+  router,
+  pageProjectScope,
+  canCreatePlatformWorkflow,
+  canCreateWorkflowInCurrentScope,
+  canUseWorkflowPermission,
+  isUnmounted: () => isUnmounted,
 })
 
-function selectTemplate(key: string) {
-  const previous = selectedTemplate.value
-  createForm.templateKey = key
-  const next = selectedTemplate.value
-  // Only replace the name/description the template filled in, never what the user typed.
-  if (!createForm.name.trim() || createForm.name === previous?.name) createForm.name = next?.name || ''
-  if (!createForm.description.trim() || createForm.description === previous?.description) {
-    createForm.description = next?.description || ''
-  }
-}
-
-async function handleImportFile(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (!file) return
-  try {
-    const content = await file.text()
-    const foreign = convertForeignWorkflow(content, file.name)
-    if (foreign) {
-      openCreateDialog({
-        format: WORKFLOW_FILE_FORMAT,
-        version: WORKFLOW_FILE_VERSION,
-        exportedAt: '',
-        workflow: { name: foreign.name, keySlug: foreign.keySlug, description: foreign.description || null, workflowKind: 'GENERAL' },
-        graphSpec: foreign.graphSpec,
-        canvas: foreign.canvas,
-        dependencies: workflowDependencies(foreign.graphSpec),
-      }, foreign.report)
-      return
-    }
-    openCreateDialog(parseWorkflowFile(content))
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '导入失败')
-  }
-}
-const createScopeSnapshot = ref<WorkflowCreateScopeSnapshot | null>(null)
-const createTargetIdentity = ref<WorkflowCreateProjectIdentity | null>(null)
+const { filteredWorkflows, metricItems } = useWorkflowListPresentation(workflows, appliedKeyword)
 
 const projectScoped = computed(() => (
   scopeCanLoadData.value && pageProjectScope.resolution.value?.kind === 'project'
@@ -642,91 +463,10 @@ const pageDescription = computed(() => (
     : '面向通用流程、页面助手和 SDK 同步图的可执行 Workflow 资产。'
 ))
 
-const filteredWorkflows = computed(() => {
-  const text = appliedKeyword.value.trim().toLowerCase()
-  if (!text) return workflows.value
-  return workflows.value.filter((workflow) => {
-    return [
-      workflow.name,
-      workflow.keySlug,
-      workflow.description,
-      workflow.projectCode,
-      formatWorkflowKindLabel(effectiveWorkflowKind(workflow)),
-      formatWorkflowStatusLabel(workflow.status),
-      formatWorkflowDefinitionAuthorityLabel(workflow.definitionAuthority),
-      formatWorkflowCreationChannelLabel(workflow.creationChannel),
-    ]
-      .filter(Boolean)
-      .some((value) => String(value).toLowerCase().includes(text))
-  })
-})
-
 const pagedWorkflows = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
   return filteredWorkflows.value.slice(start, start + pageSize.value)
 })
-
-const metrics = computed(() => {
-  const total = workflows.value.length
-  const activeCount = workflows.value.filter((workflow) => workflowStatusKey(workflow.status) === 'ACTIVE').length
-  const draftCount = workflows.value.filter((workflow) => workflowStatusKey(workflow.status) === 'DRAFT').length
-  const pageAssistantCount = workflows.value.filter((workflow) => workflowKindKey(effectiveWorkflowKind(workflow)) === 'PAGE_ASSISTANT').length
-  const sdkManagedCount = workflows.value.filter((workflow) => definitionAuthorityKey(workflow.definitionAuthority) === 'SDK').length
-  const projectCount = new Set(workflows.value.map((workflow) => workflow.projectCode).filter(Boolean)).size
-  const userManagedCount = workflows.value.filter((workflow) => definitionAuthorityKey(workflow.definitionAuthority) === 'USER').length
-  return [
-    {
-      label: 'Workflow 总数',
-      value: total,
-      caption: '可执行图资产',
-      delta: projectCount ? `${projectCount} 个项目` : '',
-      deltaTone: 'brand',
-      iconKey: 'workflow-total',
-      tone: 'brand',
-    },
-    {
-      label: '已发布数量',
-      value: activeCount,
-      caption: '可进入运行时',
-      delta: draftCount ? `${draftCount} 个草稿` : '',
-      deltaTone: 'success',
-      iconKey: 'workflow-published',
-      tone: 'green',
-    },
-    {
-      label: '页面助手 / SDK 管理',
-      value: `${pageAssistantCount} / ${sdkManagedCount}`,
-      caption: '业务形态与定义权威',
-      delta: pageAssistantCount || sdkManagedCount ? '语义已分维度' : '',
-      deltaTone: 'brand',
-      iconKey: 'workflow-sources',
-      tone: 'info',
-    },
-    {
-      label: '用户维护',
-      value: userManagedCount,
-      caption: 'Studio 与 AI Coding',
-      delta: total ? `${Math.max(total - userManagedCount, 0)} 个托管` : '',
-      deltaTone: 'warning',
-      iconKey: 'workflow-manual',
-      tone: 'orange',
-    },
-  ]
-})
-
-const metricItems = computed<MetricStripItem[]>(() => metrics.value.map(metric => ({
-  key: metric.iconKey,
-  label: metric.label,
-  value: metric.value,
-  hint: [metric.caption, metric.delta].filter(Boolean).join(' · '),
-  iconKey: metric.iconKey,
-  tone: metric.tone === 'green' ? 'success' : metric.tone === 'orange' ? 'warning' : metric.tone as 'brand' | 'info',
-})))
-
-let tableHeightRaf = 0
-let tableShellObserver: ResizeObserver | null = null
-let workflowDataGeneration = 0
-let isUnmounted = false
 
 const {
   collapsed: isWorkflowHeaderCollapsed,
@@ -793,13 +533,6 @@ watch(
   },
   { flush: 'post', immediate: true },
 )
-
-watch(createDialogVisible, (visible) => {
-  if (!visible) {
-    createScopeSnapshot.value = null
-    createTargetIdentity.value = null
-  }
-})
 
 function scheduleUpdateWorkflowTableMaxHeight() {
   if (typeof window === 'undefined') return
@@ -931,10 +664,6 @@ function resetFilters() {
   void loadWorkflows()
 }
 
-function openScopeSelector() {
-  if (appStore.sidebarCollapsed) appStore.toggleSidebar()
-}
-
 async function retryScope() {
   if (!scopeCanRetry.value || scopeRetrying.value) return
   scopeRetrying.value = true
@@ -954,18 +683,6 @@ function openStudio(id: string) {
 
 function openWorkflow(row: WorkflowWorkingCopy) {
   openStudio(row.id)
-}
-
-function openWorkflowApp(row: WorkflowWorkingCopy) {
-  if (!scopeCanLoadData.value) return
-  void router.push(`/workflows/${encodeURIComponent(row.id)}/app`)
-}
-
-function extractWorkflowErrorMessage(error: unknown, fallback: string) {
-  const responseMessage = (error as { response?: { data?: { message?: unknown } } })?.response?.data?.message
-  if (typeof responseMessage === 'string' && responseMessage.trim()) return responseMessage.trim()
-  if (error instanceof Error && error.message.trim()) return error.message.trim()
-  return fallback
 }
 
 async function handleDeleteWorkflow(row: WorkflowWorkingCopy) {
@@ -1019,469 +736,6 @@ function backToProject() {
     params: { projectCode: resolution.project.projectCode },
   })
 }
-
-function snapshotResolution(resolution: ResolvedProjectScopeSuccess): ResolvedProjectScopeSuccess {
-  if (resolution.kind === 'all') return { kind: 'all' }
-  return {
-    kind: 'project',
-    project: { ...resolution.project },
-  }
-}
-
-function sameResolvedScope(
-  current: ResolvedProjectScope | null,
-  snapshot: ResolvedProjectScopeSuccess,
-) {
-  if (
-    !current
-    || (current.kind !== 'all' && current.kind !== 'project')
-    || current.kind !== snapshot.kind
-  ) return false
-  if (current.kind === 'all' && snapshot.kind === 'all') return true
-  return current.kind === 'project'
-    && snapshot.kind === 'project'
-    && current.project.id === snapshot.project.id
-    && current.project.projectCode === snapshot.project.projectCode
-}
-
-function snapshotScopeReference(reference: ProjectScopeQueryReference): ProjectScopeQueryReference {
-  if (reference.kind === 'project') {
-    return {
-      kind: 'project',
-      ...(reference.projectId !== undefined ? { projectId: reference.projectId } : {}),
-      ...(reference.projectCode !== undefined ? { projectCode: reference.projectCode } : {}),
-    }
-  }
-  if (reference.kind === 'invalid') return { kind: 'invalid', reason: reference.reason }
-  return { kind: reference.kind }
-}
-
-function sameScopeReference(
-  current: ProjectScopeQueryReference | null,
-  snapshot: ProjectScopeQueryReference,
-) {
-  if (!current || current.kind !== snapshot.kind) return false
-  if (current.kind === 'project' && snapshot.kind === 'project') {
-    return current.projectId === snapshot.projectId && current.projectCode === snapshot.projectCode
-  }
-  if (current.kind === 'invalid' && snapshot.kind === 'invalid') return current.reason === snapshot.reason
-  return true
-}
-
-const createProjectOptions = computed(() => {
-  const snapshot = createScopeSnapshot.value
-  if (!snapshot) return [] as ScanProject[]
-  const readableProjects = pageProjectScope.readableProjects.value
-    .filter((project) => Boolean(project.projectCode?.trim()))
-    .filter((project) => canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_WRITE, project.projectCode))
-  const snapshotResolution = snapshot.resolution
-  if (snapshotResolution.kind === 'project') {
-    return readableProjects.filter((project) => (
-      project.id === snapshotResolution.project.id
-      && project.projectCode?.trim() === snapshotResolution.project.projectCode
-    ))
-  }
-  return readableProjects
-})
-
-const createTargetProject = computed(() => (
-  createForm.projectId === null
-    ? null
-    : pageProjectScope.readableProjects.value.find((project) => project.id === createForm.projectId) || null
-))
-const createScopeAddressIsCurrent = computed(() => {
-  const snapshot = createScopeSnapshot.value
-  return Boolean(
-    createDialogVisible.value
-      && snapshot
-      && !isUnmounted
-      && platformSessionId.value === snapshot.sessionId
-      && pageProjectScope.isActive.value
-      && sameScopeReference(pageProjectScope.reference.value, snapshot.reference),
-  )
-})
-const createScopeIsCurrent = computed(() => {
-  if (!createScopeAddressIsCurrent.value) return false
-  if (pageProjectScope.isCatalogLoading.value || pageProjectScope.hasCatalogError.value) return true
-  return pageProjectScope.requestKey.value === createScopeSnapshot.value!.requestKey
-    && sameResolvedScope(pageProjectScope.resolution.value, createScopeSnapshot.value!.resolution)
-})
-const createTargetIdentityMatches = computed(() => {
-  const identity = createTargetIdentity.value
-  const project = createTargetProject.value
-  return Boolean(
-    identity
-      && project
-      && project.id === identity.id
-      && project.projectCode?.trim() === identity.projectCode,
-  )
-})
-const createProjectSelectDisabled = computed(() => (
-  creating.value || createScopeSnapshot.value?.resolution.kind === 'project'
-))
-const createProjectPlaceholder = computed(() => {
-  if (createScopeSnapshot.value?.resolution.kind === 'project') {
-    return createTargetProject.value?.name || '当前项目'
-  }
-  return createProjectOptions.value.length ? '可选项目' : '暂无可写项目'
-})
-const createProjectHint = computed(() => {
-  const snapshot = createScopeSnapshot.value
-  if (!snapshot) return ''
-  if (!createScopeAddressIsCurrent.value) {
-    return '项目地址或登录会话已变化，请关闭此窗口后重新打开。'
-  }
-  if (pageProjectScope.isCatalogLoading.value) {
-    return '正在刷新项目目录，已保留输入；完成后可继续创建。'
-  }
-  if (pageProjectScope.hasCatalogError.value) {
-    return '项目目录暂时不可用，已保留输入；可在此重试目录后继续创建。'
-  }
-  if (!createScopeIsCurrent.value) {
-    const currentResolution = pageProjectScope.resolution.value
-    if (snapshot.resolution.kind === 'project' && currentResolution?.kind === 'blocked') {
-      if (currentResolution.reason === 'project-not-found') {
-        return '当前项目已不在项目目录中，请关闭窗口后重新打开。'
-      }
-      if (currentResolution.reason === 'invalid-reference' || currentResolution.reason === 'project-code-missing') {
-        return '当前项目编码已变化或缺失，请关闭窗口后重新打开。'
-      }
-      if (currentResolution.reason === 'project-forbidden') {
-        return '当前项目的 Workflow 范围权限已变化，请关闭窗口后重新打开。'
-      }
-    }
-    return '项目范围已变化，请关闭此窗口后重新打开。'
-  }
-  if (snapshot.resolution.kind === 'project') {
-    const project = createTargetProject.value
-    if (!project) return '当前项目已不在项目目录中，请关闭窗口后重新打开。'
-    if (project.projectCode?.trim() !== snapshot.resolution.project.projectCode) {
-      return '当前项目编码已变化，请关闭窗口后重新打开。'
-    }
-    if (!canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_WRITE, project.projectCode)) {
-      return '当前项目的 Workflow 写权限已变化，请关闭窗口后重新打开。'
-    }
-    return `仅可创建到当前项目：${snapshot.resolution.project.name}`
-  }
-  if (createForm.projectId !== null) {
-    if (!createTargetIdentity.value) return '请重新选择一个有 Workflow 写权限的项目。'
-    if (!createTargetProject.value) return '所选项目已不在项目目录中，请重新选择项目。'
-    if (!createTargetIdentityMatches.value) return '所选项目编码已变化，请重新选择项目。'
-    if (!canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_WRITE, createTargetProject.value.projectCode)) {
-      return '所选项目的 Workflow 写权限已变化，请重新选择项目。'
-    }
-  }
-  if (canCreatePlatformWorkflow.value) return '留空创建平台级 Workflow，不归属项目。'
-  return '请选择一个有 Workflow 写权限的项目。'
-})
-const createCatalogRetryAvailable = computed(() => (
-  createScopeAddressIsCurrent.value
-    && (pageProjectScope.hasCatalogError.value || createCatalogRetrying.value)
-))
-const createTargetPermissionValid = computed(() => {
-  const snapshot = createScopeSnapshot.value
-  if (!snapshot || !createScopeIsCurrent.value) return false
-  if (snapshot.resolution.kind === 'project') {
-    const project = createTargetProject.value
-    return createForm.projectId === snapshot.resolution.project.id
-      && project?.projectCode?.trim() === snapshot.resolution.project.projectCode
-      && canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_WRITE, project?.projectCode)
-  }
-  if (createForm.projectId === null) return canCreatePlatformWorkflow.value
-  const project = createTargetProject.value
-  return Boolean(
-    createTargetIdentityMatches.value
-      && project?.projectCode?.trim()
-      && canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_WRITE, project.projectCode),
-  )
-})
-const createSubmitDisabled = computed(() => (
-  creating.value
-    || !createTargetPermissionValid.value
-    || pageProjectScope.isCatalogLoading.value
-    || pageProjectScope.hasCatalogError.value
-))
-
-function normalizeCreateProjectId(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') return null
-  if (typeof value === 'number') {
-    return Number.isSafeInteger(value) && value > 0 ? value : null
-  }
-  if (typeof value === 'string' && /^\d+$/.test(value)) {
-    const projectId = Number(value)
-    return Number.isSafeInteger(projectId) && projectId > 0 ? projectId : null
-  }
-  return null
-}
-
-function handleCreateProjectSelection(value: unknown) {
-  if (createScopeSnapshot.value?.resolution.kind === 'project') return
-  const projectId = normalizeCreateProjectId(value)
-  createForm.projectId = projectId
-  if (projectId === null) {
-    createTargetIdentity.value = null
-    return
-  }
-
-  const project = pageProjectScope.readableProjects.value.find((item) => item.id === projectId)
-  const projectCode = project?.projectCode?.trim()
-  if (!project || !projectCode || !canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_WRITE, projectCode)) {
-    createTargetIdentity.value = null
-    return
-  }
-  createTargetIdentity.value = { id: project.id, projectCode }
-}
-
-function clearCreateProjectSelection() {
-  if (createScopeSnapshot.value?.resolution.kind === 'project') return
-  createForm.projectId = null
-  createTargetIdentity.value = null
-}
-
-async function retryCreateCatalog() {
-  if (!createCatalogRetryAvailable.value || createCatalogRetrying.value) return
-  createCatalogRetrying.value = true
-  try {
-    await pageProjectScope.refreshCatalog()
-  } finally {
-    createCatalogRetrying.value = false
-  }
-}
-
-function openCreateDialog(imported: WorkflowFile | null = null, report: ForeignImportReport | null = null) {
-  if (!canCreateWorkflowInCurrentScope.value) return
-  const resolution = pageProjectScope.resolution.value
-  const reference = pageProjectScope.reference.value
-  if (!resolution || (resolution.kind !== 'all' && resolution.kind !== 'project') || !reference) return
-  createScopeSnapshot.value = {
-    requestKey: pageProjectScope.requestKey.value,
-    sessionId: platformSessionId.value,
-    reference: snapshotScopeReference(reference),
-    resolution: snapshotResolution(resolution),
-  }
-  createForm.name = ''
-  createForm.keySlug = ''
-  createForm.projectId = resolution.kind === 'project' ? resolution.project.id : null
-  createTargetIdentity.value = resolution.kind === 'project' && resolution.project.projectCode
-    ? { id: resolution.project.id, projectCode: resolution.project.projectCode }
-    : null
-  createForm.workflowKind = imported?.workflow.workflowKind || 'GENERAL'
-  createForm.description = imported?.workflow.description || ''
-  createForm.templateKey = ''
-  importedFile.value = imported
-  importReport.value = imported ? report : null
-  if (imported) {
-    createForm.name = imported.workflow.name ? (report ? imported.workflow.name : `${imported.workflow.name}（导入）`) : ''
-    createForm.keySlug = imported.workflow.keySlug ? `${imported.workflow.keySlug}-import`.slice(0, 128) : ''
-  }
-  createDialogVisible.value = true
-}
-
-function fillKeySlugFromName() {
-  if (createForm.keySlug.trim() || !createForm.name.trim()) return
-  createForm.keySlug = slugFromName(createForm.name)
-}
-
-function slugFromName(value: string) {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 128)
-}
-
-function validateCreateForm() {
-  if (!createForm.name.trim()) {
-    ElMessage.warning('请输入 Workflow 名称')
-    return false
-  }
-  fillKeySlugFromName()
-  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{1,127}$/.test(createForm.keySlug.trim())) {
-    ElMessage.warning('Key 需为 2-128 位，仅支持字母、数字、下划线或连字符')
-    return false
-  }
-  return true
-}
-
-function resolveCreateTarget() {
-  const snapshot = createScopeSnapshot.value
-  const resolution = pageProjectScope.resolution.value
-  if (!snapshot || !createScopeAddressIsCurrent.value) {
-    ElMessage.warning('项目地址或登录会话已变化，请关闭窗口后重新打开')
-    return null
-  }
-  if (pageProjectScope.isCatalogLoading.value || pageProjectScope.hasCatalogError.value) {
-    ElMessage.warning('项目目录暂时不可用，请恢复后再试')
-    return null
-  }
-  if (!resolution || !createScopeIsCurrent.value || !sameResolvedScope(resolution, snapshot.resolution)) {
-    ElMessage.warning(createProjectHint.value || '项目范围已变化，请关闭窗口后重新打开')
-    return null
-  }
-  if (snapshot.resolution.kind === 'project') {
-    const project = createTargetProject.value
-    if (!project) {
-      ElMessage.warning('当前项目已不在项目目录中，请关闭窗口后重新打开')
-      return null
-    }
-    if (
-      createForm.projectId !== snapshot.resolution.project.id
-      || project.projectCode?.trim() !== snapshot.resolution.project.projectCode
-    ) {
-      ElMessage.warning('当前项目编码已变化，请关闭窗口后重新打开')
-      return null
-    }
-    if (!canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_WRITE, project.projectCode)) {
-      ElMessage.warning('当前项目的 Workflow 写权限已变化，请关闭窗口后重新打开')
-      return null
-    }
-    return { projectId: project.id, projectCode: project.projectCode.trim() }
-  }
-
-  if (createForm.projectId === null) {
-    if (!canCreatePlatformWorkflow.value) {
-      ElMessage.warning('请选择一个有 Workflow 写权限的项目')
-      return null
-    }
-    return { projectId: null, projectCode: null }
-  }
-
-  const project = createTargetProject.value
-  if (!createTargetIdentity.value) {
-    ElMessage.warning('请重新选择一个有 Workflow 写权限的项目')
-    return null
-  }
-  if (!project) {
-    ElMessage.warning('所选项目已不在项目目录中，请重新选择项目')
-    return null
-  }
-  if (project.projectCode?.trim() !== createTargetIdentity.value.projectCode) {
-    ElMessage.warning('所选项目编码已变化，请重新选择项目')
-    return null
-  }
-  if (!canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_WRITE, project.projectCode)) {
-    ElMessage.warning('所选项目的 Workflow 写权限已变化，请重新选择项目')
-    return null
-  }
-  return { projectId: project.id, projectCode: project.projectCode.trim() }
-}
-
-function isCreateOperationCurrent(
-  snapshot: WorkflowCreateScopeSnapshot,
-  target: { projectId: number | null; projectCode: string | null },
-) {
-  if (
-    !createScopeIsCurrent.value
-      || createScopeSnapshot.value !== snapshot
-      || pageProjectScope.requestKey.value !== snapshot.requestKey
-      || pageProjectScope.isCatalogLoading.value
-      || pageProjectScope.hasCatalogError.value
-  ) return false
-  const resolution = pageProjectScope.resolution.value
-  if (!resolution || !sameResolvedScope(resolution, snapshot.resolution)) return false
-  if (target.projectId === null) return canCreatePlatformWorkflow.value
-  const project = pageProjectScope.readableProjects.value.find((item) => item.id === target.projectId)
-  return Boolean(
-    project
-      && createTargetIdentity.value?.id === target.projectId
-      && createTargetIdentity.value.projectCode === target.projectCode
-      && project.projectCode?.trim() === target.projectCode
-      && canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_WRITE, target.projectCode),
-  )
-}
-
-function createDocuments(): { graphSpecJson: string; canvasJson: string } {
-  if (importedFile.value) {
-    return {
-      graphSpecJson: JSON.stringify(stripEnvironmentBindings(importedFile.value.graphSpec)),
-      canvasJson: importedFile.value.canvas
-        ? JSON.stringify(importedFile.value.canvas)
-        : '{"schemaVersion":1,"layoutVersion":1,"nodes":[],"edges":[]}',
-    }
-  }
-  if (selectedTemplate.value) return templateDocuments(selectedTemplate.value)
-  return {
-    graphSpecJson: '{"schemaVersion":2,"nodes":[],"edges":[],"entryNodeId":"","exitNodeIds":[]}',
-    canvasJson: '{"schemaVersion":1,"layoutVersion":1,"nodes":[],"edges":[]}',
-  }
-}
-
-async function submitCreateWorkflow() {
-  if (creating.value || !validateCreateForm()) return
-  const target = resolveCreateTarget()
-  if (!target) return
-  const snapshot = createScopeSnapshot.value
-  if (!snapshot) return
-
-  const payload: WorkflowWorkingCopyInput = {
-    name: createForm.name.trim(),
-    keySlug: createForm.keySlug.trim(),
-    projectId: target.projectId,
-    projectCode: target.projectCode,
-    workflowKind: createForm.workflowKind,
-    executionEngine: 'GRAPH_SPEC',
-    definitionAuthority: 'USER',
-    creationChannel: 'STUDIO',
-    description: createForm.description.trim() || null,
-    status: 'DRAFT',
-    ...createDocuments(),
-  }
-  creating.value = true
-  try {
-    const { data } = await createWorkflow(payload)
-    if (!data?.id || !isCreateOperationCurrent(snapshot, target)) return
-    createDialogVisible.value = false
-    ElMessage.success('Workflow 已创建')
-    void router.push(`/workflows/${data.id}/studio`)
-  } catch (error) {
-    if (isCreateOperationCurrent(snapshot, target)) {
-      ElMessage.error(error instanceof Error && error.message ? error.message : '创建 Workflow 失败')
-    }
-  } finally {
-    if (!isUnmounted) creating.value = false
-  }
-}
-
-function workflowInitial(value?: string | null) {
-  const cleaned = (value || 'W').trim().replace(/^[\[\]【】()（）「」『』《》〈〉\-_#\s]+/, '')
-  return (cleaned || 'W').slice(0, 1).toUpperCase()
-}
-
-function workflowKindKey(value?: string | null) {
-  return String(value || 'GENERAL').toUpperCase()
-}
-
-function workflowStatusKey(value?: string | null) {
-  return String(value || 'DRAFT').toUpperCase()
-}
-
-function definitionAuthorityKey(value?: string | null) {
-  return String(value || 'USER').toUpperCase()
-}
-
-function workflowAvatarClass(type?: string | null) {
-  const key = workflowKindKey(type)
-  if (key === 'PAGE_ASSISTANT') return 'page-action'
-  return 'chat'
-}
-
-function workflowKindTagType(type?: string | null) {
-  const key = workflowKindKey(type)
-  if (key === 'PAGE_ASSISTANT') return 'success'
-  return 'info'
-}
-
-function effectiveWorkflowKind(workflow: WorkflowWorkingCopy) {
-  return workflow.workflowKind || 'GENERAL'
-}
-
-function workflowStatusClass(status?: string | null) {
-  const key = workflowStatusKey(status)
-  if (key === 'ACTIVE') return 'status-active'
-  if (key === 'ARCHIVED') return 'status-archived'
-  return 'status-draft'
-}
 </script>
 
 <style scoped lang="scss">
@@ -1521,10 +775,6 @@ function workflowStatusClass(status?: string | null) {
   h3,
   p {
     margin: 0;
-  }
-
-  h3,
-  p {
     color: var(--el-color-danger);
   }
 
@@ -1731,56 +981,7 @@ function workflowStatusClass(status?: string | null) {
   object-fit: contain;
 }
 
-.create-form {
-  display: grid;
-  gap: 2px;
-}
-
-.create-project-select,
-.create-kind-select {
-  width: 100%;
-}
-
-.create-project-option {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-
-  span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  small {
-    flex: 0 0 auto;
-    color: var(--text-muted);
-  }
-}
-
-.create-project-hint {
-  margin: 6px 0 0;
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.create-project-feedback {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.create-project-retry {
-  flex: 0 0 auto;
-  min-height: 24px;
-  padding: 0;
-  font-size: 12px;
-}
-
 @media (max-width: 1200px) {
-
   .empty-main {
     flex-direction: column;
     align-items: center;
@@ -1810,7 +1011,6 @@ function workflowStatusClass(status?: string | null) {
     width: min(100%, 240px);
     height: 176px;
   }
-
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1819,6 +1019,7 @@ function workflowStatusClass(status?: string | null) {
     transition: none;
   }
 }
+
 .workflow-import-input {
   display: none;
 }
@@ -1827,102 +1028,5 @@ function workflowStatusClass(status?: string | null) {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.create-template-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 8px;
-  width: 100%;
-}
-
-.create-template-card {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px;
-  border: 1px solid var(--border-readable);
-  border-radius: 12px;
-  background: transparent;
-  color: var(--text-primary);
-  text-align: left;
-  cursor: pointer;
-
-  strong {
-    font-size: 13px;
-  }
-
-  span {
-    font-size: 12px;
-    line-height: 1.45;
-    color: var(--text-secondary);
-  }
-
-  em {
-    font-size: 11px;
-    font-style: normal;
-    color: var(--brand-primary);
-  }
-
-  &.active {
-    border-color: var(--brand-primary);
-    box-shadow: 0 0 0 1px var(--brand-primary) inset;
-  }
-}
-
-.create-import-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 14px;
-  padding: 10px 12px;
-  border: 1px solid var(--border-readable);
-  border-radius: 12px;
-  font-size: 12px;
-  color: var(--text-secondary);
-
-  strong {
-    font-size: 13px;
-    color: var(--text-primary);
-  }
-
-  ul {
-    margin: 2px 0;
-    padding-left: 18px;
-  }
-
-  .create-import-notes {
-    max-height: 240px;
-    overflow: auto;
-    padding-left: 0;
-    list-style: none;
-
-    li {
-      padding: 2px 0;
-      line-height: 1.5;
-    }
-
-    em {
-      display: inline-block;
-      min-width: 34px;
-      margin-right: 6px;
-      font-style: normal;
-      font-weight: 600;
-      color: var(--el-color-success);
-    }
-
-    .is-review em {
-      color: var(--el-color-warning);
-    }
-
-    .is-todo em {
-      color: var(--el-color-danger);
-    }
-
-    b {
-      color: var(--text-primary);
-      font-weight: 600;
-    }
-  }
 }
 </style>

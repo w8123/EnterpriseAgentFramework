@@ -7,6 +7,7 @@ import com.enterprise.ai.control.identity.PlatformAuthProperties;
 import com.enterprise.ai.control.identity.PlatformDefaultAdminPasswordCheck;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.PropertySource;
 import org.springframework.util.StringUtils;
@@ -47,21 +48,35 @@ public class PlatformSystemCheckController {
     private final KnowledgeHealthClient knowledgeHealthClient;
     private final ConfigurableEnvironment environment;
     private final PlatformDefaultAdminPasswordCheck adminPasswordCheck;
+    private final PlatformDatabaseSchemaCheck schemaCheck;
 
     public PlatformSystemCheckController(InternalServicesHealthController servicesHealth,
                                          KnowledgeHealthClient knowledgeHealthClient,
                                          ConfigurableEnvironment environment,
                                          PlatformDefaultAdminPasswordCheck adminPasswordCheck) {
+        this(servicesHealth, knowledgeHealthClient, environment, adminPasswordCheck, null);
+    }
+
+    @Autowired
+    public PlatformSystemCheckController(InternalServicesHealthController servicesHealth,
+                                         KnowledgeHealthClient knowledgeHealthClient,
+                                         ConfigurableEnvironment environment,
+                                         PlatformDefaultAdminPasswordCheck adminPasswordCheck,
+                                         @Autowired(required = false) PlatformDatabaseSchemaCheck schemaCheck) {
         this.servicesHealth = servicesHealth;
         this.knowledgeHealthClient = knowledgeHealthClient;
         this.environment = environment;
         this.adminPasswordCheck = adminPasswordCheck;
+        this.schemaCheck = schemaCheck;
     }
 
     @GetMapping("/api/platform/system-check")
     public Map<String, Object> systemCheck() {
         List<Map<String, Object>> items = new ArrayList<>();
         items.add(item("database", "services", "数据库", OK, "管理服务已连上数据库 " + databaseLabel(), null, null));
+        if (schemaCheck != null) {
+            items.add(databaseSchemaItem());
+        }
         items.add(item("control", "services", "管理服务", OK, "正在为你提供这个页面", null, null));
         Boolean knowledgeUp = serviceItems(items);
         items.add(secretsItem());
@@ -102,6 +117,37 @@ public class PlatformSystemCheckController {
                     null));
         }
         return knowledgeUp;
+    }
+
+    private Map<String, Object> databaseSchemaItem() {
+        PlatformDatabaseSchemaCheck.InspectionResult result = schemaCheck.inspect();
+        if (result.ready()) {
+            return item("database-schema", "services", "数据库表结构", OK,
+                    "已核对 " + result.checkedTables() + " 项核心基线与升级表结构，全部就绪",
+                    null, null);
+        }
+        if (!result.missingItems().isEmpty()) {
+            String preview = previewList(result.missingItems(), 4);
+            String scripts = previewList(result.recommendedScripts(), 3);
+            return item("database-schema", "services", "数据库表结构", WARN,
+                    "检测到 " + result.missingItems().size() + " 项升级表或字段缺失：" + preview,
+                    "请备份数据库后，对照 sql/README.md 执行缺失的幂等升级脚本（" + scripts + "），避免对应能力退化为单实例内存模式或调用报错。",
+                    null);
+        }
+        return item("database-schema", "services", "数据库表结构", WARN,
+                "未能完成数据库表结构元数据核对（" + (StringUtils.hasText(result.errorDetail()) ? result.errorDetail() : "连接不可用") + "）",
+                "请确认数据库连接账号具备读取当前库表结构元数据的权限，并对照 sql/README.md 核对最新 upgrade-*.sql 是否已执行。",
+                null);
+    }
+
+    private static String previewList(List<String> values, int maxShown) {
+        if (values == null || values.isEmpty()) {
+            return "";
+        }
+        if (values.size() <= maxShown) {
+            return String.join("、", values);
+        }
+        return String.join("、", values.subList(0, maxShown)) + " 等 " + values.size() + " 项";
     }
 
     private Map<String, Object> secretsItem() {

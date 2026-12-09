@@ -34,6 +34,55 @@ public final class AgentSkillContracts {
         }
     }
 
+    public record UpdateMetadataCommand(
+            String displayName,
+            String description,
+            String operator) {
+    }
+
+    public record DownloadLinkView(
+            String url,
+            String version,
+            boolean publicLink,
+            LocalDateTime expiresAt,
+            long ttlSeconds) {
+    }
+
+    public record AuthorSkillCommand(
+            String publisher,
+            String name,
+            String displayName,
+            String description,
+            String visibility,
+            String projectCode,
+            String version,
+            String skillMd,
+            boolean publishImmediately,
+            String operator,
+            Long ownerUserId) {
+    }
+
+    public record EditFileCommand(
+            String path,
+            String content,
+            String version,
+            String releaseNote,
+            boolean publishImmediately,
+            String operator,
+            Long ownerUserId) {
+    }
+
+    public record SkillAgentBindingView(
+            String agentId,
+            String agentName,
+            String projectCode,
+            Long agentConfigVersionId,
+            Long skillVersionId,
+            String version,
+            String activationMode,
+            boolean enabled) {
+    }
+
     public record ReviewCommand(
             String decision,
             String comment,
@@ -86,7 +135,14 @@ public final class AgentSkillContracts {
         }
     }
 
-    public record SkillActions(boolean canReview, boolean canPublish, boolean canBind) {
+    public record SkillActions(boolean canReview, boolean canPublish, boolean canBind, boolean canEdit, boolean canAuthor) {
+        public SkillActions(boolean canReview, boolean canPublish, boolean canBind) {
+            this(canReview, canPublish, canBind, false, false);
+        }
+
+        public SkillActions(boolean canReview, boolean canPublish, boolean canBind, boolean canEdit) {
+            this(canReview, canPublish, canBind, canEdit, false);
+        }
     }
 
     public record SkillAccessCapabilities(

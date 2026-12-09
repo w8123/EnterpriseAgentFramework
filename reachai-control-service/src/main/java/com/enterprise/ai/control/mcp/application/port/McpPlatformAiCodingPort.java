@@ -26,4 +26,8 @@ public interface McpPlatformAiCodingPort {
 
     /** Runs a task protocol step as the connection that claimed the task; {@code body} is the protocol command. */
     ResponseEntity<?> agent(PlatformAiConnectionService.ConnectionIdentity identity, String taskId, Agent step, Map<String, Object> body);
+
+    default ResponseEntity<?> credentialPolicy(PlatformAuthenticatedSession actor, long projectId) {
+        throw new UnsupportedOperationException("credentialPolicy");
+    }
 }

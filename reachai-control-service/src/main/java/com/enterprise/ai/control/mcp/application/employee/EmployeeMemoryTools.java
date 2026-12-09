@@ -13,6 +13,8 @@ import com.enterprise.ai.control.memory.PersonalMemoryService.QueryCommand;
 import com.enterprise.ai.control.memory.PersonalMemoryService.QueryHit;
 import com.enterprise.ai.control.memory.PersonalMemoryService.RememberCommand;
 import com.enterprise.ai.control.memory.PersonalMemoryService.RememberResult;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.util.StringUtils;
@@ -24,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The employee's own memories inside their AI tool: search, save and forget, on the same memories the
@@ -38,11 +41,13 @@ public class EmployeeMemoryTools {
     public static final String SAVE = "reachai_memory_save";
     public static final String FORGET = "reachai_memory_forget";
     static final Set<String> NAMES = Set.of(SEARCH, SAVE, FORGET);
+    private static final Logger log = LoggerFactory.getLogger(EmployeeMemoryTools.class);
     private static final int INSTRUCTION_MAX_CHARS = 1_500;
 
     private final PersonalMemoryService memoryService;
     private final PersonalMemorySharedQueryService sharedQuery;
     private final PersonalMemorySharedMutationService sharedMutation;
+    private final AtomicBoolean dbUnavailableWarned = new AtomicBoolean(false);
 
     public EmployeeMemoryTools(PersonalMemoryService memoryService) {
         this(memoryService, null, null);
@@ -100,6 +105,10 @@ public class EmployeeMemoryTools {
             if (rejected.getStatusCode().value() == 404) reason = "没有找到这条记忆";
             return refusal("MCP_MEMORY_REJECTED", reason);
         } catch (org.springframework.dao.DataAccessException unavailable) {
+            if (dbUnavailableWarned.compareAndSet(false, true)) {
+                log.warn("Personal memory database access unavailable during {} (verify personal_memory_* schema per sql/README.md): {}: {}",
+                        toolName, unavailable.getClass().getSimpleName(), unavailable.getMessage());
+            }
             return refusal("MCP_MEMORY_UNAVAILABLE", "记忆服务暂时不可用，请稍后重试");
         }
     }
@@ -228,6 +237,7 @@ public class EmployeeMemoryTools {
 
     private static String toolLabel(AiToolKind kind) {
         return switch (kind) {
+            case WORKBUDDY -> "WorkBuddy";
             case CLAUDE_CODE -> "Claude Code";
             case CODEX -> "Codex";
             default -> "AI 工具";

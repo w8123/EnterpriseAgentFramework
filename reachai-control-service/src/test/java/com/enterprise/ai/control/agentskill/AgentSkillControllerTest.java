@@ -44,6 +44,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import org.springframework.http.MediaType;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -259,20 +262,88 @@ class AgentSkillControllerTest {
                 .andExpect(jsonPath("$.code").value("SKILL_NOT_FOUND"));
     }
 
+    @Test
+    void updateMetadataAllowsOwnerOrPublisherAndAuditsChineseFields() throws Exception {
+        SkillSummary existing = skill(11L, "erp-query", "PROJECT", null, "finance-core");
+        SkillSummary updated = new SkillSummary(
+                11L, "community", "erp-query", "财务库存查询", "按商品编码查询各仓库实时库存",
+                "PROJECT", null, "finance-core", "ACTIVE", 21L, 21L, 1L, LocalDateTime.now(),
+                "1.0.0", "PUBLISHED", "1.0.0");
+        when(catalogService.detail(11L)).thenReturn(new SkillDetail(existing, List.of()));
+        when(catalogService.updateMetadata(eq(11L), any())).thenReturn(updated);
+
+        PlatformAuthenticatedSession editor = session(7L, List.of("skill:read", "skill:import"), "PROJECT", "finance-core");
+        mockMvc.perform(patch("/api/skills/11")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"displayName\":\"财务库存查询\",\"description\":\"按商品编码查询各仓库实时库存\"}")
+                        .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, editor))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.displayName").value("财务库存查询"))
+                .andExpect(jsonPath("$.description").value("按商品编码查询各仓库实时库存"));
+
+        verify(auditService).record(eq(editor), eq("AGENT_SKILL_METADATA_UPDATED"),
+                eq("AGENT_SKILL"), eq("11"), any());
+
+        // Read-only user cannot edit metadata.
+        PlatformAuthenticatedSession reader = session(9L, "skill:read", "PROJECT", "finance-core");
+        mockMvc.perform(patch("/api/skills/11")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"displayName\":\"非法修改\",\"description\":\"不应生效\"}")
+                        .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, reader))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SKILL_ACCESS_DENIED"));
+    }
+
+    @Test
+    void createDownloadLinkIssuesProxyAwareSignedUrlForPublishedVersion() throws Exception {
+        SkillSummary projectSkill = skill(11L, "erp-query", "PROJECT", null, "finance-core");
+        VersionView published = version(21L, 11L, "1.0.0", "PUBLISHED");
+        when(catalogService.detail(11L)).thenReturn(new SkillDetail(projectSkill, List.of(published)));
+        when(catalogService.version(11L, 21L)).thenReturn(published);
+
+        PlatformAuthenticatedSession reader = session(7L, "skill:read", "PROJECT", "finance-core");
+        mockMvc.perform(post("/api/skills/11/versions/21/download-links")
+                        .header("X-Forwarded-Proto", "https")
+                        .header("X-Forwarded-Host", "reachaiconsole.example.com:9443")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ttlSeconds\":86400}")
+                        .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, reader))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value("1.0.0"))
+                .andExpect(jsonPath("$.publicLink").value(false))
+                .andExpect(jsonPath("$.ttlSeconds").value(86400))
+                .andExpect(jsonPath("$.url").value(org.hamcrest.Matchers.startsWith(
+                        "https://reachaiconsole.example.com:9443/api/skills/downloads/")))
+                .andExpect(jsonPath("$.url").value(org.hamcrest.Matchers.endsWith("/erp-query-1.0.0.zip")));
+
+        verify(auditService).record(eq(reader), eq("AGENT_SKILL_DOWNLOAD_LINK_CREATED"),
+                eq("AGENT_SKILL_VERSION"), eq("21"), any());
+    }
+
     private PlatformAuthenticatedSession session(Long userId,
                                                  String permission,
+                                                 String scopeType,
+                                                 String scopeValue) {
+        return session(userId, List.of(permission), scopeType, scopeValue);
+    }
+
+    private PlatformAuthenticatedSession session(Long userId,
+                                                 List<String> permissions,
                                                  String scopeType,
                                                  String scopeValue) {
         PlatformUserEntity user = new PlatformUserEntity();
         user.setId(userId);
         user.setUsername("user-" + userId);
+        List<PlatformPermissionGrant> grants = permissions.stream()
+                .map(permission -> new PlatformPermissionGrant(permission, scopeType, scopeValue))
+                .toList();
         return new PlatformAuthenticatedSession(
                 PlatformPrincipal.fromUser(user),
                 "session",
                 LocalDateTime.now().plusHours(1),
                 List.of(),
-                List.of(permission),
-                List.of(new PlatformPermissionGrant(permission, scopeType, scopeValue)));
+                permissions,
+                grants);
     }
 
     private SkillSummary skill(Long id,

@@ -1,4 +1,5 @@
 import type { AiCodingTaskEvent } from '@/types/aiCodingTask'
+import type { OnboardingCheckpointStage } from '@/api/projectOnboardingCheckpoint'
 import type { ProjectInstance } from '@/types/registry'
 
 const repositoryDocsUrl = 'https://github.com/w8123/EnterpriseAgentFramework/blob/main'
@@ -79,6 +80,7 @@ interface SdkAccessWorkbenchPanelsInput {
   businessConnectionState: SdkBusinessConnectionState
   hasInstanceRecord: boolean
   heartbeatReadFailed: boolean
+  closedLoopStage?: OnboardingCheckpointStage | null
 }
 
 interface SdkAccessWorkbenchPanels {
@@ -86,13 +88,44 @@ interface SdkAccessWorkbenchPanels {
   heartbeat: 'hidden' | 'online' | 'offline' | 'unavailable'
 }
 
+const ACTIVE_CLOSED_LOOP_STAGES = new Set<OnboardingCheckpointStage>([
+  'CONNECTING',
+  'SELECTING_MODULES',
+  'RETROFITTING',
+  'AWAITING_RISK_CONFIRM',
+  'READY_TO_OPEN',
+])
+
+const FOCUSED_CLOSED_LOOP_STAGES = new Set<OnboardingCheckpointStage>([
+  'CONNECTING',
+  'SELECTING_MODULES',
+  'RETROFITTING',
+  'AWAITING_RISK_CONFIRM',
+])
+
+export function isClosedLoopInProgress(stage?: OnboardingCheckpointStage | null): boolean {
+  return Boolean(stage && ACTIVE_CLOSED_LOOP_STAGES.has(stage))
+}
+
 export function resolveSdkAccessWorkbenchPanels(input: SdkAccessWorkbenchPanelsInput): SdkAccessWorkbenchPanels {
-  const { sdkState, hasTask, taskNeedsAttention, businessConnectionState, hasInstanceRecord, heartbeatReadFailed } = input
+  const {
+    sdkState, hasTask, taskNeedsAttention, businessConnectionState,
+    hasInstanceRecord, heartbeatReadFailed, closedLoopStage,
+  } = input
   const integrationNeedsWork = sdkState === 'incomplete' || sdkState === 'unregistered'
-  const task = !hasTask ? 'hidden' : integrationNeedsWork && taskNeedsAttention ? 'expanded' : 'record'
+  const loopOwnsTaskProgress = isClosedLoopInProgress(closedLoopStage)
+  const task = !hasTask
+    ? 'hidden'
+    : integrationNeedsWork && taskNeedsAttention && !loopOwnsTaskProgress
+      ? 'expanded'
+      : 'record'
 
   if (heartbeatReadFailed) return { task, heartbeat: 'unavailable' }
   if (!hasInstanceRecord && sdkState !== 'connected') return { task, heartbeat: 'hidden' }
+  // 正在选模块或自动改造且服务在线时，顶部已展示连接状态，隐藏底部心跳卡减少干扰；若服务离线则立刻露出告警。
+  if (closedLoopStage && FOCUSED_CLOSED_LOOP_STAGES.has(closedLoopStage) && businessConnectionState === 'connected') {
+    return { task, heartbeat: 'hidden' }
+  }
 
   const heartbeat = {
     connected: 'online',
@@ -100,6 +133,21 @@ export function resolveSdkAccessWorkbenchPanels(input: SdkAccessWorkbenchPanelsI
     unknown: 'unavailable',
   } as const
   return { task, heartbeat: heartbeat[businessConnectionState] }
+}
+
+export function shouldShowSdkDiagnosticPanels(input: {
+  loading: boolean
+  sdkState: ProjectSdkAccessState
+  panels: SdkAccessWorkbenchPanels
+  closedLoopStage?: OnboardingCheckpointStage | null
+}): boolean {
+  const { loading, sdkState, panels, closedLoopStage } = input
+  if (panels.task === 'expanded' || panels.heartbeat !== 'hidden') return true
+  if (closedLoopStage === 'READY_TO_OPEN' || closedLoopStage === 'OPENED') return true
+  if (closedLoopStage && FOCUSED_CLOSED_LOOP_STAGES.has(closedLoopStage)) return false
+  if (sdkState === 'unregistered') return false
+  if (loading) return false
+  return true
 }
 
 interface SdkAccessOverviewInput {

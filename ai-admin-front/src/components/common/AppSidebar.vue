@@ -19,68 +19,6 @@
       </button>
     </div>
 
-    <section v-if="!collapsed && !hideProjectPanel" class="sidebar-project-panel" aria-label="当前范围">
-      <div class="sidebar-project-heading">
-        <span class="sidebar-section-caption">当前范围</span>
-        <span class="sidebar-project-pill" :class="{ active: sidebarHasResolvedScope }">
-          {{ sidebarProjectPillLabel }}
-        </span>
-      </div>
-      <el-select
-        class="sidebar-project-select"
-        popper-class="sidebar-project-popper"
-        :model-value="sidebarProjectSelection"
-        :loading="sidebarProjectLoading"
-        filterable
-        :placeholder="sidebarProjectPlaceholder"
-        @update:model-value="handleProjectChange"
-        @visible-change="handleProjectVisibleChange"
-      >
-        <template #prefix>
-          <span class="project-status-dot" :class="{ active: sidebarHasResolvedScope }" />
-        </template>
-        <el-option
-          v-if="usesPageProjectScope"
-          :value="ALL_SCOPE_VALUE"
-          label="全部项目"
-          :disabled="!sidebarCanSelectAll"
-        />
-        <el-option v-else :value="NO_PROJECT_VALUE" label="平台范围" />
-        <el-option
-          v-for="project in sidebarProjectOptions"
-          :key="project.id"
-          :label="sidebarProjectOptionLabel(project)"
-          :value="project.id"
-          :disabled="sidebarProjectOptionDisabled(project)"
-        >
-          <div class="sidebar-project-option">
-            <span>{{ project.name }}</span>
-            <small>{{ sidebarProjectOptionHint(project) }}</small>
-          </div>
-        </el-option>
-      </el-select>
-      <div
-        v-if="projectCatalogFeedback"
-        class="sidebar-project-feedback"
-        :class="projectCatalogFeedbackTone"
-        :role="projectCatalogFeedbackRole"
-        aria-live="polite"
-      >
-        <span>{{ projectCatalogFeedback }}</span>
-        <button
-          v-if="showProjectRetry || retryingProjectOptions"
-          class="sidebar-project-retry"
-          type="button"
-          :disabled="sidebarProjectLoading || retryingProjectOptions"
-          :aria-busy="sidebarProjectLoading || retryingProjectOptions"
-          :aria-label="projectRetryLabel"
-          @click="retryProjectOptions"
-        >
-          {{ projectRetryButtonLabel }}
-        </button>
-      </div>
-    </section>
-
     <el-scrollbar class="menu-scroll" :tabindex="-1">
       <el-menu
         ref="sidebarMenuRef"
@@ -443,8 +381,6 @@ import { DARK_THEME_ENTRY_READY, useTheme } from '@/composables/useTheme'
 import { supportsLiquidGlassRefraction } from '@/composables/liquidGlass'
 import LiquidGlassLayer from './LiquidGlassLayer.vue'
 import { LiquidGlassButton } from './liquid-glass'
-import { useProjectStore } from '@/store/project'
-import { usePageProjectScope } from '@/composables/usePageProjectScope'
 import { resolveActiveMenu, resolveOpenGroups } from './sidebarMenu'
 import RoleSwitchDialog from './RoleSwitchDialog.vue'
 import { AI_APPROVALS_PATH } from './sidebarWorkspaces'
@@ -452,17 +388,14 @@ import { useSidebarWorkspace } from '@/composables/useSidebarWorkspace'
 import { useWorkflowApprovalCount } from '@/composables/useWorkflowApprovalCount'
 import { useSidebarKeyboardNavigation } from './useSidebarKeyboardNavigation'
 import { useSidebarMenuGroups } from './useSidebarMenuGroups'
-import { useSidebarProjectScope } from './useSidebarProjectScope'
 import { useSidebarFooterPopover } from './useSidebarFooterPopover'
 
 const { count: workflowApprovalCount } = useWorkflowApprovalCount()
 
 const props = withDefaults(defineProps<{
   collapsed?: boolean
-  hideProjectPanel?: boolean
 }>(), {
   collapsed: false,
-  hideProjectPanel: false,
 })
 const emit = defineEmits<{
   (event: 'toggle-collapse'): void
@@ -470,8 +403,6 @@ const emit = defineEmits<{
 
 const route = useRoute()
 const router = useRouter()
-const projectStore = useProjectStore()
-const pageProjectScope = usePageProjectScope()
 const {
   theme,
   brand,
@@ -494,7 +425,6 @@ const darkThemeEntryReady = DARK_THEME_ENTRY_READY
 const themeModeIcons = { light: Sunny, dark: Moon, system: Monitor }
 const refractionSupported = supportsLiquidGlassRefraction()
 const collapsed = computed(() => props.collapsed)
-const hideProjectPanel = computed(() => props.hideProjectPanel)
 const activeMenu = computed(() => resolveActiveMenu(route.path, route.meta.activeMenu))
 const openGroups = computed(() => resolveOpenGroups(route.path))
 const {
@@ -521,32 +451,6 @@ const sidebarMenuRef = ref<MenuInstance>()
 const { setMenuNode, tabindex, isMenuOpen, onMenuFocus, onMenuKeydown, scheduleMenuSync } = useSidebarKeyboardNavigation(
   sidebarMenuRef, displayedSidebarMenu, collapsed, activeMenu,
 )
-
-const {
-  NO_PROJECT_VALUE,
-  ALL_SCOPE_VALUE,
-  usesPageProjectScope,
-  sidebarProjectOptions,
-  sidebarCanSelectAll,
-  sidebarProjectSelection,
-  sidebarProjectLoading,
-  sidebarProjectPlaceholder,
-  sidebarHasResolvedScope,
-  sidebarProjectPillLabel,
-  sidebarProjectOptionDisabled,
-  sidebarProjectOptionLabel,
-  sidebarProjectOptionHint,
-  projectCatalogFeedback,
-  projectCatalogFeedbackTone,
-  projectCatalogFeedbackRole,
-  projectRetryLabel,
-  showProjectRetry,
-  projectRetryButtonLabel,
-  retryingProjectOptions,
-  handleProjectChange,
-  handleProjectVisibleChange,
-  retryProjectOptions,
-} = useSidebarProjectScope({ hideProjectPanel, projectStore, pageProjectScope })
 
 const {
   footerPopoverOptions,
@@ -644,7 +548,6 @@ function toggleSidebarCollapse() {
 }
 
 .brand,
-.sidebar-project-panel,
 .menu-scroll,
 .sidebar-footer {
   position: relative;
@@ -780,192 +683,6 @@ function toggleSidebarCollapse() {
 
 .is-collapsed .brand::after {
   display: none;
-}
-
-/* ── 当前项目选择 ── */
-.sidebar-project-panel {
-  flex-shrink: 0;
-  padding: 20px 20px 12px;
-}
-
-.sidebar-project-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 0 2px 8px 4px;
-}
-
-.sidebar-project-heading .sidebar-section-caption {
-  margin: 0;
-}
-
-.sidebar-section-caption {
-  margin: 0 0 8px 4px;
-  color: var(--navigation-ink-muted);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-}
-
-.sidebar-project-select {
-  width: 100%;
-
-  /* 与侧栏同一块玻璃：半透明胶囊 + 上沿高光，不再是一块不透明白底。 */
-  :deep(.el-select__wrapper) {
-    min-height: 42px;
-    padding: 0 14px 0 14px;
-    border-radius: var(--radius-pill);
-    background: var(--surface-glass-frost);
-    box-shadow: var(--shadow-glass-frost), 0 0 0 1px var(--border-glass-edge) inset;
-    -webkit-backdrop-filter: blur(var(--glass-blur-frost)) saturate(var(--glass-saturation));
-    backdrop-filter: blur(var(--glass-blur-frost)) saturate(var(--glass-saturation));
-    transition: box-shadow var(--motion-duration-fast) ease, background var(--motion-duration-fast) ease;
-  }
-
-  /* 可搜索时输入框会拿到焦点；焦点提示由整颗胶囊的描边承担，不再出现方形焦点框。 */
-  :deep(.el-select__input:focus-visible) {
-    outline: none;
-  }
-
-  :deep(.el-select__wrapper:hover),
-  :deep(.el-select__wrapper.is-focused) {
-    box-shadow: var(--shadow-glass-frost), 0 0 0 1px rgb(var(--brand-primary-rgb) / 0.38) inset;
-  }
-
-  :deep(.el-select__selected-item),
-  :deep(.el-select__placeholder) {
-    color: var(--sb-title);
-    font-size: 14px;
-    font-weight: 700;
-  }
-
-  :deep(.el-select__caret) {
-    color: var(--sb-icon);
-  }
-}
-
-.project-status-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--status-neutral) 50%, transparent);
-
-  &.active {
-    background: var(--status-success);
-    box-shadow: 0 0 0 3px var(--status-success-soft);
-  }
-}
-
-.sidebar-project-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 20px;
-  padding: 0 8px;
-  border: 1px solid var(--border-glass-edge);
-  border-radius: 999px;
-  background: var(--surface-glass-frost);
-  -webkit-backdrop-filter: blur(var(--glass-blur-frost));
-  backdrop-filter: blur(var(--glass-blur-frost));
-  color: var(--status-neutral);
-  font-size: 11px;
-  font-weight: 650;
-  white-space: nowrap;
-  pointer-events: none;
-
-  &.active {
-    border-color: color-mix(in srgb, var(--status-success) 28%, transparent);
-    color: var(--status-success);
-  }
-}
-
-.sidebar-project-feedback {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 8px 4px 0;
-  color: var(--sb-caption);
-  font-size: 11px;
-  line-height: 16px;
-
-  > span {
-    min-width: 0;
-  }
-
-  &.is-error {
-    color: var(--el-color-danger);
-  }
-
-  &.is-empty {
-    color: var(--sb-caption);
-  }
-}
-
-.sidebar-project-retry {
-  flex: 0 0 auto;
-  min-height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--sb-divider);
-  border-radius: 7px;
-  background: transparent;
-  color: var(--sb-parent-active-text);
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-
-  &:hover:not(:disabled) {
-    border-color: rgb(var(--brand-primary-rgb) / 0.32);
-    background: var(--sb-hover-bg);
-  }
-
-  &:focus-visible {
-    outline: 2px solid rgb(var(--brand-primary-rgb) / 0.4);
-    outline-offset: 2px;
-  }
-
-  &:disabled {
-    cursor: wait;
-    opacity: 0.68;
-  }
-}
-
-:global(.sidebar-project-popper.el-select__popper.el-popper) {
-  overflow: hidden;
-  border: 1px solid var(--border-glass-edge);
-  border-radius: var(--radius-lg);
-  background: var(--surface-glass-overlay);
-  box-shadow: var(--shadow-overlay);
-  -webkit-backdrop-filter: blur(var(--glass-blur-overlay)) saturate(var(--glass-saturation));
-  backdrop-filter: blur(var(--glass-blur-overlay)) saturate(var(--glass-saturation));
-}
-
-:global(.sidebar-project-popper .el-select-dropdown__item) {
-  margin: 2px 6px;
-  border-radius: var(--radius-md);
-}
-
-:global(.sidebar-project-popper .el-select-dropdown__item.is-selected) {
-  background: rgb(var(--brand-selected-rgb) / 0.7);
-}
-
-:global(.sidebar-project-popper .el-popper__arrow::before) {
-  border-color: var(--border-glass-edge);
-  background: var(--surface-solid-overlay);
-}
-
-:global(.sidebar-project-option) {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-}
-
-:global(.sidebar-project-option small) {
-  color: var(--text-muted);
-  font-size: 12px;
 }
 
 /* ── 菜单区 ── */

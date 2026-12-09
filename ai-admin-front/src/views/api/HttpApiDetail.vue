@@ -20,8 +20,8 @@
       </template>
     </PageHeader>
 
-    <ProjectScopeState v-if="!projectId" title="请先确认 API 所属项目"
-      :message="scope?.feedbackMessage.value || '从左侧当前范围选择项目后继续。'"
+    <ProjectScopeState v-if="!projectId" :allow-all="false" title="请先确认 API 所属项目"
+      :message="scope?.feedbackMessage.value || '请选择 API 所属项目后继续。'"
       :status="scope?.status.value === 'blocked' ? 'blocked' : 'pending'"
       :can-retry="scope?.recoveryAction.value === 'retry-catalog' || scope?.recoveryAction.value === 'retry-normalization'"
       @retry="scope?.retryScope()" />

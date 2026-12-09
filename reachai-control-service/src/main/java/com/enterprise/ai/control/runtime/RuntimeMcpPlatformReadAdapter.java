@@ -12,6 +12,24 @@ import org.springframework.stereotype.Component;
 final class RuntimeMcpPlatformReadAdapter implements McpPlatformReadPort {
     private final ControlRuntimePublicController runtime;
     private final RuntimeMcpActorScope actorScope;
+    private SdkAgentReadinessController sdkAgentReadiness;
+    private SdkAgentRegistrationStatusController sdkRegistrationStatus;
+    private WorkflowExternalApiManagementController workflowExternalApi;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setSdkAgentReadiness(SdkAgentReadinessController sdkAgentReadiness) {
+        this.sdkAgentReadiness = sdkAgentReadiness;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setSdkRegistrationStatus(SdkAgentRegistrationStatusController sdkRegistrationStatus) {
+        this.sdkRegistrationStatus = sdkRegistrationStatus;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setWorkflowExternalApi(WorkflowExternalApiManagementController workflowExternalApi) {
+        this.workflowExternalApi = workflowExternalApi;
+    }
 
     @Override
     public ResponseEntity<?> listWorkflows(PlatformAuthenticatedSession actor, Long projectId, String projectCode,
@@ -134,5 +152,54 @@ final class RuntimeMcpPlatformReadAdapter implements McpPlatformReadPort {
     @Override
     public ResponseEntity<?> getEvalExperiment(PlatformAuthenticatedSession actor, long experimentId) {
         return actorScope.run(actor, () -> runtime.getEvalOpsExperiment(experimentId));
+    }
+
+    @Override
+    public ResponseEntity<?> listAgentLearnedFlows(PlatformAuthenticatedSession actor, String agentId, Integer days) {
+        return actorScope.run(actor, () -> runtime.listLearnedFlows(agentId, days));
+    }
+
+    @Override
+    public ResponseEntity<?> listPendingLearnedFlows(PlatformAuthenticatedSession actor, String projectCode, Integer days) {
+        return actorScope.run(actor, () -> runtime.listPendingLearnedFlows(projectCode, days));
+    }
+
+    @Override
+    public ResponseEntity<?> getProjectEvalSummary(PlatformAuthenticatedSession actor, String projectCode) {
+        return actorScope.run(actor, () -> runtime.projectEvalSummary(projectCode));
+    }
+
+    @Override
+    public ResponseEntity<?> listEvalEvaluatorSuites(PlatformAuthenticatedSession actor) {
+        return actorScope.run(actor, runtime::listEvalOpsEvaluatorSuites);
+    }
+
+    @Override
+    public ResponseEntity<?> getAgentSdkReadiness(PlatformAuthenticatedSession actor, String agentId) {
+        if (sdkAgentReadiness == null) throw new IllegalStateException("SdkAgentReadinessController is unavailable");
+        return actorScope.run(actor, () -> sdkAgentReadiness.readiness(agentId));
+    }
+
+    @Override
+    public ResponseEntity<?> listAgentSdkRegistrationAttempts(PlatformAuthenticatedSession actor, long projectId, String projectCode) {
+        if (sdkRegistrationStatus == null) throw new IllegalStateException("SdkAgentRegistrationStatusController is unavailable");
+        return actorScope.run(actor, () -> sdkRegistrationStatus.pending(projectId, projectCode));
+    }
+
+    @Override
+    public ResponseEntity<?> listHttpEgressHosts(PlatformAuthenticatedSession actor) {
+        return actorScope.run(actor, runtime::listHttpEgressHosts);
+    }
+
+    @Override
+    public ResponseEntity<?> getWorkflowExternalApi(PlatformAuthenticatedSession actor, String workflowId) {
+        if (workflowExternalApi == null) throw new IllegalStateException("WorkflowExternalApiManagementController is unavailable");
+        return actorScope.run(actor, () -> workflowExternalApi.getAccess(workflowId));
+    }
+
+    @Override
+    public ResponseEntity<?> listWorkflowExternalApiKeys(PlatformAuthenticatedSession actor, String workflowId) {
+        if (workflowExternalApi == null) throw new IllegalStateException("WorkflowExternalApiManagementController is unavailable");
+        return actorScope.run(actor, () -> workflowExternalApi.listKeys(workflowId));
     }
 }

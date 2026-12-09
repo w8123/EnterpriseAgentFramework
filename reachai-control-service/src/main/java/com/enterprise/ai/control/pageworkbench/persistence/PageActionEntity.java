@@ -23,6 +23,7 @@ public class PageActionEntity {
     private String actionType;
     private String riskLevel;
     private Boolean confirmRequired;
+    private String submitPolicy;
     private String permissionKey;
     private String inputSchemaJson;
     private String outputSchemaJson;

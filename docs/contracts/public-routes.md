@@ -12,9 +12,11 @@ Model 服务除健康探针外均验证服务间 HMAC，管理入口仅接受 Co
 
 | 业务入口 | 公共路径 | Owner | 凭证 |
 | --- | --- | --- | --- |
-| 平台登录与账号 | `/api/platform/**` | Control | 平台会话 / 管理权限 |
+| 平台登录与账号 | `/api/platform/**`、`/WW_verify_*.txt` | Control | 平台会话 / 管理权限；`/api/platform/auth/login`、`/api/platform/auth/sso/**` 与 `/api/platform/auth/im-sso/**` 为带 `state`/防重放保护的公开登录入口，`/WW_verify_*.txt` 仅响应管理员已配置的企业微信可信域名校验文本 |
 | SDK 接入令牌 | `POST /api/platform/registry-enrollments` | Control，委托 Capability | 平台会话与项目写权限。签发和首次注册见 [SDK 接入协议](sdk-protocol.md#生命周期和来源) |
 | 项目、SDK 与来源 | `/api/registry/**`、`/api/scan-projects/**`、`/api/capability-review/**` | Capability，Control 编排 | 项目签名或平台会话，按精确路由区分 |
+| 项目 AI 改造记录 | `GET /api/registry/projects/{projectCode}/retrofit-records`、`GET/PATCH /api/registry/projects/{projectCode}/retrofit-records/{recordCode}`、`POST /api/registry/projects/{projectCode}/retrofit-records/sdk-sync` | Control（实时对账经 Capability 与 MCP 发布） | 平台会话与所属项目的 `platform:read` / `platform:write` 权限 |
+| 项目接入检查点与开放确认 | `GET /api/registry/projects/{projectCode}/onboarding-checkpoint`、`PUT /api/registry/projects/{projectCode}/onboarding-checkpoint/module-selection`、`POST /api/registry/projects/{projectCode}/onboarding-checkpoint/risk-decisions`、`POST /api/registry/projects/{projectCode}/onboarding-checkpoint/open` | Control（页面目录与员工 MCP 开放编排） | 平台会话与所属项目的 `platform:read` / `platform:write` 权限 |
 | 代码 Agent 草稿登记 | `POST /api/registry/projects/{projectCode}/agents/sync` | Control 验证项目与资源，Runtime 登记 | 项目精确正文签名 |
 | 代码 Agent 待完成登记 | `GET /api/agents/sdk-registration-attempts?projectId=…&projectCode=…` | Control 返回待完成或失败的修订，并核对模型当前授权 | 平台会话须具备所属项目的 `agent:read` 和 `platform:read` |
 | Java Workflow 草稿登记 | `POST /api/registry/projects/{projectCode}/agent-graphs/sync` | Runtime 校验代码来源与修订 | 项目精确正文签名 |
@@ -25,6 +27,7 @@ Model 服务除健康探针外均验证服务间 HMAC，管理入口仅接受 Co
 | Agent 执行 | `/api/runtime/agents/execute/**` | Runtime | 当前入口的可信执行身份 |
 | Workflow 与 Studio | `/api/workflows/**` | Runtime | 平台会话；AI Coding 子资源使用项目 Key |
 | 运行与交互 | `/api/runops/**`、`/api/traces/**`、`/api/runtime/interactions/**` | Runtime；对话由 Control 聚合 | 平台会话与资源授权 |
+| 流程进化 | `GET /api/flow-evolution/overview`、`POST /api/flow-evolution/crystallize`、`PUT /api/flow-evolution/projects/{projectCode}/auto-enable` | Control → Runtime | 平台会话与项目范围权限：读取需 `agent:read` 并按项目过滤；结晶自动启用需 `agent:publish` + `workflow:publish`（服务端证明 `publishedBy`），仅生成草稿需 `agent:write` + `workflow:write`；切换项目自动结晶需 `agent:evaluate` |
 | 评测与自动化 | `/api/runtime/evals/**`（支持 `AGENT` 与 `WORKFLOW` 目标及 `LLM_JUDGE` 裁判套件）、`/api/automations/**`（含 `:rotate-webhook-secret`） | Runtime | 目标版本、平台权限与项目范围 |
 | 自动化入站 Webhook | `POST /api/v1/webhooks/automations/{automationKey}` | Control → Runtime | 独立协议入口；由自动化固定版本校验 Bearer Token（`Authorization: Bearer` / `X-Webhook-Secret`）或 HMAC-SHA256（`X-ReachAI-Signature` + `X-ReachAI-Timestamp` ±300s 防重放），支持 `X-Delivery-Id`/`X-Idempotency-Key` 幂等去重与 JSON Payload 映射 |
 | 外部 IM 审批回调 Webhook | `POST /api/v1/webhooks/approvals/{interactionId}` | Control → Runtime | 独立协议入口；由 Runtime 按该审批会话加密存储的回调密钥校验时间戳 HMAC-SHA256 签名（`X-ReachAI-Timestamp` ±300s + `X-ReachAI-Signature: sha256=...`），兼容飞书交互卡片/钉钉/企业微信/标准 JSON 审批载荷并幂等记录批准或拒绝决定 |
@@ -42,7 +45,7 @@ Model 服务除健康探针外均验证服务间 HMAC，管理入口仅接受 Co
 | 平台用户 AI 连接 | `/api/me/ai-connections/**`、`/api/me/ai-approvals/**`、`/api/me/ai-access/**`、`/mcp/platform` | Control，资源查询经 owner 服务 | 管理端会话管理连接并审核本人请求；独立平台用户 AI 密钥调用 MCP |
 | 项目 AI Coding | `/api/ai-coding/projects/**` | Control，委托 owning service | `X-ReachAI-AiCoding-Key` |
 | AI Coding 任务 | `/api/ai-coding-console/**`、`/api/ai-coding/tasks/**`、`/api/ai-coding/handoffs/**` | Control | 平台会话与项目权限；已有旧任务令牌按原规则有效，任务领取和操作使用平台 MCP。旧交接入口默认关闭，兼容回退见 [AI Coding](../ai-coding.md#入口和身份) |
-| Skill 与市场 | `/api/skills/**`、`/api/ai-assist/skills/**`、`/api/api-market/**` | Control / Capability | 按目录、发布下载与项目操作区分 |
+| Skill 与市场 | `/api/skills/**`、`/api/ai-assist/skills/**`、`/api/api-market/**` | Control / Capability | 控制台目录、在线创建（`POST /api/skills/author`）、编辑元信息（`PATCH /api/skills/{id}`）、编辑包内文件发新版（`POST /api/skills/{id}/versions/{vid}/edit`）、一键审核发布、活跃 Agent 绑定查询与签发临时链接使用平台会话；`/api/skills/public/**` 为公开已发布 Skill 免登直链，`/api/skills/downloads/**` 校验短期 HMAC 签名并在版本撤销/非发布态时立即失效 |
 | SDK 制品 | `GET /api/ai-assist/artifacts/manifest`、`GET /api/ai-assist/artifacts/**` | Control | 公开分发元数据与制品，可在首次注册前读取，不含项目凭据 |
 | MCP | `/api/mcp/**`、`/mcp/**` | Control，执行经 Runtime | 管理端会话、客户端凭证或员工连接 |
 | A2A | `/api/a2a-hub/**`、`/.well-known/agent-card.json`、`/a2a/v1/**` | Control，执行经 Runtime | 平台权限或 A2A Principal |

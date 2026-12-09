@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { AiCodingTaskEvent } from '@/types/aiCodingTask'
-import { buildOfflineSdkActivity, resolveSdkAccessOverview, resolveSdkAccessWorkbenchPanels } from './sdkAccessWizardViewModel'
+import {
+  buildOfflineSdkActivity,
+  isClosedLoopInProgress,
+  resolveSdkAccessOverview,
+  resolveSdkAccessWorkbenchPanels,
+  shouldShowSdkDiagnosticPanels,
+} from './sdkAccessWizardViewModel'
 
 function taskEvent(id: number, createdAt: string): AiCodingTaskEvent {
   return { id, createdAt, actorType: 'REACHAI', eventType: 'PROGRESS', message: `Task event ${id}` }
@@ -262,5 +268,81 @@ describe('resolveSdkAccessWorkbenchPanels', () => {
   it.each(['connected', 'incomplete'] as const)('shows the %s project heartbeat without a task', (sdkState) => {
     expect(resolvePanels({ sdkState, businessConnectionState: 'connected', hasInstanceRecord: true }))
       .toEqual({ task: 'hidden', heartbeat: 'online' })
+  })
+
+  it('recedes duplicate task and online heartbeat cards while closed-loop module onboarding is active', () => {
+    expect(resolvePanels({
+      sdkState: 'incomplete',
+      hasTask: true,
+      taskNeedsAttention: true,
+      businessConnectionState: 'connected',
+      hasInstanceRecord: true,
+      closedLoopStage: 'SELECTING_MODULES',
+    })).toEqual({ task: 'record', heartbeat: 'hidden' })
+
+    // If the business service drops offline mid-onboarding, surface the heartbeat panel as an alert
+    expect(resolvePanels({
+      sdkState: 'incomplete',
+      hasTask: true,
+      taskNeedsAttention: true,
+      businessConnectionState: 'disconnected',
+      hasInstanceRecord: true,
+      closedLoopStage: 'RETROFITTING',
+    })).toEqual({ task: 'record', heartbeat: 'offline' })
+  })
+})
+
+describe('shouldShowSdkDiagnosticPanels', () => {
+  it('hides diagnostic panels when unregistered with no task or active onboarding', () => {
+    expect(shouldShowSdkDiagnosticPanels({
+      loading: false,
+      sdkState: 'unregistered',
+      panels: { task: 'hidden', heartbeat: 'hidden' },
+      closedLoopStage: null,
+    })).toBe(false)
+  })
+
+  it('hides diagnostic panels during healthy CONNECTING / SELECTING_MODULES / RETROFITTING stages', () => {
+    for (const stage of ['CONNECTING', 'SELECTING_MODULES', 'RETROFITTING', 'AWAITING_RISK_CONFIRM'] as const) {
+      expect(isClosedLoopInProgress(stage)).toBe(true)
+      expect(shouldShowSdkDiagnosticPanels({
+        loading: false,
+        sdkState: 'incomplete',
+        panels: { task: 'record', heartbeat: 'hidden' },
+        closedLoopStage: stage,
+      })).toBe(false)
+    }
+  })
+
+  it('surfaces diagnostic panels if service drops offline during active onboarding', () => {
+    expect(shouldShowSdkDiagnosticPanels({
+      loading: false,
+      sdkState: 'incomplete',
+      panels: { task: 'record', heartbeat: 'offline' },
+      closedLoopStage: 'RETROFITTING',
+    })).toBe(true)
+  })
+
+  it('shows diagnostic panels in READY_TO_OPEN, OPENED, and operational connected stages', () => {
+    expect(shouldShowSdkDiagnosticPanels({
+      loading: false,
+      sdkState: 'incomplete',
+      panels: { task: 'record', heartbeat: 'online' },
+      closedLoopStage: 'READY_TO_OPEN',
+    })).toBe(true)
+
+    expect(shouldShowSdkDiagnosticPanels({
+      loading: false,
+      sdkState: 'connected',
+      panels: { task: 'hidden', heartbeat: 'online' },
+      closedLoopStage: 'OPENED',
+    })).toBe(true)
+
+    expect(shouldShowSdkDiagnosticPanels({
+      loading: false,
+      sdkState: 'connected',
+      panels: { task: 'hidden', heartbeat: 'online' },
+      closedLoopStage: null,
+    })).toBe(true)
   })
 })

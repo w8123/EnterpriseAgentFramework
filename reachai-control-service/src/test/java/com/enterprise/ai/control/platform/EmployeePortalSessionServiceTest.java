@@ -214,4 +214,143 @@ class EmployeePortalSessionServiceTest {
         assertEquals(1, service.sessionCount());
         assertEquals(1, service.sessionDigestIndexSize());
     }
+
+    @Test
+    void sharedMapperSharesTicketsSessionsAndImmediateLogoutAcrossInstancesWithoutStoringRawTokens() {
+        var rows = new java.util.concurrent.ConcurrentHashMap<String, EmployeePortalSessionEntity>();
+        EmployeePortalSessionMapper sharedMapper = mock(EmployeePortalSessionMapper.class);
+        org.mockito.Mockito.when(sharedMapper.insert(org.mockito.ArgumentMatchers.any(EmployeePortalSessionEntity.class)))
+                .thenAnswer(inv -> {
+                    EmployeePortalSessionEntity entity = inv.getArgument(0);
+                    rows.put(entity.getTokenDigest(), copyEntity(entity));
+                    return 1;
+                });
+        org.mockito.Mockito.when(sharedMapper.findByDigestAndKind(anyString(), anyString()))
+                .thenAnswer(inv -> {
+                    String digest = inv.getArgument(0);
+                    String kind = inv.getArgument(1);
+                    EmployeePortalSessionEntity found = rows.get(digest);
+                    return found != null && kind.equals(found.getEntryKind()) ? copyEntity(found) : null;
+                });
+        org.mockito.Mockito.when(sharedMapper.consumeActiveTicket(anyString(), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(inv -> {
+                    String digest = inv.getArgument(0);
+                    java.time.LocalDateTime nowUtc = inv.getArgument(1);
+                    var updated = new java.util.concurrent.atomic.AtomicInteger(0);
+                    rows.computeIfPresent(digest, (k, existing) -> {
+                        if ("TICKET".equals(existing.getEntryKind())
+                                && existing.getRevokedAt() == null
+                                && existing.getExpiresAt().isAfter(nowUtc)) {
+                            EmployeePortalSessionEntity next = copyEntity(existing);
+                            next.setRevokedAt(nowUtc);
+                            next.setLastAccessedAt(nowUtc);
+                            updated.set(1);
+                            return next;
+                        }
+                        return existing;
+                    });
+                    return updated.get();
+                });
+        org.mockito.Mockito.when(sharedMapper.revokeSession(anyString(), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(inv -> {
+                    String digest = inv.getArgument(0);
+                    java.time.LocalDateTime nowUtc = inv.getArgument(1);
+                    var updated = new java.util.concurrent.atomic.AtomicInteger(0);
+                    rows.computeIfPresent(digest, (k, existing) -> {
+                        if ("SESSION".equals(existing.getEntryKind()) && existing.getRevokedAt() == null) {
+                            EmployeePortalSessionEntity next = copyEntity(existing);
+                            next.setRevokedAt(nowUtc);
+                            next.setLastAccessedAt(nowUtc);
+                            updated.set(1);
+                            return next;
+                        }
+                        return existing;
+                    });
+                    return updated.get();
+                });
+
+        Clock clock = new Clock() {
+            @Override public ZoneOffset getZone() { return ZoneOffset.UTC; }
+            @Override public Clock withZone(java.time.ZoneId zone) { return this; }
+            @Override public Instant instant() { return now; }
+        };
+        var replicaA = new EmployeePortalSessionService(clock, null, sharedMapper);
+        var replicaB = new EmployeePortalSessionService(clock, null, sharedMapper);
+
+        var claims = new PlatformEmbedTokenClaims();
+        claims.setTenantId("t");
+        claims.setAppId("yudao-erp");
+        claims.setProjectCode("yudao-erp");
+        claims.setAgentId("agent-erp");
+        claims.setExternalUserId("1");
+        claims.setUserName("张三");
+        claims.setExpiresAt(now.plusSeconds(1800).getEpochSecond());
+        var grant = EmployeePortalSessionService.ChatGrant.of(claims);
+
+        // Replica A issues ticket -> Replica B redeems it once (neitherReplica A nor B can redeem again)
+        var ticket = replicaA.issueTicket(OWNER, grant);
+        var session = replicaB.redeem(ticket.value()).orElseThrow();
+        assertTrue(replicaA.redeem(ticket.value()).isEmpty());
+        assertTrue(replicaB.redeem(ticket.value()).isEmpty());
+
+        // Raw ticket and raw bearer token never appear in persisted rows
+        for (EmployeePortalSessionEntity stored : rows.values()) {
+            org.junit.jupiter.api.Assertions.assertFalse(stored.getTokenDigest().equals(ticket.value()));
+            org.junit.jupiter.api.Assertions.assertFalse(stored.getTokenDigest().equals(session.value()));
+            org.junit.jupiter.api.Assertions.assertFalse(stored.getSessionJson().contains(ticket.value()));
+            org.junit.jupiter.api.Assertions.assertFalse(stored.getSessionJson().contains(session.value()));
+        }
+
+        // Replica A resolves session issued on Replica B and resolves sessionByDigest even before caching raw token
+        String sessionDigest = AiToolConnectionService.sha256Hex(session.value());
+        var crossNodeDigestView = replicaA.sessionByDigest(sessionDigest).orElseThrow();
+        assertEquals(OWNER, crossNodeDigestView.owner());
+        assertEquals(grant, crossNodeDigestView.chat());
+        assertEquals(EmployeePortalSessionService.DIGEST_VALUE_PREFIX + sessionDigest, crossNodeDigestView.value());
+
+        var crossNodeResolved = replicaA.session(session.value()).orElseThrow();
+        assertEquals(OWNER, crossNodeResolved.owner());
+        assertEquals(grant, crossNodeResolved.chat());
+
+        // Replica B logs out -> Replica A immediately honors revocation despite local cache
+        replicaB.end(session.value());
+        assertTrue(replicaA.resolve(session.value()).isEmpty());
+        assertTrue(replicaA.sessionByDigest(sessionDigest).isEmpty());
+    }
+
+    @Test
+    void unmigratedTableFallsBackToMemoryAndWarnsOnce() {
+        EmployeePortalSessionMapper brokenMapper = mock(EmployeePortalSessionMapper.class);
+        var dbDown = new org.springframework.dao.InvalidDataAccessResourceUsageException("Table control_employee_portal_session doesn't exist");
+        doThrow(dbDown).when(brokenMapper).insert(org.mockito.ArgumentMatchers.any());
+        doThrow(dbDown).when(brokenMapper).consumeActiveTicket(anyString(), org.mockito.ArgumentMatchers.any());
+        doThrow(dbDown).when(brokenMapper).findByDigestAndKind(anyString(), anyString());
+        doThrow(dbDown).when(brokenMapper).revokeSession(anyString(), org.mockito.ArgumentMatchers.any());
+
+        var fallbackService = new EmployeePortalSessionService(Clock.fixed(now, ZoneOffset.UTC), null, brokenMapper);
+        org.junit.jupiter.api.Assertions.assertFalse(fallbackService.isPersistenceFallbackWarned());
+
+        var ticket = fallbackService.issueTicket(OWNER);
+        assertTrue(fallbackService.isPersistenceFallbackWarned());
+        var session = fallbackService.redeem(ticket.value()).orElseThrow();
+        assertEquals(OWNER, fallbackService.resolve(session.value()).orElseThrow());
+        fallbackService.end(session.value());
+        assertTrue(fallbackService.resolve(session.value()).isEmpty());
+    }
+
+    private static EmployeePortalSessionEntity copyEntity(EmployeePortalSessionEntity src) {
+        EmployeePortalSessionEntity copy = new EmployeePortalSessionEntity();
+        copy.setTokenDigest(src.getTokenDigest());
+        copy.setEntryKind(src.getEntryKind());
+        copy.setTenantId(src.getTenantId());
+        copy.setProjectCode(src.getProjectCode());
+        copy.setExternalUserId(src.getExternalUserId());
+        copy.setBusinessUserId(src.getBusinessUserId());
+        copy.setSessionJson(src.getSessionJson());
+        copy.setExpiresAt(src.getExpiresAt());
+        copy.setRevokedAt(src.getRevokedAt());
+        copy.setCreatedAt(src.getCreatedAt());
+        copy.setLastAccessedAt(src.getLastAccessedAt());
+        return copy;
+    }
 }

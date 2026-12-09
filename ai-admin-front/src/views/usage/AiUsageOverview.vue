@@ -38,6 +38,7 @@ import type { AiUsagePerson, AiUsageReport } from '@/types/mcp'
 import { useCatalogQuery } from '@/composables/useCatalogQuery'
 import { usePlatformCan } from '@/auth/usePlatformCan'
 import { PLATFORM_PERMISSION_RUNOPS_READ, PLATFORM_PERMISSION_SKILL_READ } from '@/auth/platformAccess'
+import { useMobileShell } from '@/utils/mobileShell'
 import {
   approvalSummary,
   channelHints,
@@ -55,6 +56,7 @@ import {
 
 const router = useRouter()
 const { can } = usePlatformCan()
+const isMobile = useMobileShell()
 const catalog = useCatalogQuery('usage', ['days', 'system', 'keyword', 'channel', 'sort', 'tab'])
 const loading = ref(true)
 const loadError = ref('')
@@ -203,6 +205,8 @@ const metrics = computed<MetricStripItem[]>(() => {
   ]
 })
 
+const mobileMetrics = computed(() => metrics.value.filter((item) => item.key !== 'skills'))
+
 function extractErrorMessage(error: unknown): string {
   const failure = error as { response?: { data?: { message?: string; detail?: string } }; message?: string }
   return (
@@ -334,6 +338,7 @@ onBeforeUnmount(() => {
 <template>
   <LiquidGlassPage scrollable class="ai-usage-page">
     <PageHeader
+      v-if="!isMobile"
       variant="overview"
       presentation="plain"
       action-presentation="inline"
@@ -361,9 +366,9 @@ onBeforeUnmount(() => {
       >
     </PageHeader>
 
-    <div class="usage-scope">
+    <div class="usage-scope" :class="{ 'usage-scope--mobile': isMobile }">
       <div class="scope-fields">
-        <span class="scope-label">统计范围</span>
+        <span v-if="!isMobile" class="scope-label">统计范围</span>
         <LiquidGlassSelect
           :model-value="days"
           source="wallpaper"
@@ -403,19 +408,34 @@ onBeforeUnmount(() => {
           />
         </LiquidGlassSelect>
         <LiquidGlassButton
-          v-if="days !== 30 || projectCode"
+          v-if="isMobile"
+          source="wallpaper"
+          :icon="Refresh"
+          :loading="loading"
+          :disabled="loading"
+          aria-label="刷新"
+          @click="reload"
+        />
+        <LiquidGlassButton
+          v-if="!isMobile && (days !== 30 || projectCode)"
           source="wallpaper"
           link
           @click="catalog.clear(['days', 'system'])"
           >重置范围</LiquidGlassButton
         >
       </div>
-      <span class="update-status" role="status" aria-live="polite">{{
+      <span v-if="!isMobile" class="update-status" role="status" aria-live="polite">{{
         loading ? '正在更新…' : loadError ? '更新失败' : updatedAt ? `更新于 ${updatedAt}` : ''
       }}</span>
     </div>
 
-    <MetricStrip :items="metrics" density="compact" aria-label="AI 使用概览" />
+    <section v-if="isMobile" class="mobile-kpi-grid glass-surface-frost" aria-label="AI 使用概览">
+      <div v-for="item in mobileMetrics" :key="item.key" class="mobile-kpi-item">
+        <span>{{ item.label }}</span>
+        <strong>{{ item.value }}</strong>
+      </div>
+    </section>
+    <MetricStrip v-else :items="metrics" density="compact" aria-label="AI 使用概览" />
     <LiquidGlassNotice
       v-if="report?.embedNotice"
       source="wallpaper"
@@ -507,7 +527,7 @@ onBeforeUnmount(() => {
             ></el-tab-pane
           >
           <el-tab-pane name="operations" label="业务操作" />
-          <el-tab-pane name="skills"
+          <el-tab-pane v-if="!isMobile || activeTab === 'skills'" name="skills"
             ><template #label
               >沉淀 Skill
               <span class="tab-count">{{
@@ -517,7 +537,7 @@ onBeforeUnmount(() => {
           >
           <el-tab-pane name="activity" label="员工操作" />
           <el-tab-pane name="cost" label="费用" />
-          <el-tab-pane name="eval" label="自动优化" />
+          <el-tab-pane v-if="!isMobile || activeTab === 'eval'" name="eval" label="自动优化" />
         </LiquidGlassTabs>
         <AiUsageCostPanel v-if="activeTab === 'cost'" :days="days" :project-code="projectCode || undefined" />
         <AiUsageEvalPanel v-else-if="activeTab === 'eval'" :project-code="projectCode || undefined" :systems="systems" />
@@ -527,7 +547,7 @@ onBeforeUnmount(() => {
           :project-code="projectCode || undefined"
           :systems="systems"
         />
-        <p v-else-if="hasActivity || loading || activeTab === 'skills'" class="view-description">
+        <p v-else-if="!isMobile && (hasActivity || loading || activeTab === 'skills')" class="view-description">
           {{ tabDescription }}
         </p>
 
@@ -577,68 +597,82 @@ onBeforeUnmount(() => {
 
         <template v-else>
           <div v-if="activeTab === 'people'" class="people-view">
-            <LiquidGlassFilterBar class="people-filters" @query="commitKeyword()">
-              <LiquidGlassInput
-                ref="searchInput"
-                v-model="catalog.draft.keyword"
-                :prefix-icon="Search"
-                clearable
-                placeholder="搜索姓名、账号或业务系统"
-                aria-label="搜索员工"
-                @change="commitKeyword"
-                @keydown.enter="commitKeyword"
-                @clear="clearKeyword"
-              />
-              <LiquidGlassSelect
-                :model-value="channel"
-                class="mobile-channel-select"
-                clearable
-                placeholder="全部 AI 工具"
-                dropdown-title="AI 工具"
-                aria-label="AI 工具筛选"
-                @update:model-value="(value) => selectChannel(value || '')"
-              >
-                <el-option
-                  v-for="item in report?.channels ?? []"
-                  :key="item.channel"
-                  :label="channelLabel(item.channel)"
-                  :value="item.channel"
-                  :disabled="item.channel === 'EMBED' && !report?.embedIncluded"
+            <LiquidGlassInput
+              v-if="isMobile && ((report?.people.length ?? 0) > 5 || hasPeopleFilters)"
+              ref="searchInput"
+              v-model="catalog.draft.keyword"
+              :prefix-icon="Search"
+              clearable
+              placeholder="搜索姓名或账号"
+              aria-label="搜索员工"
+              @change="commitKeyword"
+              @keydown.enter="commitKeyword"
+              @clear="clearKeyword"
+            />
+            <template v-else-if="!isMobile">
+              <LiquidGlassFilterBar class="people-filters" @query="commitKeyword()">
+                <LiquidGlassInput
+                  ref="searchInput"
+                  v-model="catalog.draft.keyword"
+                  :prefix-icon="Search"
+                  clearable
+                  placeholder="搜索姓名、账号或业务系统"
+                  aria-label="搜索员工"
+                  @change="commitKeyword"
+                  @keydown.enter="commitKeyword"
+                  @clear="clearKeyword"
                 />
-              </LiquidGlassSelect>
-              <LiquidGlassSelect
-                :model-value="sort"
-                class="sort-select"
-                dropdown-title="员工排序"
-                aria-label="员工排序"
-                @update:model-value="(value) => catalog.applyField('sort', value)"
-                ><el-option
-                  v-for="option in peopleSortOptions"
-                  :key="option.value"
-                  :label="option.label"
-                  :value="option.value"
-              /></LiquidGlassSelect>
-              <template #actions
-                ><LiquidGlassButton link :disabled="!hasPeopleFilters" @click="clearPeopleFilters"
-                  >清除筛选</LiquidGlassButton
-                ></template
-              >
-            </LiquidGlassFilterBar>
-            <div class="people-result-summary" role="status" aria-live="polite">
-              <span>{{
-                hasPeopleFilters
-                  ? `匹配 ${formatCount(visiblePeople.length)} 人`
-                  : `已载入 ${formatCount(report?.people.length)} 人`
-              }}</span
-              ><el-tag
-                v-if="channel"
-                closable
-                effect="plain"
-                size="small"
-                @close="catalog.clear(['channel'])"
-                >{{ channelLabel(channel) }}</el-tag
-              >
-            </div>
+                <LiquidGlassSelect
+                  :model-value="channel"
+                  class="mobile-channel-select"
+                  clearable
+                  placeholder="全部 AI 工具"
+                  dropdown-title="AI 工具"
+                  aria-label="AI 工具筛选"
+                  @update:model-value="(value) => selectChannel(value || '')"
+                >
+                  <el-option
+                    v-for="item in report?.channels ?? []"
+                    :key="item.channel"
+                    :label="channelLabel(item.channel)"
+                    :value="item.channel"
+                    :disabled="item.channel === 'EMBED' && !report?.embedIncluded"
+                  />
+                </LiquidGlassSelect>
+                <LiquidGlassSelect
+                  :model-value="sort"
+                  class="sort-select"
+                  dropdown-title="员工排序"
+                  aria-label="员工排序"
+                  @update:model-value="(value) => catalog.applyField('sort', value)"
+                  ><el-option
+                    v-for="option in peopleSortOptions"
+                    :key="option.value"
+                    :label="option.label"
+                    :value="option.value"
+                /></LiquidGlassSelect>
+                <template #actions
+                  ><LiquidGlassButton link :disabled="!hasPeopleFilters" @click="clearPeopleFilters"
+                    >清除筛选</LiquidGlassButton
+                  ></template
+                >
+              </LiquidGlassFilterBar>
+              <div class="people-result-summary" role="status" aria-live="polite">
+                <span>{{
+                  hasPeopleFilters
+                    ? `匹配 ${formatCount(visiblePeople.length)} 人`
+                    : `已载入 ${formatCount(report?.people.length)} 人`
+                }}</span
+                ><el-tag
+                  v-if="channel"
+                  closable
+                  effect="plain"
+                  size="small"
+                  @close="catalog.clear(['channel'])"
+                  >{{ channelLabel(channel) }}</el-tag
+                >
+              </div>
+            </template>
             <LiquidGlassTable
               :current-page="currentPage"
               :page-size="pageSize"
@@ -647,6 +681,7 @@ onBeforeUnmount(() => {
               :page-sizes="[10, 20, 50]"
               :loading="loading"
               :empty="!visiblePeople.length"
+              :body-layout="isMobile ? 'cards' : 'table'"
               pagination-label="员工使用分页"
               source="backdrop"
               presentation="collection"
@@ -663,7 +698,39 @@ onBeforeUnmount(() => {
                   ></LiquidGlassEmptyState
                 ></template
               >
-              <el-table :data="pagedPeople" empty-text=" " row-key="key">
+              <div v-if="isMobile" class="mobile-usage-cards">
+                <article
+                  v-for="row in pagedPeople"
+                  :key="row.key"
+                  class="mobile-usage-card"
+                  @click="openPerson(row)"
+                >
+                  <div class="mobile-usage-card__head">
+                    <strong>{{ row.name }}</strong>
+                    <div class="tag-row">
+                      <el-tag
+                        v-for="item in row.channels"
+                        :key="item"
+                        size="small"
+                        :type="item === 'EMBED' ? 'info' : 'primary'"
+                        effect="light"
+                        >{{ channelLabel(item) }}</el-tag
+                      >
+                    </div>
+                  </div>
+                  <p class="mobile-usage-card__stats">
+                    <span v-if="report?.embedIncluded">{{ formatCount(row.embedRuns) }} 轮对话 · </span>
+                    <span>{{ formatCount(row.toolCalls) }} 次调用</span>
+                    <span v-if="row.approvals.submitted" :class="{ warning: row.approvals.pending }">
+                      · 审批 {{ formatCount(row.approvals.submitted) }}
+                    </span>
+                  </p>
+                  <small v-if="row.lastActiveAt" class="mobile-usage-card__time">{{
+                    formatDateTime(row.lastActiveAt)
+                  }}</small>
+                </article>
+              </div>
+              <el-table v-else :data="pagedPeople" empty-text=" " row-key="key">
                 <el-table-column label="员工 / 账号" min-width="180"
                   ><template #default="{ row }"
                     ><div class="cell-stack">
@@ -739,6 +806,7 @@ onBeforeUnmount(() => {
             :page-sizes="[10, 20]"
             :loading="loading"
             :empty="!report?.operations.length"
+            :body-layout="isMobile ? 'cards' : 'table'"
             pagination-label="业务操作分页"
             source="backdrop"
             presentation="collection"
@@ -751,7 +819,24 @@ onBeforeUnmount(() => {
                 title="暂无 AI 工具业务操作"
                 description="业务系统内对话单独统计；员工使用自己的 AI 工具调用业务能力后，这里会显示操作分布。"
             /></template>
-            <el-table :data="pagedOperations" empty-text=" ">
+            <div v-if="isMobile" class="mobile-usage-cards">
+              <article
+                v-for="row in pagedOperations"
+                :key="`${row.systemName}-${row.toolName}`"
+                class="mobile-usage-card mobile-usage-card--static"
+              >
+                <div class="mobile-usage-card__head">
+                  <strong>{{ row.label }}</strong>
+                  <span class="mobile-usage-card__badge">{{ formatCount(row.calls) }} 次</span>
+                </div>
+                <p class="mobile-usage-card__stats">
+                  {{ row.systemName }} · {{ formatCount(row.people) }} 人使用
+                  <span v-if="row.writes"> · 审批 {{ formatCount(row.writes) }}</span>
+                  <span v-if="row.failed" class="danger"> · 失败 {{ formatCount(row.failed) }}</span>
+                </p>
+              </article>
+            </div>
+            <el-table v-else :data="pagedOperations" empty-text=" ">
               <el-table-column label="业务操作" min-width="220"
                 ><template #default="{ row }"
                   ><div class="cell-stack">
@@ -909,7 +994,7 @@ onBeforeUnmount(() => {
           </div>
           <p v-else class="muted">暂无自己的 AI 工具业务操作记录。</p>
         </section>
-        <section>
+        <section v-if="!isMobile">
           <h3>查看明细</h3>
           <div class="detail-links">
             <LiquidGlassButton
@@ -1260,6 +1345,87 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+.usage-scope--mobile .scope-fields {
+  flex-wrap: nowrap;
+  width: 100%;
+}
+.usage-scope--mobile .period-select {
+  flex: 0 0 112px;
+  width: 112px;
+}
+.usage-scope--mobile .system-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+.mobile-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+}
+.mobile-kpi-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.mobile-kpi-item span {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.mobile-kpi-item strong {
+  color: var(--text-primary);
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+.mobile-usage-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mobile-usage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 11px 13px;
+  border: 1px solid var(--border-divider);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+.mobile-usage-card--static {
+  cursor: default;
+}
+.mobile-usage-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mobile-usage-card__head strong {
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.mobile-usage-card__badge {
+  flex-shrink: 0;
+  color: var(--brand-primary);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.mobile-usage-card__stats {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.mobile-usage-card__time {
+  color: var(--text-muted);
+  font-size: 11px;
 }
 @media (max-width: 1200px) {
   .usage-workspace--with-channels {

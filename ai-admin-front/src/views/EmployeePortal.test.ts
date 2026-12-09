@@ -36,6 +36,7 @@ describe('EmployeePortal', () => {
     expect(window.location.hash).toBe('')
     expect(sessionStorage.getItem('reachai.employee-portal.token')).toBe('sess')
     expect(wrapper.text()).toContain('张三 · 芋道 ERP')
+    expect(wrapper.find('.employee-portal__workbench-link').exists()).toBe(false)
     expect(wrapper.find('[data-portal-tab="prompts"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('提示词库')
     expect(wrapper.text()).toContain('读取、保存和删除你的个人记忆')

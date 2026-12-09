@@ -1,9 +1,16 @@
 package com.enterprise.ai.control.platform;
 
-import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService.EmployeeOwner;
 import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService;
-import org.springframework.stereotype.Service;
+import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService.EmployeeOwner;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -11,6 +18,9 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HexFormat;
@@ -19,53 +29,78 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * Password-free sign-in for the employee personal page. The chat panel, already
  * holding a verified Embed Token, asks for a short single-use ticket; the page
  * opened in a new browser tab trades it for a session that carries the same
- * synced employee. Both live only in memory: a Control restart simply means the
- * employee opens the page from the chat panel again.
+ * synced employee.
  *
- * <p>A ticket issued from the chat panel also remembers which Agent the employee was
- * chatting with and exactly what the business system attested about them, so the
- * page's 我的助手 can talk to the same Agent as the same user without the business
- * system being open.
+ * <p>When {@link EmployeePortalSessionMapper} is available, tickets and live sessions
+ * are persisted in {@code control_employee_portal_session} keyed strictly by SHA-256
+ * {@code token_digest} (raw tickets and bearer tokens are never stored at rest), enabling
+ * seamless multi-instance Control HA and immediate cross-replica logout revocation. If no
+ * mapper is wired or the table has not yet been migrated, the service logs a single warning
+ * and falls back cleanly to bounded local memory.
  */
 @Service
 public class EmployeePortalSessionService {
 
+    private static final Logger log = LoggerFactory.getLogger(EmployeePortalSessionService.class);
+
     static final Duration TICKET_TTL = Duration.ofSeconds(60);
     static final Duration SESSION_TTL = Duration.ofHours(2);
+    static final String DIGEST_VALUE_PREFIX = "sha256:";
+    private static final String KIND_TICKET = "TICKET";
+    private static final String KIND_SESSION = "SESSION";
     private static final int MAX_ENTRIES = 10_000;
+    private static final int CLEANUP_BATCH_LIMIT = 128;
+    private static final int CLEANUP_EVERY_WRITES = 64;
+    private static final long TOUCH_MIN_INTERVAL_SECONDS = 60L;
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private final Map<String, Entry> tickets = new ConcurrentHashMap<>();
     private final Map<String, Entry> sessions = new ConcurrentHashMap<>();
     private final Map<String, String> sessionsByDigest = new ConcurrentHashMap<>();
     private final SecureRandom secureRandom = new SecureRandom();
     private final ReentrantReadWriteLock sessionCommitGate = new ReentrantReadWriteLock();
+    private final AtomicBoolean persistenceFallbackWarned = new AtomicBoolean(false);
+    private final AtomicInteger persistenceWriteCounter = new AtomicInteger(0);
     private final Clock clock;
     private final PlatformEmbedBusinessSessionRevocation businessSessions;
+    private volatile EmployeePortalSessionMapper sessionMapper;
 
     public EmployeePortalSessionService() {
-        this(Clock.systemUTC(), null);
+        this(Clock.systemUTC(), null, null);
     }
 
     EmployeePortalSessionService(Clock clock) {
-        this(clock, null);
+        this(clock, null, null);
     }
 
     @Autowired
     public EmployeePortalSessionService(PlatformEmbedBusinessSessionRevocation businessSessions) {
-        this(Clock.systemUTC(), businessSessions);
+        this(Clock.systemUTC(), businessSessions, null);
     }
 
     EmployeePortalSessionService(Clock clock, PlatformEmbedBusinessSessionRevocation businessSessions) {
+        this(clock, businessSessions, null);
+    }
+
+    EmployeePortalSessionService(Clock clock,
+                                 PlatformEmbedBusinessSessionRevocation businessSessions,
+                                 EmployeePortalSessionMapper sessionMapper) {
         this.clock = clock;
         this.businessSessions = businessSessions;
+        this.sessionMapper = sessionMapper;
+    }
+
+    @Autowired(required = false)
+    void setSessionMapper(EmployeePortalSessionMapper sessionMapper) {
+        this.sessionMapper = sessionMapper;
     }
 
     public Issued issueTicket(EmployeeOwner owner) {
@@ -81,12 +116,37 @@ public class EmployeePortalSessionService {
         if (ticket == null || ticket.isBlank()) {
             return Optional.empty();
         }
-        Entry entry = tickets.remove(ticket.trim());
-        if (entry == null || entry.expired(clock.instant()) || !active(entry.chat())) {
+        String trimmed = ticket.trim();
+        Entry local = tickets.remove(trimmed);
+        Instant now = nowMicros();
+        EmployeePortalSessionMapper mapper = this.sessionMapper;
+        if (mapper != null) {
+            String digest = AiToolConnectionService.sha256Hex(trimmed);
+            try {
+                int consumed = mapper.consumeActiveTicket(digest, toUtc(now));
+                if (consumed != 1) {
+                    return Optional.empty();
+                }
+                Entry source = local;
+                if (source == null) {
+                    EmployeePortalSessionEntity row = mapper.findByDigestAndKind(digest, KIND_TICKET);
+                    source = toEntry(row, digest);
+                }
+                if (source == null || source.expired(now) || !active(source.chat())) {
+                    return Optional.empty();
+                }
+                return Optional.of(put(sessions, source.owner(), source.chat(), SESSION_TTL));
+            } catch (PlatformEmbedTokenException expiredDuringRedeem) {
+                return Optional.empty();
+            } catch (DataAccessException ex) {
+                warnPersistenceFallbackOnce(ex);
+            }
+        }
+        if (local == null || local.expired(now) || !active(local.chat())) {
             return Optional.empty();
         }
         try {
-            return Optional.of(put(sessions, entry.owner(), entry.chat(), SESSION_TTL));
+            return Optional.of(put(sessions, local.owner(), local.chat(), SESSION_TTL));
         } catch (PlatformEmbedTokenException expiredDuringRedeem) {
             return Optional.empty();
         }
@@ -101,18 +161,36 @@ public class EmployeePortalSessionService {
         if (digest == null || !digest.matches("[0-9a-f]{64}")) {
             return Optional.empty();
         }
-        String token = sessionsByDigest.get(digest);
-        if (token == null) {
-            return Optional.empty();
+        String localToken = sessionsByDigest.get(digest);
+        if (localToken != null) {
+            Optional<Issued> resolved = session(localToken);
+            if (resolved.isEmpty() || !MessageDigest.isEqual(
+                    AiToolConnectionService.sha256Hex(resolved.get().value()).getBytes(StandardCharsets.US_ASCII),
+                    digest.getBytes(StandardCharsets.US_ASCII))) {
+                sessionsByDigest.remove(digest, localToken);
+                return Optional.empty();
+            }
+            return resolved;
         }
-        Optional<Issued> resolved = session(token);
-        if (resolved.isEmpty() || !MessageDigest.isEqual(
-                AiToolConnectionService.sha256Hex(resolved.get().value()).getBytes(StandardCharsets.US_ASCII),
-                digest.getBytes(StandardCharsets.US_ASCII))) {
-            sessionsByDigest.remove(digest, token);
-            return Optional.empty();
+        EmployeePortalSessionMapper mapper = this.sessionMapper;
+        if (mapper != null) {
+            Instant now = nowMicros();
+            try {
+                EmployeePortalSessionEntity row = mapper.findByDigestAndKind(digest, KIND_SESSION);
+                if (row == null || row.getRevokedAt() != null) {
+                    return Optional.empty();
+                }
+                Entry entry = toEntry(row, digest);
+                if (entry == null || entry.expired(now) || !active(entry.chat())) {
+                    mapper.revokeSession(digest, toUtc(now));
+                    return Optional.empty();
+                }
+                return Optional.of(new Issued(DIGEST_VALUE_PREFIX + digest, entry.expiresAt(), entry.owner(), entry.chat()));
+            } catch (DataAccessException ex) {
+                warnPersistenceFallbackOnce(ex);
+            }
         }
-        return resolved;
+        return Optional.empty();
     }
 
     /** The live session behind a portal token, with its chat grant and expiry. */
@@ -121,11 +199,43 @@ public class EmployeePortalSessionService {
             return Optional.empty();
         }
         String trimmed = token.trim();
+        Instant now = nowMicros();
+        EmployeePortalSessionMapper mapper = this.sessionMapper;
+        if (mapper != null) {
+            String digest = AiToolConnectionService.sha256Hex(trimmed);
+            try {
+                EmployeePortalSessionEntity row = mapper.findByDigestAndKind(digest, KIND_SESSION);
+                Entry cached = sessions.get(trimmed);
+                if (row == null || row.getRevokedAt() != null) {
+                    if (cached != null) {
+                        removeSessionEntry(trimmed, cached);
+                    }
+                    return Optional.empty();
+                }
+                Entry entry = cached != null && digest.equals(cached.tokenDigest())
+                        ? new Entry(cached.owner(), cached.chat(), fromUtc(row.getExpiresAt()), digest)
+                        : toEntry(row, digest);
+                if (entry == null || entry.expired(now) || !active(entry.chat())) {
+                    if (cached != null) {
+                        removeSessionEntry(trimmed, cached);
+                    }
+                    mapper.revokeSession(digest, toUtc(now));
+                    return Optional.empty();
+                }
+                if (shouldTouch(row.getLastAccessedAt(), now)) {
+                    mapper.touchSession(digest, toUtc(now));
+                }
+                cacheLocalSession(trimmed, entry, now);
+                return Optional.of(new Issued(trimmed, entry.expiresAt(), entry.owner(), entry.chat()));
+            } catch (DataAccessException ex) {
+                warnPersistenceFallbackOnce(ex);
+            }
+        }
         Entry entry = sessions.get(trimmed);
         if (entry == null) {
             return Optional.empty();
         }
-        if (entry.expired(clock.instant()) || !active(entry.chat())) {
+        if (entry.expired(now) || !active(entry.chat())) {
             removeSessionEntry(trimmed, entry);
             return Optional.empty();
         }
@@ -133,14 +243,23 @@ public class EmployeePortalSessionService {
     }
 
     public void end(String token) {
-        if (token != null) {
+        if (token != null && !token.isBlank()) {
             String trimmed = token.trim();
             var lock = sessionCommitGate.writeLock();
             lock.lock();
             try {
                 Entry removed = sessions.remove(trimmed);
-                if (removed != null && removed.tokenDigest() != null) {
-                    sessionsByDigest.remove(removed.tokenDigest(), trimmed);
+                String digest = removed != null && removed.tokenDigest() != null
+                        ? removed.tokenDigest()
+                        : AiToolConnectionService.sha256Hex(trimmed);
+                sessionsByDigest.remove(digest, trimmed);
+                EmployeePortalSessionMapper mapper = this.sessionMapper;
+                if (mapper != null) {
+                    try {
+                        mapper.revokeSession(digest, toUtc(nowMicros()));
+                    } catch (DataAccessException ex) {
+                        warnPersistenceFallbackOnce(ex);
+                    }
                 }
             } finally {
                 lock.unlock();
@@ -183,36 +302,161 @@ public class EmployeePortalSessionService {
         return sessions.size();
     }
 
+    boolean isPersistenceFallbackWarned() {
+        return persistenceFallbackWarned.get();
+    }
+
     private Issued put(Map<String, Entry> store, EmployeeOwner owner, ChatGrant chat, Duration ttl) {
-        Instant now = clock.instant();
-        if (store.size() >= MAX_ENTRIES) {
-            if (store == sessions) {
-                for (Map.Entry<String, Entry> item : sessions.entrySet()) {
-                    if (item.getValue().expired(now)) {
-                        removeSessionEntry(item.getKey(), item.getValue());
-                    }
-                }
-            } else {
-                store.values().removeIf(entry -> entry.expired(now));
-            }
-            if (store.size() >= MAX_ENTRIES) {
-                throw new IllegalStateException("too many open employee portal sessions");
-            }
-        }
+        Instant now = nowMicros();
+        ensureLocalCapacity(store, now, sessionMapper == null);
         String value = randomToken();
-        Instant expiresAt = now.plus(ttl);
-        if (chat != null && chat.sourceExpiresAt() != null && chat.sourceExpiresAt().isBefore(expiresAt)) {
-            expiresAt = chat.sourceExpiresAt();
+        Instant expiresAt = now.plus(ttl).truncatedTo(ChronoUnit.MICROS);
+        if (chat != null && chat.sourceExpiresAt() != null) {
+            Instant sourceExpires = chat.sourceExpiresAt().truncatedTo(ChronoUnit.MICROS);
+            if (sourceExpires.isBefore(expiresAt)) {
+                expiresAt = sourceExpires;
+            }
         }
-        if (!now.isBefore(expiresAt)) throw new PlatformEmbedTokenException("embed token is expired");
+        if (!now.isBefore(expiresAt)) {
+            throw new PlatformEmbedTokenException("embed token is expired");
+        }
+        String digest = AiToolConnectionService.sha256Hex(value);
+        persistEntryIfConfigured(digest, store == sessions ? KIND_SESSION : KIND_TICKET, owner, chat, now, expiresAt);
         if (store == sessions) {
-            String digest = AiToolConnectionService.sha256Hex(value);
-            sessions.put(value, new Entry(owner, chat, expiresAt, digest));
+            Entry entry = new Entry(owner, chat, expiresAt, digest);
+            sessions.put(value, entry);
             sessionsByDigest.put(digest, value);
         } else {
             store.put(value, new Entry(owner, chat, expiresAt, null));
         }
         return new Issued(value, expiresAt, owner, chat);
+    }
+
+    private void cacheLocalSession(String token, Entry entry, Instant now) {
+        if (sessions.containsKey(token)) {
+            sessions.put(token, entry);
+            sessionsByDigest.put(entry.tokenDigest(), token);
+            return;
+        }
+        ensureLocalCapacity(sessions, now, false);
+        sessions.put(token, entry);
+        sessionsByDigest.put(entry.tokenDigest(), token);
+    }
+
+    private void ensureLocalCapacity(Map<String, Entry> store, Instant now, boolean strictCap) {
+        if (store.size() < MAX_ENTRIES) {
+            return;
+        }
+        if (store == sessions) {
+            for (Map.Entry<String, Entry> item : sessions.entrySet()) {
+                if (item.getValue().expired(now)) {
+                    removeSessionEntry(item.getKey(), item.getValue());
+                }
+            }
+        } else {
+            store.values().removeIf(entry -> entry.expired(now));
+        }
+        if (store.size() >= MAX_ENTRIES) {
+            if (strictCap) {
+                throw new IllegalStateException("too many open employee portal sessions");
+            }
+            if (store == sessions) {
+                var iterator = sessions.entrySet().iterator();
+                if (iterator.hasNext()) {
+                    var victim = iterator.next();
+                    removeSessionEntry(victim.getKey(), victim.getValue());
+                }
+            } else {
+                var iterator = store.keySet().iterator();
+                if (iterator.hasNext()) {
+                    store.remove(iterator.next());
+                }
+            }
+        }
+    }
+
+    private void persistEntryIfConfigured(String digest,
+                                          String entryKind,
+                                          EmployeeOwner owner,
+                                          ChatGrant chat,
+                                          Instant now,
+                                          Instant expiresAt) {
+        EmployeePortalSessionMapper mapper = this.sessionMapper;
+        if (mapper == null) {
+            return;
+        }
+        EmployeePortalSessionEntity entity = new EmployeePortalSessionEntity();
+        entity.setTokenDigest(digest);
+        entity.setEntryKind(entryKind);
+        if (owner != null) {
+            entity.setTenantId(owner.tenantId());
+            entity.setProjectCode(owner.projectCode());
+            entity.setExternalUserId(owner.externalUserId());
+            entity.setBusinessUserId(owner.businessUserId());
+        }
+        entity.setSessionJson(serializePayload(owner, chat));
+        LocalDateTime nowUtc = toUtc(now);
+        entity.setCreatedAt(nowUtc);
+        entity.setLastAccessedAt(nowUtc);
+        entity.setExpiresAt(toUtc(expiresAt));
+        try {
+            mapper.insert(entity);
+            if ((persistenceWriteCounter.incrementAndGet() & (CLEANUP_EVERY_WRITES - 1)) == 0) {
+                mapper.deleteExpiredOrOldRevoked(nowUtc, nowUtc.minusHours(1), CLEANUP_BATCH_LIMIT);
+            }
+        } catch (DataAccessException ex) {
+            warnPersistenceFallbackOnce(ex);
+        }
+    }
+
+    private void warnPersistenceFallbackOnce(DataAccessException ex) {
+        if (persistenceFallbackWarned.compareAndSet(false, true)) {
+            log.warn("control_employee_portal_session persistence unavailable; falling back to single-node memory ({})",
+                    ex.getClass().getSimpleName());
+        }
+    }
+
+    private static String serializePayload(EmployeeOwner owner, ChatGrant chat) {
+        try {
+            return JSON.writeValueAsString(new PersistedSessionPayload(owner, PersistedChatGrant.from(chat)));
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Failed to serialize employee portal session payload", ex);
+        }
+    }
+
+    private static Entry toEntry(EmployeePortalSessionEntity row, String digest) {
+        if (row == null || row.getSessionJson() == null || row.getExpiresAt() == null) {
+            return null;
+        }
+        try {
+            PersistedSessionPayload payload = JSON.readValue(row.getSessionJson(), PersistedSessionPayload.class);
+            ChatGrant chat = payload.chat() == null ? null : payload.chat().toChatGrant();
+            return new Entry(payload.owner(), chat, fromUtc(row.getExpiresAt()), digest);
+        } catch (JsonProcessingException ex) {
+            log.warn("Invalid control_employee_portal_session JSON for digest prefix {}",
+                    digest != null && digest.length() >= 8 ? digest.substring(0, 8) : "unknown");
+            return null;
+        }
+    }
+
+    private static boolean shouldTouch(LocalDateTime lastAccessedAt, Instant now) {
+        if (lastAccessedAt == null) {
+            return true;
+        }
+        Instant last = fromUtc(lastAccessedAt);
+        return !now.isBefore(last.plusSeconds(TOUCH_MIN_INTERVAL_SECONDS));
+    }
+
+    private Instant nowMicros() {
+        return clock.instant().truncatedTo(ChronoUnit.MICROS);
+    }
+
+    private static LocalDateTime toUtc(Instant instant) {
+        return LocalDateTime.ofInstant(instant.truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC);
+    }
+
+    private static Instant fromUtc(LocalDateTime dateTime) {
+        return dateTime.toInstant(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
     }
 
     private void removeSessionEntry(String token, Entry entry) {
@@ -241,6 +485,54 @@ public class EmployeePortalSessionService {
     private record Entry(EmployeeOwner owner, ChatGrant chat, Instant expiresAt, String tokenDigest) {
         boolean expired(Instant now) {
             return !now.isBefore(expiresAt);
+        }
+    }
+
+    private record PersistedSessionPayload(EmployeeOwner owner, PersistedChatGrant chat) {
+    }
+
+    private record PersistedChatGrant(String tenantId,
+                                      String appId,
+                                      String projectCode,
+                                      String agentId,
+                                      String externalUserId,
+                                      String globalUserId,
+                                      String userName,
+                                      List<String> roles,
+                                      Map<String, Object> attributes,
+                                      String businessSessionId,
+                                      String sourceExpiresAtIso) {
+        static PersistedChatGrant from(ChatGrant chat) {
+            if (chat == null) {
+                return null;
+            }
+            return new PersistedChatGrant(
+                    chat.tenantId(),
+                    chat.appId(),
+                    chat.projectCode(),
+                    chat.agentId(),
+                    chat.externalUserId(),
+                    chat.globalUserId(),
+                    chat.userName(),
+                    chat.roles(),
+                    chat.attributes(),
+                    chat.businessSessionId(),
+                    chat.sourceExpiresAt() == null ? null : chat.sourceExpiresAt().toString());
+        }
+
+        ChatGrant toChatGrant() {
+            return new ChatGrant(
+                    tenantId,
+                    appId,
+                    projectCode,
+                    agentId,
+                    externalUserId,
+                    globalUserId,
+                    userName,
+                    roles,
+                    attributes,
+                    businessSessionId,
+                    sourceExpiresAtIso == null ? null : Instant.parse(sourceExpiresAtIso));
         }
     }
 

@@ -6,26 +6,25 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 
-import java.util.List;
 import java.util.Map;
 
 /**
- * A developer's own coding tool may start a retrofit task for that same developer and hand it the candidate
- * list; both only record work. Choosing what to open stays with the developer (on the page, or by saying so
- * in the tool), and accepting capabilities or publishing them to employees stays with people.
+ * Platform MCP facade for reading and reporting project AI transformation records.
+ *
+ * <p>Reporting only records transformation plans and claimed capabilities; capability acceptance
+ * and MCP publication remain human-governed platform operations.</p>
  */
 @Service
 @RequiredArgsConstructor
 public class McpPlatformCapabilityRetrofitService {
     private final McpPlatformCapabilityRetrofitPort retrofit;
 
-    public ResponseEntity<?> start(ConnectionIdentity actor, String projectCode, String objective, String executorProvider) {
-        return PlatformAiDirectWrites.once(() -> retrofit.start(actor, projectCode, objective, executorProvider),
-                "改造任务是否已建好未确认，请先用 reachai_ai_coding_tasks（taskKind=CAPABILITY_RETROFIT）查看；不要直接重试。");
+    public ResponseEntity<?> readRecords(ConnectionIdentity actor, String projectCode, String recordCode, Map<String, Object> query) {
+        return retrofit.readRecords(actor, projectCode, recordCode, query);
     }
 
-    public ResponseEntity<?> propose(ConnectionIdentity actor, String taskId, String summary, List<Map<String, Object>> candidates) {
-        return PlatformAiDirectWrites.once(() -> retrofit.propose(actor, taskId, summary, candidates),
-                "候选清单是否已提交未确认，请先读取任务问题再决定；不要直接重试。");
+    public ResponseEntity<?> reportRecord(ConnectionIdentity actor, Map<String, Object> command) {
+        return PlatformAiDirectWrites.once(() -> retrofit.reportRecord(actor, command),
+                "改造记录是否已保存未确认，请先用 reachai_retrofit_records 查询实际状态；不要盲目新建重试（或使用相同的 clientRecordKey 重放）。");
     }
 }

@@ -2974,12 +2974,6 @@ function handleHeaderCommand(command: string | number | object) {
     void buildReviewedPageDraft()
     return
   }
-  if (command === 'app-runner') {
-    if (workflowId.value) {
-      void router.push(`/workflows/${encodeURIComponent(workflowId.value)}/app`)
-    }
-    return
-  }
   if (command === 'eval') {
     void openWorkflowEval()
     return
@@ -3423,34 +3417,26 @@ function parseOptionalObject(value: string, label: string) {
   border-radius: 12px;
 }
 
-/* 现代双栏节点选择面板 (Linear / Dify 风格) */
-:deep(.node-picker-dialog) {
-  overflow: hidden;
-}
-
-:deep(.node-picker-dialog .el-dialog__header) {
-  margin-right: 0;
-  padding: 16px 20px 14px;
-  border-bottom: 1px solid var(--border-glass-edge);
-}
-
-:deep(.node-picker-dialog .el-dialog__title) {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-:deep(.node-picker-dialog .el-dialog__body) {
+/* 现代双栏节点选择面板 (Linear / Dify 风格)
+   AppDialog 使用 append-to-body，需要 :global 命中挂到 body 的弹层节点，避免外层 el-dialog__body 出现多余留白与滚动条。 */
+:global(.app-dialog.node-picker-dialog.el-dialog .el-dialog__body) {
+  display: flex;
+  flex-direction: column;
   padding: 0;
+  max-block-size: none;
+  overflow: hidden;
 }
 
 .node-picker-container {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
   background: transparent;
 }
 
 .node-picker-search-bar {
+  flex: 0 0 auto;
   padding: 14px 20px;
   background: transparent;
   border-bottom: 1px solid var(--border-glass-edge);
@@ -3473,17 +3459,21 @@ function parseOptionalObject(value: string, label: string) {
 
 .node-picker-body {
   display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
   height: 480px;
 }
 
 /* 左侧分类导航 */
 .node-picker-sidebar {
   width: 196px;
+  min-height: 0;
   flex-shrink: 0;
   background: var(--surface-glass-inset);
   border-right: 1px solid var(--border-glass-edge);
   padding: 12px 10px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .sidebar-category-list {
@@ -3559,8 +3549,10 @@ function parseOptionalObject(value: string, label: string) {
 .node-picker-content {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   padding: 16px 20px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .node-picker-empty {

@@ -233,4 +233,28 @@ class RuntimeHitlAdvancedTest {
                         feishuBody));
         assertEquals(403, plainRejected.status());
     }
+
+    @Test
+    void approvalCardIncludesMobileDeepLinkWhenPublicOriginConfigured() {
+        RuntimeWorkflowWebhookDispatcher.ApprovalNotification notification =
+                new RuntimeWorkflowWebhookDispatcher.ApprovalNotification(
+                        "int_mobile_99",
+                        "采购订单审批",
+                        "金额 18000 元",
+                        "wf_po",
+                        "采购审批流",
+                        "yudao-erp",
+                        "王采购",
+                        "张经理",
+                        "2026-12-09T12:00:00",
+                        "/api/v1/webhooks/approvals/int_mobile_99");
+
+        Map<String, Object> feishu = RuntimeWorkflowWebhookDispatcher.buildApprovalCardPayload(
+                "feishu", notification, "https://reachai.example.com/");
+        assertTrue(feishu.toString().contains("https://reachai.example.com/me/ai-approvals?tab=workflows&interactionId=int_mobile_99"));
+
+        Map<String, Object> wecom = RuntimeWorkflowWebhookDispatcher.buildApprovalCardPayload(
+                "wecom", notification, "https://reachai.example.com");
+        assertTrue(wecom.toString().contains("[打开 ReachAI 处理此项审批](https://reachai.example.com/me/ai-approvals?tab=workflows&interactionId=int_mobile_99)"));
+    }
 }

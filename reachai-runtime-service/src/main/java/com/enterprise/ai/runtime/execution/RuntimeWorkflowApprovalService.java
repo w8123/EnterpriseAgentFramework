@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.runtime.credential.RuntimeWorkflowCredentialCipher;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowApprovalAssignment;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowWebhookSignatureSupport;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -49,6 +50,7 @@ public class RuntimeWorkflowApprovalService {
     private final RuntimeWorkflowInteractionSessionService sessionService;
     private volatile RuntimeWorkflowCredentialCipher credentialCipher;
     private volatile WorkflowExternalDecisionResumePort externalDecisionResumePort;
+    private volatile ObjectProvider<WorkflowExternalDecisionResumePort> externalDecisionResumePortProvider;
 
     public RuntimeWorkflowApprovalService(RuntimeInteractionSessionMapper sessionMapper,
                                           RuntimeWorkflowInteractionSessionService sessionService) {
@@ -62,8 +64,22 @@ public class RuntimeWorkflowApprovalService {
     }
 
     @Autowired(required = false)
+    public void setExternalDecisionResumePortProvider(
+            ObjectProvider<WorkflowExternalDecisionResumePort> externalDecisionResumePortProvider) {
+        this.externalDecisionResumePortProvider = externalDecisionResumePortProvider;
+    }
+
     public void setExternalDecisionResumePort(WorkflowExternalDecisionResumePort externalDecisionResumePort) {
         this.externalDecisionResumePort = externalDecisionResumePort;
+    }
+
+    private WorkflowExternalDecisionResumePort resolveExternalDecisionResumePort() {
+        WorkflowExternalDecisionResumePort direct = this.externalDecisionResumePort;
+        if (direct != null) {
+            return direct;
+        }
+        ObjectProvider<WorkflowExternalDecisionResumePort> provider = this.externalDecisionResumePortProvider;
+        return provider == null ? null : provider.getIfAvailable();
     }
 
     /** Platform approver attested by Control's signed internal call. */
@@ -575,7 +591,7 @@ public class RuntimeWorkflowApprovalService {
     }
 
     private void notifyExternalDecisionAfterCommit(RuntimeInteractionSessionEntity row, String decisionSource) {
-        WorkflowExternalDecisionResumePort port = this.externalDecisionResumePort;
+        WorkflowExternalDecisionResumePort port = resolveExternalDecisionResumePort();
         if (port == null || row == null || !"WORKFLOW".equals(row.getSourceType())
                 || !StringUtils.hasText(row.getAppId()) || !StringUtils.hasText(row.getRunId())) {
             return;

@@ -177,6 +177,9 @@ public interface RuntimeProxyClient {
     @RequestMapping(method = RequestMethod.GET, path = "/api/runops/traces/{traceId}")
     ResponseEntity<Map<String, Object>> runOpsDetail(@PathVariable("traceId") String traceId);
 
+    @RequestMapping(method = RequestMethod.GET, path = "/internal/runtime/skill-agent-bindings/{skillId}")
+    ResponseEntity<List<Map<String, Object>>> listSkillAgentBindings(@PathVariable("skillId") Long skillId);
+
     @RequestMapping(method = RequestMethod.GET, path = "/api/runops/traces/recent")
     ResponseEntity<List<Map<String, Object>>> runOpsRecent(
                                                      @RequestParam(value = "projectCode", required = false) String projectCode,
@@ -564,6 +567,18 @@ public interface RuntimeProxyClient {
     @RequestMapping(method = RequestMethod.POST, path = "/api/agents/{agentId}/learned-flows/enable")
     ResponseEntity<Object> enableLearnedFlow(@PathVariable("agentId") String agentId,
                                              @RequestBody Map<String, Object> body);
+
+    @RequestMapping(method = RequestMethod.GET, path = "/api/flow-evolution/overview")
+    ResponseEntity<Object> flowEvolutionOverview(@RequestParam(value = "projectCode", required = false) String projectCode,
+                                                 @RequestParam(value = "days", required = false) Integer days,
+                                                 @RequestParam(value = "refresh", required = false) Boolean refresh);
+
+    @RequestMapping(method = RequestMethod.POST, path = "/api/flow-evolution/crystallize")
+    ResponseEntity<Object> crystallizeFlowEvolution(@RequestBody Map<String, Object> body);
+
+    @RequestMapping(method = RequestMethod.PUT, path = "/api/flow-evolution/projects/{projectCode}/auto-enable")
+    ResponseEntity<Object> updateFlowEvolutionAutoEnable(@PathVariable("projectCode") String projectCode,
+                                                         @RequestBody Map<String, Object> body);
 
     @RequestMapping(method = RequestMethod.POST, path = "/api/workflows/http-api-flows")
     ResponseEntity<Object> generateHttpApiFlows(@RequestBody Map<String, Object> body);

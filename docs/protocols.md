@@ -9,7 +9,7 @@ MCP 开放将已接纳的业务方法与已发布 Workflow 组成平台提供的
 | 调用方 | 使用方式与约束 |
 | --- | --- |
 | 应用 / 第三方客户端 | 使用绑定单个服务的客户端凭证，受工具 scope、有效期和发布状态约束 |
-| 企业员工 | 在业务系统 AI 面板或员工个人页选择系统、生成个人连接，将配置粘贴到自己的 Claude Code / Codex 等工具 |
+| 企业员工 | 在业务系统 AI 面板或员工个人页选择系统、生成个人连接，将配置粘贴到自己的 Claude Code / Codex / WorkBuddy 等工具 |
 
 公共协议采用 JSON-RPC 2.0 与 Streamable HTTP，实际版本协商、路径和开启状态以 [MCP 实现](../reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/)及[公共路由](contracts/public-routes.md)为准。业务方法从 owner 派生协议定义；HTTP API 通过固定 API owner 的已发布单步或多步 Workflow 暴露，不复制为第二套通用 Tool 资产。
 
@@ -32,6 +32,7 @@ Java SDK 的类型化 Workflow 调用使用扩展方法 `reachai/workflows/call`
 3. 需要审批的非只读调用冻结员工、连接、工具、发布修订与参数，生成审批单（相同请求幂等复用，不重复建单）。
 4. 审批人在「待办与审核」或「员工连接与审批」通过后，服务端重新校验全部执行条件，再以该员工本人身份（及配置的员工业务令牌策略）单次派发；并发批准不会重复执行，契约漂移或权限失效记为失败。
 5. 员工通过 `reachai_approval_status` 或个人页查询进度。断开连接、停用账号、凭据过期或权限收回立即阻止后续调用。
+6. 员工个人连接默认提供网页协同内置工具：`reachai_my_systems` 列出该员工有权访问的业务系统、网址、已登记页面路由及 Page Bridge 动作契约；`reachai_page_action_dispatch` 仅向同一租户与员工账号当前打开的活动 Embed 页面会话下发受控动作，并按动作 `submit_policy`（`PAGE_CONFIRM` / `AUTO` / `DRAFT_APPROVAL`）执行确认或阻断；在未接入 Page Bridge 的遗留网页由浏览器插件直接点击完成提交后，客户端通过 `reachai_browser_action_report`（幂等去重并剥离 URL 敏感票据）将记录归入员工「任务记录」与管理端「AI 使用情况」。
 
 调用记录与 Run/Trace 完整关联员工、工具、业务系统和执行结果。成功运行经验可按 [Agent Skill 流程](agent.md) 脱敏沉淀并审核发布，员工仅能下载当前系统允许的已发布 Skill 包，操作指南见 [在自己的 Codex / Claude Code 里办业务](business/own-ai-tool.md)。
 
@@ -41,8 +42,11 @@ Java SDK 的类型化 Workflow 调用使用扩展方法 `reachai/workflows/call`
 
 ### 统一安全与执行协议
 
-- **最小交集授权**：连接最多拥有创建时账号具备的角色与权限范围，且每次调用都与账号**当前实时授权**取交集；账号停用、连接断开、过期或全局会话撤销立即阻断调用，账号新增权限后须重新创建连接才能使用新权限。
-- **按需读取指引**：AI 通过 `reachai_integration_guide` 获取平台内置操作规范（省略 `topic` 返回主题目录，指定主题返回带平台地址与可选项目编码的 Markdown 指引，源文件位于 Control 的 `ai-assist/guides/`）；指引内容仅作操作参考，不授予额外权限。
+- **永久固定网关外壳与动态目录（免客户端刷新升级）**：`/mcp/platform` 的 `tools/list` 固定暴露 **8 个稳定网关工具**，使 TRAE、Cursor、WorkBuddy、Codex、Claude Code 等客户端无需随服务端迭代频繁刷新缓存，也不受 IDE 工具数与描述长度上限截断：
+  1. **导航与规范（2 个）**：`reachai_context`（查看连接身份、可访问项目、目录修订 `catalogRevision`、权限快照落后提醒及可选项目接入体检）与 `reachai_guide`（读取 `ai-assist/guides/` 操作规范，默认自动附带该场景关联底层工具当前最新的 `inputSchema`，兼容原 `reachai_integration_guide`）。
+  2. **动态模块目录与契约（2 个）**：`reachai_catalog`（按 `project_onboarding`、`capability_api`、`workflow`、`agent`、`skill`、`knowledge_index`、`model`、`mcp_a2a`、`run_eval_automation`、`governance_me` 10 大动态模块浏览、关键词检索或 `module="all"` 分页拉取，少量命中直带 Schema）与 `reachai_tool_schema`（批量查询 1–20 个底层工具最新 `inputSchema`、执行器及审批配对工具）。
+  3. **四级安全执行器（4 个）**：按副作用边界隔离为 `reachai_read`（纯平台只读）、`reachai_trial`（外部请求/模型连通与沙箱只读试运行）、`reachai_write_draft`（工作区草稿与安全写入）、`reachai_approval`（高影响变更本人审核状态机 `REQUEST | STATUS | LIST | EXECUTE`）。`tools/call` 同时向后兼容直接传入全部底层工具名；通过网关执行时若参数与服务端最新契约不符或走错执行器，服务端仅对已获授权工具在 `MCP_GATEWAY_*` 响应中附带最新 `inputSchema` 供 AI 当场自愈，且写入意图与调用审计穿透记录真实底层工具名。
+- **最小交集授权与原 Token 在线同步权限**：连接最多拥有快照记录的角色与权限范围，且每次调用都与账号**当前实时授权**取交集；账号停用、连接断开、过期或全局会话撤销立即阻断调用。当平台升级引入新权限码或账号获授新权限时，AI 不可自行扩权；账号本人可在控制台「AI 工具接入 → 访问凭据」点击「**同步最新权限**」（`POST /api/me/ai-connections/{id}/sync-permissions`）原位更新有效凭据的权限快照，**保持原 Token 不变**且记录 `PLATFORM_AI_CONNECTION_PERMISSIONS_SYNCED` 审计事件。
 - **乐观修订校验**：编辑 Agent 草稿、Workflow 工作副本、知识库设置、业务能力分类与语义文档时，必须先读取上下文中的当前修订（`baseRevision` 或 `expectedUpdatedAt`），服务端在行锁内校验修订与项目归属；冲突时保留线上数据并返回 `409` 或 `*_CHANGED`，AI 必须重新读取合并，严禁盲目覆盖。旧版无修订写入口已关闭。
 - **本人审核与单次消费**：高影响管理写操作由 AI 提交 `request_*` 审核申请，服务端使用独立密钥（`REACHAI_PLATFORM_AI_APPROVAL_KEY_*`）加密冻结变更前后快照、资源归属与当前修订（有效期 30 分钟）；连接所属本人在「**待办与审核**」核对批准后，仅允许原连接调用对应的 `execute_approved_*` 单次消费执行，执行前再次读取比对，期间发生任何变更即拒绝执行。
 - **密钥指纹护密与脱敏**：读取接口始终返回脱敏连接与掩码（`******` 表示沿用原密钥）；涉及新密钥（模型连接、提供商账号、业务系统注册凭据、Workflow 凭据）的审批单**只保存加盐 SHA-256 指纹**，不落盘明文密钥，执行审批时须由同一连接再次传入同一明文并通过指纹核验。
@@ -55,7 +59,7 @@ Java SDK 的类型化 Workflow 调用使用扩展方法 `reachai/workflows/call`
 
 | 领域 | 只读查看与直接执行（草稿 / 沙箱 / 安全动作） | 需本人审核后单次执行（`request_*` → `execute_approved_*`） |
 | --- | --- | --- |
-| **项目与接入工作台** | 读取授权项目配置与阻塞项、注册实例列表/改状态/清理离线、重扫项目、对齐工具、SDK 接入自检与同步扫描、敏感数据扫描、手工登记页面与标记分析发现、AI Coding 任务读取/新建/取消/答复 | 业务系统新建、基本信息与扫描设置修改、删除（`BUSINESS_SYSTEM_CHANGE`）；注册凭据替换（只存指纹） |
+| **项目与接入工作台** | 读取授权项目配置与阻塞项、注册实例列表/改状态/清理离线、重扫项目、对齐工具、SDK 接入自检与同步扫描、敏感数据扫描、手工登记页面与标记分析发现、AI Coding 任务读取/新建/取消/答复、项目接入模块检查点读取/汇报与双端决策轮询（`reachai_onboarding_checkpoint*` / `reachai_onboarding_await_decision`） | 业务系统新建、基本信息与扫描设置修改、删除（`BUSINESS_SYSTEM_CHANGE`）；注册凭据替换（只存指纹）；项目模块正式确认开放仍仅限人在控制台执行 |
 | **业务方法与 HTTP API** | 读取能力与 API 目录、引用影响面、变更列表、API 关系图；只读试调用（项目测试身份/配置连接）；新建/重命名分组、分类替换、改写或补空语义文档、关系推断与候选确认、手工边与布局保存；接纳观察到的 HTTP API、批量上传手工 HTTP 接口（`reachai_http_apis_upload`，单次 ≤200 条） | 业务方法与 HTTP API 写入试调用；能力变更采纳、忽略与回滚（`CAPABILITY_CHANGE_REVIEW`）；HTTP API 连接保存与覆盖移除（`HTTP_API_CONNECTION_CHANGE`）；API 关系图全量重建与删边（`API_GRAPH_CHANGE`） |
 | **Workflow 与凭据** | 搜索与读取详情/版本/Agent 引用、创建空草稿、结构化 Patch 预览与保存、发布前校验、运行时校验、整稿只读试运行（`trialId` 幂等去重）与状态查询、读取/取消调试会话、读取打码凭据与新建未引用 Workflow 凭据、从运行记录检查并创建候选 Workflow 任务 | Workflow 版本发布（冻结固定后的 GraphSpec 与依赖）、回滚历史版本、同步页面助手到项目页面副驾驶、页面 Workflow 工程交付（`PAGE_WORKFLOW_DELIVERY`）、修改或停用 Workflow 凭据（新密钥只存指纹） |
 | **Agent 与标准 Skill** | 读取 Agent 列表/上下文/统计、创建 Agent 身份、保存配置草稿与复制历史版本、准备不挂载的知识问答 Workflow；浏览 Skill 目录/版本/审核记录/包内文件、探查并钉住提交导入外部 Skill 市场版本、上传检查并导入待评审 Skill ZIP、从运行记录预览并生成待评审 Skill 草稿 | Agent 配置发布（固定 Workflow 白名单版本）、更新至最新 Workflow 版本或挂载知识问答发布（`AGENT_WORKFLOW_PUBLISH`）、Agent 启用/停用/删除（`AGENT_LIFECYCLE_CHANGE`）；Skill 版本评审通过/驳回、发布/设默认/弃用/撤销 |

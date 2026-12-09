@@ -104,13 +104,13 @@ class McpEndpointControllerTest {
     void platformEndpointUsesItsOwnCredentialDomainAndToolCatalog() {
         ConnectionIdentity identity = new ConnectionIdentity(19L, "CODEX", null);
         when(platformService.authenticate("secret-key")).thenReturn(identity);
-        when(platformService.visibleTools(identity)).thenReturn(List.of(Map.of("name", "reachai_workflow_get")));
+        when(platformService.protocolTools(identity)).thenReturn(List.of(Map.of("name", "reachai_context")));
 
         ResponseEntity<?> response = controller.platformJsonRpc(legacyRequest(true),
                 Map.of("jsonrpc", "2.0", "id", 3, "method", "tools/list"));
 
         assertEquals(200, response.getStatusCode().value());
-        assertEquals(List.of(Map.of("name", "reachai_workflow_get")), result(response).get("tools"));
+        assertEquals(List.of(Map.of("name", "reachai_context")), result(response).get("tools"));
         verify(service, never()).authenticate(org.mockito.ArgumentMatchers.any());
     }
 

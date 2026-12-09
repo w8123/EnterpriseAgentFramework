@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
@@ -53,6 +54,7 @@ public class RuntimeWorkflowConversationService {
                 }
             });
     private final AtomicLong lastCleanupEpochMs = new AtomicLong(0L);
+    private final AtomicBoolean dbFallbackWarned = new AtomicBoolean(false);
 
     public RuntimeWorkflowConversationService(ObjectMapper objectMapper) {
         this(null, objectMapper);
@@ -105,11 +107,12 @@ public class RuntimeWorkflowConversationService {
                     } catch (RuntimeException ignored) {
                         // Best-effort opportunistic delete on expired hit.
                     }
+                    memoryFallback.remove(cacheKey);
                 }
+                return new ConversationState(convId, new LinkedHashMap<>(), new ArrayList<>(), 0);
             } catch (RuntimeException ex) {
-                log.debug("Workflow conversation DB load failed for {}/{}: {}", wfId, convId, ex.getMessage());
+                logDbFallbackOnce("load", ex);
             }
-            return new ConversationState(convId, new LinkedHashMap<>(), new ArrayList<>(), 0);
         }
         ConversationState cached = memoryFallback.get(cacheKey);
         if (cached != null) {
@@ -182,7 +185,7 @@ public class RuntimeWorkflowConversationService {
         try {
             return mapper.deleteExpired(LocalDateTime.now());
         } catch (RuntimeException ex) {
-            log.debug("Workflow conversation expired cleanup skipped: {}", ex.getMessage());
+            logDbFallbackOnce("purgeExpired", ex);
             return 0;
         }
     }
@@ -263,7 +266,21 @@ public class RuntimeWorkflowConversationService {
                 }
             }
         } catch (RuntimeException ex) {
-            log.warn("Workflow conversation DB persist fallback for {}/{}: {}", wfId, convId, ex.getMessage());
+            memoryFallback.put(scope + "|" + wfId + "|" + convId, state);
+            logDbFallbackOnce("persist", ex);
+        }
+    }
+
+    boolean hasLoggedDbFallbackWarning() {
+        return dbFallbackWarned.get();
+    }
+
+    private void logDbFallbackOnce(String operation, RuntimeException ex) {
+        if (dbFallbackWarned.compareAndSet(false, true)) {
+            log.warn("runtime_workflow_conversation unavailable during {}; falling back to single-instance in-memory conversation state (apply sql/upgrade-20261206-workflow-conversation.sql per sql/README.md): {}: {}",
+                    operation,
+                    ex == null ? "RuntimeException" : ex.getClass().getSimpleName(),
+                    ex == null ? "" : ex.getMessage());
         }
     }
 

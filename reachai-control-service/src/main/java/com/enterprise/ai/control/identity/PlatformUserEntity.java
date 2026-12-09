@@ -22,6 +22,10 @@ public class PlatformUserEntity {
 
     private String mobile;
 
+    private String wecomUserId;
+
+    private String feishuUserId;
+
     private String status;
 
     private String sourceProvider;

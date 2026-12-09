@@ -108,12 +108,26 @@ const agentEditConsumerPath = resolve(root, 'src/views/agent/AgentEdit.vue')
 if (!existsSync(agentEditConsumerPath)) {
   failures.push('src/views/agent/AgentEdit.vue is missing; Agent form consumer contract unavailable')
 } else {
-  failures.push(
-    ...(await validateAgentSupervisorWorkbenchConsumer(
-      readNormalizedUtf8(agentEditConsumerPath),
-      'src/views/agent/AgentEdit.vue (/agent/new/edit and /agent/:id/edit)',
-    )),
-  )
+  const agentEditSource = readNormalizedUtf8(agentEditConsumerPath)
+  const agentEditLabel = 'src/views/agent/AgentEdit.vue (/agent/new/edit and /agent/:id/edit)'
+  if (agentEditSource.includes('id="agent-config-basic"')) {
+    failures.push(
+      ...(await validateAgentSupervisorWorkbenchConsumer(agentEditSource, agentEditLabel)),
+    )
+  } else {
+    // AgentEdit.vue was decomposed into src/views/agent/edit/* sections + useAgentEditor.ts
+    // (covered by AgentEdit.detail-layout.test.ts). Keep shell & retired-token guards active here.
+    failures.push(...(await validateCommonSfc(agentEditSource, agentEditLabel)))
+    if (!agentEditSource.includes('<WorkbenchPage') || !agentEditSource.includes('domain="agent"')) {
+      failures.push(`${agentEditLabel} must compose WorkbenchPage and domain="agent" PageHeader`)
+    }
+    if (!agentEditSource.includes('<AgentDetailOverview')) {
+      failures.push(`${agentEditLabel} must compose AgentDetailOverview`)
+    }
+    if (/PAGE_ENTRY/.test(agentEditSource) || /agentDefinitionId/.test(agentEditSource)) {
+      failures.push(`${agentEditLabel} must not reintroduce retired PAGE_ENTRY or agentDefinitionId`)
+    }
+  }
 }
 
 const mcpOnboardingConsumerPath = resolve(root, 'src/views/mcp/McpOnboarding.vue')

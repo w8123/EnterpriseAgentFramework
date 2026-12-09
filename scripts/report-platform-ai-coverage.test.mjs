@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { buildInventory } from './inventory-human-api-operations.mjs'
-import { LINKS, UNOPENED, makeReport, normalizeRoute, registeredPlatformTools } from './report-platform-ai-coverage.mjs'
+import { LINKS, UNOPENED, makeReport, normalizeRoute, readPlatformToolSources, registeredPlatformTools } from './report-platform-ai-coverage.mjs'
 
 test('links known request sites while preserving unresolved and unrelated operations', () => {
   const inventory = {
@@ -45,13 +45,14 @@ test('rejects stale or ambiguous mappings', () => {
 })
 
 test('every current route link names a registered platform tool', () => {
-  const source = fs.readFileSync(new URL('../reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/application/platform/McpPlatformProtocolService.java', import.meta.url), 'utf8')
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  const source = readPlatformToolSources(root)
   assert.doesNotThrow(() => makeReport({ sites: [], storageSites: [] }, registeredPlatformTools(source), LINKS))
 })
 
 test('current inventory contains management sites and an identified related tool', () => {
   const root = fileURLToPath(new URL('..', import.meta.url))
-  const source = fs.readFileSync(new URL('../reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/application/platform/McpPlatformProtocolService.java', import.meta.url), 'utf8')
+  const source = readPlatformToolSources(root)
   const report = makeReport(buildInventory(root), registeredPlatformTools(source))
   assert.ok(report.totalSites > 0)
   assert.ok(report.sitesWithRelatedTool > 0)
@@ -60,7 +61,7 @@ test('current inventory contains management sites and an identified related tool
 
 test('every unmapped route has a recorded reason and no reason outlives its route', () => {
   const root = fileURLToPath(new URL('..', import.meta.url))
-  const source = fs.readFileSync(new URL('../reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/application/platform/McpPlatformProtocolService.java', import.meta.url), 'utf8')
+  const source = readPlatformToolSources(root)
   const report = makeReport(buildInventory(root), registeredPlatformTools(source))
   assert.equal(report.unresolvedSites, 0)
   assert.deepEqual(report.unclassifiedUnmappedRoutes, [])

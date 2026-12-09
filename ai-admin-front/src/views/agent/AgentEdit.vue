@@ -135,7 +135,38 @@
       @open-run="openRunRecords"
       @open-runs="openRunRecords()"
       @open-eval="openAgentEval"
-    />
+    >
+      <template v-if="codeDefined && form.projectId && form.projectCode" #before-main>
+        <WorkbenchPanel
+          class="overview-panel sdk-readiness-panel"
+          title="代码定义依赖与发布核对"
+          description="核对当前代码修订所需的模型授权、Workflow 线上版本、业务方法契约与在线实例覆盖率。"
+          density="compact"
+        >
+          <template #actions>
+            <LiquidGlassButton
+              size="small"
+              :loading="sdkReadinessLoading"
+              :disabled="sdkReadinessScanning"
+              @click="sdkReadinessRefresh++"
+            >
+              刷新依赖状态
+            </LiquidGlassButton>
+          </template>
+          <SdkAgentReadinessDetail
+            :agent-id="agentId"
+            :project-id="form.projectId"
+            :project-code="form.projectCode"
+            :show-agent-link="false"
+            :show-resource-grants-action="canWriteProjectResources"
+            :refresh-trigger="sdkReadinessRefresh"
+            @open-resource-grants="openProjectResourceGrants"
+            @loading-change="sdkReadinessLoading = $event"
+            @scanning-change="sdkReadinessScanning = $event"
+          />
+        </WorkbenchPanel>
+      </template>
+    </AgentDetailOverview>
 
     <AgentEmbedPanel
       v-if="!isNew && canReadEmbed && activeSection === 'embed'"
@@ -182,18 +213,35 @@
       <AgentAdvancedDrawer />
     </el-form>
 
+    <ProjectResourceGrantsDrawer
+      v-if="codeDefined && form.projectId && form.projectCode"
+      v-model="resourceGrantsDrawerVisible"
+      :project-id="form.projectId"
+      :project-code="form.projectCode"
+      :can-write="canWriteProjectResources"
+      :initial-model-alias="resourceGrantsInitialModelAlias"
+      :initial-executor-alias="resourceGrantsInitialExecutorAlias"
+      @saved="sdkReadinessRefresh++"
+    />
+
   </WorkbenchPage>
 </template>
 
 <script setup lang="ts">
+import { computed, ref } from 'vue'
 import { Cpu, EditPen, TopRight, VideoPlay } from '@element-plus/icons-vue'
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import AgentDetailOverview from '@/components/agent/AgentDetailOverview.vue'
 import AgentEmbedPanel from '@/components/agent/AgentEmbedPanel.vue'
+import SdkAgentReadinessDetail from '@/components/agent/SdkAgentReadinessDetail.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import WorkbenchPage from '@/components/common/WorkbenchPage.vue'
+import WorkbenchPanel from '@/components/common/WorkbenchPanel.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
 import { LiquidGlassButton, LiquidGlassNav, LiquidGlassNotice } from '@/components/common/liquid-glass'
+import { platformSessionUser } from '@/auth/platformSession'
+import { hasPlatformResourcePermission, PLATFORM_PERMISSION_WRITE } from '@/auth/platformAccess'
+import ProjectResourceGrantsDrawer from '@/views/registry/components/ProjectResourceGrantsDrawer.vue'
 import AgentVersionsPanel from './edit/AgentVersionsPanel.vue'
 import AgentConfigNav from './edit/AgentConfigNav.vue'
 import AgentBasicSection from './edit/AgentBasicSection.vue'
@@ -224,6 +272,7 @@ const {
   supervisor,
   canWriteAgent,
   codeDefined,
+  sdkReadinessRefresh,
   sourceDefinition,
   sourceDependencies,
   canDebugAgent,
@@ -259,6 +308,25 @@ const {
   openAgentEval,
   openKnowledgeFromOverview,
 } = editor
+
+const sdkReadinessLoading = ref(false)
+const sdkReadinessScanning = ref(false)
+const resourceGrantsDrawerVisible = ref(false)
+const resourceGrantsInitialModelAlias = ref('')
+const resourceGrantsInitialExecutorAlias = ref('')
+const canWriteProjectResources = computed(() => hasPlatformResourcePermission(
+  platformSessionUser.value?.permissionGrants,
+  PLATFORM_PERMISSION_WRITE,
+  'PROJECT',
+  null,
+  form.projectCode,
+))
+
+function openProjectResourceGrants(payload?: { modelAlias?: string; executorAlias?: string }) {
+  resourceGrantsInitialModelAlias.value = payload?.modelAlias || ''
+  resourceGrantsInitialExecutorAlias.value = payload?.executorAlias || ''
+  resourceGrantsDrawerVisible.value = true
+}
 </script>
 
 <style scoped lang="scss">
@@ -375,6 +443,24 @@ const {
 
 .agent-workflow-freshness-alert {
   flex: 0 0 auto;
+}
+
+.sdk-readiness-panel {
+  border: 1px solid var(--border-divider);
+  background: var(--surface-glass-panel);
+  box-shadow: var(--shadow-panel);
+}
+
+.sdk-readiness-panel :deep(.workbench-panel__header) {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-divider);
+}
+
+.sdk-readiness-panel :deep(.workbench-panel__title) {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 15px;
+  line-height: 22px;
 }
 
 .agent-workflow-freshness-alert__detail {

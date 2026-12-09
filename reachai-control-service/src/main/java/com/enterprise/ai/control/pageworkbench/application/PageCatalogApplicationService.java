@@ -99,6 +99,25 @@ public class PageCatalogApplicationService {
         return page == null ? Optional.empty() : Optional.of(hydrate(List.of(page)).get(0));
     }
 
+    public Map<Long, String> findSubmitPoliciesByActionId(String projectCode) {
+        if (!StringUtils.hasText(projectCode)) {
+            return Map.of();
+        }
+        List<PageActionEntity> rows = actionMapper.selectList(Wrappers.<PageActionEntity>lambdaQuery()
+                .eq(PageActionEntity::getProjectCode, projectCode.trim())
+                .eq(PageActionEntity::getStatus, "ACTIVE"));
+        if (rows == null || rows.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, String> map = new LinkedHashMap<>();
+        for (PageActionEntity row : rows) {
+            if (row != null && row.getId() != null && StringUtils.hasText(row.getSubmitPolicy())) {
+                map.put(row.getId(), row.getSubmitPolicy().trim());
+            }
+        }
+        return map;
+    }
+
     @Transactional
     public PageView createManualPage(String projectCode, ManualPageCommand command) {
         if (command == null || command.projectId() == null) {

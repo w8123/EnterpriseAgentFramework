@@ -6,7 +6,7 @@
       action-presentation="inline"
       domain="platform"
       title="认证源配置"
-      description="配置 ReachAI 的登录方式：平台账号密码，以及用业务系统账号一键登录。"
+      description="配置 ReachAI 的登录方式：平台账号密码、业务系统账号一键登录，以及企业微信 / 飞书移动端网页免登。"
     >
       <template v-if="loaded" #tags>
         <el-tag type="info" effect="light">共 {{ providers.length }} 个认证源</el-tag>
@@ -20,6 +20,8 @@
     </PageHeader>
 
     <BusinessSsoProviderPanel class="auth-provider-page__sso" />
+
+    <ImSsoProviderPanel class="auth-provider-page__im-sso" />
 
     <h2 class="auth-provider-page__section-title">管理端账号密码登录</h2>
     <LiquidGlassTable
@@ -118,6 +120,7 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import { LiquidGlassButton, LiquidGlassPage, LiquidGlassTable, LiquidGlassNotice } from '@/components/common/liquid-glass'
 import CommonStatusTag from '@/components/CommonStatusTag.vue'
 import BusinessSsoProviderPanel from './components/BusinessSsoProviderPanel.vue'
+import ImSsoProviderPanel from './components/ImSsoProviderPanel.vue'
 import {
   AUTH_PROVIDER_TYPE_SELECT_OPTIONS,
   COMMON_STATUS_SELECT_OPTIONS,

@@ -77,6 +77,14 @@ public final class PlatformConsolePermissionPolicy {
                     List.of(EMBED_READ), List.of(EMBED_MANAGE)),
             projectRule("/api/registry/projects/*/page-workbench/**",
                     List.of(PLATFORM_READ), List.of(PLATFORM_WRITE)),
+            projectRule("/api/registry/projects/*/retrofit-records",
+                    List.of(PLATFORM_READ), List.of(PLATFORM_WRITE)),
+            projectRule("/api/registry/projects/*/retrofit-records/**",
+                    List.of(PLATFORM_READ), List.of(PLATFORM_WRITE)),
+            projectRule("/api/registry/projects/*/onboarding-checkpoint",
+                    List.of(PLATFORM_READ), List.of(PLATFORM_WRITE)),
+            projectRule("/api/registry/projects/*/onboarding-checkpoint/**",
+                    List.of(PLATFORM_READ), List.of(PLATFORM_WRITE)),
             // The bare project list feeds every project picker; callers without platform:read
             // get names only (CapabilityCompatibilityProxyController trims the rows).
             rule("/api/scan-projects", PROJECT_CATALOG_READERS, List.of(PLATFORM_WRITE)),
@@ -116,6 +124,7 @@ public final class PlatformConsolePermissionPolicy {
             rule("/api/runtime/project-evals", List.of(AGENT_EVALUATE), List.of(AGENT_EVALUATE)),
             rule("/api/runtime/project-evals/**", List.of(AGENT_EVALUATE), List.of(AGENT_EVALUATE)),
             rule("/api/learned-flows/**", List.of(AGENT_READ), List.of(AGENT_READ)),
+            rule("/api/flow-evolution/**", List.of(AGENT_READ), List.of(AGENT_READ)),
             rule("/api/runtime/agents/route-evaluation", List.of(AGENT_EVALUATE), List.of(AGENT_EVALUATE)),
             rule("/api/runtime/agents/sessions/**", List.of(AGENT_DEBUG), List.of(AGENT_DEBUG)),
             rule("/api/runtime/debug-sessions/**",

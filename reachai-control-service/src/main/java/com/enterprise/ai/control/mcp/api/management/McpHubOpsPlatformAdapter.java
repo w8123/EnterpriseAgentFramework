@@ -24,6 +24,12 @@ class McpHubOpsPlatformAdapter implements McpPlatformOpsReadPort {
     private final McpWriteApprovalController writeApprovals;
     private final McpPlatformConversationReader conversations;
     private final PlatformDelegatedRequestScope scope;
+    private McpEmployeeAccessController employeeAccess;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setEmployeeAccess(McpEmployeeAccessController employeeAccess) {
+        this.employeeAccess = employeeAccess;
+    }
 
     @Override
     public ResponseEntity<?> read(PlatformAuthenticatedSession actor, Read read, String id, Map<String, Object> query) {
@@ -34,12 +40,18 @@ class McpHubOpsPlatformAdapter implements McpPlatformOpsReadPort {
         return scope.run(actor, request -> ResponseEntity.ok(switch (read) {
             case MCP_OVERVIEW -> overview.overview(request, (Integer) query.get("days"));
             case MCP_USAGE -> usage.report(request, (Integer) query.get("days"), projectCode);
+            case MCP_USAGE_COST -> usage.cost(request, (Integer) query.get("days"), projectCode);
+            case MCP_USAGE_ROUTES -> usage.routes(request, (Integer) query.get("days"), projectCode);
             case MCP_CALL_LOGS -> callLogs.list(request, (String) query.get("direction"), (Long) query.get("publicationId"), null,
                     (Long) query.get("connectionId"), null, (String) query.get("toolName"), (Boolean) query.get("success"),
                     (String) query.get("errorCategory"), (Integer) query.get("days"), limit, offset);
             case MCP_CALL_LOG -> callLogs.detail(request, Long.parseLong(id));
             case EMPLOYEE_CONNECTIONS -> employeeConnections.list(request, projectCode, (String) query.get("state"),
                     (String) query.get("keyword"), limit, offset);
+            case EMPLOYEE_ACCESS_BY_PROJECT -> {
+                if (employeeAccess == null) throw new IllegalStateException("McpEmployeeAccessController is unavailable");
+                yield employeeAccess.getByProject(request, projectCode);
+            }
             case EMPLOYEE_WRITE_APPROVALS -> writeApprovals.list(request, projectCode, (String) query.get("state"),
                     (String) query.get("keyword"), limit, offset);
             case EMPLOYEE_WRITE_APPROVAL -> writeApprovals.get(request, Long.parseLong(id));

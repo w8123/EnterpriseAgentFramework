@@ -26,7 +26,7 @@ async function settle() {
   await nextTick()
 }
 
-async function setup(initialRoute = '/dashboard', collapsed = false, hideProjectPanel = false) {
+async function setup(initialRoute = '/dashboard', collapsed = false) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -36,7 +36,7 @@ async function setup(initialRoute = '/dashboard', collapsed = false, hideProject
   await router.push(initialRoute)
   const wrapper = mount(AppSidebar, {
     attachTo: document.body,
-    props: { collapsed, hideProjectPanel },
+    props: { collapsed },
     global: { plugins: [createPinia(), router, ElementPlus] },
   })
   wrappers.push(wrapper)
@@ -120,16 +120,16 @@ describe('AppSidebar menu groups collapse behavior', () => {
     expect(findGroup('平台资源').attributes('aria-expanded')).toBe('false')
   })
 
-  it('hides the project scope panel when hideProjectPanel is true', async () => {
-    const hidden = await setup('/dashboard', false, true)
-    expect(hidden.wrapper.find('.sidebar-project-panel').exists()).toBe(false)
+  it('keeps the sidebar free of any project scope switcher across general and asset routes', async () => {
+    const dashboard = await setup('/dashboard', false)
+    expect(dashboard.wrapper.find('.sidebar-project-panel').exists()).toBe(false)
 
-    const visible = await setup('/agent', false, false)
-    expect(visible.wrapper.find('.sidebar-project-panel').exists()).toBe(true)
+    const agent = await setup('/agent', false)
+    expect(agent.wrapper.find('.sidebar-project-panel').exists()).toBe(false)
   })
 
   it('labels the resource section as 平台资源 instead of 参考 in developer workspace', async () => {
-    const { wrapper } = await setup('/dashboard', false, true)
+    const { wrapper } = await setup('/dashboard', false)
     const vm = wrapper.vm as any
     vm.setWorkspace('developer')
     await settle()

@@ -19,6 +19,10 @@ vi.mock('@/api/platformAiConnections', () => ({
   listPlatformAiConnections: mocks.listConnections,
   createPlatformAiConnection: vi.fn(),
   revokePlatformAiConnection: vi.fn(),
+  syncPlatformAiConnectionPermissions: vi.fn(),
+  enablePlatformAiConnection: vi.fn(),
+  updatePlatformAiConnection: vi.fn(),
+  deletePlatformAiConnection: vi.fn(),
   listPlatformAiCapabilities: mocks.listCapabilities,
 }))
 

@@ -12,10 +12,12 @@ import {
 import { getAiCostReport, getAiDecisionRoutes, type AiDecisionRouteRow } from '@/api/mcp'
 import type { AiCostLine, AiCostReport } from '@/types/mcp'
 import { costDimensions, formatCost, formatCount, formatTokens, type CostDimension } from './aiUsageView'
+import { useMobileShell } from '@/utils/mobileShell'
 
 const props = defineProps<{ days: number; projectCode?: string }>()
 
 const router = useRouter()
+const isMobile = useMobileShell()
 const loading = ref(false)
 const loadError = ref('')
 const report = ref<AiCostReport | null>(null)
@@ -98,7 +100,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="cost-panel">
-    <p class="view-description">
+    <p v-if="!isMobile" class="view-description">
       ReachAI 自己调用大模型花的 Token 和估算费用（按模型中心里填的价格计算）。员工自己的 Claude Code、Codex
       由员工的工具计费，这里看不到。
     </p>
@@ -106,7 +108,7 @@ onBeforeUnmount(() => {
     <section v-if="routeRows.length" class="route-summary" aria-label="推理与流程">
       <header>
         <strong>推理与流程</strong>
-        <small>业务系统内的助手是怎么完成请求的。重复出现的推理请求可以在助手配置页沉淀为直达流程，更快也更省 Token。</small>
+        <small v-if="!isMobile">业务系统内的助手是怎么完成请求的。重复出现的推理请求可以在助手配置页沉淀为直达流程，更快也更省 Token。</small>
       </header>
       <div class="route-summary__grid">
         <article v-for="row in routeRows" :key="row.route" class="route-summary__item">
@@ -132,8 +134,8 @@ onBeforeUnmount(() => {
       v-if="report?.unpricedModels.length"
       type="warning"
       title="有模型还没填价格"
-      :description="`${report.unpricedModels.map((model) => model.name).join('、')} 只统计了 Token，没算进费用。到模型中心打开模型，在「价格」里填写每百万 Token 的价格。`"
-      ><template #actions
+      :description="`${report.unpricedModels.map((model) => model.name).join('、')} 只统计了 Token，没算进费用。${isMobile ? '' : '到模型中心打开模型，在「价格」里填写每百万 Token 的价格。'}`"
+      ><template v-if="!isMobile" #actions
         ><LiquidGlassButton @click="router.push('/model/instances')">去填价格</LiquidGlassButton></template
       ></LiquidGlassNotice
     >
@@ -168,7 +170,7 @@ onBeforeUnmount(() => {
     >
       <el-tab-pane v-for="option in costDimensions" :key="option.value" :name="option.value" :label="option.label" />
     </LiquidGlassTabs>
-    <p v-if="report && report.available && hasUsage" class="view-description">{{ dimensionHint }}</p>
+    <p v-if="!isMobile && report && report.available && hasUsage" class="view-description">{{ dimensionHint }}</p>
 
     <div
       v-if="loading && !report"

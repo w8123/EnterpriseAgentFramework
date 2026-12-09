@@ -61,13 +61,8 @@
   display: inline-flex;
 }
 
-.business-system-entry.el-button {
-  min-width: 190px;
-  min-height: 46px;
-  padding-inline: 22px;
-  border-radius: var(--radius-md);
-  font-size: 15px;
-  font-weight: 700;
+.business-system-entry :deep(a.el-button) {
+  text-decoration: none;
 }
 
 /* ── Workbench cards ── */

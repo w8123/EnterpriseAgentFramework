@@ -41,6 +41,19 @@ public class McpPlatformEmbedService {
         return embed.read(actor.session(), read, query);
     }
 
+    public ResponseEntity<?> pageActionEffectReview(ConnectionIdentity actor,
+                                                    String projectCode,
+                                                    String pageKey,
+                                                    String actionKey) {
+        return embed.pageActionEffectReview(actor.session(), projectCode, pageKey, actionKey);
+    }
+
+    public ResponseEntity<?> personalMemoryIdentityLinks(ConnectionIdentity actor,
+                                                         long bindingId,
+                                                         int offset) {
+        return embed.personalMemoryIdentityLinks(actor.session(), bindingId, offset);
+    }
+
     public ResponseEntity<?> request(ConnectionIdentity actor, Change change, long id, Map<String, Object> fields, String invocationId) {
         Map<String, Object> frozen;
         try { frozen = snapshot(actor, change, id, fields); }

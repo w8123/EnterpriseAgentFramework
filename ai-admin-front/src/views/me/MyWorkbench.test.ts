@@ -5,7 +5,13 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import ElementPlus from 'element-plus'
 import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
 import MyWorkbench from '../NoRoleLanding.vue'
-import { businessSystemUrl, readWorkbenchConnections, writeWorkbenchConnections } from './myWorkbench'
+import {
+  businessSystemUrl,
+  isWorkbenchAssistantEnabled,
+  readWorkbenchConnections,
+  setWorkbenchAssistantEnabled,
+  writeWorkbenchConnections,
+} from './myWorkbench'
 
 const mocks = vi.hoisted(() => ({ projects: vi.fn() }))
 vi.mock('@/api/scanProject', () => ({ getScanProjects: mocks.projects }))
@@ -57,13 +63,37 @@ function button(text: string) {
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear(); sessionStorage.clear()
+  setWorkbenchAssistantEnabled(true)
   session.value = 'console-a'
   user.value = { userId: 7, username: 'operator', permissions: ['platform:read'] }
   mocks.projects.mockResolvedValue({ data: projects })
   fetchMock.mockImplementation(defaultFetch)
   vi.stubGlobal('fetch', fetchMock)
 })
-afterEach(() => { wrapper?.unmount(); wrapper = undefined; document.body.innerHTML = ''; vi.unstubAllGlobals() })
+afterEach(() => {
+  wrapper?.unmount()
+  wrapper = undefined
+  document.body.innerHTML = ''
+  setWorkbenchAssistantEnabled(false)
+  vi.unstubAllGlobals()
+})
+
+describe('personal AI workbench (default hidden assistant mode)', () => {
+  it('stays off by default, omits hidden assistant DOM, and skips background activity requests', async () => {
+    setWorkbenchAssistantEnabled(false)
+    expect(isWorkbenchAssistantEnabled()).toBe(false)
+    writeWorkbenchConnections('console-a', [{ token: 'erp-session', profile }])
+    await mountPage()
+    expect(wrapper!.find('.my-systems').exists()).toBe(true)
+    expect(wrapper!.find('.my-assistant-surface').exists()).toBe(false)
+    expect(wrapper!.find('.my-recent').exists()).toBe(false)
+    expect(wrapper!.find('.my-home-shortcuts').exists()).toBe(false)
+    expect(wrapper!.findComponent(assistantStub).exists()).toBe(false)
+    const requestedUrls = fetchMock.mock.calls.map(([url]) => String(url))
+    expect(requestedUrls.every((url) => url.endsWith('/me'))).toBe(true)
+    expect(requestedUrls.some((url) => url.endsWith('/capabilities') || url.endsWith('/calls') || url.endsWith('/approvals'))).toBe(false)
+  })
+})
 
 describe('personal AI workbench', () => {
   it('offers connection guidance without requesting an administrative catalog for a no-role user', async () => {
@@ -85,9 +115,9 @@ describe('personal AI workbench', () => {
     expect(cards[1].find('a').exists()).toBe(false)
     expect(cards[1].text()).toContain('入口未配置')
     expect(wrapper!.findComponent(assistantStub).exists()).toBe(false)
-    expect(wrapper!.get('.my-assistant-surface').isVisible()).toBe(false)
-    expect(wrapper!.get('.my-recent').isVisible()).toBe(false)
-    expect(wrapper!.get('.my-home-shortcuts').isVisible()).toBe(false)
+    expect(wrapper!.get('.my-assistant-surface').isVisible()).toBe(true)
+    expect(wrapper!.get('.my-recent').isVisible()).toBe(true)
+    expect(wrapper!.get('.my-home-shortcuts').isVisible()).toBe(true)
     expect(wrapper!.get('.my-systems').isVisible()).toBe(true)
   })
 
@@ -124,8 +154,8 @@ describe('personal AI workbench', () => {
     expect(assistants).toHaveLength(2)
     expect(assistants[0].get('input').element.value).toBe('库存草稿')
     expect(assistants[1].get('input').element.value).toBe('')
-    expect(assistants[0].attributes('style')).toContain('display: none')
-    expect(assistants[1].attributes('style') || '').not.toContain('display: none')
+    expect(assistants[0].isVisible()).toBe(false)
+    expect(assistants[1].isVisible()).toBe(true)
   })
 
   it('removes expired business credentials while leaving the console signed in', async () => {

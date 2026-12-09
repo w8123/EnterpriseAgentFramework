@@ -8,6 +8,7 @@ const scenario: AiPromptScenario = {
   audience: ['developer'],
   connection: 'platform',
   summary: '在业务仓库里发起接入，进度和验收记录在项目接入工作台。',
+  requiresProjectCode: true,
   order: 5,
   variables: [],
   template: `${PLATFORM_PREAMBLE}

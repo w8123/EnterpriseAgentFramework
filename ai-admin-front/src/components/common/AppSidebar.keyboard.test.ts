@@ -22,7 +22,7 @@ async function setup(collapsed = false, openAll = true) {
     { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
   ] })
   await router.push('/dashboard')
-  const wrapper = mount(AppSidebar, { attachTo: document.body, props: { collapsed, hideProjectPanel: true },
+  const wrapper = mount(AppSidebar, { attachTo: document.body, props: { collapsed },
     global: { plugins: [createPinia(), router, ElementPlus] } })
   wrappers.push(wrapper)
   await settle()

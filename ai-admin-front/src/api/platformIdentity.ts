@@ -22,6 +22,8 @@ export interface BusinessUserView {
   bindingCount: number
   externalIdentities: string[]
   roleCodes: string[]
+  wecomUserId?: string | null
+  feishuUserId?: string | null
 }
 
 export interface BusinessUserUpdateCommand {
@@ -30,6 +32,8 @@ export interface BusinessUserUpdateCommand {
   email?: string
   mobile?: string
   status?: string
+  wecomUserId?: string
+  feishuUserId?: string
 }
 
 export interface ExternalRoleView {

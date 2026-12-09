@@ -1,16 +1,16 @@
 <template>
-  <main class="employee-portal">
+  <main class="employee-portal" :class="{ 'employee-portal--mobile': isMobilePortal }">
     <div class="employee-portal__inner">
       <header class="employee-portal__head">
         <div class="employee-portal__brand">
           <div class="brand-mark">R</div>
           <div>
-            <h1>AI 工具接入</h1>
+            <h1>{{ isMobilePortal ? 'ReachAI 移动助手' : 'AI 工具接入' }}</h1>
             <p v-if="me">{{ me.userName || me.account }} · {{ me.systemName }}</p>
           </div>
         </div>
         <div v-if="me" class="employee-portal__head-actions">
-          <a class="employee-portal__workbench-link" href="/me?connect=business">在工作台中使用</a>
+          <a v-if="workbenchHandoffEnabled && !isMobilePortal" class="employee-portal__workbench-link" href="/me?connect=business">在工作台中使用</a>
           <LiquidGlassButton source="wallpaper" :loading="signingOut" @click="signOut">退出</LiquidGlassButton>
         </div>
       </header>
@@ -27,15 +27,15 @@
       </LiquidGlassCard>
 
       <template v-else>
-        <p class="employee-portal__intro">
+        <p v-if="!isMobilePortal" class="employee-portal__intro">
           用你习惯的 AI 工具，在已接入的业务系统中查询信息、协助办理业务。AI 以你的业务身份使用已开放的能力；业务写操作按管理员设置审批。连接还允许 AI 工具读取、保存和删除你的个人记忆；连接时会发送你的相关偏好，记忆操作不经过业务写审批。
         </p>
 
-        <AiAccessStatusBar :items="statusItems" />
+        <AiAccessStatusBar v-if="!isMobilePortal" :items="statusItems" />
 
-        <nav class="employee-portal__tabs" role="tablist" aria-label="AI 工具接入">
+        <nav class="employee-portal__tabs" role="tablist" :aria-label="isMobilePortal ? '移动助手导航' : 'AI 工具接入'">
           <button
-            v-for="item in tabs"
+            v-for="item in visibleTabs"
             :key="item.key"
             type="button"
             role="tab"
@@ -79,7 +79,7 @@
             :error="capabilitiesError"
             empty-description="管理员还没有给你开通能让 AI 操作的系统。"
           />
-          <section v-if="skills.length" class="employee-portal__skills">
+          <section v-if="skills.length && !isMobilePortal" class="employee-portal__skills">
             <h3>同事整理好的做法（Skill）</h3>
             <p class="employee-portal__muted">下载后解压，放进 ~/.claude/skills/（Claude Code）或 ~/.codex/skills/（Codex），重启 AI 工具后直接说要办的事即可。</p>
             <article v-for="skill in skills" :key="skill.skillId" class="employee-portal__skill" data-testid="skill-item">
@@ -158,6 +158,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { EMPLOYEE_PORTAL_TOKEN_KEY } from '@/api/employeePortal'
+import { isWorkbenchAssistantEnabled } from '@/views/me/myWorkbench'
+import { isMobileShellForced, isMobileUserAgent, provideMobileShell } from '@/utils/mobileShell'
+
+const workbenchHandoffEnabled = computed(() => isWorkbenchAssistantEnabled())
+const isMobilePortal = computed(() => isMobileUserAgent() || isMobileShellForced())
+provideMobileShell(isMobilePortal)
 import { LiquidGlassButton, LiquidGlassCard, LiquidGlassEmptyState } from '@/components/common/liquid-glass'
 import MemoryWorkspace from '@/components/memory/MemoryWorkspace.vue'
 import SharedMemoryPanel from '@/components/memory/SharedMemoryPanel.vue'
@@ -240,6 +246,18 @@ const approvalStates: Record<string, string> = {
 }
 
 const tab = ref<PortalTab>('setup')
+const mobileTabKeys: readonly PortalTab[] = ['assistant', 'workflows', 'approvals', 'memories', 'capabilities', 'records']
+const visibleTabs = computed(() => {
+  if (!isMobilePortal.value) return tabs
+  const mobileList = mobileTabKeys
+    .map((key) => tabs.find((item) => item.key === key))
+    .filter((item): item is (typeof tabs)[number] => Boolean(item))
+  if (!mobileTabKeys.includes(tab.value)) {
+    const activeExtra = tabs.find((item) => item.key === tab.value)
+    if (activeExtra) return [...mobileList, activeExtra]
+  }
+  return mobileList
+})
 const initialWorkflowId = ref('')
 const state = ref<'loading' | 'signedIn' | 'signedOut'>('loading')
 const signedOutReason = ref('')
@@ -566,6 +584,8 @@ function applyInitialRouteQuery() {
     tab.value = requestedTab
   } else if (requestedWorkflow) {
     tab.value = 'workflows'
+  } else if (isMobilePortal.value) {
+    tab.value = 'assistant'
   }
 }
 
@@ -747,5 +767,23 @@ onMounted(() => {
   &.is-ok { color: var(--status-success) !important; }
   &.is-warn { color: var(--status-warning) !important; }
   &.is-danger { color: var(--status-danger) !important; }
+}
+
+.employee-portal--mobile {
+  padding: 16px 12px calc(24px + env(safe-area-inset-bottom, 0px));
+
+  .employee-portal__brand h1 {
+    font-size: 18px;
+  }
+
+  .employee-portal__tabs {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .employee-portal__tab {
+    flex-shrink: 0;
+  }
 }
 </style>

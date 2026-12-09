@@ -4,6 +4,20 @@ const STORAGE_KEY = 'reachai.my-workbench.sessions.v1'
 const PREFERENCES_KEY = 'reachai.my-workbench.preferences.v1'
 export const MAX_WORKBENCH_SYSTEMS = 12
 
+let workbenchAssistantEnabled = false
+
+/**
+ * `/me` 页内 AI 业务助手、最近办事与员工个人页「在工作台中使用」回跳的统一开关。
+ * 默认关闭以避免隐藏态下的无效后台请求与跨页跳转断点；后续重开时改为 true 即可。
+ */
+export function isWorkbenchAssistantEnabled(): boolean {
+  return workbenchAssistantEnabled
+}
+
+export function setWorkbenchAssistantEnabled(enabled: boolean) {
+  workbenchAssistantEnabled = enabled
+}
+
 export interface WorkbenchConnection {
   token: string
   profile: EmployeeProfile

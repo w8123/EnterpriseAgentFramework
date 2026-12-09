@@ -42,6 +42,7 @@ class PlatformConsoleRoutePolicyTest {
         assertProtected("/api/workflows/wf_1/external-api/rotate-secret");
         assertProtected("/api/agents/agent_1/config-versions");
         assertProtected("/api/skills/11/versions/21/reviews");
+        assertProtected("/api/skills/11/versions/21/download-links");
         assertProtected("/api/skill-market/probes");
         assertProtected("/api/scan-projects/7/tools/reconcile");
         assertProtected("/api/api-market/entries/open-meteo");
@@ -104,6 +105,8 @@ class PlatformConsoleRoutePolicyTest {
         assertNotProtected("/api/v1/workflows/wf_1/executions/wfe_1/cancel");
         assertNotProtected("/api/ai-assist/artifacts/embed-chat/1.0.0.tgz");
         assertNotProtected("/api/ai-assist/skills/reachai-onboarding/latest.zip");
+        assertNotProtected("/api/skills/public/reachai/agent-ai-coding/latest.zip");
+        assertNotProtected("/api/skills/downloads/token-value/skill-1.0.0.zip");
         assertNotProtected("/api/knowledge-ingress/projects/orders/biz-index/orders_idx/batch");
         assertNotProtected("/.well-known/agent-card.json");
     }

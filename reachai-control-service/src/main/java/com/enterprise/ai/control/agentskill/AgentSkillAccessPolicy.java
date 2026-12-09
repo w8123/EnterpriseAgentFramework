@@ -48,6 +48,67 @@ public class AgentSkillAccessPolicy {
         }
     }
 
+    public boolean canEditMetadata(PlatformAuthenticatedSession session, SkillSummary skill) {
+        if (skill == null || session == null) return false;
+        if (isPlatformAdmin(session)) return true;
+        String visibility = normalizedVisibility(skill.visibility());
+        return switch (visibility) {
+            case "PRIVATE" -> sameUser(skill.ownerUserId(), session)
+                    && (hasAnyPermission(session, "skill:import") || hasAnyPermission(session, "skill:publish"));
+            case "PROJECT" -> StringUtils.hasText(skill.projectCode())
+                    && (session.hasResourcePermission("skill:import", "PROJECT", null, skill.projectCode())
+                    || session.hasResourcePermission("skill:publish", "PROJECT", null, skill.projectCode()));
+            case "SHARED", "PUBLIC" -> session.hasGlobalPermission("skill:publish");
+            default -> false;
+        };
+    }
+
+    public void requireEditMetadata(PlatformAuthenticatedSession session, SkillSummary skill) {
+        requireAccess(session, "skill:read", skill);
+        if (!canEditMetadata(session, skill)) {
+            throw AgentSkillException.forbidden("当前账号没有编辑该 Skill 基本信息的权限");
+        }
+    }
+
+    public boolean canAuthorVersion(PlatformAuthenticatedSession session, SkillSummary skill) {
+        if (skill == null || session == null) return false;
+        if ("reachai".equalsIgnoreCase(skill.publisher())) return false;
+        if (isPlatformAdmin(session)) return true;
+        String visibility = normalizedVisibility(skill.visibility());
+        return switch (visibility) {
+            case "PRIVATE" -> sameUser(skill.ownerUserId(), session) && hasAnyPermission(session, "skill:import");
+            case "PROJECT" -> StringUtils.hasText(skill.projectCode())
+                    && session.hasResourcePermission("skill:import", "PROJECT", null, skill.projectCode());
+            case "SHARED", "PUBLIC" -> session.hasGlobalPermission("skill:import")
+                    && session.hasGlobalPermission("skill:publish");
+            default -> false;
+        };
+    }
+
+    public void requireAuthorVersion(PlatformAuthenticatedSession session, SkillSummary skill) {
+        requireAccess(session, "skill:read", skill);
+        if ("reachai".equalsIgnoreCase(skill.publisher())) {
+            throw AgentSkillException.forbidden("官方内置 Skill 内容只读，仅支持修改显示名称与简介");
+        }
+        if (!canAuthorVersion(session, skill)) {
+            throw AgentSkillException.forbidden("当前账号没有在线编辑该 Skill 内容并生成新版本的权限");
+        }
+    }
+
+    public boolean canDirectPublish(PlatformAuthenticatedSession session, SkillSummary skill, boolean hasScripts) {
+        return !hasScripts
+                && canAccess(session, "skill:review", skill)
+                && canAccess(session, "skill:publish", skill);
+    }
+
+    public boolean canReadAgentProject(PlatformAuthenticatedSession session, String projectCode) {
+        if (session == null || !hasAnyPermission(session, "agent:read")) return false;
+        if (isPlatformAdmin(session)) return true;
+        return StringUtils.hasText(projectCode)
+                ? session.hasResourcePermission("agent:read", "PROJECT", null, projectCode.trim())
+                : session.hasGlobalPermission("agent:read");
+    }
+
     public void requireImportScope(PlatformAuthenticatedSession session,
                                    String permission,
                                    String visibility,

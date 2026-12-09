@@ -156,7 +156,6 @@
         <template #dropdown>
           <el-dropdown-menu>
             <el-dropdown-item command="external-api" :icon="Connection">对外 API</el-dropdown-item>
-            <el-dropdown-item command="app-runner" :icon="VideoPlay">独立运行与批量页</el-dropdown-item>
             <el-dropdown-item command="eval" :icon="Finished">到运行中心评测</el-dropdown-item>
             <el-dropdown-item command="json" :icon="DocumentChecked" divided>Workflow 源码</el-dropdown-item>
             <el-dropdown-item command="versions" :icon="Tickets">版本记录</el-dropdown-item>

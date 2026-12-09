@@ -52,4 +52,31 @@ public class RuntimeProjectEvalSettingLookup implements SupervisorProjectEvalSet
                         .eq(RuntimeProjectEvalSettingEntity::getAutoEnableReadonlyFlows, true))
                 .stream().map(RuntimeProjectEvalSettingEntity::getProjectCode).toList();
     }
+
+    /** Toggles automatic read-only flow crystallization for one system without altering its eval schedule. */
+    public boolean updateAutoEnableReadonlyFlows(String projectCode, boolean enabled, String actor) {
+        if (!StringUtils.hasText(projectCode)) {
+            throw new IllegalArgumentException("projectCode is required");
+        }
+        String code = projectCode.trim();
+        RuntimeProjectEvalSettingEntity existing = settingMapper.selectById(code);
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+        if (existing == null) {
+            RuntimeProjectEvalSettingEntity created = new RuntimeProjectEvalSettingEntity();
+            created.setProjectCode(code);
+            created.setEnabled(false);
+            created.setRunHour(3);
+            created.setQuestionCount(12);
+            created.setAutoEnableReadonlyFlows(enabled);
+            created.setUpdatedBy(StringUtils.hasText(actor) ? actor.trim() : "ReachAI 流程进化");
+            created.setUpdatedAt(now);
+            settingMapper.insert(created);
+        } else {
+            existing.setAutoEnableReadonlyFlows(enabled);
+            if (StringUtils.hasText(actor)) existing.setUpdatedBy(actor.trim());
+            existing.setUpdatedAt(now);
+            settingMapper.updateById(existing);
+        }
+        return enabled;
+    }
 }

@@ -45,6 +45,10 @@ public final class PlatformConsoleRoutePolicy {
             "/api/ai-coding-console/**",
             "/api/ai-assist/projects/*/**",
             "/api/registry/projects/*/page-workbench/**",
+            "/api/registry/projects/*/retrofit-records",
+            "/api/registry/projects/*/retrofit-records/**",
+            "/api/registry/projects/*/onboarding-checkpoint",
+            "/api/registry/projects/*/onboarding-checkpoint/**",
             "/api/internal-services/health",
             "/api/me/**",
             "/api/compliance/**",
@@ -67,6 +71,7 @@ public final class PlatformConsoleRoutePolicy {
             "/api/runtime/project-evals",
             "/api/runtime/project-evals/**",
             "/api/learned-flows/**",
+            "/api/flow-evolution/**",
             "/api/runtime/agents/sessions/**",
             "/api/runtime/session-retention/**",
             "/api/runtime/agents/route-evaluation",
@@ -89,7 +94,9 @@ public final class PlatformConsoleRoutePolicy {
     public static final List<String> EXCLUDED_PATH_PATTERNS = List.of(
             "/api/platform/auth/login",
             // 用业务系统账号登录: buttons, redirect out, callback (state-protected, see BusinessSsoService)
-            "/api/platform/auth/sso/**");
+            "/api/platform/auth/sso/**",
+            // 企微 / 飞书移动端网页免登: providers, redirect out, callback (state-protected, see ImSsoService)
+            "/api/platform/auth/im-sso/**");
 
     /**
      * The subset of independent protocol endpoints that is authenticated by a
@@ -121,6 +128,8 @@ public final class PlatformConsoleRoutePolicy {
             "/api/v1/webhooks/approvals/**",
             "/api/ai-assist/skills/**",
             "/api/ai-assist/artifacts/**",
+            "/api/skills/public/**",
+            "/api/skills/downloads/**",
             "/api/knowledge-ingress/**",
             "/api/activity-ingress/**",
             "/api/project-resources/*/model/generate",
@@ -133,6 +142,7 @@ public final class PlatformConsoleRoutePolicy {
             "/api/project-workflows/*/executions/*/signal",
             "/api/project-workflows/*/executions/*/cancel",
             "/.well-known/agent-card.json",
+            "/WW_verify_*.txt",
             "/mcp/**",
             "/a2a/**",
             "/gateway/**",

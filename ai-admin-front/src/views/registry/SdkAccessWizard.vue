@@ -108,7 +108,7 @@
               <dl class="credential-options">
                 <div>
                   <dt>首次接入</dt>
-                  <dd>从「项目管理 → 接入项目 → SDK 接入」生成一次性接入令牌，按弹窗说明安装并启动。首次注册后，项目出现在列表中，后端从受保护的凭据存储继续启动。</dd>
+                  <dd>从「项目管理 → 接入项目 → 手动接入」生成一次性接入令牌，按弹窗说明安装并启动。首次注册后，项目出现在列表中，后端从受保护的凭据存储继续启动。</dd>
                 </div>
                 <div>
                   <dt>已有项目</dt>
@@ -351,8 +351,16 @@
       </section>
 
       <section v-show="accessMode === 'ai-coding'" class="ai-coding-access-pane">
-        <section class="ai-task-overview">
+        <section
+          class="ai-task-overview"
+          :class="{ 'ai-task-overview--no-actions': !showOverviewActions }"
+          :data-state="businessConnectionState"
+        >
           <div class="ai-task-overview__content" role="status">
+            <span class="ai-task-overview__eyebrow" :data-state="businessConnectionState">
+              <i class="ai-task-overview__dot" aria-hidden="true" />
+              <span>{{ overviewEyebrow }}</span>
+            </span>
             <h2>{{ overview.title }}</h2>
             <p v-if="overview.description">{{ overview.description }}</p>
           </div>
@@ -361,7 +369,7 @@
             :state="businessConnectionState"
             :status-label="businessHeartbeatLabel"
           />
-          <div v-if="overview.action !== 'none'" class="ai-task-overview__actions">
+          <div v-if="showOverviewActions" class="ai-task-overview__actions">
             <LiquidGlassButton
               v-if="overview.action === 'check'"
               source="backdrop"
@@ -378,7 +386,7 @@
               @click="retryOnboardingTaskLoad"
             >重新加载任务</LiquidGlassButton>
             <AiHandoffButton
-              v-else-if="showConnectionSteps"
+              v-else-if="showHandoffAction && !showConnectionSteps"
               scenario="project-workbench-onboarding"
               :context="{ projectCode: project?.projectCode || projectCode }"
               :label="overview.action === 'resume' ? '继续接入' : '开始接入'"
@@ -402,27 +410,128 @@
         </section>
 
         <LiquidGlassCard v-if="showConnectionSteps" class="ai-connection-steps-panel" source="backdrop">
-          <h2 id="ai-connect-steps-title">{{ overview.action === 'resume' ? '怎么继续' : '怎么接入' }}</h2>
-          <ol class="ai-connect-steps" aria-labelledby="ai-connect-steps-title" role="list">
-            <li>
-              <div>
-                <strong>复制说明</strong>
-                <p>在弹窗里点「复制任务说明」。</p>
+          <AiHandoffPanel
+            :active="accessMode === 'ai-coding' && showConnectionSteps"
+            scenario="project-workbench-onboarding"
+            :context="{ projectCode: project?.projectCode || projectCode }"
+          >
+            <template #task="{ copyButtonType, copy, copying, copied, copyError, previewOpen, togglePreview, previewId, taskPrompt, missing }">
+              <header class="ai-connect-steps-header">
+                <h2 id="ai-connect-steps-title">{{ overview.action === 'resume' ? '继续完成接入' : '怎么接入' }}</h2>
+                <p>{{ overview.action === 'resume' ? '复制最新任务说明发回原对话，服务启动后回来一键核验。' : '三步交给你的 AI 编程工具完成接入，完成后回来一键核验。' }}</p>
+              </header>
+              <ol class="ai-connect-steps" aria-labelledby="ai-connect-steps-title" role="list">
+                <li class="ai-connect-step-card" :class="{ 'is-done': copied, 'is-active': !copied }">
+                  <div class="ai-connect-step-top">
+                    <span class="ai-connect-step-num" aria-hidden="true">01</span>
+                    <span class="ai-connect-step-tag" :class="{ 'is-done': copied }">
+                      {{ copied ? '已复制' : '准备任务' }}
+                    </span>
+                  </div>
+                  <div class="ai-connect-step-body">
+                    <strong>复制说明</strong>
+                    <p>包含项目标识、接入指引与平台验收清单。</p>
+                  </div>
+                  <div class="ai-connect-step-footer">
+                    <LiquidGlassButton
+                      :type="copied ? 'default' : copyButtonType"
+                      size="small"
+                      source="backdrop"
+                      :disabled="!!missing.length || copying"
+                      :icon="copied ? Select : CopyDocument"
+                      :aria-busy="copying"
+                      data-testid="sdk-inline-copy-prompt"
+                      @click="copy"
+                    >{{ copied ? '已复制' : '复制任务说明' }}</LiquidGlassButton>
+                    <LiquidGlassButton
+                      v-if="!missing.length"
+                      link
+                      size="small"
+                      source="backdrop"
+                      :aria-expanded="previewOpen"
+                      :aria-controls="previewId"
+                      @click="togglePreview"
+                    >{{ previewOpen ? '收起说明' : '查看说明' }}</LiquidGlassButton>
+                  </div>
+                </li>
+                <li class="ai-connect-step-card" :class="{ 'is-active': copied }">
+                  <div class="ai-connect-step-top">
+                    <span class="ai-connect-step-num" aria-hidden="true">02</span>
+                    <span class="ai-connect-step-tag" :class="{ 'is-active': copied }">
+                      {{ copied ? '下一步' : '交给工具' }}
+                    </span>
+                  </div>
+                  <div class="ai-connect-step-body">
+                    <strong>{{ overview.action === 'resume' ? '发回原对话' : '发给 AI' }}</strong>
+                    <p>{{ overview.action === 'resume' ? '粘贴到上次用的 AI 对话，继续完成改动与启动。' : '在 AI 工具中打开系统代码并粘贴任务。' }}</p>
+                  </div>
+                  <div class="ai-connect-step-footer ai-connect-step-footer--tools">
+                    <div class="ai-connect-tool-row" aria-label="支持 Cursor、Claude Code、Codex、TRAE 等 AI Coding 工具">
+                      <span
+                        v-for="tool in supportedAiTools"
+                        :key="tool.key"
+                        class="ai-connect-tool-badge"
+                        :title="tool.label"
+                      >
+                        <span
+                          v-if="tool.mask && tool.icon"
+                          class="ai-connect-tool-badge__mask"
+                          :style="{ maskImage: `url(${JSON.stringify(tool.icon)})` }"
+                          aria-hidden="true"
+                        />
+                        <img v-else-if="tool.icon" :src="tool.icon" alt="" width="16" height="16" aria-hidden="true" />
+                      </span>
+                    </div>
+                    <span class="ai-connect-tool-caption">支持主流 AI Coding 工具</span>
+                  </div>
+                </li>
+                <li class="ai-connect-step-card">
+                  <div class="ai-connect-step-top">
+                    <span class="ai-connect-step-num" aria-hidden="true">03</span>
+                    <span class="ai-connect-step-tag">平台验收</span>
+                  </div>
+                  <div class="ai-connect-step-body">
+                    <strong>回来检查</strong>
+                    <p>业务服务启动后，回来触发实例心跳与签名核验。</p>
+                  </div>
+                  <div class="ai-connect-step-footer">
+                    <LiquidGlassButton
+                      :type="copied ? 'primary' : 'default'"
+                      size="small"
+                      source="backdrop"
+                      :icon="Refresh"
+                      :loading="checking"
+                      :disabled="!project"
+                      data-testid="sdk-inline-recheck"
+                      @click="runCheck"
+                    >重新检查</LiquidGlassButton>
+                  </div>
+                </li>
+              </ol>
+              <div v-if="previewOpen && !missing.length" class="ai-connect-steps-preview">
+                <div class="ai-connect-steps-preview__bar">
+                  <span>任务说明预览</span>
+                  <LiquidGlassButton
+                    link
+                    size="small"
+                    source="backdrop"
+                    @click="togglePreview"
+                  >收起</LiquidGlassButton>
+                </div>
+                <pre
+                  :id="previewId"
+                  class="ai-connect-steps-prompt"
+                  tabindex="0"
+                  aria-label="完整任务说明"
+                >{{ taskPrompt }}</pre>
               </div>
-            </li>
-            <li>
-              <div>
-                <strong>{{ overview.action === 'resume' ? '发回原对话' : '发给 AI' }}</strong>
-                <p>{{ overview.action === 'resume' ? '把说明粘贴到上次用的 AI 对话。' : '打开业务系统的代码目录，把说明粘贴给已连接的 AI。' }}</p>
-              </div>
-            </li>
-            <li>
-              <div>
-                <strong>回来检查</strong>
-                <p>业务系统启动后，点「重新检查」。</p>
-              </div>
-            </li>
-          </ol>
+              <p v-if="copied" class="ai-connect-steps-feedback" role="status">
+                <el-icon aria-hidden="true"><Select /></el-icon>
+                <span>已复制任务说明，粘贴给你的 AI 工具即可。</span>
+              </p>
+              <p v-if="copyError" class="ai-connect-steps-error" role="alert">{{ copyError }}</p>
+            </template>
+          </AiHandoffPanel>
         </LiquidGlassCard>
 
         <LiquidGlassNotice
@@ -435,7 +544,17 @@
           </template>
         </LiquidGlassNotice>
 
-        <div class="ai-diagnostic-panels" :class="{
+        <OnboardingModuleClosedLoopPanel
+          v-if="project?.projectCode || projectCode"
+          :project-code="project?.projectCode || projectCode"
+          :project-online="projectOnlineInstanceCount > 0"
+          :can-write="canWriteProject"
+          :active="accessMode === 'ai-coding'"
+          @opened="loadAll"
+          @stage-change="closedLoopStage = $event"
+        />
+
+        <div v-if="showDiagnosticPanels" class="ai-diagnostic-panels" :class="{
           'ai-diagnostic-panels--with-task': panels.task === 'expanded',
           'ai-diagnostic-panels--without-heartbeat': panels.heartbeat === 'hidden',
           'ai-diagnostic-panels--with-history': showOfflineHistory,
@@ -709,6 +828,7 @@
 <script setup lang="ts">
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import AiHandoffDialog from '@/components/ai-access/AiHandoffDialog.vue'
+import AiHandoffPanel from '@/components/ai-access/AiHandoffPanel.vue'
 import { issueAiCodingHandoff } from '@/api/aiCodingTasks'
 import type { AiCodingHandoffPackage } from '@/types/aiCodingTask'
 import AppDrawer from '@/components/common/AppDrawer.vue'
@@ -722,11 +842,13 @@ import { ElMessage } from 'element-plus'
 import {
   ArrowRight,
   Check,
+  CopyDocument,
   Document,
   Download,
   Monitor,
   MoreFilled,
   Refresh,
+  Select,
 } from '@element-plus/icons-vue'
 import { useTheme } from '@/composables/useTheme'
 import { useAiCodingTask } from '@/composables/useAiCodingTask'
@@ -746,6 +868,8 @@ import { hasPlatformResourcePermission, PLATFORM_PERMISSION_WRITE } from '@/auth
 import SdkArtifactInstall from '@/views/registry/components/SdkArtifactInstall.vue'
 import SdkBusinessConnectionIllustration from '@/views/registry/components/SdkBusinessConnectionIllustration.vue'
 import SdkBusinessHeartbeatSignal from '@/views/registry/components/SdkBusinessHeartbeatSignal.vue'
+import OnboardingModuleClosedLoopPanel from '@/views/registry/components/OnboardingModuleClosedLoopPanel.vue'
+import type { OnboardingCheckpointStage } from '@/api/projectOnboardingCheckpoint'
 import { projectCapabilityWorkspaceLocation } from '@/views/capability/businessCapabilityRoutes'
 import { useSdkAccessWizardActions } from '@/views/registry/composables/useSdkAccessWizardActions'
 import { useSdkAccessWizardData } from '@/views/registry/composables/useSdkAccessWizardData'
@@ -765,10 +889,12 @@ import {
   buildOfflineSdkActivity,
   embedGuideUrl,
   integrationGuideUrl,
+  isClosedLoopInProgress,
   resolveSdkAccessOverview,
   resolveSdkAccessWorkbenchPanels,
   sdkAccessCheckStatusLabel,
   sdkGuideUrls,
+  shouldShowSdkDiagnosticPanels,
 } from '@/views/registry/sdkAccessWizardViewModel'
 const { theme } = useTheme()
 const router = useRouter()
@@ -1194,6 +1320,7 @@ async function handleOnboardingTaskCancel(taskId: string) {
 const statusLabel = sdkAccessCheckStatusLabel
 const accessStatusLabel = aiAccessStepStatusLabel
 
+const closedLoopStage = ref<OnboardingCheckpointStage | null>(null)
 const hasActionableTask = computed(() => Boolean(onboardingTask.value
   && !aiCodingExecutionIsTerminal(onboardingTask.value.executionStatus)))
 const taskNeedsAttention = computed(() => {
@@ -1207,6 +1334,13 @@ const panels = computed(() => resolveSdkAccessWorkbenchPanels({
   businessConnectionState: businessConnectionState.value,
   hasInstanceRecord: instances.value.length > 0,
   heartbeatReadFailed: instanceRefreshFailed.value,
+  closedLoopStage: closedLoopStage.value,
+}))
+const showDiagnosticPanels = computed(() => shouldShowSdkDiagnosticPanels({
+  loading: loading.value,
+  sdkState: projectSdkAccessState.value,
+  panels: panels.value,
+  closedLoopStage: closedLoopStage.value,
 }))
 const overview = computed(() => resolveSdkAccessOverview({
   loading: loading.value,
@@ -1220,7 +1354,15 @@ const overview = computed(() => resolveSdkAccessOverview({
     && taskGuidance.value.action === 'start' && taskGuidance.value.tone === 'warning',
   taskLoadFailed: Boolean(aiTaskLoadError.value) || taskRefreshFailed.value,
 }))
-const showConnectionSteps = computed(() => overview.value.action === 'start' || overview.value.action === 'resume')
+const showHandoffAction = computed(() => overview.value.action === 'start' || overview.value.action === 'resume')
+const showConnectionSteps = computed(() => showHandoffAction.value && !isClosedLoopInProgress(closedLoopStage.value))
+const showOverviewActions = computed(() => (
+  overview.value.action === 'check'
+  || overview.value.action === 'reload-task'
+  || overview.value.action === 'task'
+  || (showHandoffAction.value && !showConnectionSteps.value)
+  || panels.value.task === 'record'
+))
 
 const taskActionLabel = computed(() => ({
   detail: '查看进度',
@@ -1300,6 +1442,20 @@ const businessHeartbeatLabel = computed(() => {
   return instances.value.length ? '未在线' : '还未注册'
 })
 
+const overviewEyebrow = computed(() => {
+  if (loading.value) return '正在检查接入状态'
+  if (businessConnectionState.value === 'connected') return '实时通道已联通'
+  if (businessConnectionState.value === 'unknown') return '连接状态待确认'
+  return instances.value.length ? '业务系统当前离线' : '等待业务系统接入'
+})
+
+const supportedAiTools = [
+  { key: 'CURSOR', label: 'Cursor', icon: aiCodingProviderIcons.CURSOR, mask: true },
+  { key: 'CLAUDE_CODE', label: 'Claude Code', icon: aiCodingProviderIcons.CLAUDE_CODE, mask: false },
+  { key: 'CODEX', label: 'Codex', icon: aiCodingProviderIcons.CODEX, mask: false },
+  { key: 'TRAE', label: 'TRAE', icon: aiCodingProviderIcons.TRAE, mask: false },
+] as const
+
 const heartbeatRecordLabel = computed(() => ({
   connected: '最近有效心跳',
   disconnected: '最近实例记录',
@@ -1327,6 +1483,7 @@ function readinessSource(item: { evidence?: unknown }) {
 watch([projectCode, accessMode], () => { checkDetailsVisible.value = false }, { flush: 'sync' })
 watch(projectCode, () => {
   claimScopeGeneration += 1
+  closedLoopStage.value = null
   onboardingClaim.value = null
   claimDialogVisible.value = false
   taskDrawerVisible.value = false

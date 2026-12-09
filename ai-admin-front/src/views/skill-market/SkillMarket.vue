@@ -683,8 +683,9 @@ async function submitMarketImport() {
     await loadImports()
     ElMessage.success(data.imported.created ? 'Skill 已安全引入，等待评审' : '相同制品已经存在，已返回原版本')
     await router.push({
-      path: '/skills',
-      query: { skillId: String(data.imported.skill.id), versionId: String(data.imported.version.id) },
+      name: 'SkillDetail',
+      params: { skillId: String(data.imported.skill.id) },
+      query: { versionId: String(data.imported.version.id) },
     })
   } catch (error) {
     ElMessage.error(errorMessage(error, 'Skill 市场导入失败'))
@@ -695,8 +696,9 @@ async function submitMarketImport() {
 
 function openImportedSkill(origin: SkillMarketImportOrigin) {
   router.push({
-    path: '/skills',
-    query: { skillId: String(origin.skillId), versionId: String(origin.skillVersionId) },
+    name: 'SkillDetail',
+    params: { skillId: String(origin.skillId) },
+    query: { versionId: String(origin.skillVersionId) },
   })
 }
 

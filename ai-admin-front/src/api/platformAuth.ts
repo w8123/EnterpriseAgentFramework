@@ -55,6 +55,8 @@ export interface PlatformAccountUserView extends PlatformUserView {
   grants: PlatformUserRoleGrant[]
   /** The bound business-system account id for accounts that sign in with a business account. */
   loginSubject?: string | null
+  wecomUserId?: string | null
+  feishuUserId?: string | null
 }
 
 export interface PlatformPermissionView {
@@ -214,6 +216,73 @@ export function saveBusinessSsoProvider(code: string, body: BusinessSsoProviderC
   return controlRequest.put<BusinessSsoProviderView>(`/api/platform/sso-providers/${encodeURIComponent(code)}`, body)
 }
 
+export type ImSsoProviderCode = 'wecom' | 'feishu'
+
+export interface ImLoginButton {
+  code: ImSsoProviderCode
+  label: string
+}
+
+export interface PublicImLoginStatus {
+  providers: ImLoginButton[]
+  pendingBindProvider?: ImSsoProviderCode | null
+}
+
+export interface ImSsoProviderView {
+  code: ImSsoProviderCode
+  label: string
+  active: boolean
+  corpId?: string | null
+  agentId?: string | null
+  appId?: string | null
+  secretPresent: boolean
+  authorizeUrl: string
+  apiBaseUrl: string
+  verifyFileName?: string | null
+  verifyFileContent?: string | null
+}
+
+export interface ImSsoProviderList {
+  publicOrigin: string
+  callbackUrl: string
+  cipherAvailable: boolean
+  providers: ImSsoProviderView[]
+}
+
+export interface ImSsoProviderCommand {
+  label?: string
+  active: boolean
+  corpId?: string
+  agentId?: string
+  appId?: string
+  /** Empty keeps the stored secret. */
+  secret?: string
+  authorizeUrl?: string
+  apiBaseUrl?: string
+  verifyFileName?: string
+  verifyFileContent?: string
+}
+
+export function getPublicImLoginStatus() {
+  return controlRequest.get<PublicImLoginStatus>('/api/platform/auth/im-sso/providers', {
+    platformAuthFailure: 'ignore',
+  })
+}
+
+export function imLoginStartUrl(provider: ImSsoProviderCode, redirect?: string) {
+  const base = `/api/platform/auth/im-sso/${encodeURIComponent(provider)}/start`
+  if (!redirect || redirect === '/') return base
+  return `${base}?redirect=${encodeURIComponent(redirect)}`
+}
+
+export function listImSsoProviders() {
+  return controlRequest.get<ImSsoProviderList>('/api/platform/im-sso-providers')
+}
+
+export function saveImSsoProvider(code: ImSsoProviderCode, body: ImSsoProviderCommand) {
+  return controlRequest.put<ImSsoProviderView>(`/api/platform/im-sso-providers/${encodeURIComponent(code)}`, body)
+}
+
 export function listPlatformAuthProviders() {
   return controlRequest.get<PlatformAuthProviderView[]>('/api/platform/auth-providers')
 }
@@ -244,6 +313,8 @@ export function createPlatformAccount(body: {
   /** Business-system login entry code; the account then signs in only with that business account. */
   loginProvider?: string
   loginSubject?: string
+  wecomUserId?: string
+  feishuUserId?: string
 }) {
   return controlRequest.post<PlatformAccountUserView>('/api/platform/account-management/users', body)
 }
@@ -253,6 +324,8 @@ export function updatePlatformAccount(userId: number, body: {
   email?: string
   mobile?: string
   status: string
+  wecomUserId?: string
+  feishuUserId?: string
 }) {
   return controlRequest.put<PlatformAccountUserView>(
     `/api/platform/account-management/users/${userId}`,

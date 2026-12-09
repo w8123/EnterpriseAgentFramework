@@ -13,12 +13,19 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -77,9 +84,113 @@ class PlatformSystemCheckControllerTest {
         assertEquals("WARN", item(report, "milvus").get("status"));
     }
 
+    @Test
+    void databaseSchemaCheckReportsOkWhenAllRequiredTablesAndColumnsExist() throws Exception {
+        allServices("UP");
+        admin("a-much-better-password");
+        when(knowledge.info()).thenReturn(Map.of("dependencies", Map.of()));
+
+        DataSource ds = mockSchemaDataSource(
+                List.of("runtime_project_workflow_execution", "control_platform_user"),
+                Map.of("control_platform_user", List.of("id", "wecom_user_id", "feishu_user_id")));
+        PlatformDatabaseSchemaCheck schemaCheck = new PlatformDatabaseSchemaCheck(ds, List.of(
+                new PlatformDatabaseSchemaCheck.SchemaRequirement(
+                        "runtime_project_workflow_execution", List.of(), "sql/upgrade-20261206-project-workflow-executions.sql"),
+                new PlatformDatabaseSchemaCheck.SchemaRequirement(
+                        "control_platform_user", List.of("wecom_user_id", "feishu_user_id"), "sql/upgrade-20261208-im-mobile-sso.sql")));
+
+        Map<String, Object> report = controllerWithSchema(schemaCheck).systemCheck();
+        Map<String, Object> schemaItem = item(report, "database-schema");
+        assertEquals("OK", schemaItem.get("status"));
+        assertNull(schemaItem.get("fix"));
+        assertTrue(String.valueOf(schemaItem.get("detail")).contains("2 项"));
+    }
+
+    @Test
+    void databaseSchemaCheckWarnsWithExactUpgradeScriptsWhenTableOrColumnMissing() throws Exception {
+        allServices("UP");
+        admin("a-much-better-password");
+        when(knowledge.info()).thenReturn(Map.of("dependencies", Map.of()));
+
+        DataSource ds = mockSchemaDataSource(
+                List.of("CONTROL_PLATFORM_USER"),
+                Map.of("CONTROL_PLATFORM_USER", List.of("ID", "USERNAME")));
+        PlatformDatabaseSchemaCheck schemaCheck = new PlatformDatabaseSchemaCheck(ds, List.of(
+                new PlatformDatabaseSchemaCheck.SchemaRequirement(
+                        "runtime_project_workflow_execution", List.of(), "sql/upgrade-20261206-project-workflow-executions.sql"),
+                new PlatformDatabaseSchemaCheck.SchemaRequirement(
+                        "control_platform_user", List.of("wecom_user_id"), "sql/upgrade-20261208-im-mobile-sso.sql")));
+
+        Map<String, Object> report = controllerWithSchema(schemaCheck).systemCheck();
+        Map<String, Object> schemaItem = item(report, "database-schema");
+        assertEquals("WARN", schemaItem.get("status"));
+        assertTrue(String.valueOf(schemaItem.get("detail")).contains("runtime_project_workflow_execution"));
+        assertTrue(String.valueOf(schemaItem.get("detail")).contains("control_platform_user.wecom_user_id"));
+        assertTrue(String.valueOf(schemaItem.get("fix")).contains("sql/upgrade-20261206-project-workflow-executions.sql"));
+        assertTrue(String.valueOf(schemaItem.get("fix")).contains("sql/upgrade-20261208-im-mobile-sso.sql"));
+    }
+
+    @Test
+    void databaseSchemaCheckHandlesMetadataSqlExceptionGracefully() throws Exception {
+        allServices("UP");
+        admin("a-much-better-password");
+        when(knowledge.info()).thenReturn(Map.of("dependencies", Map.of()));
+
+        DataSource ds = mock(DataSource.class);
+        when(ds.getConnection()).thenThrow(new SQLException("Connection refused"));
+        PlatformDatabaseSchemaCheck schemaCheck = new PlatformDatabaseSchemaCheck(ds);
+
+        Map<String, Object> report = controllerWithSchema(schemaCheck).systemCheck();
+        Map<String, Object> schemaItem = item(report, "database-schema");
+        assertEquals("WARN", schemaItem.get("status"));
+        assertTrue(String.valueOf(schemaItem.get("detail")).contains("Connection refused"));
+        assertTrue(String.valueOf(schemaItem.get("fix")).contains("sql/README.md"));
+    }
+
     private PlatformSystemCheckController controller() {
         return new PlatformSystemCheckController(services, knowledge, environment,
                 new PlatformDefaultAdminPasswordCheck(new PlatformAuthProperties(), users, encoder));
+    }
+
+    private PlatformSystemCheckController controllerWithSchema(PlatformDatabaseSchemaCheck schemaCheck) {
+        return new PlatformSystemCheckController(services, knowledge, environment,
+                new PlatformDefaultAdminPasswordCheck(new PlatformAuthProperties(), users, encoder),
+                schemaCheck);
+    }
+
+    private static DataSource mockSchemaDataSource(List<String> tables, Map<String, List<String>> columnsByTable)
+            throws SQLException {
+        DataSource ds = mock(DataSource.class);
+        Connection conn = mock(Connection.class);
+        DatabaseMetaData meta = mock(DatabaseMetaData.class);
+        when(ds.getConnection()).thenReturn(conn);
+        when(conn.getCatalog()).thenReturn("reach_ai");
+        when(conn.getSchema()).thenReturn(null);
+        when(conn.getMetaData()).thenReturn(meta);
+
+        ResultSet tableRs = mockSingleColumnResultSet("TABLE_NAME", tables);
+        when(meta.getTables(eq("reach_ai"), eq(null), eq("%"), any())).thenReturn(tableRs);
+
+        for (Map.Entry<String, List<String>> entry : columnsByTable.entrySet()) {
+            ResultSet colRs = mockSingleColumnResultSet("COLUMN_NAME", entry.getValue());
+            when(meta.getColumns(eq("reach_ai"), eq(null), eq(entry.getKey()), eq("%"))).thenReturn(colRs);
+        }
+        return ds;
+    }
+
+    private static ResultSet mockSingleColumnResultSet(String columnLabel, List<String> values) throws SQLException {
+        ResultSet rs = mock(ResultSet.class);
+        java.util.Iterator<String> it = values.iterator();
+        final String[] current = new String[1];
+        when(rs.next()).thenAnswer(inv -> {
+            if (it.hasNext()) {
+                current[0] = it.next();
+                return true;
+            }
+            return false;
+        });
+        when(rs.getString(columnLabel)).thenAnswer(inv -> current[0]);
+        return rs;
     }
 
     private void allServices(String status) {

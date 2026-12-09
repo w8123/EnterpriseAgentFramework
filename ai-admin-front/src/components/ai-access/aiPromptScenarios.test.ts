@@ -45,9 +45,35 @@ describe('aiPromptScenarios', () => {
 
   it('offers repository onboarding without a task or claim code', () => {
     const scenario = findAiPromptScenario('project-onboarding')!
+    expect(scenario.requiresProjectCode).toBe(true)
     expect(missingAiPromptVariables(scenario, {})).toEqual([])
     const text = renderAiPrompt(scenario, {})
     expect(text).toContain('reachai_integration_guide（topic="project-onboarding"）')
+  })
+
+  it('marks repository-code scenarios as requiring project code while leaving platform-only scenarios free of that step', () => {
+    for (const key of [
+      'project-onboarding',
+      'project-workbench-onboarding',
+      'backend-java',
+      'embed-vue',
+      'page-workbench',
+      'http-api-import',
+      'capability-retrofit',
+      'retrofit-record-followup',
+    ]) {
+      expect(findAiPromptScenario(key)?.requiresProjectCode, `${key} should require project code`).toBe(true)
+    }
+    for (const key of [
+      'workflow-draft',
+      'workflow-edit',
+      'agent-config',
+      'doctor-project',
+      'mcp-publication',
+      'run-diagnose',
+    ]) {
+      expect(findAiPromptScenario(key)?.requiresProjectCode, `${key} should not require project code`).toBeFalsy()
+    }
   })
 
   it.each(['page-workbench', 'ai-coding-task'])('hands off actual task context and defers operation rules to the guide for %s', (key) => {

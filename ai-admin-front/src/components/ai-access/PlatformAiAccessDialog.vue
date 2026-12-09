@@ -8,7 +8,7 @@
     title="AI 工具接入"
     description="接入一次，所有功能共用。按你当前的平台账号权限实时授权。"
     @update:model-value="emit('update:modelValue', $event)"
-    @close="access.clearCreated()"
+    @close="handleClose"
   >
     <div class="platform-ai-access-dialog__body">
       <LiquidGlassTabs v-model="tab" source="backdrop">
@@ -24,11 +24,21 @@
             :loading="access.loading.value"
             :error="access.error.value"
             :busy-id="access.revokingId.value"
+            :busy-action="access.busyAction.value"
+            allow-enable
+            allow-edit
+            allow-delete
+            allow-sync-permissions
             @revoke="access.disconnect"
+            @sync-permissions="access.syncPermissions"
+            @enable="access.enable"
+            @edit="access.openEdit"
+            @delete="access.remove"
           />
         </el-tab-pane>
       </LiquidGlassTabs>
     </div>
+    <PlatformAiCredentialEditDialog :access="access" />
 
     <template #footer>
       <div class="platform-ai-access-dialog__footer">
@@ -58,6 +68,7 @@ import { Connection, Key } from '@element-plus/icons-vue'
 import AppDialog from '@/components/common/AppDialog.vue'
 import { LiquidGlassButton, LiquidGlassTabs } from '@/components/common/liquid-glass'
 import AiCredentialTable from './AiCredentialTable.vue'
+import PlatformAiCredentialEditDialog from './PlatformAiCredentialEditDialog.vue'
 import PlatformAiSetupPanel from './PlatformAiSetupPanel.vue'
 import { usePlatformAiAccess } from './usePlatformAiAccess'
 
@@ -82,7 +93,7 @@ watch(() => props.modelValue, (open) => {
     access.clearCreated()
     void Promise.all([access.loadConnections(), access.loadCapabilities()])
   } else {
-    access.clearCreated()
+    handleClose()
   }
 }, { immediate: true })
 
@@ -93,12 +104,17 @@ watch(access.ownerId, (owner, previous) => {
 })
 
 onBeforeUnmount(() => {
-  access.clearCreated()
+  handleClose()
 })
+
+function handleClose() {
+  access.clearCreated()
+  access.closeEdit()
+}
 
 function openFullPage() {
   if (!router) return
-  access.clearCreated()
+  handleClose()
   emit('update:modelValue', false)
   void router.push('/me/ai-connections')
 }

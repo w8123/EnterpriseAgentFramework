@@ -1,461 +1,895 @@
 <template>
-  <div class="retrofit-page project-workbench-page workbench-page--list">
+  <div class="retrofit-records-page project-workbench-page workbench-page--list">
     <PageHeader
       variant="standard"
       presentation="plain"
       action-presentation="inline"
       domain="project"
-      :title="`用 AI 改造业务能力 · ${project?.name || projectCode}`"
-      description="写一句目标，交给你自己的 Codex / Claude Code：它扫描代码、列出候选能力给你勾选，只改你选中的部分，再由你评审并发布给员工的 AI 工具。"
+      :title="`AI 改造记录 · ${projectMeta?.projectName || projectCode}`"
+      description="查看 WorkBuddy、Codex、Claude Code 等 AI 工具汇报的改造方案与变更边界，实时核对平台能力契约并推进上线。"
     >
       <template #actions>
         <LiquidGlassButton :loading="loading" @click="reload">刷新</LiquidGlassButton>
+        <el-tooltip
+          v-if="projectMeta?.sdkBacked && canWrite"
+          :content="projectMeta.instanceOnline ? '业务实例在线，立即拉取最新 SDK 能力声明并刷新对账' : '当前未检测到在线实例，请确认业务服务已用新代码启动'"
+          placement="bottom"
+        >
+          <LiquidGlassButton :loading="syncingSdk" @click="handleSdkSync(selectedRecord?.recordCode)">
+            触发 SDK 同步
+          </LiquidGlassButton>
+        </el-tooltip>
+        <AiHandoffButton
+          scenario="capability-retrofit"
+          :context="{ projectCode }"
+          missing-hint="当前项目还没有设置项目编码。"
+        />
       </template>
     </PageHeader>
 
-    <LiquidGlassNotice v-if="loadError" type="error" :title="loadError" />
+    <LiquidGlassNotice v-if="loadError" type="error" :title="loadError">
+      <template #actions>
+        <LiquidGlassButton size="small" :loading="loading" @click="reload">重试</LiquidGlassButton>
+      </template>
+    </LiquidGlassNotice>
 
-    <div class="retrofit-grid">
-      <LiquidGlassCard source="wallpaper" class="retrofit-card">
-        <h2>新建改造</h2>
-        <p class="muted">说清楚想让 AI 办哪些事，比如“能查应收款、能新建销售退货单”。不确定就写“扫描全部，列出适合开放的”。</p>
-        <el-input
-          v-model="objective"
-          type="textarea"
-          :rows="3"
-          maxlength="2000"
-          show-word-limit
-          placeholder="例如：让 AI 能查询应收款、能新建销售退货单"
-          aria-label="改造目标"
-        />
-        <div class="executor-row">
-          <span>交给</span>
-          <el-radio-group v-model="executorProvider" size="small">
-            <el-radio-button value="CODEX">Codex</el-radio-button>
-            <el-radio-button value="CLAUDE_CODE">Claude Code</el-radio-button>
-            <el-radio-button value="CURSOR">Cursor</el-radio-button>
-            <el-radio-button value="TRAE">Trae</el-radio-button>
-          </el-radio-group>
+    <LiquidGlassCard
+      v-else-if="!loading && isCompletelyEmpty"
+      source="wallpaper"
+      class="empty-guide-card workbench-list-surface"
+    >
+      <div class="empty-guide-inner">
+        <div class="empty-guide-head">
+          <h2>还没有 AI 改造记录</h2>
+          <p class="muted">
+            无需在此填写工单或领取任务码。直接在你已连接平台的 AI 编程工具（WorkBuddy、Codex、Claude Code、Cursor、TRAE 等）中提出改造需求，AI 完成方案盘点或代码改造后会自动把方案档案与涉及能力汇报到这里。
+          </p>
         </div>
 
-        <div class="prompt-block">
-          <div class="prompt-head">
-            <strong>已经用「AI 工具接入」连上平台的，交给你的 AI 就行</strong>
-            <AiHandoffButton
-              scenario="capability-retrofit"
-              size="small"
-              type="default"
-              :context="{ projectCode, objective: objective.trim() || '扫描业务代码，列出适合开放给 AI 的业务方法' }"
-              missing-hint="当前项目还没有设置项目编码。"
-            />
-          </div>
-          <p class="muted">AI 会自己建改造任务并领取，扫描完把候选清单交回这里等你勾选。</p>
-        </div>
-
-        <div class="prompt-block">
-          <div class="prompt-head">
-            <strong>在这里新建任务，再交给你的 AI</strong>
-            <LiquidGlassButton
-              size="small"
-              type="primary"
-              :loading="creating"
-              :disabled="!canWrite || !project?.id || !objective.trim()"
-              @click="createHandoff"
-            >
-              新建任务
-            </LiquidGlassButton>
-          </div>
-          <p v-if="!canWrite" class="muted">你没有这个项目的修改权限。</p>
-          <template v-if="latestHandoff && latestHandoff.taskId === selectedTaskId">
-            <div class="prompt-foot">
-              <span class="muted">领取码一次有效，{{ formatTime(latestHandoff.activationExpiresAt) }} 前使用。</span>
-              <AiHandoffButton scenario="ai-coding-task" size="small" type="default"
-                :context="{ taskId: latestHandoff.taskId, claimCode: latestHandoff.activationCode }" />
+        <ol class="empty-steps" aria-label="AI 改造协作流程">
+          <li class="empty-step-card">
+            <span class="step-badge">1</span>
+            <div class="step-body">
+              <strong>在你的 AI 工具中直接对话</strong>
+              <span class="muted">打开本地业务代码仓库，直接告诉 AI 想开放哪些业务操作，或让它先做一次只读盘点方案。</span>
             </div>
-          </template>
-        </div>
-      </LiquidGlassCard>
-
-      <LiquidGlassCard source="wallpaper" class="retrofit-card">
-        <h2>改造记录</h2>
-        <LiquidGlassEmptyState
-          v-if="!loading && !tasks.length"
-          title="还没有改造任务"
-          description="在左边写目标，交给你的 AI 后，任务会出现在这里。"
-        />
-        <ul v-else class="task-list">
-          <li v-for="task in tasks" :key="task.taskId">
-            <button
-              type="button"
-              class="task-row"
-              :class="{ active: task.taskId === selectedTaskId }"
-              @click="selectTask(task.taskId)"
-            >
-              <span class="task-title">{{ task.objective || task.title }}</span>
-              <span class="task-meta">
-                <el-tag size="small" effect="plain" :type="statusTagType(task.executionStatus)">{{ statusLabel(task.executionStatus) }}</el-tag>
-                <small>{{ task.createdBy || '—' }} · {{ formatTime(task.createdAt) }}</small>
-              </span>
-            </button>
           </li>
-        </ul>
-      </LiquidGlassCard>
-    </div>
+          <li class="empty-step-card">
+            <span class="step-badge">2</span>
+            <div class="step-body">
+              <strong>对话内确认并完成本地改造</strong>
+              <span class="muted">在聊天中确认范围后，AI 修改代码添加能力声明（或整理 OpenAPI）、运行测试，并调用平台工具汇报改造记录。</span>
+            </div>
+          </li>
+          <li class="empty-step-card">
+            <span class="step-badge">3</span>
+            <div class="step-body">
+              <strong>平台实时对账与一键上线</strong>
+              <span class="muted">平台自动核对每项能力的同步状态与读写一致性，你在此审阅方案、核对接纳并一键发布给员工 AI 工具。</span>
+            </div>
+          </li>
+        </ol>
 
-    <LiquidGlassCard v-if="selectedTaskId" source="wallpaper" class="retrofit-card detail-card">
-      <div class="detail-head">
-        <h2>{{ selectedTask?.objective || selectedTask?.title || selectedTaskId }}</h2>
-        <LiquidGlassButton size="small" :loading="overviewLoading" @click="loadOverview(selectedTaskId)">刷新这条</LiquidGlassButton>
-        <LiquidGlassButton v-if="canWrite && selectedTask && aiCodingExecutionAcceptsClientAccess(selectedTask.executionStatus)"
-          size="small" :loading="creating" @click="reissueTaskClaim">重新生成领取码</LiquidGlassButton>
-      </div>
-      <ol class="stage-strip" aria-label="改造进度">
-        <li v-for="stage in stages" :key="stage.key" :class="`stage--${stage.status}`">{{ stage.title }}</li>
-      </ol>
-      <p v-if="overviewError" class="error-message" role="alert">{{ overviewError }}</p>
-
-      <section v-if="stage === 'INVENTORY'" class="detail-section">
-        <p class="muted">等 AI 扫描代码、提交候选清单。如果迟迟没有动静，确认 AI 已经领取任务（连接状态：{{ connectionLabel }}）。</p>
-      </section>
-
-      <section v-if="candidates.length" class="detail-section">
-        <div class="section-heading">
-          <div>
-            <h3>候选能力</h3>
-            <p class="muted">{{ overview?.selection?.candidates?.summary || 'AI 按目标找到的业务方法。' }}</p>
-          </div>
-          <LiquidGlassButton
-            v-if="stage === 'SELECT'"
+        <div class="empty-guide-actions">
+          <AiHandoffButton
+            scenario="capability-retrofit"
             type="primary"
-            :loading="answering"
-            :disabled="!canWrite || !picked.length"
-            @click="submitSelection"
-          >
-            确认开放选中的 {{ picked.length }} 项
-          </LiquidGlassButton>
+            label="连接 AI 工具 / 查看示例说辞"
+            :context="{ projectCode }"
+            missing-hint="当前项目还没有设置项目编码。"
+          />
+          <LiquidGlassButton :loading="loading" @click="reload">刷新记录</LiquidGlassButton>
         </div>
-        <el-table :data="candidates" row-key="candidateKey" class="candidate-table">
-          <el-table-column width="56" label="开放">
-            <template #default="{ row }">
-              <el-checkbox
-                :model-value="isPicked(row.candidateKey)"
-                :disabled="stage !== 'SELECT'"
-                :aria-label="`开放 ${row.title}`"
-                @change="togglePick(row.candidateKey, $event)"
-              />
-            </template>
-          </el-table-column>
-          <el-table-column label="能力" min-width="200">
-            <template #default="{ row }">
-              <strong>{{ row.title }}</strong>
-              <div class="muted small">{{ row.description }}</div>
-            </template>
-          </el-table-column>
-          <el-table-column label="读写" width="110">
-            <template #default="{ row }">
-              <el-tag size="small" effect="plain" :type="sideEffectTagType(row.sideEffect)">{{ sideEffectLabel(row.sideEffect) }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="代码位置" min-width="220">
-            <template #default="{ row }">
-              <code class="small">{{ row.symbol || row.sourceFile }}</code>
-              <div v-if="row.path" class="muted small">{{ row.httpMethod }} {{ row.path }}</div>
-            </template>
-          </el-table-column>
-          <el-table-column label="为什么 / 风险" min-width="240">
-            <template #default="{ row }">
-              <div class="small">{{ row.reason }}</div>
-              <div v-if="row.risk" class="small risk">{{ row.risk }}</div>
-            </template>
-          </el-table-column>
-        </el-table>
-        <el-input
-          v-if="stage === 'SELECT'"
-          v-model="selectionNote"
-          class="selection-note"
-          placeholder="给 AI 的补充说明（可选），比如“退货先不开放”"
-          maxlength="500"
-        />
-        <p v-else-if="overview?.selection?.answered" class="muted small">已由 {{ overview.selection.answeredBy || '开发者' }} 选定。</p>
-      </section>
-
-      <section v-if="stage === 'IMPLEMENT'" class="detail-section">
-        <p class="muted">AI 正在给选中的方法加声明、编译测试并做 SDK 同步。完成后会提交改造报告。</p>
-      </section>
-
-      <section v-if="overview?.report" class="detail-section">
-        <h3>改造报告</h3>
-        <p>{{ overview.report.summary }}</p>
-        <p class="muted small">
-          SDK 同步：{{ overview.report.sdkSync?.status || '—' }}，{{ overview.report.sdkSync?.message }}
-          <template v-if="overview.report.changedFiles?.length"> · 改了 {{ overview.report.changedFiles.length }} 个文件</template>
-        </p>
-        <ul v-if="overview.report.tests?.length" class="test-list">
-          <li v-for="test in overview.report.tests" :key="test.name">
-            <el-tag size="small" effect="plain" :type="test.status === 'PASS' ? 'success' : test.status === 'FAIL' ? 'danger' : 'info'">{{ test.status }}</el-tag>
-            {{ test.name }} <code v-if="test.command" class="small">{{ test.command }}</code>
-          </li>
-        </ul>
-      </section>
-
-      <section v-if="overview?.capabilityStates?.length" class="detail-section">
-        <div class="section-heading">
-          <div>
-            <h3>平台里的状态</h3>
-            <p class="muted">新能力要在评审里被接受才算上线。写操作员工调用时会走审批。</p>
-          </div>
-          <LiquidGlassButton v-if="hasPendingReview" type="primary" @click="goReview">去评审</LiquidGlassButton>
-        </div>
-        <el-table :data="overview.capabilityStates" row-key="name">
-          <el-table-column label="能力名" min-width="200">
-            <template #default="{ row }">
-              <code>{{ row.name }}</code>
-              <div v-if="row.title" class="muted small">{{ row.title }}</div>
-            </template>
-          </el-table-column>
-          <el-table-column label="读写" width="110">
-            <template #default="{ row }">
-              <el-tag v-if="row.sideEffect" size="small" effect="plain" :type="sideEffectTagType(row.sideEffect)">{{ sideEffectLabel(row.sideEffect) }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="状态" width="150">
-            <template #default="{ row }">
-              <el-tag size="small" :type="capabilityStateTagType(row.state)">{{ capabilityStateLabel(row.state) }}</el-tag>
-            </template>
-          </el-table-column>
-        </el-table>
-      </section>
-
-      <section v-if="acceptedStates.length" class="detail-section publish-section">
-        <h3>发布给员工 AI 工具</h3>
-        <p class="muted">把已接受的 {{ acceptedStates.length }} 个能力加进员工 MCP 发布，并发布新版本。员工在自己的 Codex / Claude Code 里就能用到。</p>
-        <p v-if="!canPublish" class="muted">你没有管理 MCP 发布的权限，请联系平台管理员发布。</p>
-        <div v-else class="publish-row">
-          <el-select v-model="publicationId" placeholder="选择员工 MCP 发布" :loading="publicationsLoading" style="min-width: 260px">
-            <el-option v-for="publication in publications" :key="publication.id" :label="publication.name" :value="publication.id" />
-          </el-select>
-          <LiquidGlassButton type="primary" :loading="publishing" :disabled="!publicationId" @click="publishToEmployees">
-            加入并发布
-          </LiquidGlassButton>
-        </div>
-        <p v-if="publishMessage" class="muted small" role="status">{{ publishMessage }}</p>
-      </section>
+      </div>
     </LiquidGlassCard>
+
+    <section v-else class="records-workspace workbench-list-surface" aria-label="AI 改造记录工作区">
+      <div class="filter-header-stack">
+        <div class="status-pills" role="tablist" aria-label="按落地状态筛选">
+          <button
+            v-for="pill in statusPills"
+            :key="pill.key"
+            type="button"
+            role="tab"
+            class="status-pill-btn"
+            :class="{ 'is-active': deliveryFilter === pill.key }"
+            :aria-selected="deliveryFilter === pill.key"
+            @click="selectDeliveryFilter(pill.key)"
+          >
+            <span>{{ pill.label }}</span>
+            <span class="pill-count">{{ pill.count }}</span>
+          </button>
+
+          <button
+            v-if="summary.archived > 0 || includeArchived"
+            type="button"
+            class="status-pill-btn archive-pill-btn"
+            :class="{ 'is-active': includeArchived }"
+            :aria-pressed="includeArchived"
+            @click="toggleIncludeArchived"
+          >
+            <span>含已归档</span>
+            <span class="pill-count">{{ summary.archived }}</span>
+          </button>
+        </div>
+
+        <LiquidGlassFilterBar :loading="loading" query-label="筛选" @query="applyFilters" @reset="resetFilters">
+          <LiquidGlassInput
+            v-model="keywordDraft"
+            clearable
+            placeholder="搜索改造标题、需求目标、能力名、代码文件或提交人"
+            aria-label="搜索改造记录"
+            @clear="applyFilters"
+          />
+          <LiquidGlassSelect
+            v-model="toolFilter"
+            clearable
+            placeholder="全部 AI 工具"
+            aria-label="按 AI 工具筛选"
+            dropdown-title="AI 编程工具"
+            @change="applyFilters"
+          >
+            <el-option
+              v-for="tool in availableToolOptions"
+              :key="tool.value"
+              :label="tool.label"
+              :value="tool.value"
+            />
+          </LiquidGlassSelect>
+          <LiquidGlassSelect
+            v-model="stageFilter"
+            clearable
+            placeholder="全部阶段"
+            aria-label="按阶段筛选"
+            dropdown-title="改造阶段"
+            @change="applyFilters"
+          >
+            <el-option label="已实施改造" value="IMPLEMENTED" />
+            <el-option label="方案评估" value="PLANNED" />
+          </LiquidGlassSelect>
+        </LiquidGlassFilterBar>
+      </div>
+
+      <div class="records-split">
+        <LiquidGlassCard source="wallpaper" class="timeline-pane" aria-label="改造记录列表">
+          <div class="pane-head">
+            <h2>改造时间线</h2>
+            <span class="muted small">共 {{ records.length }} 条</span>
+          </div>
+
+          <LiquidGlassEmptyState
+            v-if="!loading && !records.length"
+            title="没有匹配的改造记录"
+            description="尝试调整筛选条件或清空搜索关键词。"
+          >
+            <template #actions>
+              <LiquidGlassButton size="small" @click="resetFilters">重置筛选</LiquidGlassButton>
+            </template>
+          </LiquidGlassEmptyState>
+
+          <ul v-else class="timeline-list">
+            <li v-for="item in records" :key="item.recordCode">
+              <button
+                type="button"
+                class="timeline-card"
+                :class="{ 'is-selected': item.recordCode === selectedRecordCode, 'is-archived': item.archived }"
+                :aria-current="item.recordCode === selectedRecordCode ? 'true' : undefined"
+                @click="selectRecord(item.recordCode)"
+              >
+                <div class="timeline-card__top">
+                  <div class="timeline-badges">
+                    <el-tag size="small" :type="deliveryStatusTagType(item.deliveryStatus)">
+                      {{ deliveryStatusLabel(item.deliveryStatus) }}
+                    </el-tag>
+                    <el-tag v-if="item.hasRiskDowngrade" size="small" type="danger" effect="plain">
+                      读写不一致
+                    </el-tag>
+                    <el-tag v-if="item.archived" size="small" type="info" effect="plain">
+                      已归档
+                    </el-tag>
+                  </div>
+                  <span v-if="item.revision > 1" class="revision-pill">v{{ item.revision }}</span>
+                </div>
+
+                <strong class="timeline-card__title">{{ item.title }}</strong>
+                <p class="timeline-card__objective muted">{{ item.objective }}</p>
+
+                <div class="timeline-card__meta">
+                  <span class="cap-summary">{{ capabilitySummaryText(item.stats, item.stage) }}</span>
+                  <span class="provenance-meta">
+                    <span class="tool-chip">{{ toolDisplayName(item.toolKind, item.toolLabel) }}</span>
+                    <span>{{ item.createdBy }} · {{ formatRecordTime(item.updatedAt || item.createdAt) }}</span>
+                  </span>
+                </div>
+              </button>
+            </li>
+          </ul>
+        </LiquidGlassCard>
+
+        <LiquidGlassCard v-if="selectedRecord" source="wallpaper" class="detail-pane" aria-label="改造记录详情">
+          <header class="detail-header">
+            <div class="detail-title-group">
+              <div class="detail-badges">
+                <el-tag size="small" :type="deliveryStatusTagType(selectedRecord.deliveryStatus)">
+                  {{ deliveryStatusLabel(selectedRecord.deliveryStatus) }}
+                </el-tag>
+                <el-tag size="small" effect="plain" type="info">
+                  {{ stageLabel(selectedRecord.stage) }}
+                </el-tag>
+                <el-tag size="small" effect="plain" type="info">
+                  {{ modeLabel(selectedRecord.mode) }}
+                </el-tag>
+                <code class="record-code-chip">{{ selectedRecord.recordCode }}</code>
+                <span v-if="selectedRecord.revision > 1" class="muted small">修订 v{{ selectedRecord.revision }}</span>
+              </div>
+              <h2>{{ selectedRecord.title }}</h2>
+            </div>
+
+            <div class="detail-header-actions">
+              <AiHandoffButton
+                scenario="retrofit-record-followup"
+                size="small"
+                label="让 AI 继续完善"
+                :context="{
+                  projectCode,
+                  recordCode: selectedRecord.recordCode,
+                  title: selectedRecord.title,
+                }"
+              />
+              <LiquidGlassButton v-if="canWrite" size="small" @click="openNoteEditor">
+                {{ editingNote ? '收起备注' : (selectedRecord.reviewerNote ? '编辑备注' : '评审备注') }}
+              </LiquidGlassButton>
+              <LiquidGlassButton
+                v-if="canWrite"
+                size="small"
+                :loading="patchingGovernance"
+                @click="toggleArchiveSelected"
+              >
+                {{ selectedRecord.archived ? '取消归档' : '归档' }}
+              </LiquidGlassButton>
+            </div>
+          </header>
+
+          <div class="provenance-strip">
+            <span>
+              AI 工具：<strong>{{ toolDisplayName(selectedRecord.toolKind, selectedRecord.toolLabel) }}</strong>
+              <template v-if="selectedRecord.toolLabel && selectedRecord.toolLabel !== toolDisplayName(selectedRecord.toolKind, selectedRecord.toolLabel)">
+                （{{ selectedRecord.toolLabel }}）
+              </template>
+            </span>
+            <span>提交人：<strong>{{ selectedRecord.createdBy }}</strong></span>
+            <span>最近更新：{{ formatRecordTime(selectedRecord.updatedAt || selectedRecord.createdAt) }}</span>
+            <span v-if="selectedRecord.gitBranch || selectedRecord.gitCommit">
+              代码版本：
+              <code>
+                {{ [selectedRecord.gitBranch, selectedRecord.gitCommit?.slice(0, 10)].filter(Boolean).join(' @ ') }}
+              </code>
+            </span>
+            <span v-if="selectedRecord.lastSdkSync?.status">
+              最近同步：
+              <el-tag
+                size="small"
+                effect="plain"
+                :type="selectedRecord.lastSdkSync.status === 'PASS' ? 'success' : 'warning'"
+              >
+                {{ selectedRecord.lastSdkSync.status === 'PASS' ? '同步成功' : '同步失败' }}
+              </el-tag>
+            </span>
+          </div>
+
+          <LiquidGlassNotice
+            v-if="selectedRecord.nextAction && selectedRecord.nextAction.kind !== 'NONE'"
+            :type="nextActionNoticeType(selectedRecord.nextAction.tone)"
+            :title="nextActionTitle(selectedRecord.nextAction.kind)"
+            :description="selectedRecord.nextAction.message"
+          >
+            <template #actions>
+              <LiquidGlassButton
+                v-if="selectedRecord.nextAction.kind === 'TRIGGER_SDK_SYNC' && canWrite"
+                size="small"
+                type="primary"
+                :loading="syncingSdk"
+                @click="handleSdkSync(selectedRecord.recordCode)"
+              >
+                立即触发 SDK 同步
+              </LiquidGlassButton>
+              <LiquidGlassButton
+                v-else-if="selectedRecord.nextAction.kind === 'IMPORT_HTTP_API'"
+                size="small"
+                type="primary"
+                @click="goHttpApiSources"
+              >
+                去导入 HTTP API
+              </LiquidGlassButton>
+              <LiquidGlassButton
+                v-else-if="selectedRecord.nextAction.kind === 'REVIEW_CAPABILITIES' || selectedRecord.nextAction.kind === 'FIX_CONTRACT_MISMATCH'"
+                size="small"
+                type="primary"
+                @click="goCapabilityChanges"
+              >
+                去核对业务能力
+              </LiquidGlassButton>
+              <LiquidGlassButton
+                v-else-if="selectedRecord.nextAction.kind === 'PUBLISH_TO_MCP'"
+                size="small"
+                @click="goWorkflowList"
+              >
+                去编排 Workflow
+              </LiquidGlassButton>
+            </template>
+          </LiquidGlassNotice>
+
+          <section v-if="acceptedCapabilities.length" class="inset-panel publish-panel" aria-label="发布给员工 AI 工具">
+            <div class="publish-panel__head">
+              <div>
+                <h3>开放给员工 AI 工具</h3>
+                <p class="muted small">
+                  本次改造已有 {{ acceptedCapabilities.length }} 项能力通过核对接纳（其中 {{ selectedRecord.stats.publishedCount }} 项已开放至员工 MCP）。可将已接纳能力一键加入员工 MCP 服务并发布新版本。
+                </p>
+              </div>
+              <LiquidGlassButton size="small" @click="goWorkflowList">去编排 Workflow</LiquidGlassButton>
+            </div>
+            <p v-if="!canPublish" class="muted small">当前账号没有管理 MCP 对外发布的权限，请联系管理员或管理人员发布。</p>
+            <div v-else class="publish-controls">
+              <LiquidGlassSelect
+                v-model="publicationId"
+                placeholder="选择目标员工 MCP 服务"
+                aria-label="选择目标员工 MCP 服务"
+                dropdown-title="员工 MCP 服务"
+                :loading="publicationsLoading"
+                class="publish-select"
+              >
+                <el-option
+                  v-for="publication in publications"
+                  :key="publication.id"
+                  :label="publication.name"
+                  :value="publication.id"
+                />
+              </LiquidGlassSelect>
+              <LiquidGlassButton
+                type="primary"
+                :loading="publishing"
+                :disabled="!publicationId"
+                @click="publishAcceptedToMcp"
+              >
+                加入并发布新版本
+              </LiquidGlassButton>
+            </div>
+            <p v-if="publishMessage" class="muted small" role="status">{{ publishMessage }}</p>
+          </section>
+
+          <section class="detail-block" aria-label="改造需求与技术方案">
+            <div class="plan-grid">
+              <div class="inset-panel">
+                <h3>改造需求目标</h3>
+                <p class="prose-text">{{ selectedRecord.objective }}</p>
+              </div>
+              <div class="inset-panel">
+                <h3>改造方案与设计说明</h3>
+                <p class="prose-text">{{ selectedRecord.planSummary }}</p>
+              </div>
+            </div>
+
+            <div v-if="editingNote || selectedRecord.reviewerNote" class="inset-panel note-panel">
+              <div class="block-heading">
+                <h3>团队评审备注</h3>
+                <span v-if="selectedRecord.reviewerUpdatedBy" class="muted small">
+                  {{ selectedRecord.reviewerUpdatedBy }} · {{ formatRecordTime(selectedRecord.reviewerUpdatedAt) }}
+                </span>
+              </div>
+              <template v-if="editingNote && canWrite">
+                <el-input
+                  v-model="noteDraft"
+                  type="textarea"
+                  :rows="2"
+                  maxlength="2000"
+                  show-word-limit
+                  placeholder="补充架构评审结论、审批要求或上线注意事项"
+                  aria-label="团队评审备注"
+                />
+                <div class="note-actions">
+                  <LiquidGlassButton size="small" type="primary" :loading="patchingGovernance" @click="saveReviewerNote">
+                    保存备注
+                  </LiquidGlassButton>
+                  <LiquidGlassButton
+                    v-if="selectedRecord.reviewerNote"
+                    size="small"
+                    :loading="patchingGovernance"
+                    @click="clearReviewerNote"
+                  >
+                    清空备注
+                  </LiquidGlassButton>
+                  <LiquidGlassButton size="small" @click="editingNote = false">取消</LiquidGlassButton>
+                </div>
+              </template>
+              <p v-else class="prose-text">{{ selectedRecord.reviewerNote }}</p>
+            </div>
+
+            <div v-if="selectedRecord.excludedItems?.length" class="inset-panel excluded-panel">
+              <div class="block-heading">
+                <h3>明确排除的不开放边界（{{ selectedRecord.excludedItems.length }}）</h3>
+                <span class="muted small">经扫描评估后刻意排除的高危或内部操作</span>
+              </div>
+              <ul class="excluded-list">
+                <li v-for="excluded in selectedRecord.excludedItems" :key="excluded.target" class="excluded-row">
+                  <div class="excluded-row__target">
+                    <strong v-if="excluded.title">{{ excluded.title }}</strong>
+                    <code>{{ excluded.target }}</code>
+                  </div>
+                  <div class="excluded-row__reason">
+                    <span>{{ excluded.reason }}</span>
+                    <span v-if="excluded.risk" class="risk-text">风险：{{ excluded.risk }}</span>
+                  </div>
+                </li>
+              </ul>
+            </div>
+          </section>
+
+          <section class="detail-block" aria-label="涉及业务能力与平台实时对账">
+            <div class="block-heading">
+              <div>
+                <h3>涉及业务能力 · 平台实时对账（{{ selectedRecord.capabilities.length }}）</h3>
+                <p class="muted small">
+                  左侧为 AI 汇报的预期设计，右侧为平台当前实时核验的同步状态、实际读写级别与员工 MCP 开放归属。
+                </p>
+              </div>
+              <LiquidGlassButton v-if="selectedRecord.capabilities.length" size="small" @click="goCapabilityChanges">
+                去业务能力核对
+              </LiquidGlassButton>
+            </div>
+
+            <LiquidGlassEmptyState
+              v-if="!selectedRecord.capabilities.length"
+              title="本条记录未声明具体业务能力"
+              description="当前为纯方案评估或非能力类基建改造记录。"
+            />
+
+            <el-table
+              v-else
+              :data="selectedRecord.capabilities"
+              row-key="name"
+              class="capabilities-table"
+            >
+              <el-table-column label="能力与代码位置" min-width="230">
+                <template #default="{ row }">
+                  <div class="cap-title-line">
+                    <strong>{{ row.title }}</strong>
+                    <el-tag v-if="row.kind === 'HTTP_API'" size="small" effect="plain" type="info">HTTP API</el-tag>
+                  </div>
+                  <div><code class="small">{{ row.name }}</code></div>
+                  <div v-if="row.symbol || row.sourceFile" class="muted small mono-line">
+                    {{ row.symbol || row.sourceFile }}
+                  </div>
+                  <div v-if="row.path" class="muted small mono-line">
+                    {{ [row.httpMethod, row.path].filter(Boolean).join(' ') }}
+                  </div>
+                  <div v-if="row.description" class="muted small cap-desc">{{ row.description }}</div>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="读写与身份要求" min-width="170">
+                <template #default="{ row }">
+                  <div class="tag-cluster">
+                    <el-tag size="small" effect="plain" :type="sideEffectTagType(row.sideEffect)">
+                      {{ sideEffectLabel(row.sideEffect) }}
+                    </el-tag>
+                    <el-tag v-if="row.businessIdentityRequired" size="small" effect="plain" type="info">
+                      需本人身份
+                    </el-tag>
+                  </div>
+                  <div
+                    v-if="row.contractMismatch && row.mismatchMessage"
+                    class="mismatch-alert"
+                    :class="{ 'is-danger': row.riskDowngrade }"
+                  >
+                    {{ row.mismatchMessage }}
+                  </div>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="改造说明 / 风险" min-width="210">
+                <template #default="{ row }">
+                  <div v-if="row.designNote" class="small">{{ row.designNote }}</div>
+                  <div v-if="row.risk" class="small risk-text">{{ row.risk }}</div>
+                  <span v-if="!row.designNote && !row.risk" class="muted small">—</span>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="平台实时状态" min-width="180">
+                <template #default="{ row }">
+                  <div class="tag-cluster">
+                    <el-tag size="small" :type="platformStateTagType(row.platformState)">
+                      {{ platformStateLabel(row.platformState) }}
+                    </el-tag>
+                  </div>
+                  <div v-if="row.publishedMcps?.length" class="published-mcp-list">
+                    <span
+                      v-for="mcp in row.publishedMcps"
+                      :key="mcp.id"
+                      class="published-mcp-chip"
+                    >
+                      已开放：{{ mcp.name }}
+                    </span>
+                  </div>
+                </template>
+              </el-table-column>
+
+              <el-table-column label="操作" width="96">
+                <template #default="{ row }">
+                  <LiquidGlassButton size="small" @click="goInspectCapability(row)">
+                    去查看
+                  </LiquidGlassButton>
+                </template>
+              </el-table-column>
+            </el-table>
+          </section>
+
+          <section
+            v-if="selectedRecord.relatedAssets?.length || selectedRecord.tests?.length || selectedRecord.changedFiles?.length"
+            class="detail-block"
+            aria-label="代码变更与本地验证证据"
+          >
+            <h3>代码变更与验证证据</h3>
+
+            <div v-if="selectedRecord.relatedAssets?.length" class="inset-panel">
+              <h4>协同改造的关联资产（{{ selectedRecord.relatedAssets.length }}）</h4>
+              <ul class="evidence-list">
+                <li v-for="asset in selectedRecord.relatedAssets" :key="`${asset.kind}:${asset.key}`">
+                  <el-tag size="small" effect="plain" type="info">{{ relatedAssetKindLabel(asset.kind) }}</el-tag>
+                  <strong v-if="asset.title">{{ asset.title }}</strong>
+                  <code class="small">{{ asset.key }}</code>
+                  <span v-if="asset.note" class="muted small">— {{ asset.note }}</span>
+                </li>
+              </ul>
+            </div>
+
+            <div v-if="selectedRecord.tests?.length" class="inset-panel">
+              <h4>本地编译与测试记录（{{ selectedRecord.tests.length }}）</h4>
+              <ul class="evidence-list">
+                <li v-for="test in selectedRecord.tests" :key="test.name">
+                  <el-tag
+                    size="small"
+                    effect="plain"
+                    :type="test.status === 'PASS' ? 'success' : test.status === 'FAIL' ? 'danger' : 'info'"
+                  >
+                    {{ test.status }}
+                  </el-tag>
+                  <strong>{{ test.name }}</strong>
+                  <code v-if="test.command" class="small">{{ test.command }}</code>
+                  <span v-if="test.summary" class="muted small">· {{ test.summary }}</span>
+                </li>
+              </ul>
+            </div>
+
+            <div v-if="selectedRecord.changedFiles?.length" class="inset-panel">
+              <div class="block-heading">
+                <h4>涉及代码文件（{{ selectedRecord.changedFiles.length }}）</h4>
+                <LiquidGlassButton
+                  v-if="selectedRecord.changedFiles.length > 8"
+                  size="small"
+                  @click="showAllFiles = !showAllFiles"
+                >
+                  {{ showAllFiles ? '收起文件列表' : `展开全部 ${selectedRecord.changedFiles.length} 个文件` }}
+                </LiquidGlassButton>
+              </div>
+              <ul class="file-list">
+                <li v-for="file in visibleChangedFiles" :key="file">
+                  <code class="small">{{ file }}</code>
+                </li>
+              </ul>
+            </div>
+          </section>
+        </LiquidGlassCard>
+      </div>
+    </section>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import PageHeader from '@/components/common/PageHeader.vue'
 import {
-  LiquidGlassButton, LiquidGlassCard, LiquidGlassEmptyState, LiquidGlassNotice,
+  LiquidGlassButton,
+  LiquidGlassCard,
+  LiquidGlassEmptyState,
+  LiquidGlassFilterBar,
+  LiquidGlassInput,
+  LiquidGlassNotice,
+  LiquidGlassSelect,
 } from '@/components/common/liquid-glass'
-import { getCapabilityRetrofitOverview, type CapabilityRetrofitOverview } from '@/api/aiCodingTasks'
-import { getScanProjects } from '@/api/scanProject'
+import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
+import {
+  listProjectRetrofitRecords,
+  patchProjectRetrofitRecord,
+  triggerProjectRetrofitSdkSync,
+  type ProjectRetrofitRecord,
+  type RetrofitCapabilityItem,
+  type RetrofitProjectMeta,
+  type RetrofitRecordSummaryCounts,
+} from '@/api/projectRetrofitRecords'
 import { listAllTools } from '@/api/tool'
 import {
-  addMcpPublicationItem, getMcpPublication, listMcpPublications, publishMcpPublication,
+  addMcpPublicationItem,
+  getMcpPublication,
+  listMcpPublications,
+  publishMcpPublication,
 } from '@/api/mcp'
-import { useAiCodingTask } from '@/composables/useAiCodingTask'
 import { platformSessionUser } from '@/auth/platformSession'
 import {
   PLATFORM_PERMISSION_MCP_PUBLICATION_MANAGE,
   PLATFORM_PERMISSION_WRITE,
   hasPlatformPermission,
 } from '@/auth/platformAccess'
-import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
-import { aiCodingExecutionAcceptsClientAccess } from '@/utils/aiCodingPresentation'
-import type { AiCodingExecutorProvider, AiCodingExecutionStatus } from '@/types/aiCodingTask'
-import type { McpPublication } from '@/types/mcp'
-import type { ScanProject } from '@/types/scanProject'
 import {
-  CAPABILITY_RETROFIT_TASK_KIND,
-  capabilityStateLabel,
-  capabilityStateTagType,
-  currentRetrofitStage,
-  matchCatalogTool,
-  retrofitStages,
-  selectionAnswer,
+  BUSINESS_METHOD_CATALOG_PATH,
+  HTTP_API_CATALOG_PATH,
+  projectCapabilityWorkspaceLocation,
+} from '@/views/capability/businessCapabilityRoutes'
+import type { McpPublication } from '@/types/mcp'
+import {
+  capabilitySummaryText,
+  deliveryStatusLabel,
+  deliveryStatusTagType,
+  formatRecordTime,
+  matchCatalogToolForCapability,
+  modeLabel,
+  platformStateLabel,
+  platformStateTagType,
+  relatedAssetKindLabel,
   sideEffectLabel,
   sideEffectTagType,
+  stageLabel,
+  toolDisplayName,
 } from './capabilityRetrofitViewModel'
 
 const route = useRoute()
 const router = useRouter()
 const projectCode = computed(() => String(route.params.projectCode || ''))
-const project = ref<ScanProject | null>(null)
+
+const loading = ref(false)
 const loadError = ref('')
-const objective = ref('')
-const executorProvider = ref<AiCodingExecutorProvider>('CODEX')
-const creating = ref(false)
-const selectedTaskId = ref('')
-const overview = ref<CapabilityRetrofitOverview | null>(null)
-const overviewLoading = ref(false)
-const overviewError = ref('')
-const picked = ref<string[]>([])
-const selectionNote = ref('')
-const answering = ref(false)
+const projectMeta = ref<RetrofitProjectMeta | null>(null)
+const summary = ref<RetrofitRecordSummaryCounts>({
+  total: 0,
+  actionRequired: 0,
+  live: 0,
+  planOnly: 0,
+  archived: 0,
+  availableTools: [],
+})
+const records = ref<ProjectRetrofitRecord[]>([])
+const selectedRecordCode = ref('')
+
+const deliveryFilter = ref<string>('ALL')
+const includeArchived = ref(false)
+const keywordDraft = ref('')
+const appliedKeyword = ref('')
+const toolFilter = ref('')
+const stageFilter = ref('')
+
+const editingNote = ref(false)
+const noteDraft = ref('')
+const patchingGovernance = ref(false)
+const syncingSdk = ref(false)
+const showAllFiles = ref(false)
+
 const publications = ref<McpPublication[]>([])
 const publicationsLoading = ref(false)
 const publicationId = ref<number | null>(null)
 const publishing = ref(false)
 const publishMessage = ref('')
 
-const {
-  tasks, selectedTaskDetail, latestHandoff, loading, loadTasks, createTask, reissueHandoff, refreshTask, answerQuestion, reset: resetTaskState,
-} = useAiCodingTask()
+let loadEpoch = 0
 
 const permissions = computed(() => platformSessionUser.value?.permissions)
 const canWrite = computed(() => hasPlatformPermission(permissions.value, PLATFORM_PERMISSION_WRITE))
 const canPublish = computed(() => hasPlatformPermission(permissions.value, PLATFORM_PERMISSION_MCP_PUBLICATION_MANAGE))
-const selectedTask = computed(() => tasks.value.find((task) => task.taskId === selectedTaskId.value)
-  || (selectedTaskDetail.value?.task.taskId === selectedTaskId.value ? selectedTaskDetail.value.task : undefined))
-const stage = computed(() => currentRetrofitStage(overview.value))
-const stages = computed(() => retrofitStages(overview.value))
-const candidates = computed(() => overview.value?.selection?.candidates?.candidates || [])
-const acceptedStates = computed(() => (overview.value?.capabilityStates || []).filter((state) => state.state === 'ACCEPTED'))
-const hasPendingReview = computed(() => (overview.value?.capabilityStates || []).some((state) => state.state === 'PENDING_REVIEW'))
-const connectionLabel = computed(() => {
-  const status = selectedTaskDetail.value?.task.connection?.status
-  if (status === 'ACTIVE') return '已连接'
-  if (status === 'WAITING_CONNECT') return '等 AI 领取'
-  if (status === 'TIMED_OUT') return '连接超时'
-  if (status === 'CLOSED') return '已断开'
-  return '未知'
+
+const hasActiveFilters = computed(() =>
+  deliveryFilter.value !== 'ALL'
+  || includeArchived.value
+  || Boolean(appliedKeyword.value.trim())
+  || Boolean(toolFilter.value)
+  || Boolean(stageFilter.value))
+
+const isCompletelyEmpty = computed(() =>
+  summary.value.total === 0 && summary.value.archived === 0 && !hasActiveFilters.value && records.value.length === 0)
+
+const statusPills = computed(() => [
+  { key: 'ALL', label: '全部记录', count: summary.value.total },
+  { key: 'ACTION_REQUIRED', label: '待推进', count: summary.value.actionRequired },
+  { key: 'LIVE', label: '已上线', count: summary.value.live },
+  { key: 'PLAN_ONLY', label: '方案评估', count: summary.value.planOnly },
+])
+
+const availableToolOptions = computed(() =>
+  summary.value.availableTools.map(kind => ({
+    value: kind,
+    label: toolDisplayName(kind),
+  })))
+
+const selectedRecord = computed(() =>
+  records.value.find(item => item.recordCode === selectedRecordCode.value) || null)
+
+const acceptedCapabilities = computed(() =>
+  (selectedRecord.value?.capabilities || []).filter(cap => cap.platformState === 'ACCEPTED'))
+
+const visibleChangedFiles = computed(() => {
+  const files = selectedRecord.value?.changedFiles || []
+  return showAllFiles.value ? files : files.slice(0, 8)
 })
 
-async function loadProject() {
-  const { data } = await getScanProjects()
-  project.value = data.find((item) => item.projectCode === projectCode.value) || null
-  if (!project.value) loadError.value = `没有找到项目 ${projectCode.value}`
-}
-
 async function reload() {
+  const currentProject = projectCode.value
+  if (!currentProject) return
+  const requestId = ++loadEpoch
+  loading.value = true
   loadError.value = ''
   try {
-    if (!project.value) await loadProject()
-    if (!project.value?.id) return
-    const rows = await loadTasks({ projectId: project.value.id, taskKind: CAPABILITY_RETROFIT_TASK_KIND, limit: 50 })
-    if (!selectedTaskId.value && rows.length) await selectTask(rows[0].taskId)
-    else if (selectedTaskId.value) await loadOverview(selectedTaskId.value)
-  } catch (error) {
-    loadError.value = `加载失败：${(error as Error).message || '请稍后重试'}`
-  }
-}
-
-async function selectTask(taskId: string) {
-  selectedTaskId.value = taskId
-  picked.value = []
-  selectionNote.value = ''
-  publishMessage.value = ''
-  await loadOverview(taskId)
-}
-
-async function loadOverview(taskId: string) {
-  overviewLoading.value = true
-  overviewError.value = ''
-  try {
-    const [{ data }] = await Promise.all([getCapabilityRetrofitOverview(taskId), refreshTask(taskId)])
-    if (taskId !== selectedTaskId.value) return
-    overview.value = data
-    if (data.selection?.answered) picked.value = [...data.selection.selected]
-    else if (!picked.value.length) {
-      picked.value = (data.selection?.candidates?.candidates || [])
-        .filter((candidate) => candidate.recommended !== false && candidate.sideEffect === 'READ')
-        .map((candidate) => candidate.candidateKey)
-    }
-    if (acceptedStates.value.length && canPublish.value && !publications.value.length) await loadPublications()
-  } catch (error) {
-    overviewError.value = `读取改造进度失败：${(error as Error).message || '请稍后重试'}`
-  } finally {
-    overviewLoading.value = false
-  }
-}
-
-function isPicked(key: string) {
-  return picked.value.includes(key)
-}
-
-function togglePick(key: string, checked: unknown) {
-  picked.value = checked ? [...new Set([...picked.value, key])] : picked.value.filter((item) => item !== key)
-}
-
-async function submitSelection() {
-  const questionId = overview.value?.selection?.questionId
-  if (!questionId || !selectedTaskId.value) return
-  const risky = candidates.value.filter((candidate) => picked.value.includes(candidate.candidateKey) && candidate.sideEffect !== 'READ')
-  if (risky.length) {
-    await ElMessageBox.confirm(
-      `选中的「${risky.map((item) => item.title).join('、')}」会改数据。上线后员工调用这类能力会先进入审批。确定开放吗？`,
-      '确认开放写操作',
-      { type: 'warning', confirmButtonText: '确定开放', cancelButtonText: '再看看' },
-    )
-  }
-  answering.value = true
-  try {
-    await answerQuestion(selectedTaskId.value, questionId, selectionAnswer(picked.value, selectionNote.value))
-    ElMessage.success('已告诉 AI 你的选择')
-    await loadOverview(selectedTaskId.value)
-  } catch (error) {
-    ElMessage.error(`提交失败：${(error as Error).message || '请稍后重试'}`)
-  } finally {
-    answering.value = false
-  }
-}
-
-async function createHandoff() {
-  if (!project.value?.id) return
-  const originProjectCode = projectCode.value
-  creating.value = true
-  try {
-    const goal = objective.value.trim()
-    const { task } = await createTask({
-      projectId: project.value.id,
-      projectCode: project.value.projectCode || projectCode.value,
-      taskKind: CAPABILITY_RETROFIT_TASK_KIND,
-      executorProvider: executorProvider.value,
-      title: `业务能力改造：${goal.slice(0, 60)}`,
-      objective: goal,
-      targets: [{
-        targetType: 'PROJECT',
-        targetKey: project.value.projectCode || projectCode.value,
-        targetRole: 'PRIMARY',
-        accessMode: 'READ_WRITE',
-        snapshot: { projectId: project.value.id, name: project.value.name, projectKind: project.value.projectKind },
-      }],
+    const { data } = await listProjectRetrofitRecords(currentProject, {
+      includeArchived: includeArchived.value,
+      deliveryStatus: deliveryFilter.value === 'ALL' ? undefined : deliveryFilter.value,
+      toolKind: toolFilter.value || undefined,
+      stage: stageFilter.value || undefined,
+      keyword: appliedKeyword.value.trim() || undefined,
+      limit: 100,
     })
-    if (originProjectCode !== projectCode.value) return
-    await selectTask(task.taskId)
-    ElMessage.success('任务已建好，点击「交给我的 AI」领取')
+    if (requestId !== loadEpoch || currentProject !== projectCode.value) return
+    projectMeta.value = data.project
+    summary.value = data.summary
+    records.value = data.items || []
+
+    const requestedCode = typeof route.query.record === 'string' ? route.query.record : ''
+    if (selectedRecordCode.value && records.value.some(item => item.recordCode === selectedRecordCode.value)) {
+      syncSelectedUiState()
+    } else if (requestedCode && records.value.some(item => item.recordCode === requestedCode)) {
+      selectRecord(requestedCode)
+    } else if (records.value.length > 0) {
+      selectRecord(records.value[0].recordCode)
+    } else {
+      selectedRecordCode.value = ''
+    }
   } catch (error) {
-    ElMessage.error(`新建失败：${(error as Error).message || '请稍后重试'}`)
+    if (requestId !== loadEpoch) return
+    loadError.value = `加载改造记录失败：${(error as Error).message || '请稍后重试'}`
   } finally {
-    creating.value = false
+    if (requestId === loadEpoch) {
+      loading.value = false
+    }
   }
 }
 
-async function reissueTaskClaim() {
-  if (!selectedTaskId.value) return
-  const taskId = selectedTaskId.value
-  const originProjectCode = projectCode.value
-  if (['ACTIVE', 'TIMED_OUT'].includes(selectedTask.value?.connection?.status || '')) {
-    try {
-      await ElMessageBox.confirm('重新生成会撤销当前连接的任务权限，确定继续吗？', '重新生成领取码', { type: 'warning' })
-    } catch { return }
+function selectRecord(recordCode: string) {
+  selectedRecordCode.value = recordCode
+  editingNote.value = false
+  showAllFiles.value = false
+  publishMessage.value = ''
+  syncSelectedUiState()
+}
+
+function syncSelectedUiState() {
+  noteDraft.value = selectedRecord.value?.reviewerNote || ''
+  if (acceptedCapabilities.value.length && canPublish.value && !publications.value.length && !publicationsLoading.value) {
+    void loadPublications()
   }
-  if (taskId !== selectedTaskId.value || originProjectCode !== projectCode.value) return
-  creating.value = true
+}
+
+function selectDeliveryFilter(key: string) {
+  if (deliveryFilter.value === key) return
+  deliveryFilter.value = key
+  void reload()
+}
+
+function toggleIncludeArchived() {
+  includeArchived.value = !includeArchived.value
+  void reload()
+}
+
+function applyFilters() {
+  appliedKeyword.value = keywordDraft.value
+  void reload()
+}
+
+function resetFilters() {
+  deliveryFilter.value = 'ALL'
+  includeArchived.value = false
+  keywordDraft.value = ''
+  appliedKeyword.value = ''
+  toolFilter.value = ''
+  stageFilter.value = ''
+  void reload()
+}
+
+function openNoteEditor() {
+  if (!selectedRecord.value) return
+  noteDraft.value = selectedRecord.value.reviewerNote || ''
+  editingNote.value = !editingNote.value
+}
+
+async function saveReviewerNote() {
+  const current = selectedRecord.value
+  if (!current) return
+  const originProject = projectCode.value
+  patchingGovernance.value = true
   try {
-    await reissueHandoff(taskId)
-    if (taskId === selectedTaskId.value && originProjectCode === projectCode.value) {
-      ElMessage.success('领取码已生成，请点击上方「交给我的 AI」')
-    }
+    const { data } = await patchProjectRetrofitRecord(originProject, current.recordCode, {
+      reviewerNote: noteDraft.value.trim(),
+      clearReviewerNote: !noteDraft.value.trim(),
+      expectedRevision: current.revision,
+    })
+    if (originProject !== projectCode.value) return
+    replaceRecordInList(data)
+    editingNote.value = false
+    ElMessage.success('评审备注已保存')
   } catch (error) {
-    ElMessage.error(`生成领取码失败：${(error as Error).message || '请稍后重试'}`)
+    ElMessage.error(`保存备注失败：${(error as Error).message || '请刷新后重试'}`)
   } finally {
-    creating.value = false
+    patchingGovernance.value = false
+  }
+}
+
+async function clearReviewerNote() {
+  const current = selectedRecord.value
+  if (!current) return
+  const originProject = projectCode.value
+  patchingGovernance.value = true
+  try {
+    const { data } = await patchProjectRetrofitRecord(originProject, current.recordCode, {
+      clearReviewerNote: true,
+      expectedRevision: current.revision,
+    })
+    if (originProject !== projectCode.value) return
+    replaceRecordInList(data)
+    noteDraft.value = ''
+    editingNote.value = false
+    ElMessage.success('评审备注已清空')
+  } catch (error) {
+    ElMessage.error(`清空备注失败：${(error as Error).message || '请刷新后重试'}`)
+  } finally {
+    patchingGovernance.value = false
+  }
+}
+
+async function toggleArchiveSelected() {
+  const current = selectedRecord.value
+  if (!current) return
+  const nextArchived = !current.archived
+  const originProject = projectCode.value
+  patchingGovernance.value = true
+  try {
+    await patchProjectRetrofitRecord(originProject, current.recordCode, {
+      archived: nextArchived,
+      expectedRevision: current.revision,
+    })
+    if (originProject !== projectCode.value) return
+    ElMessage.success(nextArchived ? '记录已归档' : '已取消归档')
+    await reload()
+  } catch (error) {
+    ElMessage.error(`操作失败：${(error as Error).message || '请刷新后重试'}`)
+  } finally {
+    patchingGovernance.value = false
+  }
+}
+
+async function handleSdkSync(recordCode?: string) {
+  const originProject = projectCode.value
+  if (!originProject) return
+  syncingSdk.value = true
+  try {
+    const { data } = await triggerProjectRetrofitSdkSync(originProject, recordCode)
+    if (originProject !== projectCode.value) return
+    if (data.sdkSync?.status === 'PASS') {
+      ElMessage.success(data.sdkSync.message || '已触发签名 SDK 同步')
+    } else {
+      ElMessage.warning(data.sdkSync?.message || 'SDK 同步未完成，请检查业务服务实例状态')
+    }
+    await reload()
+  } catch (error) {
+    ElMessage.error(`触发 SDK 同步失败：${(error as Error).message || '请稍后重试'}`)
+  } finally {
+    syncingSdk.value = false
   }
 }
 
@@ -463,81 +897,136 @@ async function loadPublications() {
   publicationsLoading.value = true
   try {
     const { data } = await listMcpPublications({ limit: 100 })
-    publications.value = (data.items || []).filter((item) => item.state !== 'ARCHIVED')
+    publications.value = (data.items || []).filter(item => item.state !== 'ARCHIVED')
     const code = projectCode.value.toLowerCase()
-    publicationId.value = publications.value.find((item) => item.name.toLowerCase().includes(code))?.id
-      ?? publications.value[0]?.id ?? null
+    publicationId.value = publications.value.find(item => item.name.toLowerCase().includes(code))?.id
+      ?? publications.value[0]?.id
+      ?? null
   } finally {
     publicationsLoading.value = false
   }
 }
 
-async function publishToEmployees() {
-  if (!publicationId.value || !project.value?.id) return
+async function publishAcceptedToMcp() {
+  const current = selectedRecord.value
+  const targetPubId = publicationId.value
+  const pid = projectMeta.value?.projectId
+  if (!current || !targetPubId || !pid) return
+  const originProject = projectCode.value
   publishing.value = true
   publishMessage.value = ''
   try {
     const [tools, { data: detail }] = await Promise.all([
-      listAllTools({ projectId: project.value.id, enabled: true }),
-      getMcpPublication(publicationId.value),
+      listAllTools({ projectId: pid, enabled: true }),
+      getMcpPublication(targetPubId),
     ])
-    const existing = new Set(detail.items.filter((item) => item.sourceKind === 'CAPABILITY').map((item) => item.sourceRef))
+    if (originProject !== projectCode.value) return
+    const existing = new Set(
+      detail.items.filter(item => item.sourceKind === 'CAPABILITY').map(item => item.sourceRef),
+    )
     const missing: string[] = []
     let added = 0
-    for (const state of acceptedStates.value) {
-      const tool = matchCatalogTool(state, tools, projectCode.value)
-      if (!tool) {
-        missing.push(state.name)
+    for (const cap of acceptedCapabilities.value) {
+      const matched = matchCatalogToolForCapability(cap, tools, originProject)
+      if (!matched) {
+        missing.push(cap.name)
         continue
       }
-      if (existing.has(tool.name)) continue
-      await addMcpPublicationItem(publicationId.value, { sourceKind: 'CAPABILITY', sourceRef: tool.name })
-      existing.add(tool.name)
+      if (existing.has(matched.name)) continue
+      await addMcpPublicationItem(targetPubId, { sourceKind: 'CAPABILITY', sourceRef: matched.name })
+      existing.add(matched.name)
       added += 1
     }
-    await publishMcpPublication(publicationId.value)
-    publishMessage.value = `已加入 ${added} 个新能力并发布新版本。${missing.length ? `没在能力目录里找到：${missing.join('、')}，请到 MCP 发布页手动添加。` : ''}`
-    ElMessage.success('已发布给员工 AI 工具')
+    await publishMcpPublication(targetPubId)
+    publishMessage.value = `已将 ${added} 项新能力加入服务并发布新版本。${missing.length ? `未在工具目录匹配到：${missing.join('、')}，请前往 MCP 开放页核对。` : ''}`
+    ElMessage.success('已发布到员工 MCP 服务')
+    await reload()
   } catch (error) {
-    publishMessage.value = `发布没有完成：${(error as Error).message || '请到 MCP 发布页查看'}。已加入的条目会保留在草稿里。`
+    publishMessage.value = `发布未完成：${(error as Error).message || '请前往 MCP 开放页检查'}（已添加的条目会保留在草稿中）。`
   } finally {
     publishing.value = false
   }
 }
 
-function goReview() {
-  router.push({
-    name: 'RegistryProjectDetail',
-    params: { projectCode: projectCode.value },
-    query: { section: 'source-changes' },
-  })
-}
-
-function statusLabel(status: AiCodingExecutionStatus | string) {
-  const labels: Record<string, string> = {
-    READY: '等 AI 领取', RUNNING: '进行中', WAITING_USER: '等你操作', RESULT_SUBMITTED: '已交报告',
-    RESULT_APPLIED: '等评审', ACCEPTANCE_READY: '可以验收', COMPLETED: '已完成', FAILED: '失败', CANCELLED: '已取消',
+function replaceRecordInList(updated: ProjectRetrofitRecord) {
+  const idx = records.value.findIndex(item => item.recordCode === updated.recordCode)
+  if (idx >= 0) {
+    records.value.splice(idx, 1, updated)
   }
-  return labels[status] || status
 }
 
-function statusTagType(status: string): 'success' | 'warning' | 'danger' | 'info' {
-  if (status === 'COMPLETED' || status === 'ACCEPTANCE_READY') return 'success'
-  if (status === 'WAITING_USER' || status === 'RESULT_APPLIED') return 'warning'
-  if (status === 'FAILED') return 'danger'
+function nextActionNoticeType(tone?: string | null): 'info' | 'warning' | 'error' | 'success' {
+  if (tone === 'error') return 'error'
+  if (tone === 'warning') return 'warning'
+  if (tone === 'success') return 'success'
   return 'info'
 }
 
-function formatTime(value?: string | null) {
-  if (!value) return '—'
-  return value.replace('T', ' ').slice(0, 16)
+function nextActionTitle(kind?: string | null): string {
+  switch (kind) {
+    case 'IMPLEMENT_IN_AI': return '评估方案已留档'
+    case 'TRIGGER_SDK_SYNC': return '等待业务服务同步能力声明'
+    case 'IMPORT_HTTP_API': return '等待导入 HTTP API'
+    case 'FIX_CONTRACT_MISMATCH': return '读写级别契约不一致提醒'
+    case 'REVIEW_CAPABILITIES': return '新能力已同步，等待人工核对接纳'
+    case 'PUBLISH_TO_MCP': return '能力已接纳，可开放给员工或编排流程'
+    default: return '当前状态提示'
+  }
+}
+
+function goCapabilityChanges() {
+  const pid = projectMeta.value?.projectId
+  if (!pid) return
+  const hasHttpOnly = selectedRecord.value?.mode === 'OPENAPI_IMPORT'
+  const base = projectCapabilityWorkspaceLocation(
+    { id: pid, projectCode: projectCode.value },
+    'sources',
+    hasHttpOnly ? 'http-apis' : 'java-methods',
+  )
+  void router.push({
+    ...base,
+    query: { ...base.query, sourceSection: 'changes' },
+  })
+}
+
+function goHttpApiSources() {
+  const pid = projectMeta.value?.projectId
+  if (!pid) return
+  void router.push(
+    projectCapabilityWorkspaceLocation({ id: pid, projectCode: projectCode.value }, 'sources', 'http-apis'),
+  )
+}
+
+function goInspectCapability(cap: RetrofitCapabilityItem) {
+  const pid = projectMeta.value?.projectId
+  if (!pid) return
+  if (cap.kind === 'HTTP_API') {
+    void router.push({
+      path: HTTP_API_CATALOG_PATH,
+      query: { projectId: String(pid), projectCode: projectCode.value, apiKeyword: cap.name },
+    })
+    return
+  }
+  void router.push({
+    path: BUSINESS_METHOD_CATALOG_PATH,
+    query: { projectId: String(pid), projectCode: projectCode.value, methodKeyword: cap.name },
+  })
+}
+
+function goWorkflowList() {
+  if (!projectCode.value) return
+  void router.push({ name: 'WorkflowList', query: { projectCode: projectCode.value } })
 }
 
 watch(projectCode, () => {
-  resetTaskState()
-  project.value = null
-  selectedTaskId.value = ''
-  overview.value = null
+  loadEpoch += 1
+  projectMeta.value = null
+  records.value = []
+  selectedRecordCode.value = ''
+  editingNote.value = false
+  publishMessage.value = ''
+  publications.value = []
+  publicationId.value = null
   void reload()
 })
 
@@ -546,150 +1035,596 @@ onMounted(() => {
 })
 </script>
 
-<style scoped>
-.retrofit-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  gap: 16px;
+<style scoped lang="scss">
+.empty-guide-card {
+  padding: calc(var(--layout-panel-padding) * 1.5);
 }
-.retrofit-card {
-  padding: 20px;
+
+.empty-guide-inner {
+  max-width: 920px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: calc(var(--layout-section-gap) * 1.5);
 }
-.retrofit-card h2 {
-  margin: 0;
-  font-size: 16px;
-}
-.retrofit-card h3 {
-  margin: 0 0 4px;
-  font-size: 14px;
-}
-.muted {
-  color: var(--el-text-color-secondary);
-  margin: 0;
-}
-.small {
-  font-size: 12px;
-}
-.risk {
-  color: var(--el-color-warning);
-}
-.executor-row,
-.publish-row,
-.prompt-head,
-.prompt-foot,
-.detail-head,
-.section-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.executor-row {
-  justify-content: flex-start;
-}
-.prompt-block {
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 12px;
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.prompt-text {
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-all;
-  font-size: 12px;
-  max-height: 220px;
-  overflow: auto;
-  background: var(--el-fill-color-lighter);
-  border-radius: 8px;
-  padding: 10px;
-}
-.task-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+
+.empty-guide-head {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 520px;
-  overflow: auto;
+
+  h2 {
+    margin: 0;
+    font-size: 18px;
+    color: var(--text-primary);
+  }
+
+  p {
+    margin: 0;
+    line-height: 1.65;
+  }
 }
-.task-row {
-  width: 100%;
-  text-align: left;
-  border: 1px solid transparent;
-  border-radius: 10px;
-  background: transparent;
-  padding: 10px 12px;
-  cursor: pointer;
+
+.empty-steps {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--layout-section-gap);
+}
+
+.empty-step-card {
+  display: flex;
+  gap: 12px;
+  padding: var(--layout-panel-padding);
+  border-radius: var(--radius-md);
+  background: var(--surface-glass-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.step-badge {
+  flex: 0 0 26px;
+  height: 26px;
+  border-radius: var(--radius-pill);
+  background: var(--status-info-soft);
+  color: var(--brand-on-surface);
+  font-weight: 700;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.step-body {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  color: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+
+  strong {
+    color: var(--text-primary);
+    font-size: 14px;
+  }
 }
-.task-row:hover,
-.task-row.active {
-  border-color: var(--el-color-primary-light-5);
-  background: var(--el-color-primary-light-9);
-}
-.task-title {
-  font-weight: 600;
-}
-.task-meta {
+
+.empty-guide-actions {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: var(--layout-control-gap);
   align-items: center;
 }
-.stage-strip {
-  list-style: none;
+
+.records-workspace {
   display: flex;
-  gap: 8px;
-  margin: 0;
+  flex-direction: column;
+  gap: var(--layout-section-gap);
+}
+
+.filter-header-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--layout-control-gap);
+}
+
+.status-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--layout-control-gap);
+  align-items: center;
+}
+
+.status-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-glass-inset);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-easing-standard),
+    background var(--motion-duration-fast) var(--motion-easing-standard),
+    color var(--motion-duration-fast) var(--motion-easing-standard);
+
+  &:hover {
+    background: var(--surface-hover);
+    color: var(--text-primary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  &.is-active {
+    background: var(--surface-glass-selected);
+    border-color: var(--border-focus);
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+}
+
+.archive-pill-btn {
+  margin-left: auto;
+}
+
+.pill-count {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--status-neutral-soft);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.records-split {
+  display: grid;
+  grid-template-columns: 356px minmax(0, 1fr);
+  gap: var(--layout-section-gap);
+  align-items: start;
+}
+
+.timeline-pane,
+.detail-pane {
+  padding: var(--layout-panel-padding);
+  display: flex;
+  flex-direction: column;
+  gap: var(--layout-section-gap);
+  min-width: 0;
+}
+
+.pane-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--layout-control-gap);
+
+  h2 {
+    margin: 0;
+    font-size: 15px;
+    color: var(--text-primary);
+  }
+}
+
+.timeline-list {
+  list-style: none;
   padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--layout-control-gap);
+}
+
+.timeline-card {
+  width: 100%;
+  text-align: left;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-glass-inset);
+  color: var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-easing-standard),
+    background var(--motion-duration-fast) var(--motion-easing-standard);
+
+  &:hover {
+    background: var(--surface-reading-hover);
+    border-color: var(--border-readable);
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  &.is-selected {
+    background: var(--surface-reading-current);
+    border-color: var(--border-focus);
+  }
+
+  &.is-archived {
+    opacity: 0.76;
+  }
+}
+
+.timeline-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.timeline-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.revision-pill {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--status-neutral-soft);
+  color: var(--text-muted);
+}
+
+.timeline-card__title {
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.timeline-card__objective {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.timeline-card__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-divider);
+  font-size: 12px;
+}
+
+.cap-summary {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.provenance-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--text-muted);
+}
+
+.tool-chip {
+  padding: 1px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--status-info-soft);
+  color: var(--brand-on-surface);
+  font-weight: 500;
+}
+
+.detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--layout-section-gap);
   flex-wrap: wrap;
 }
-.stage-strip li {
-  padding: 4px 12px;
-  border-radius: 999px;
+
+.detail-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+
+  h2 {
+    margin: 0;
+    font-size: 18px;
+    line-height: 1.4;
+    color: var(--text-primary);
+  }
+}
+
+.detail-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.record-code-chip {
+  font-family: var(--font-family-mono);
   font-size: 12px;
-  border: 1px solid var(--el-border-color);
-  color: var(--el-text-color-secondary);
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--code-surface);
+  color: var(--code-text);
 }
-.stage-strip .stage--done {
-  color: var(--el-color-success);
-  border-color: var(--el-color-success-light-5);
+
+.detail-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--layout-control-gap);
+  align-items: center;
 }
-.stage-strip .stage--current {
-  color: var(--el-color-primary);
-  border-color: var(--el-color-primary);
-  font-weight: 600;
+
+.provenance-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-glass-inset);
+  border: 1px solid var(--border-subtle);
+  font-size: 13px;
+  color: var(--text-secondary);
+
+  strong {
+    color: var(--text-primary);
+  }
+
+  code {
+    font-family: var(--font-family-mono);
+    font-size: 12px;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--code-surface);
+    color: var(--code-text);
+  }
 }
-.detail-section {
+
+.detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--layout-control-gap);
+  padding-top: var(--layout-control-gap);
+  border-top: 1px solid var(--border-divider);
+
+  h3 {
+    margin: 0;
+    font-size: 15px;
+    color: var(--text-primary);
+  }
+
+  h4 {
+    margin: 0;
+    font-size: 13px;
+    color: var(--text-primary);
+  }
+}
+
+.plan-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--layout-control-gap);
+}
+
+.inset-panel {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-glass-inset);
+  border: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   gap: 8px;
+
+  h3 {
+    margin: 0;
+    font-size: 14px;
+    color: var(--text-primary);
+  }
 }
-.test-list {
+
+.publish-panel__head,
+.block-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--layout-control-gap);
+  flex-wrap: wrap;
+}
+
+.publish-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--layout-control-gap);
+  align-items: center;
+}
+
+.publish-select {
+  min-width: 240px;
+  max-width: 360px;
+}
+
+.prose-text {
   margin: 0;
-  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.note-actions {
+  display: flex;
+  gap: var(--layout-control-gap);
+  align-items: center;
+}
+
+.excluded-list,
+.evidence-list,
+.file-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.excluded-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 2fr) minmax(0, 3fr);
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--status-warning-soft);
   font-size: 13px;
 }
-.error-message {
-  color: var(--el-color-danger);
-  margin: 0;
+
+.excluded-row__target {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  code {
+    font-family: var(--font-family-mono);
+    font-size: 12px;
+    word-break: break-all;
+  }
 }
-.selection-note {
-  max-width: 560px;
+
+.excluded-row__reason {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-primary);
 }
-@media (max-width: 960px) {
-  .retrofit-grid {
-    grid-template-columns: 1fr;
+
+.capabilities-table {
+  width: 100%;
+}
+
+.cap-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mono-line {
+  font-family: var(--font-family-mono);
+  word-break: break-all;
+}
+
+.cap-desc {
+  margin-top: 2px;
+}
+
+.tag-cluster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.mismatch-alert {
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--status-info-soft);
+  color: var(--status-info);
+  font-size: 12px;
+  line-height: 1.45;
+
+  &.is-danger {
+    background: var(--status-danger-soft);
+    color: var(--status-danger);
+    font-weight: 500;
+  }
+}
+
+.published-mcp-list {
+  margin-top: 5px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.published-mcp-chip {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--status-success-soft);
+  color: var(--status-success);
+}
+
+.evidence-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.file-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 4px 12px;
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+.small {
+  font-size: 12px;
+}
+
+code.small {
+  font-family: var(--font-family-mono);
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--code-surface);
+  color: var(--code-text);
+  word-break: break-all;
+}
+
+.risk-text {
+  color: var(--status-warning);
+}
+
+@media (max-width: 1080px) {
+  .records-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .plan-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .empty-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  .excluded-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .archive-pill-btn {
+    margin-left: 0;
   }
 }
 </style>

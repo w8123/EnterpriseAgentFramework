@@ -19,7 +19,7 @@ import java.util.Map;
         AiCodingTaskConsoleController.class,
         AiCodingHandoffController.class,
         AiCodingTaskProtocolController.class,
-        com.enterprise.ai.control.aicoding.retrofit.CapabilityRetrofitConsoleController.class
+        com.enterprise.ai.control.aicoding.retrofit.ProjectRetrofitRecordController.class
 })
 public class AiCodingTaskExceptionHandler {
 

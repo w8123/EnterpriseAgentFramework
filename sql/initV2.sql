@@ -3544,6 +3544,8 @@ CREATE TABLE IF NOT EXISTS `control_business_user` (
     `display_name`   VARCHAR(128) DEFAULT NULL,
     `email`          VARCHAR(128) DEFAULT NULL,
     `mobile`         VARCHAR(64)  DEFAULT NULL,
+    `wecom_user_id`  VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '绑定的企业微信成员 UserID（可空）',
+    `feishu_user_id` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '绑定的飞书用户 ID / OpenID（可空）',
     `status`         VARCHAR(24)  NOT NULL DEFAULT 'ACTIVE',
     `source`         VARCHAR(32)  DEFAULT NULL,
     `last_seen_at`   DATETIME     DEFAULT NULL,
@@ -3551,6 +3553,8 @@ CREATE TABLE IF NOT EXISTS `control_business_user` (
     `updated_at`     DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_business_user_global` (`tenant_id`, `global_user_id`),
+    UNIQUE KEY `uk_business_user_wecom` (`wecom_user_id`),
+    UNIQUE KEY `uk_business_user_feishu` (`feishu_user_id`),
     KEY `idx_business_user_status` (`tenant_id`, `status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='ReachAI 可识别的业务终端用户主体';
 
@@ -3775,6 +3779,7 @@ CREATE TABLE IF NOT EXISTS `control_page_action` (
     `action_type`            VARCHAR(32)   NOT NULL DEFAULT 'PAGE_ACTION',
     `risk_level`             VARCHAR(24)   NOT NULL DEFAULT 'READ',
     `confirm_required`       TINYINT(1)    NOT NULL DEFAULT 0,
+    `submit_policy`          VARCHAR(32)   DEFAULT NULL COMMENT '页面提交类动作确认方式: PAGE_CONFIRM / AUTO / DRAFT_APPROVAL',
     `permission_key`         VARCHAR(160)  DEFAULT NULL,
     `input_schema_json`      TEXT          DEFAULT NULL,
     `output_schema_json`     TEXT          DEFAULT NULL,
@@ -4333,6 +4338,8 @@ CREATE TABLE IF NOT EXISTS `control_platform_user` (
     `display_name`     VARCHAR(128) DEFAULT NULL,
     `email`            VARCHAR(128) DEFAULT NULL,
     `mobile`           VARCHAR(64)  DEFAULT NULL,
+    `wecom_user_id`    VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '绑定的企业微信成员 UserID（可空）',
+    `feishu_user_id`   VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL COMMENT '绑定的飞书用户 ID / OpenID（可空）',
     `status`           VARCHAR(24)  NOT NULL DEFAULT 'ACTIVE',
     `source_provider`  VARCHAR(32)  NOT NULL,
     `external_subject` VARCHAR(128) NOT NULL,
@@ -4342,7 +4349,9 @@ CREATE TABLE IF NOT EXISTS `control_platform_user` (
     `updated_at`       DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_platform_user_provider_subject` (`source_provider`, `external_subject`),
-    UNIQUE KEY `uk_platform_user_username` (`username`)
+    UNIQUE KEY `uk_platform_user_username` (`username`),
+    UNIQUE KEY `uk_platform_user_wecom` (`wecom_user_id`),
+    UNIQUE KEY `uk_platform_user_feishu` (`feishu_user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台管理用户';
 
 CREATE TABLE IF NOT EXISTS `control_platform_role` (
@@ -5424,6 +5433,100 @@ CREATE TABLE IF NOT EXISTS `runtime_workflow_conversation` (
   UNIQUE KEY `uk_wf_conv_scope_wf_conv` (`scope_key`, `workflow_id`, `conversation_id`),
   KEY `idx_wf_conv_expires` (`expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Runtime-owned multi-turn workflow conversation variables and bounded turn history';
+
+CREATE TABLE IF NOT EXISTS `control_employee_portal_session` (
+  `token_digest` VARCHAR(64) NOT NULL COMMENT 'SHA-256 十六进制摘要，不存明文票据或令牌',
+  `entry_kind` VARCHAR(16) NOT NULL DEFAULT 'SESSION' COMMENT 'TICKET 单次换票凭据 / SESSION 员工门户会话',
+  `tenant_id` VARCHAR(64) DEFAULT NULL,
+  `project_code` VARCHAR(96) DEFAULT NULL,
+  `external_user_id` VARCHAR(128) DEFAULT NULL,
+  `business_user_id` BIGINT DEFAULT NULL,
+  `session_json` MEDIUMTEXT NOT NULL COMMENT '已验签员工身份与嵌入会话授权元数据 JSON',
+  `expires_at` DATETIME(6) NOT NULL,
+  `revoked_at` DATETIME(6) DEFAULT NULL,
+  `created_at` DATETIME(6) NOT NULL,
+  `last_accessed_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`token_digest`),
+  KEY `idx_ceps_kind_expires` (`entry_kind`, `expires_at`),
+  KEY `idx_ceps_tenant_user` (`tenant_id`, `project_code`, `external_user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Control-owned multi-instance employee portal tickets and sessions keyed by SHA-256 digest';
+
+CREATE TABLE IF NOT EXISTS `control_mcp_platform_upload` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `upload_id` VARCHAR(64) NOT NULL COMMENT 'upl_<32hex> 临时上传标识',
+  `connection_id` BIGINT NOT NULL COMMENT '所属平台 AI 连接 ID',
+  `user_id` BIGINT DEFAULT NULL COMMENT '所属平台用户 ID',
+  `file_name` VARCHAR(255) NOT NULL,
+  `size_bytes` BIGINT NOT NULL,
+  `sha256` VARCHAR(64) NOT NULL,
+  `content_bytes` LONGBLOB NOT NULL,
+  `expires_at` DATETIME(6) NOT NULL,
+  `created_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_cmpu_upload_id` (`upload_id`),
+  KEY `idx_cmpu_conn_expires` (`connection_id`, `expires_at`),
+  KEY `idx_cmpu_expires` (`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Control-owned multi-instance temporary file uploads for /mcp/platform/uploads';
+
+CREATE TABLE IF NOT EXISTS `control_project_retrofit_record` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `record_code` VARCHAR(64) NOT NULL COMMENT 'rf_<hex> 改造记录稳定标识',
+  `project_id` BIGINT NOT NULL COMMENT '所属项目 ID',
+  `project_code` VARCHAR(128) NOT NULL COMMENT '所属项目编码快照',
+  `title` VARCHAR(200) NOT NULL COMMENT '改造标题',
+  `objective` VARCHAR(2000) NOT NULL COMMENT '原始改造需求与目标',
+  `stage` VARCHAR(32) NOT NULL DEFAULT 'IMPLEMENTED' COMMENT 'PLANNED 方案评估 / IMPLEMENTED 已实施改造',
+  `mode` VARCHAR(32) NOT NULL DEFAULT 'SDK_DECLARATION' COMMENT 'SDK_DECLARATION / OPENAPI_IMPORT / HYBRID',
+  `plan_summary` TEXT NOT NULL COMMENT '改造方案与设计说明',
+  `detail_json` MEDIUMTEXT NOT NULL COMMENT '结构化改造详情 JSON (reachai.retrofit-record.v1)',
+  `tool_kind` VARCHAR(64) NOT NULL DEFAULT 'MCP_CLIENT' COMMENT '服务端提取的 AI 工具类型',
+  `tool_label` VARCHAR(128) DEFAULT NULL COMMENT '服务端提取的平台 AI 连接名称',
+  `connection_id` BIGINT DEFAULT NULL COMMENT '关联的平台 AI 连接 ID',
+  `client_record_key` VARCHAR(128) DEFAULT NULL COMMENT '客户端幂等键',
+  `client_key_hash` CHAR(64) DEFAULT NULL COMMENT 'projectId+createdBy+clientRecordKey 的 SHA-256 幂等摘要',
+  `revision` INT NOT NULL DEFAULT 1 COMMENT '修订版本号',
+  `reviewer_note` VARCHAR(2000) DEFAULT NULL COMMENT '团队人工评审备注',
+  `reviewer_updated_by` VARCHAR(128) DEFAULT NULL,
+  `reviewer_updated_at` DATETIME DEFAULT NULL,
+  `archived` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否已归档',
+  `archived_by` VARCHAR(128) DEFAULT NULL,
+  `archived_at` DATETIME DEFAULT NULL,
+  `created_by` VARCHAR(128) NOT NULL,
+  `updated_by` VARCHAR(128) NOT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_cprr_record_code` (`record_code`),
+  UNIQUE KEY `uk_cprr_client_key_hash` (`client_key_hash`),
+  KEY `idx_cprr_project_archived_updated` (`project_id`, `archived`, `updated_at`),
+  KEY `idx_cprr_project_code_updated` (`project_code`, `archived`, `updated_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目 AI 改造记录（方案档案与涉及能力声明快照）';
+
+CALL add_col_if_absent('control_page_action', 'submit_policy',
+  '`submit_policy` VARCHAR(32) DEFAULT NULL COMMENT ''页面提交类动作确认方式: PAGE_CONFIRM / AUTO / DRAFT_APPROVAL'' AFTER `confirm_required`');
+
+CREATE TABLE IF NOT EXISTS `control_project_onboarding_checkpoint` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `project_id` BIGINT NOT NULL COMMENT '所属项目 ID',
+  `project_code` VARCHAR(128) NOT NULL COMMENT '所属项目编码快照',
+  `stage` VARCHAR(48) NOT NULL DEFAULT 'NOT_STARTED' COMMENT 'NOT_STARTED / CONNECTING / SELECTING_MODULES / RETROFITTING / AWAITING_RISK_CONFIRM / READY_TO_OPEN / OPENED',
+  `tool_kind` VARCHAR(64) DEFAULT NULL COMMENT '服务端提取的 AI 工具类型 (WORKBUDDY/CODEX/CLAUDE_CODE/...)',
+  `tool_label` VARCHAR(128) DEFAULT NULL COMMENT '服务端提取的平台 AI 连接名称',
+  `connection_id` BIGINT DEFAULT NULL COMMENT '最近活跃的平台 AI 连接 ID',
+  `last_heartbeat_at` DATETIME DEFAULT NULL COMMENT 'AI 工具最近一次汇报或心跳时间（用于断连检测）',
+  `checkpoint_json` MEDIUMTEXT NOT NULL COMMENT '轻量结构化检查点与进度队列 JSON (reachai.onboarding-checkpoint.v1)',
+  `revision` INT NOT NULL DEFAULT 1 COMMENT '乐观并发修订号',
+  `opened_by` VARCHAR(128) DEFAULT NULL COMMENT '确认开放操作人',
+  `opened_at` DATETIME DEFAULT NULL COMMENT '确认开放时间',
+  `created_by` VARCHAR(128) NOT NULL,
+  `updated_by` VARCHAR(128) NOT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_cpoc_project_id` (`project_id`),
+  UNIQUE KEY `uk_cpoc_project_code` (`project_code`),
+  KEY `idx_cpoc_stage_updated` (`stage`, `updated_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目接入全闭环轻量检查点与双端进度同步表';
 
 -- ============================================================================
 -- 清理：删除为本次脚本创建的临时存储过程

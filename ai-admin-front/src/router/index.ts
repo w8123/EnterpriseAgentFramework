@@ -73,7 +73,7 @@ export const routes: RouteRecordRaw[] = [
         path: 'dashboard',
         name: 'Dashboard',
         component: () => import('@/views/dashboard/Dashboard.vue'),
-        meta: { title: '概览', layoutMode: 'standard', hideBreadcrumb: true, compactSidebarOnNarrow: true, hideSidebarProjectPanel: true },
+        meta: { title: '概览', layoutMode: 'standard', hideBreadcrumb: true, compactSidebarOnNarrow: true, mobileSupported: true },
       },
       // 新安装的首次引导与系统体检，只给平台管理员。
       {
@@ -84,7 +84,6 @@ export const routes: RouteRecordRaw[] = [
           title: '开始使用',
           layoutMode: 'standard',
           hideBreadcrumb: true,
-          hideSidebarProjectPanel: true,
           requiredPermissions: [PLATFORM_PERMISSION_ADMIN],
         },
       },
@@ -93,7 +92,7 @@ export const routes: RouteRecordRaw[] = [
         path: 'me',
         name: 'MyHome',
         component: () => import('@/views/NoRoleLanding.vue'),
-        meta: { title: '我的', layoutMode: 'standard', hideBreadcrumb: true, hideSidebarProjectPanel: true },
+        meta: { title: '我的', layoutMode: 'standard', hideBreadcrumb: true, mobileSupported: true },
       },
       { path: 'no-role', redirect: '/me', meta: { layoutMode: 'standard' } },
 
@@ -160,7 +159,29 @@ export const routes: RouteRecordRaw[] = [
         path: 'skills',
         name: 'SkillCenter',
         component: () => import('@/views/skill/SkillCenter.vue'),
-        meta: { breadcrumb: [{"title":"AI 资产"},{"title":"Skill"}], title: 'Skill 管理', layoutMode: 'standard', requiredPermissions: [PLATFORM_PERMISSION_SKILL_READ] },
+        meta: {
+          breadcrumb: [{ title: 'AI 资产' }, { title: 'Skill' }],
+          title: 'Skill 管理',
+          layoutMode: 'standard',
+          requiredPermissions: [PLATFORM_PERMISSION_SKILL_READ],
+          projectScope: {
+            permission: PLATFORM_PERMISSION_SKILL_READ,
+            resourceLabel: 'Skill',
+            requiresProjectCode: false,
+          },
+        },
+      },
+      {
+        path: 'skills/:skillId',
+        name: 'SkillDetail',
+        component: () => import('@/views/skill/SkillDetail.vue'),
+        meta: {
+          breadcrumb: [{ title: 'AI 资产' }, { title: 'Skill', to: { path: '/skills' } }, { title: 'Skill 详情' }],
+          title: 'Skill 详情',
+          layoutMode: 'standard',
+          activeMenu: '/skills',
+          requiredPermissions: [PLATFORM_PERMISSION_SKILL_READ],
+        },
       },
       {
         path: 'workflows',
@@ -190,18 +211,6 @@ export const routes: RouteRecordRaw[] = [
         },
       },
       {
-        path: 'workflows/:workflowId/app',
-        name: 'WorkflowAppRunner',
-        component: () => import('@/views/workflow/WorkflowAppRunner.vue'),
-        meta: {
-          title: 'Workflow 独立运行页',
-          layoutMode: 'standard',
-          activeMenu: '/workflows',
-          breadcrumb: [{ title: '编排与能力' }, { title: 'Workflow 列表', to: '/workflows' }, { title: '独立运行页' }],
-          requiredPermissions: [PLATFORM_PERMISSION_WORKFLOW_READ],
-        },
-      },
-      {
         path: 'workflows/:workflowId/versions',
         redirect: to => `/workflows/${to.params.workflowId}/studio`,
         meta: { layoutMode: 'studio' },
@@ -216,6 +225,7 @@ export const routes: RouteRecordRaw[] = [
           activeMenu: '/run-center',
           breadcrumb: [{ title: '运行与治理' }, { title: '运行中心' }, { title: '运行记录' }],
           requiredPermissions: [PLATFORM_PERMISSION_RUNOPS_READ],
+          mobileSupported: true,
         },
       },
       // ── 运行中心：对话 / 运行记录 / 评测 共用一个入口，页签见 views/runops/runCenterTabs.ts ──
@@ -234,6 +244,20 @@ export const routes: RouteRecordRaw[] = [
           activeMenu: '/run-center',
           breadcrumb: [{ title: '运行与治理' }, { title: '运行中心' }, { title: '对话' }],
           requiredPermissions: [PLATFORM_PERMISSION_RUNOPS_READ],
+          mobileSupported: true,
+        },
+      },
+      {
+        path: 'evolution',
+        name: 'FlowEvolution',
+        component: () => import('@/views/evolution/FlowEvolutionCenter.vue'),
+        meta: {
+          title: '流程进化',
+          layoutMode: 'standard',
+          activeMenu: '/evolution',
+          breadcrumb: [{ title: '运行与治理' }, { title: '流程进化' }],
+          requiredPermissions: [PLATFORM_PERMISSION_AGENT_READ],
+          mobileSupported: true,
         },
       },
       {
@@ -246,6 +270,7 @@ export const routes: RouteRecordRaw[] = [
           activeMenu: '/usage',
           breadcrumb: [{ title: '运行与治理' }, { title: 'AI 使用情况' }],
           requiredPermissions: [PLATFORM_PERMISSION_MCP_HUB_READ],
+          mobileSupported: true,
         },
       },
       {
@@ -487,7 +512,6 @@ export const routes: RouteRecordRaw[] = [
           requiredPermissions: [PLATFORM_PERMISSION_READ],
           title: '项目管理 · 项目列表',
           layoutMode: 'project-workbench',
-          hideSidebarProjectPanel: true,
           activeMenu: '/registry/projects',
           breadcrumb: [{ title: '智能化改造' }, { title: '项目管理' }],
         },
@@ -509,7 +533,6 @@ export const routes: RouteRecordRaw[] = [
           requiredPermissions: [PLATFORM_PERMISSION_READ],
           title: '项目管理 · 项目详情',
           layoutMode: 'project-workbench',
-          hideSidebarProjectPanel: true,
           activeMenu: '/registry/projects',
           breadcrumb: [
             { title: '智能化改造' },
@@ -570,21 +593,27 @@ export const routes: RouteRecordRaw[] = [
         },
       },
       {
-        path: 'registry/projects/:projectCode/capability-retrofit',
-        name: 'CapabilityRetrofitWorkbench',
+        path: 'registry/projects/:projectCode/retrofit-records',
+        name: 'ProjectRetrofitRecords',
         component: () => import('@/views/registry/CapabilityRetrofitWorkbench.vue'),
         meta: {
           requiredPermissions: [PLATFORM_PERMISSION_READ],
-          title: '用 AI 改造业务能力',
+          title: 'AI 改造记录',
           layoutMode: 'project-workbench',
           activeMenu: '/registry/projects',
           breadcrumb: [
             { title: '智能化改造' },
             { title: '项目管理', to: { path: '/registry/projects' } },
             { title: '项目详情', to: toProjectDetail },
-            { title: '用 AI 改造业务能力' },
+            { title: 'AI 改造记录' },
           ],
         },
+      },
+      {
+        path: 'registry/projects/:projectCode/capability-retrofit',
+        name: 'CapabilityRetrofitWorkbench',
+        redirect: to => ({ name: 'ProjectRetrofitRecords', params: to.params, query: to.query }),
+        meta: { layoutMode: 'project-workbench' },
       },
       {
         path: 'registry/projects/:projectCode/page-actions/sessions',
@@ -701,19 +730,19 @@ export const routes: RouteRecordRaw[] = [
         path: 'me/ai-connections',
         name: 'MyPlatformAiConnections',
         component: () => import('@/views/me/AiToolAccess.vue'),
-        meta: { breadcrumb: [{ title: '我的' }, { title: 'AI 工具接入' }], title: 'AI 工具接入', layoutMode: 'standard', hideSidebarProjectPanel: true },
+        meta: { breadcrumb: [{ title: '我的' }, { title: 'AI 工具接入' }], title: 'AI 工具接入', layoutMode: 'standard' },
       },
       {
         path: 'me/ai-approvals',
         name: 'MyAiApprovals',
         component: () => import('@/views/me/AiApprovals.vue'),
-        meta: { breadcrumb: [{ title: '我的' }, { title: '待办与审核' }], title: '待办与审核', layoutMode: 'standard' },
+        meta: { breadcrumb: [{ title: '我的' }, { title: '待办与审核' }], title: '待办与审核', layoutMode: 'standard', mobileSupported: true },
       },
       {
         path: 'me/memories',
         name: 'MyMemories',
         component: () => import('@/views/me/MyMemories.vue'),
-        meta: { breadcrumb: [{"title":"个人"},{"title":"我的记忆"}], title: '我的记忆', layoutMode: 'standard' },
+        meta: { breadcrumb: [{"title":"个人"},{"title":"我的记忆"}], title: '我的记忆', layoutMode: 'standard', mobileSupported: true },
       },
       { path: 'settings/personal-memory', redirect: '/me/memories', meta: { layoutMode: 'standard' } },
       {

@@ -341,6 +341,36 @@ class AgentSkillCatalogServiceTest {
                         skillZip("upload-timezone", "Uploads stay strict.", "1.0.0", 28_800_000L), upload)).code());
     }
 
+    @Test
+    void updateMetadataPersistsChineseDisplayNameAndDescriptionAndPublicDownloadPrefersDefaultVersion() throws Exception {
+        byte[] v1 = skillZip("public-guide", "English v1", "1.0.0");
+        byte[] v2 = skillZip("public-guide", "English v2", "1.1.0");
+        ImportResult first = catalogService.importPackage(v1, new ImportCommand(
+                "community", null, "Guide V1", "PUBLIC", "UPLOAD", "guide-1.zip", "admin", 1L, null));
+        catalogService.review(first.skill().id(), first.version().id(),
+                new ReviewCommand("APPROVE", "ok", null, "admin"));
+        catalogService.publish(first.skill().id(), first.version().id(), "admin");
+
+        ImportResult second = catalogService.importPackage(v2, new ImportCommand(
+                "community", null, "Guide V2", "PUBLIC", "UPLOAD", "guide-2.zip", "admin", 1L, null));
+        catalogService.review(second.skill().id(), second.version().id(),
+                new ReviewCommand("APPROVE", "ok", null, "admin"));
+        catalogService.publish(second.skill().id(), second.version().id(), "admin");
+
+        AgentSkillContracts.SkillSummary updated = catalogService.updateMetadata(first.skill().id(),
+                new AgentSkillContracts.UpdateMetadataCommand("企业业务指南", "支持中文名称与详细介绍回读。", "admin"));
+        assertEquals("企业业务指南", updated.displayName());
+        assertEquals("支持中文名称与详细介绍回读。", updated.description());
+        AgentSkillContracts.SkillDetail reloaded = catalogService.detail(first.skill().id());
+        assertEquals("企业业务指南", reloaded.skill().displayName());
+        assertEquals("支持中文名称与详细介绍回读。", reloaded.skill().description());
+
+        assertEquals("1.0.0", catalogService.publicPublishedPackage("community", "public-guide", null).version().version());
+        catalogService.setDefault(first.skill().id(), second.version().id(), "admin");
+        assertEquals("1.1.0", catalogService.publicPublishedPackage("community", "public-guide", null).version().version());
+        assertEquals("1.0.0", catalogService.publicPublishedPackage("community", "public-guide", "1.0.0").version().version());
+    }
+
     private static byte[] skillZip(String name, String description, String declaredVersion) throws IOException {
         return skillZip(name, description, declaredVersion, 0L);
     }

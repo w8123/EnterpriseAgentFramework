@@ -1,11 +1,11 @@
 <template>
   <LiquidGlassCard class="workflow-approvals" source="wallpaper">
-    <div class="section-heading">
-      <div>
+    <div class="section-heading" :class="{ 'section-heading--mobile': isMobile }">
+      <div v-if="!isMobile">
         <h2>工作流审批</h2>
         <p>工作流里的「人工确认」指定由你（或你的角色）来批。批准或拒绝后，流程会在发起人那边按发起人自己的权限继续执行。</p>
       </div>
-      <div class="section-actions">
+      <div class="section-actions" :class="{ 'section-actions--mobile': isMobile }">
         <div class="workflow-approvals__filters" role="group" aria-label="按状态筛选">
           <button type="button" :class="{ active: scope === 'pending' }" @click="scope = 'pending'">待我审批</button>
           <button type="button" :class="{ active: scope === 'decided' }" @click="scope = 'decided'">我已处理</button>
@@ -22,8 +22,14 @@
       :title="scope === 'decided' ? '还没有处理过工作流审批' : '暂无待审批的工作流'"
       description="工作流运行到指定你审批的「人工确认」时，会出现在这里。"
     />
-    <ul v-else-if="items.length" class="approval-list">
-      <li v-for="item in items" :key="item.interactionId" class="approval-row" :data-testid="`workflow-approval-${item.interactionId}`">
+    <ul v-else-if="orderedItems.length" class="approval-list">
+      <li
+        v-for="item in orderedItems"
+        :key="item.interactionId"
+        class="approval-row"
+        :class="{ 'is-focused': focusInteractionId && item.interactionId === focusInteractionId }"
+        :data-testid="`workflow-approval-${item.interactionId}`"
+      >
         <div class="approval-main">
           <div class="approval-title">
             <strong>{{ item.title }}</strong>
@@ -60,7 +66,7 @@
     <AppDialog
       v-model="dialogOpen"
       :title="pendingDecision === 'approve' ? '批准这次确认' : '拒绝这次确认'"
-      width="560px"
+      width="min(560px, 94vw)"
       :show-close="!deciding"
       :close-on-click-modal="!deciding"
       :close-on-press-escape="!deciding"
@@ -111,13 +117,27 @@ import {
 } from '@/api/workflowApprovals'
 import { platformSessionUser } from '@/auth/platformSession'
 import { refreshWorkflowApprovalCount } from '@/composables/useWorkflowApprovalCount'
+import { useMobileShell } from '@/utils/mobileShell'
 import { renderSafeMarkdown } from '@/utils/safeMarkdown'
+
+const isMobile = useMobileShell()
+
+const props = defineProps<{
+  focusInteractionId?: string
+}>()
 
 const emit = defineEmits<{ pendingCount: [count: number] }>()
 
 const isAdmin = computed(() => (platformSessionUser.value?.roles ?? []).includes('PLATFORM_ADMIN'))
 const scope = ref<WorkflowApprovalScope>('pending')
 const items = ref<WorkflowApprovalItem[]>([])
+const orderedItems = computed(() => {
+  const focus = props.focusInteractionId?.trim()
+  if (!focus) return items.value
+  const matched = items.value.filter((item) => item.interactionId === focus)
+  if (!matched.length) return items.value
+  return [...matched, ...items.value.filter((item) => item.interactionId !== focus)]
+})
 const loading = ref(false)
 const loadError = ref('')
 const dialogOpen = ref(false)
@@ -127,6 +147,7 @@ const comment = ref('')
 const deciding = ref(false)
 const decideError = ref('')
 let generation = 0
+let checkedDecidedFallback = false
 
 async function load() {
   const current = ++generation
@@ -136,7 +157,14 @@ async function load() {
     const { data } = await listWorkflowApprovals(scope.value)
     if (current !== generation) return
     items.value = data?.items ?? []
-    if (scope.value === 'pending') emit('pendingCount', items.value.length)
+    if (scope.value === 'pending') {
+      emit('pendingCount', items.value.length)
+      const focus = props.focusInteractionId?.trim()
+      if (focus && !checkedDecidedFallback && !items.value.some((item) => item.interactionId === focus)) {
+        checkedDecidedFallback = true
+        scope.value = 'decided'
+      }
+    }
   } catch {
     if (current === generation) loadError.value = '工作流审批加载失败，请刷新重试。'
   } finally {
@@ -224,6 +252,15 @@ onMounted(() => { void load() })
   align-items: center;
 }
 
+.section-heading--mobile {
+  margin-bottom: 12px;
+}
+
+.section-actions--mobile {
+  width: 100%;
+  justify-content: space-between;
+}
+
 .workflow-approvals__filters {
   display: inline-flex;
   gap: 4px;
@@ -262,6 +299,11 @@ onMounted(() => { void load() })
   padding: 12px 14px;
   border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.18));
   border-radius: 12px;
+
+  &.is-focused {
+    border-color: var(--brand-primary);
+    box-shadow: 0 0 0 1px var(--brand-primary);
+  }
 }
 
 .approval-main {

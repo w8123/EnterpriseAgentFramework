@@ -174,6 +174,7 @@ describe('resolveActiveMenu', () => {
     ['/model', '/model/instances'],
     ['/automations', '/automations'],
     ['/automations/demo', '/automations'],
+    ['/evolution', '/evolution'],
     ['/runops/automations', '/automations'],
     ['/runops/trace-1', '/run-center'],
     ['/runops/evals/agent-1', '/run-center'],

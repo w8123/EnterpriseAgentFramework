@@ -38,7 +38,9 @@ export const developerShots = [
   }),
   devPage('dev-new-project', '接入项目：生成接入令牌', '/registry/projects', async page => {
     await page.getByRole('button', { name: '接入项目' }).click()
-    await settle(page, 1000)
+    await settle(page, 600)
+    await page.getByRole('button', { name: '手动接入' }).click()
+    await settle(page, 800)
     await page.getByPlaceholder('如：智能客服平台').fill('订单系统')
     await page.getByPlaceholder('如：customer-service').fill('order-service')
     await page.getByPlaceholder('http://localhost:8080').fill('http://192.168.1.20:8080')
@@ -83,7 +85,7 @@ export const developerShots = [
   }),
   devPage('dev-ai-connections', '我的 AI 工具接入（平台账号）', '/me/ai-connections', null, 'my'),
   devPage('dev-page-assistant', '业务页面工作台', '/registry/projects/yudao-erp/page-assistant'),
-  devPage('dev-retrofit', '用 AI 改造业务能力', '/registry/projects/yudao-erp/capability-retrofit'),
+  devPage('dev-retrofit', 'AI 改造记录', '/registry/projects/yudao-erp/retrofit-records'),
   devPage('dev-mcp-new', '新建 MCP 服务', '/mcp-hub/publications', async page => {
     await page.getByRole('button', { name: '新建 MCP 服务' }).click()
     await settle(page, 1000)

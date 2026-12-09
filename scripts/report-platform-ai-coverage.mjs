@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { buildInventory } from './inventory-human-api-operations.mjs'
 
 // Each link means a related AI tool exists, not that the entire human task is
@@ -314,7 +314,10 @@ export const LINKS = [
   ['POST', '/api/ai-coding-console/tasks/{}/cancel', 'reachai_ai_coding_task_cancel', '操作人记为当前账号'],
   ['POST', '/api/ai-coding-console/tasks/{}/questions/{}/answer', 'reachai_ai_coding_question_answer', '回答人记为当前账号'],
   ['POST', '/api/ai-coding-console/tasks/{}/acceptance-verification', 'reachai_ai_coding_task_get', 'view=ACCEPTANCE_READINESS'],
-  ['GET', '/api/ai-coding-console/tasks/{}/capability-retrofit', 'reachai_ai_coding_task_get', 'view=DETAIL 含勾选问题和改造报告；能力评审状态见 view=ACCEPTANCE_READINESS'],
+  ['GET', '/api/registry/projects/{}/retrofit-records', 'reachai_retrofit_records', '按项目平台读权限列出 AI 改造记录与实时契约对账汇总'],
+  ['GET', '/api/registry/projects/{}/onboarding-checkpoint', 'reachai_onboarding_checkpoint', '按项目平台读权限读取接入检查点、模块选择、敏感接口确认结果与断线恢复提示词'],
+  ['GET', '/api/registry/projects/{}/retrofit-records/{}', 'reachai_retrofit_records', '传 recordCode 读取单条完整改造记录与能力实时对账状态'],
+  ['POST', '/api/registry/projects/{}/retrofit-records/sdk-sync', 'reachai_retrofit_record', '设 triggerSdkSync=true 在汇报或更新记录后触发签名 SDK 同步并对账'],
   ['GET', '/api/compliance/erasure-requests/{}', 'reachai_memory_erasure_get', '合规管理员只读'],
   ['POST', '/api/compliance/erasure-requests', 'reachai_memory_erasure_execute_approved_create', 'MEMORY_ERASURE_REQUEST 本人审核，冻结租户、运行时用户、原因和请求键；结果未知不重发'],
   ['POST', '/api/compliance/erasure-requests/{}/retry', 'reachai_memory_erasure_retry', '只重新处理未完成的数据域'],
@@ -334,6 +337,25 @@ export const LINKS = [
   ['POST', '/api/workflows/studio/read-only-trials', 'reachai_workflow_trial_read_only', '仅已保存草稿和服务端确认的只读节点；固定 trialId，结果未知先查状态'],
   ['GET', '/api/runops/traces/recent', 'reachai_runs_list', '支持部分筛选'],
   ['GET', '/api/runops/traces/{}', 'reachai_run_get', '读取运行详情'],
+  ['GET', '/api/agents/{}/sdk-readiness', 'reachai_agent_sdk_readiness', '按项目的 Agent、Workflow 与平台读取权限诊断代码定义 Agent 就绪状态'],
+  ['GET', '/api/agents/sdk-registration-attempts', 'reachai_agent_sdk_registration_attempts', '按项目的 Agent 与平台读取权限查看尚未就绪的 Java SDK 登记尝试'],
+  ['GET', '/api/workflows/{}/external-api', 'reachai_workflow_external_api_get', '按项目 Workflow 读权限查看对外 API 开关与脱敏状态，不含密钥'],
+  ['GET', '/api/workflows/{}/external-api/keys', 'reachai_workflow_external_api_keys_list', '按项目 Workflow 读权限查看多 API Key 列表（仅含密钥提示）'],
+  ['GET', '/api/platform/http-egress-hosts', 'reachai_http_egress_hosts_list', '要求平台级 platform:admin，只读内网出站白名单'],
+  ['GET', '/api/platform/project-resource-grants/{}', 'reachai_project_resource_grants_get', '按项目平台读权限查看模型、执行器与知识库别名授权'],
+  ['GET', '/api/mcp/usage/cost', 'reachai_mcp_usage_cost', '要求 mcp-hub:read，运行记录部分按 runops:read'],
+  ['GET', '/api/mcp/usage/routes', 'reachai_mcp_usage_routes', '要求 mcp-hub:read，运行记录部分按 runops:read'],
+  ['GET', '/api/mcp/usage/activity', 'reachai_mcp_usage_activity', '要求 mcp-hub:read，按项目范围读取用户操作统计'],
+  ['GET', '/api/mcp/usage/activity/insights', 'reachai_mcp_usage_activity_insights', '要求 mcp-hub:read，按项目范围只读主动感知归纳结果'],
+  ['GET', '/api/mcp/employee-access/by-project', 'reachai_mcp_employee_access_by_project', '按项目要求 mcp-hub:read，只读员工 MCP 发布聚合状态'],
+  ['GET', '/model/instances/{}/price', 'reachai_model_price_get', '先核对实例所属项目的模型读取权限，再只读模型单价'],
+  ['GET', '/api/ai-coding-console/projects/{}/credential-policy', 'reachai_ai_coding_credential_policy_get', '按项目平台或 Workflow 读权限只读 AI 编码凭据策略；修改保留给人'],
+  ['GET', '/api/platform/personal-memory-identity-links', 'reachai_personal_memory_identity_links', '要求平台级管理员与全局业务用户管理权限，只读跨系统记忆身份关联'],
+  ['GET', '/api/agents/{}/learned-flows', 'reachai_agent_learned_flows', '按 Agent 所属项目读权限只读直达流程沉淀列表'],
+  ['GET', '/api/learned-flows/pending', 'reachai_learned_flows_pending', '按已授权项目范围只读待确认直达流程沉淀汇总'],
+  ['GET', '/api/registry/projects/{}/page-workbench/pages/{}/actions/{}/effect-review', 'reachai_page_action_effect_review_get', '要求项目嵌入管理与 Workflow 发布权限，只读页面动作影响面契约与审核记录'],
+  ['GET', '/api/runtime/project-evals', 'reachai_project_evals_summary', '按已授权项目范围只读业务系统自动评测配置与最近结果'],
+  ['GET', '/api/runtime/evals/v2/evaluator-suites', 'reachai_eval_evaluator_suites', '要求全局评测权限，只读 EvalOps v2 裁判套件列表'],
 ]
 
 // Request sites deliberately left without a platform AI tool, each with its reason. "not-yet" marks work still
@@ -344,7 +366,6 @@ const SECRET_ONCE = ['secret-shown-once', '会生成只展示一次给人的密�
 const HUMAN_DECISION = ['human-decision', '人对 AI 或员工操作的批准、验收或合规签署，AI 不能替人决定']
 export const UNOPENED = {
   'GET /api/ai-assist/projects/{}/onboarding-manifest': ['secret-shown-once', '接入清单含项目的 AI Coding 密钥，只给项目维护人看'],
-  'GET /api/ai-coding-console/projects/{}/credential-policy': ['not-yet', 'AI 编码凭据策略读取尚未开放；修改保留给人'],
   'POST /api/scan-projects/{}/manual-http-apis/import/preview': ['covered-elsewhere', '只解析文档、不写库；智能体能直接读文档，用 reachai_http_apis_upload 上传整理好的接口'],
   'POST /api/scan-projects/{}/manual-http-apis/import/platform-preview': ['covered-elsewhere', '只读取 Dify 应用 / n8n Webhook 列成候选接口、不写库；智能体可以用 reachai_http_apis_upload 上传整理好的接口'],
   'DELETE /api/scan-projects/{}/manual-http-apis/{}': ['human-only', '删除手工来源可能让已接纳的 API 变成来源缺失、无法调用，留给人在详情页确认'],
@@ -355,6 +376,12 @@ export const UNOPENED = {
   'GET /api/platform/embed/chat-events': ['human-only', '终端用户的嵌入聊天内容，暂不向 AI 开放'],
   'GET /api/platform/embed/page-actions/catalog/{}/references': ['covered-elsewhere', '接口目前固定返回空列表，无可读内容'],
   'GET /api/skills/{}/versions/{}/package': ['covered-elsewhere', '下载整包二进制；AI 用 reachai_skill_file_preview 逐个读取包内文件'],
+  'GET /api/skills/{}/agent-bindings': ['not-yet', '查询 Skill 已绑定的 Agent 列表尚未单独开放为平台工具；AI 可通过 Agent 详情查看绑定'],
+  'PATCH /api/skills/{}': ['not-yet', '修改 Skill 显示名与简介元数据尚未开放为平台工具'],
+  'POST /api/skills/author': ['not-yet', '在线编写并可选直接发布新 Skill 尚未接入平台 AI 审批链路；AI 可用 reachai_skill_package_import 或 reachai_skill_capture_create 创建待评审版本'],
+  'POST /api/skills/{}/versions/{}/edit': ['not-yet', '在线编辑 Skill 版本文件并生成新版本尚未接入平台 AI 审批链路；AI 可用 reachai_skill_package_import 导入新版本'],
+  'POST /api/skills/{}/versions/{}/approve-and-publish': ['covered-elsewhere', '人在页面一键审核并发布快捷入口；AI 须经 reachai_skill_version_request_review 与 reachai_skill_version_request_lifecycle 申请本人审核'],
+  'POST /api/skills/{}/versions/{}/download-links': ['secret-shown-once', '签发带 HMAC 签名的临时 Skill 整包下载直链，供人分发给外部工具，不交给 AI'],
   'PATCH /api/ai-assist/projects/{}/ai-coding-access': ['secret-shown-once', '开关项目 AI Coding 密钥，密钥只给人'],
   'POST /api/a2a-hub/credentials/{}:revoke': A2A_FROZEN,
   'POST /api/a2a-hub/credentials/{}:rotate': A2A_FROZEN,
@@ -380,6 +407,10 @@ export const UNOPENED = {
   'PUT /api/a2a-hub/trust-profiles/{}': A2A_FROZEN,
   'POST /api/ai-assist/projects/{}/agents/provision': ['not-yet', '创建页面副驾驶 Agent 并发布线上配置，需要先设计本人审核'],
   'POST /api/ai-coding-console/tasks/{}/acceptance': HUMAN_DECISION,
+  'PATCH /api/registry/projects/{}/retrofit-records/{}': ['human-decision', '团队人工评审备注与归档由人在页面维护；AI 用 reachai_retrofit_record 更新本人提交的改造记录'],
+  'PUT /api/registry/projects/{}/onboarding-checkpoint/module-selection': ['human-decision', '开发者在项目接入工作台勾选确认要接入的业务模块；AI 只在获得开发者明确同意后汇报选择结果'],
+  'POST /api/registry/projects/{}/onboarding-checkpoint/risk-decisions': ['human-decision', '敏感写接口是否跳过或保留审批由开发者确认，AI 不能自行放行'],
+  'POST /api/registry/projects/{}/onboarding-checkpoint/open': HUMAN_DECISION,
   'POST /api/ai-coding-console/tasks/{}/claim-codes': ['secret-shown-once', '由人签发绑定任务的一次性 MCP 领取码'],
   'POST /api/ai-coding-console/tasks/{}/managed-execution': ['human-only', '启动托管执行会在沙箱里运行编码智能体，由人启动'],
   'POST /api/ai-coding-console/tasks/{}/managed-execution/approvals/{}:resolve': HUMAN_DECISION,
@@ -392,6 +423,10 @@ export const UNOPENED = {
   'POST /api/me/ai-approvals/{}/approve': HUMAN_DECISION,
   'POST /api/me/ai-approvals/{}/reject': HUMAN_DECISION,
   'POST /api/me/ai-connections': SECRET_ONCE,
+  'POST /api/me/ai-connections/{}/enable': ['human-only', '重新启用已停用的 AI 连接会恢复凭据调用权限，仅限账号本人在浏览器确认'],
+  'PUT /api/me/ai-connections/{}': ['human-only', '修改 AI 连接名称或延长凭据有效期仅限账号本人在页面操作，禁止 AI 自行续期'],
+  'DELETE /api/me/ai-connections/{}': ['human-only', '彻底删除 AI 连接记录由账号本人在页面操作；AI 可用 reachai_my_ai_connection_revoke 吊销连接'],
+  'POST /api/me/ai-connections/{}/sync-permissions': ['human-only', '同步连接权限快照会扩大已发放凭据的委托范围，仅限账号本人在浏览器确认，禁止 AI 自行提权'],
   'GET /api/me/workflow-approvals': ['human-only', '工作流人工确认的待办只给审批人本人在页面上处理'],
   'GET /api/me/workflow-approvals/count': ['human-only', '侧边栏待办角标，随待办页面一起只给人'],
   'GET /api/me/workflow-approvals/approver-options': ['covered-elsewhere', '审批人选项只服务于 Studio 配置面板；AI 改草稿时直接写账号名或角色编码'],
@@ -405,23 +440,20 @@ export const UNOPENED = {
   'GET /api/platform/auth/sso/providers': ['session', '登录页上的「用业务系统账号登录」按钮，给人登录用'],
   'GET /api/platform/sso-providers': ['human-only', '业务系统登录配置，由管理员在认证源页面维护'],
   'PUT /api/platform/sso-providers/{}': ['human-only', '业务系统登录含 Client Secret，由管理员配置'],
-  'GET /api/mcp/usage/cost': ['not-yet', 'AI 使用费用汇总尚未开放给 AI 工具'],
+  'GET /api/platform/auth/im-sso/providers': ['session', '企微/飞书移动端网页免登入口与待绑定状态，给人登录用'],
+  'GET /api/platform/im-sso-providers': ['human-only', '企微/飞书移动端免登配置，由管理员在认证源页面维护'],
+  'PUT /api/platform/im-sso-providers/{}': ['human-only', '企微/飞书移动端免登含应用 Secret，由管理员配置'],
   'GET /api/mcp/usage/audit-export': ['human-only', '审计记录导出给管理人员下载留档，不交给 AI'],
-  'GET /api/mcp/usage/activity': ['not-yet', '员工在业务系统里的操作统计尚未开放给 AI 工具'],
-  'GET /api/mcp/usage/activity/insights': ['not-yet', '主动感知归纳结果尚未开放给 AI 工具'],
   'POST /api/mcp/usage/activity/insights/generate': ['not-yet', '重新归纳会调用模型并改写待定结论，需要先设计本人审核'],
   'PUT /api/mcp/usage/activity/insights/{}': ['human-decision', '推荐给员工的快捷操作由管理人员决定'],
   'DELETE /api/mcp/usage/activity/insights/{}': ['human-decision', '删除归纳结论由管理人员决定'],
   'PUT /api/mcp/usage/activity/settings': ['human-decision', '采集范围和隐私设置由管理人员决定'],
-  'GET /api/mcp/employee-access/by-project': ['not-yet', '按项目查询员工发布的只读聚合视图，管理台接入进度使用'],
-  'GET /model/instances/{}/price': ['not-yet', '模型价格读取尚未开放给 AI 工具'],
   'PUT /model/instances/{}/price': ['not-yet', '修改模型价格尚未接入模型实例审核'],
   'POST /api/platform/embed/page-actions/catalog/{}/debug': ['human-only', '在真实页面上调试页面动作'],
   'POST /api/platform/registry-enrollments': SECRET_ONCE,
   'POST /api/runtime/debug-sessions': ['human-only', '交互式调试会话由人在 Studio 里驱动；AI 用只读试运行'],
   'POST /api/runtime/debug-sessions/{}/submit': ['human-only', '交互式调试会话由人在 Studio 里驱动'],
   'POST /api/workflows/studio/debug-node': ['human-only', '单节点调试会真实调用节点；AI 用只读试运行'],
-  'GET /api/platform/personal-memory-identity-links': ['not-yet', '记忆身份关联列表读取尚未开放'],
   'POST /api/platform/personal-memory-identity-links': HUMAN_DECISION,
   'POST /api/platform/personal-memory-identity-links/{}/revoke': HUMAN_DECISION,
   'POST /model/chat': ['human-only', '模型对话试玩；AI 工具本身就是模型，连通性测试已开放'],
@@ -436,24 +468,18 @@ export const UNOPENED = {
   'PUT {}{}{}': ['covered-elsewhere', '员工门户的本人记忆更新接口（资源路径可配置），AI 用 reachai_my_memory_* 工具'],
   'DELETE {}{}{}': ['covered-elsewhere', '员工门户的本人记忆删除接口（资源路径可配置），AI 用 reachai_my_memory_* 工具'],
   'GET /api/employee-portal{}': ['covered-elsewhere', '工作台使用员工门户的独立业务会话读取本人资料、开放能力、调用与审批；不把平台权限转为业务身份'],
-  'GET /api/platform/http-egress-hosts': ['not-yet', '内网出站地址白名单读取尚未开放给 AI 工具'],
   'POST /api/platform/http-egress-hosts': ['human-only', '内网出站地址白名单涉及 SSRF 边界，由平台管理员在控制台维护'],
   'DELETE /api/platform/http-egress-hosts/{}': ['human-only', '内网出站地址白名单涉及 SSRF 边界，由平台管理员在控制台维护'],
-  'GET /api/agents/sdk-registration-attempts': ['not-yet', 'Java SDK Agent 登记尝试记录读取尚未开放给 AI 工具'],
-  'GET /api/agents/{}/sdk-readiness': ['not-yet', 'Java SDK Agent 就绪状态读取尚未开放给 AI 工具'],
-  'GET /api/platform/project-resource-grants/{}': ['not-yet', '项目资源别名授权读取尚未开放给 AI 工具'],
   'PUT /api/platform/project-resource-grants/{}': ['human-only', '项目模型、知识库与只读执行器别名授权涉及资源访问边界，由平台管理员在控制台维护'],
   'DELETE /api/platform/project-resource-grants/{}': ['human-only', '重置项目资源别名授权涉及资源访问边界，由平台管理员在控制台维护'],
   'PUT /api/workflows/{}/sdk-param-overrides': ['not-yet', '代码定义 Workflow 的白名单安全参数热调尚未开放给 AI 工具'],
-  'GET /api/agents/{}/learned-flows': ['not-yet', '直达流程沉淀列表读取尚未开放给 AI 工具'],
-  'GET /api/learned-flows/pending': ['not-yet', '待确认直达流程汇总读取尚未开放给 AI 工具'],
   'POST /api/agents/{}/learned-flows/draft': ['not-yet', '生成直达流程草稿尚未开放给 AI 工具'],
   'POST /api/agents/{}/learned-flows/enable': HUMAN_DECISION,
-  'GET /api/mcp/usage/routes': ['not-yet', '路由耗时与命中分布统计尚未开放给 AI 工具'],
-  'GET /api/registry/projects/{}/page-workbench/pages/{}/actions/{}/effect-review': ['not-yet', '页面动作影响面审核记录读取尚未开放给 AI 工具'],
+  'GET /api/flow-evolution/overview': ['not-yet', '流程进化热力总览尚未开放给 AI 工具；可用 reachai_learned_flows_pending 读取待确认候选'],
+  'POST /api/flow-evolution/crystallize': HUMAN_DECISION,
+  'PUT /api/flow-evolution/projects/{}/auto-enable': HUMAN_DECISION,
   'POST /api/registry/projects/{}/page-workbench/pages/{}/actions/{}/effect-review': HUMAN_DECISION,
   'POST /api/registry/projects/{}/page-workbench/pages/{}/actions/{}/effect-review/revoke': HUMAN_DECISION,
-  'GET /api/runtime/project-evals': ['not-yet', '按业务系统的自动评测配置与结果读取尚未开放给 AI 工具'],
   'POST /api/runtime/project-evals/{}/platform-account': ['human-only', '启用或重置平台评测账号由管理员在控制台操作'],
   'POST /api/runtime/project-evals/{}/questions': ['not-yet', '自动评测出题触发尚未开放给 AI 工具'],
   'POST /api/runtime/project-evals/{}/runs': ['not-yet', '自动评测手动运行触发尚未开放给 AI 工具'],
@@ -463,14 +489,11 @@ export const UNOPENED = {
   'POST /api/workflows/http-api-flows/credential-refresh': ['not-yet', '批量刷新 HTTP API 流程凭据尚未开放给 AI 工具'],
   'POST /api/workflows/http-api-flows/names': ['not-yet', '为 HTTP API 流程生成中文名称建议尚未开放给 AI 工具'],
   'DELETE /api/workflows/{}': ['human-only', '永久删除 Workflow 定义及关联对外 API 配置，留给人在控制台确认'],
-  'GET /api/workflows/{}/external-api': ['not-yet', '读取 Workflow 对外 API 开关与脱敏状态尚未开放给 AI 工具'],
   'PUT /api/workflows/{}/external-api': ['secret-shown-once', '开启 Workflow 对外 API 首次会签发仅展示一次的访问密钥，不交给 AI'],
   'POST /api/workflows/{}/external-api/rotate-secret': SECRET_ONCE,
-  'GET /api/workflows/{}/external-api/keys': ['not-yet', '读取 Workflow 对外多 API Key 列表（仅含密钥提示）尚未开放给 AI 工具'],
   'POST /api/workflows/{}/external-api/keys': SECRET_ONCE,
   'DELETE /api/workflows/{}/external-api/keys/{}': ['not-yet', '吊销 Workflow 对外 API Key 尚未接入本人审核工具'],
   'POST /api/automations/{}:rotate-webhook-secret': SECRET_ONCE,
-  'GET /api/runtime/evals/v2/evaluator-suites': ['not-yet', '读取 EvalOps v2 裁判套件列表尚未开放给 AI 工具'],
   'POST /api/runtime/evals/v2/evaluator-suites': ['not-yet', '创建 EvalOps v2 裁判套件尚未开放给 AI 工具'],
   'POST /api/employee-portal/workflows/{}/run': ['covered-elsewhere', '员工个人页使用独立业务会话运行开放给员工的工作流应用，不把平台权限转为业务身份'],
   'POST /api/employee-portal/workflows/{}/files/upload': ['covered-elsewhere', '员工个人页使用独立业务会话上传工作流临时文件，平台 AI 通过 /mcp/platform/uploads 上传'],
@@ -542,14 +565,23 @@ export function makeReport(inventory, registeredTools, links = LINKS, storageCla
   }
 }
 
-export function registeredPlatformTools(source) {
+export function readPlatformToolSources(root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')) {
+  const dir = path.join(root,
+    'reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/application/platform')
+  return fs.readdirSync(dir)
+    .filter(name => name.endsWith('.java'))
+    .sort()
+    .map(name => fs.readFileSync(path.join(dir, name), 'utf8'))
+    .join('\n')
+}
+
+export function registeredPlatformTools(source = readPlatformToolSources()) {
   return new Set([...source.matchAll(/new Tool\("([A-Za-z0-9_]+)"/g)].map(match => match[1]))
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const root = process.cwd()
-  const source = fs.readFileSync(path.join(root,
-    'reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/application/platform/McpPlatformProtocolService.java'), 'utf8')
+  const source = readPlatformToolSources(root)
   const report = makeReport(buildInventory(root), registeredPlatformTools(source))
   if (process.argv.includes('--json')) {
     console.log(JSON.stringify(report, null, 2))

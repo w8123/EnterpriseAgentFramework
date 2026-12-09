@@ -8,6 +8,7 @@ import com.enterprise.ai.control.identity.BusinessUserSyncService;
 import com.enterprise.ai.control.identity.BusinessUserSyncService.AttestedBusinessUser;
 import com.enterprise.ai.control.identity.BusinessUserSyncService.BusinessUserDisabledException;
 import com.enterprise.ai.control.identity.BusinessUserSyncService.SyncedBusinessUser;
+import com.enterprise.ai.control.identity.ImIdentityBindingService;
 import com.enterprise.ai.control.identity.PlatformAuthAuditService;
 import com.enterprise.ai.control.identity.PlatformExternalLoginService;
 import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService.EmployeeOwner;
@@ -67,6 +68,12 @@ public class BusinessSsoService {
     private final PlatformAuthAuditService audit;
     private final EmployeeBusinessTokens employeeTokens;
     private final Clock clock;
+    private ImIdentityBindingService imIdentityBindings;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setImIdentityBindings(ImIdentityBindingService imIdentityBindings) {
+        this.imIdentityBindings = imIdentityBindings;
+    }
     private final Map<String, PendingLogin> states = new ConcurrentHashMap<>();
     private final PasswordLoginAttempts passwordAttempts =
             new PasswordLoginAttempts(10_000, MAX_PASSWORD_FAILURES, MAX_IP_PASSWORD_FAILURES, PASSWORD_LOCK);
@@ -191,9 +198,14 @@ public class BusinessSsoService {
             if (employeeTokens != null) {
                 employeeTokens.signedIn(provider, "default", externalUserId, businessToken);
             }
-            return new Outcome("/", console.get().cookies());
+            List<String> cookies = new ArrayList<>(console.get().cookies());
+            if (imIdentityBindings != null) {
+                imIdentityBindings.consumeAndTryBindPlatformUser(request, console.get().userId())
+                        .ifPresent(cookies::add);
+            }
+            return new Outcome("/", List.copyOf(cookies));
         }
-        return employeeLogin(provider, externalUserId, userName, ip, businessToken);
+        return employeeLogin(provider, externalUserId, userName, request, ip, businessToken);
     }
 
     /**
@@ -437,8 +449,8 @@ public class BusinessSsoService {
         return null;
     }
 
-    private Outcome employeeLogin(BusinessSsoProvider provider, String externalUserId, String userName, String ip,
-                                  String businessToken) {
+    private Outcome employeeLogin(BusinessSsoProvider provider, String externalUserId, String userName,
+                                  HttpServletRequest request, String ip, String businessToken) {
         String system = provider.projectCode();
         SyncedBusinessUser synced = userSync.syncKeepingRoles(new AttestedBusinessUser(
                 null, system, externalUserId, null, userName, List.of()));
@@ -454,9 +466,14 @@ public class BusinessSsoService {
         if (employeeTokens != null) {
             employeeTokens.signedIn(provider, synced.tenantId(), synced.externalUserId(), businessToken);
         }
+        List<String> cookies = new ArrayList<>();
+        if (imIdentityBindings != null) {
+            imIdentityBindings.consumeAndTryBindBusinessUser(request, synced.businessUserId())
+                    .ifPresent(cookies::add);
+        }
         audit.record(null, "EMPLOYEE_SSO_LOGIN_SUCCEEDED", "BUSINESS_USER", String.valueOf(synced.businessUserId()),
                 details(provider.code(), system, externalUserId, synced.externalUserName(), ip, null));
-        return new Outcome("/my/ai-tools#ticket=" + ticket.value(), List.of());
+        return new Outcome("/my/ai-tools#ticket=" + ticket.value(), List.copyOf(cookies));
     }
 
     private Outcome failed(String providerCode, String externalUserId, String userName, String ip, String reason) {

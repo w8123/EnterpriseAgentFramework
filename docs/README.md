@@ -61,7 +61,7 @@ ReachAI 让员工用一句话操作企业里的业务系统：在业务系统右
 9. [在业务页面嵌入助手](developer/embed-chat.md)
 10. [发布 MCP 服务给员工](developer/publish-mcp.md)
 11. [交给我的 AI：让 Codex、Claude Code 帮你干活](developer/ai-tool-handoff.md)
-12. [用 AI 改造业务能力](developer/retrofit.md)
+12. [AI 改造记录：用自己的 AI 改造并沉淀方案](developer/retrofit.md)
 13. [创建知识库](developer/knowledge-base.md)
 14. [芋道 ERP 接入实战](developer/yudao-example.md)
 15. [开发者常见问题](developer/troubleshooting.md)

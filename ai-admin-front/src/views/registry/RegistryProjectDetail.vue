@@ -23,14 +23,34 @@
       </template>
       <template #actions>
         <div class="project-header-actions">
-          <el-button v-if="project && businessPageUrl" class="business-system-entry" tag="a" :href="businessPageUrl" target="_blank" rel="noopener noreferrer" type="primary" :icon="TopRight">
+          <LiquidGlassButton
+            v-if="project && businessPageUrl"
+            class="business-system-entry"
+            source="wallpaper"
+            tag="a"
+            :href="businessPageUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            type="primary"
+            :icon="TopRight"
+          >
             打开业务系统
-          </el-button>
-          <el-tooltip v-else-if="project" :content="canWriteProject ? '先填写业务系统的前端页面地址，保存后即可跳转。' : '请联系项目管理员填写业务系统页面地址。'" placement="top">
+          </LiquidGlassButton>
+          <el-tooltip
+            v-else-if="project"
+            :content="canWriteProject ? '先填写业务系统的前端页面地址，保存后即可跳转。' : '请联系项目管理员填写业务系统页面地址。'"
+            placement="top"
+          >
             <span class="business-system-entry-wrap">
-              <el-button class="business-system-entry" type="primary" :icon="TopRight" :disabled="!canWriteProject" @click="openEditDialog">
-                {{ canWriteProject ? '配置业务系统地址' : '业务系统地址未配置' }}
-              </el-button>
+              <LiquidGlassButton
+                class="business-system-entry"
+                source="wallpaper"
+                :icon="Link"
+                :disabled="!canWriteProject"
+                @click="openEditDialog"
+              >
+                {{ canWriteProject ? '配置系统地址' : '系统地址未配置' }}
+              </LiquidGlassButton>
             </span>
           </el-tooltip>
           <AiHandoffButton v-if="project?.projectCode" scenario="doctor-project" :context="{ projectCode: project.projectCode }" />
@@ -114,9 +134,14 @@
         </template>
       </LiquidGlassNotice>
 
-      <SdkAgentReadinessPanel v-if="projectSection === 'overview' && isSdkBackedProject && project && project.projectCode === projectCode && projectCode"
-        :project-id="project.id" :project-code="projectCode" :show-resource-grants-action="true"
-        :refresh-trigger="sdkReadinessRefresh" @open-resource-grants="openResourceGrants" />
+      <ProjectCodeAgentNotice
+        v-if="projectSection === 'overview' && isSdkBackedProject && project && project.projectCode === projectCode && projectCode"
+        :project-id="project.id"
+        :project-code="projectCode"
+        :refresh-trigger="sdkReadinessRefresh"
+        @open-detail="codeAgentDrawerVisible = true"
+        @open-resource-grants="openResourceGrants"
+      />
       <section v-if="projectSection === 'overview'" class="workbench-grid" aria-label="项目工作入口">
         <LiquidGlassCard
           v-for="group in workbenchGroups"
@@ -670,6 +695,24 @@
       </template>
     </GlassDialog>
 
+    <AppDrawer
+      v-model="codeAgentDrawerVisible"
+      title="代码 Agent 接入状态"
+      description="核对代码声明的 Agent 修订、模型授权、Workflow 线上版本及业务方法契约接纳状态。"
+      size="680px"
+      destroy-on-close
+    >
+      <SdkAgentReadinessPanel
+        v-if="codeAgentDrawerVisible && isSdkBackedProject && project && project.projectCode === projectCode && projectCode"
+        presentation="plain"
+        :project-id="project.id"
+        :project-code="projectCode"
+        :show-resource-grants-action="true"
+        :refresh-trigger="sdkReadinessRefresh"
+        @open-resource-grants="openResourceGrants"
+      />
+    </AppDrawer>
+
     <ProjectResourceGrantsDrawer
       v-model="resourceGrantsDrawerVisible"
       :project-id="project?.id || null"
@@ -685,6 +728,7 @@
 
 <script setup lang="ts">
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
+import AppDrawer from '@/components/common/AppDrawer.vue'
 import GlassDialog from '@/components/common/GlassDialog.vue'
 import GlassInfoItem from '@/components/common/GlassInfoItem.vue'
 import GlassSectionHeader from '@/components/common/GlassSectionHeader.vue'
@@ -734,6 +778,7 @@ import { useRegistryProjectDetailNavigation } from '@/views/registry/composables
 import { useRegistryProjectDetailUiState } from '@/views/registry/composables/useRegistryProjectDetailUiState'
 import { useRegistryProjectWorkbench } from '@/views/registry/composables/useRegistryProjectWorkbench'
 import ProjectRouteMissingState from '@/views/registry/components/ProjectRouteMissingState.vue'
+import ProjectCodeAgentNotice from '@/views/registry/components/ProjectCodeAgentNotice.vue'
 import SdkAgentReadinessPanel from '@/views/registry/components/SdkAgentReadinessPanel.vue'
 import ProjectResourceGrantsDrawer from '@/views/registry/components/ProjectResourceGrantsDrawer.vue'
 import ProjectWorkbenchLoadErrorState from '@/views/registry/components/ProjectWorkbenchLoadErrorState.vue'
@@ -753,6 +798,7 @@ const aiCodingDialogTab = ref<'overview' | 'endpoints' | 'credentials'>('overvie
 const editOpenapiFileInput = ref<HTMLInputElement | null>(null)
 const instancePage = ref(1)
 const instancePageSize = ref(10)
+const codeAgentDrawerVisible = ref(false)
 const resourceGrantsDrawerVisible = ref(false)
 const resourceGrantsInitialModelAlias = ref('')
 const resourceGrantsInitialExecutorAlias = ref('')
@@ -959,6 +1005,11 @@ const headerMetaItems = computed<HeaderMetaItem[]>(() => {
     },
     { key: 'owner', label: '负责人', value: project.value.owner || '-' },
   ]
+})
+
+watch(projectCode, () => {
+  codeAgentDrawerVisible.value = false
+  resourceGrantsDrawerVisible.value = false
 })
 
 onMounted(refresh)

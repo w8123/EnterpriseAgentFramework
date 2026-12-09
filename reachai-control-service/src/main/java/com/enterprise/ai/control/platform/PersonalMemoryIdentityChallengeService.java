@@ -77,11 +77,17 @@ public class PersonalMemoryIdentityChallengeService {
             throw invalidChallenge();
         }
         Pending pending = candidates.get(0);
-        Issued source = sessions.sessionByDigest(pending.sourceDigest()).orElseThrow(PersonalMemoryIdentityChallengeService::invalidChallenge);
-        if (source.value().equals(target.value())) throw invalidChallenge();
+        Issued source = validateLiveSession(
+                sessions.sessionByDigest(pending.sourceDigest()).orElseThrow(PersonalMemoryIdentityChallengeService::invalidChallenge),
+                PersonalMemoryIdentityChallengeService::invalidChallenge);
+        if (source.value().equals(target.value())
+                || pending.sourceDigest().equals(AiToolConnectionService.sha256Hex(target.value()))) {
+            throw invalidChallenge();
+        }
         sessions.verifyAtCommit(() -> {
             if (!clock.instant().isBefore(pending.expiresAt())
-                    || !source.equals(liveSession(source.value())) || !target.equals(liveSession(target.value()))) {
+                    || !source.equals(liveSessionByDigest(pending.sourceDigest()))
+                    || !target.equals(liveSession(target.value()))) {
                 throw invalidChallenge();
             }
         });
@@ -93,7 +99,18 @@ public class PersonalMemoryIdentityChallengeService {
     }
 
     private Issued liveSession(String token) {
-        Issued session = sessions.session(token).orElseThrow(PersonalMemoryIdentityChallengeService::unauthorized);
+        return validateLiveSession(
+                sessions.session(token).orElseThrow(PersonalMemoryIdentityChallengeService::unauthorized),
+                PersonalMemoryIdentityChallengeService::unauthorized);
+    }
+
+    private Issued liveSessionByDigest(String digest) {
+        return validateLiveSession(
+                sessions.sessionByDigest(digest).orElseThrow(PersonalMemoryIdentityChallengeService::invalidChallenge),
+                PersonalMemoryIdentityChallengeService::invalidChallenge);
+    }
+
+    private Issued validateLiveSession(Issued session, java.util.function.Supplier<ResponseStatusException> errorFactory) {
         var chat = session.chat();
         var owner = session.owner();
         if (chat == null || owner == null || chat.sourceExpiresAt() == null
@@ -101,7 +118,7 @@ public class PersonalMemoryIdentityChallengeService {
                 || !Objects.equals(owner.tenantId(), normalizeTenant(chat.tenantId()))
                 || !Objects.equals(owner.appId(), chat.appId())
                 || !Objects.equals(owner.projectCode(), chat.projectCode())
-                || !Objects.equals(owner.externalUserId(), chat.externalUserId())) throw unauthorized();
+                || !Objects.equals(owner.externalUserId(), chat.externalUserId())) throw errorFactory.get();
         return session;
     }
 

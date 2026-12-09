@@ -1,33 +1,36 @@
 ﻿<template>
   <el-container
     class="main-layout"
-    :class="[`layout-${layoutMode}`, { 'is-dark': theme === 'dark' }]"
+    :class="[`layout-${layoutMode}`, { 'is-dark': theme === 'dark', 'is-mobile-shell': isMobileShell }]"
   >
     <template v-if="isPlatformWorkspaceReady">
-      <AppPageBackground v-if="!isStudioPage" />
+      <AppPageBackground v-if="!isStudioPage || isMobileShell" />
 
-      <el-aside v-if="!isStudioPage" :width="sidebarWidth" class="sidebar-aside">
+      <el-aside v-if="!isStudioPage && !isMobileShell" :width="sidebarWidth" class="sidebar-aside">
         <AppSidebar
           :collapsed="isSidebarCollapsed"
-          :hide-project-panel="hideSidebarProjectPanel"
           @toggle-collapse="toggleSidebar"
         />
       </el-aside>
 
       <el-container class="layout-workspace">
-        <div v-if="!isStudioPage && !hideBreadcrumb" class="breadcrumb-rail">
+        <MobileTopBar v-if="isMobileShell" :display-name="mobileDisplayName" :im-client="imClient" />
+        <div v-else-if="!isStudioPage && !hideBreadcrumb" class="breadcrumb-rail">
           <AppBreadcrumb />
         </div>
 
         <el-main ref="mainContent" class="main-content">
-          <router-view v-slot="{ Component }">
+          <MobileDesktopOnlyGate v-if="isMobileShell && !mobileRouteAllowed" />
+          <router-view v-else v-slot="{ Component }">
             <component :is="Component" :key="contentViewKey" class="main-content-page" />
           </router-view>
         </el-main>
+
+        <MobileTabBar v-if="isMobileShell" :items="mobileNavItems" />
       </el-container>
     </template>
 
-    <ExplorationStageDialog v-if="isPlatformAuthenticated" />
+    <ExplorationStageDialog v-if="isPlatformAuthenticated && !isMobileShell" />
   </el-container>
 </template>
 
@@ -39,12 +42,23 @@ import { useAppStore } from '@/store/app'
 import {
   isPlatformAuthenticated,
   isPlatformWorkspaceReady,
+  platformSessionUser,
 } from '@/auth/platformSession'
 import AppBreadcrumb from '@/components/common/AppBreadcrumb.vue'
 import ExplorationStageDialog from '@/components/common/ExplorationStageDialog.vue'
 import AppPageBackground from '@/components/common/AppPageBackground.vue'
 import AppSidebar from '@/components/common/AppSidebar.vue'
+import MobileDesktopOnlyGate from '@/components/mobile/MobileDesktopOnlyGate.vue'
+import MobileTabBar from '@/components/mobile/MobileTabBar.vue'
+import MobileTopBar from '@/components/mobile/MobileTopBar.vue'
 import { providePageProjectScope } from '@/composables/usePageProjectScope'
+import {
+  detectImClient,
+  isMobileShellForced,
+  isMobileUserAgent,
+  provideMobileShell,
+  resolveMobileNavItems,
+} from '@/utils/mobileShell'
 import { useResponsiveSidebar } from './useResponsiveSidebar'
 
 const { theme } = useTheme()
@@ -72,19 +86,33 @@ const layoutMode = computed<LayoutMode>(
   () => (route.meta.layoutMode as LayoutMode | undefined) ?? 'standard',
 )
 const isStudioPage = computed(() => layoutMode.value === 'studio')
-const { isSidebarCollapsed, toggleSidebar } = useResponsiveSidebar({
+const { isSidebarCollapsed, isNarrowViewport, toggleSidebar } = useResponsiveSidebar({
   // 窄屏（≤768px）默认收起侧栏；个别页面可用 compactSidebarOnNarrow: false 退出。
   compactOnNarrow: () => route.meta.compactSidebarOnNarrow !== false,
   collapsedPreference: () => appStore.sidebarCollapsed,
   togglePreference: () => appStore.toggleSidebar(),
 })
+const imClient = computed(() => detectImClient())
+const isMobileShell = computed(
+  () => (isMobileUserAgent() && isNarrowViewport.value) || route.query?.mobile === '1' || isMobileShellForced(),
+)
+provideMobileShell(isMobileShell)
+// Shell reads route.meta only (never route.path / route.name).
+const mobileRouteAllowed = computed(() => Boolean(route.meta.mobileSupported))
+const mobileDisplayName = computed(
+  () => platformSessionUser?.value?.displayName || platformSessionUser?.value?.username || '用户',
+)
+const mobileNavItems = computed(() =>
+  resolveMobileNavItems(
+    platformSessionUser?.value?.roles ?? [],
+    platformSessionUser?.value?.permissions ?? [],
+  ),
+)
 const sidebarWidth = computed(() =>
   isSidebarCollapsed.value
     ? 'var(--layout-sidebar-collapsed-width)'
     : 'var(--layout-sidebar-expanded-width)',
 )
-// Dashboard already sets meta.hideSidebarProjectPanel; the shell reads route meta only.
-const hideSidebarProjectPanel = computed(() => Boolean(route.meta.hideSidebarProjectPanel))
 const hideBreadcrumb = computed(() => Boolean(route.meta.hideBreadcrumb))
 
 </script>
@@ -92,9 +120,14 @@ const hideBreadcrumb = computed(() => Boolean(route.meta.hideBreadcrumb))
 <style scoped lang="scss">
 .main-layout {
   height: 100vh;
+  height: 100dvh;
   position: relative;
   overflow: hidden;
   background: var(--surface-page-canvas);
+}
+
+.main-layout.is-mobile-shell {
+  flex-direction: column;
 }
 
 .layout-workspace {

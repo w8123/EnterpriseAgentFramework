@@ -39,6 +39,29 @@ final class PlatformAiDelegationGrants {
         return List.copyOf(result);
     }
 
+    /**
+     * True when the owner's live account currently holds at least one valid permission grant or
+     * effective role that is not covered by the connection's stored delegation snapshot.
+     */
+    static boolean hasUncoveredPermissions(List<String> originalRoles,
+                                           List<PlatformPermissionGrant> originalGrants,
+                                           List<String> currentRoles,
+                                           List<PlatformPermissionGrant> currentGrants) {
+        List<PlatformPermissionGrant> effectiveCurrentGrants = intersect(currentGrants, currentGrants);
+        List<String> effectiveCurrentRoles = roles(currentRoles, currentRoles, effectiveCurrentGrants);
+        if (originalRoles == null || originalGrants == null) {
+            return !effectiveCurrentGrants.isEmpty() || !effectiveCurrentRoles.isEmpty();
+        }
+        List<PlatformPermissionGrant> delegatedGrants = intersect(originalGrants, effectiveCurrentGrants);
+        for (PlatformPermissionGrant target : effectiveCurrentGrants) {
+            boolean covered = delegatedGrants.stream()
+                    .anyMatch(held -> Objects.equals(target, intersect(held, target)));
+            if (!covered) return true;
+        }
+        List<String> delegatedRoles = roles(originalRoles, effectiveCurrentRoles, delegatedGrants);
+        return !effectiveCurrentRoles.stream().allMatch(delegatedRoles::contains);
+    }
+
     private static PlatformPermissionGrant intersect(PlatformPermissionGrant left,
                                                      PlatformPermissionGrant right) {
         if (left == null || right == null) return null;

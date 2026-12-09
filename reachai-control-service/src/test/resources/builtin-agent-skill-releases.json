@@ -1,4 +1,12 @@
 {
+  "reachai-onboarding@0.6.14": {
+    "sourceSha256": "77b28899c5e534e8596b966cc055e49f679b40d29c70b951faf2888fe1872c86",
+    "contentTreeSha256": "25e03d73adf8e3d2b14dfb096bd55f97531454c2389db4abba60c96a0040efbb"
+  },
+  "reachai-capability-retrofit@0.2.0": {
+    "sourceSha256": "1b8b18795e9f45953ec043e48aef2c8ca26ceef0a0e356c02717bf2cd81dccf1",
+    "contentTreeSha256": "87214e2ee1d6854deca93e2e8d5216f35527ba89afcef8e2c7a65781ea048d29"
+  },
   "reachai-onboarding@0.6.13": {
     "sourceSha256": "6e6ec7f0ed7ee81437f7349f016d0b84f80d39e6cbedb772007b82941256d31e",
     "contentTreeSha256": "7057b3bfcc98830d291e4a13eff6dc23e75d62daf9c70938d1e15322409a2df7"

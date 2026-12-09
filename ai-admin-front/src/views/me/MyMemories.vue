@@ -1,6 +1,7 @@
 <template>
   <WorkbenchPage class="personal-memory-page" layout="list">
     <PageHeader
+      v-if="!isMobile"
       variant="standard"
       presentation="plain"
       action-presentation="inline"
@@ -18,4 +19,7 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import WorkbenchPage from '@/components/common/WorkbenchPage.vue'
 import MemoryWorkspace from '@/components/memory/MemoryWorkspace.vue'
 import { myMemoryApi } from '@/api/memory'
+import { useMobileShell } from '@/utils/mobileShell'
+
+const isMobile = useMobileShell()
 </script>

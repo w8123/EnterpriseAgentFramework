@@ -11,8 +11,8 @@
         </button>
       </div>
     </section>
-    <ProjectScopeState source="wallpaper" v-else-if="!scopeReady || !projectId" title="请选择一个项目查看 API"
-      :message="scope?.feedbackMessage.value || '请从左侧当前范围选择具体项目。'"
+    <ProjectScopeState source="wallpaper" v-else-if="!scopeReady || !projectId" :allow-all="false" title="请选择一个项目查看 API"
+      :message="scope?.feedbackMessage.value || '请选择具体项目查看或维护 HTTP API。'"
       :status="scope?.status.value === 'blocked' ? 'blocked' : 'pending'"
       :can-retry="scope?.recoveryAction.value === 'retry-catalog' || scope?.recoveryAction.value === 'retry-normalization'"
       :retrying="scope?.isCatalogLoading.value" @retry="scope?.retryScope()" />
@@ -32,7 +32,8 @@
       @add="addDialog = true" @accept="showUnaccepted" @auth="authDialog = true" @publish="publishFlowsDialog = true"
       @accepted-api="projectAcceptedApiId = $event" />
     <div v-if="scopeReady && projectId && currentProject" class="api-catalog-actions">
-      <span class="api-catalog-actions-label">{{ currentProject.name }}</span>
+      <PageProjectScopeSelect v-if="scope?.isActive?.value" class="api-project-scope-select" />
+      <span v-else class="api-catalog-actions-label">{{ currentProject.name }}</span>
       <el-button :disabled="!rows.length && projectAcceptedApiId === null" @click="authDialog = true">接口鉴权</el-button>
       <el-button v-if="canWriteProject" :disabled="!rows.length && projectAcceptedApiId === null" @click="publishFlowsDialog = true">发布给员工和助手</el-button>
       <AiHandoffButton scenario="http-api-import" :context="{ projectCode: currentProject.projectCode }" missing-hint="当前项目还没有设置项目编码。" />
@@ -178,6 +179,7 @@ import { useCatalogClassification } from '@/views/capability/components/useCatal
 import { useCatalogClassificationMode } from '@/views/capability/composables/useCatalogClassificationMode'
 import { classificationMemberships, classificationNavigationGroups } from '@/views/capability/components/catalogClassification'
 import type { CatalogClassificationGroup, CatalogClassificationSubjectType } from '@/types/semanticDoc'
+import PageProjectScopeSelect from '@/components/common/PageProjectScopeSelect.vue'
 import ProjectScopeState from '@/components/common/ProjectScopeState.vue'
 import HttpApiAddDialog from './components/HttpApiAddDialog.vue'
 import ProjectApiAuthDialog from './components/ProjectApiAuthDialog.vue'

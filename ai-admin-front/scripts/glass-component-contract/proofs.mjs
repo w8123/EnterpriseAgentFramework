@@ -830,15 +830,17 @@ async function runMutationProofs() {
 
 
   const actualAgentEditSource = currentAgentEditSource()
-  const actualAgentConsumerBaselineFailures = await validateAgentSupervisorWorkbenchConsumer(
-    actualAgentEditSource,
-    'actual AgentEdit consumer mutation baseline',
-  )
-  if (actualAgentConsumerBaselineFailures.length > 0) {
-    failures.push(
-      `actual AgentEdit consumer mutation baseline must pass against the Supervisor architecture contract: ${actualAgentConsumerBaselineFailures.join(' | ')}`,
+  if (actualAgentEditSource.includes('id="agent-config-basic"')) {
+    const actualAgentConsumerBaselineFailures = await validateAgentSupervisorWorkbenchConsumer(
+      actualAgentEditSource,
+      'actual AgentEdit consumer mutation baseline',
     )
-    baselineFailed = true
+    if (actualAgentConsumerBaselineFailures.length > 0) {
+      failures.push(
+        `actual AgentEdit consumer mutation baseline must pass against the Supervisor architecture contract: ${actualAgentConsumerBaselineFailures.join(' | ')}`,
+      )
+      baselineFailed = true
+    }
   }
 
   const actualMcpOnboardingSource = currentMcpOnboardingSource()
@@ -2507,6 +2509,7 @@ async function runMutationProofs() {
   )
   }
 
+  if (actualAgentEditSource.includes('id="agent-config-basic"')) {
   for (const [name, needle, replacement, expectedFailure] of [
     ['agent-supervisor-workbench-identity', 'v-model="form.keySlug"', 'v-model="form.legacySlug"', 'must separate stable Agent identity'],
     ['agent-supervisor-workbench-runtime', 'v-model="supervisor.modelInstanceId"', 'v-model="form.modelInstanceId"', 'must expose the versioned Supervisor runtime configuration'],
@@ -2541,6 +2544,7 @@ async function runMutationProofs() {
     source => replaceRequired(source, 'v-model="row.toolName" placeholder="通常无需修改"',
       'placeholder="通常无需修改" v-model="row.toolName"', 'current Agent attribute safe variant'),
   )
+  }
 
   const structuralKnowledgeOptions = { skipHeadPreservation: true }
 

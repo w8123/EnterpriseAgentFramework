@@ -50,4 +50,8 @@ public class McpPlatformAiCodingService {
     public ResponseEntity<?> agent(ConnectionIdentity actor, String taskId, McpPlatformAiCodingPort.Agent step, Map<String, Object> body) {
         return tasks.agent(actor, taskId, step, body);
     }
+
+    public ResponseEntity<?> credentialPolicy(ConnectionIdentity actor, long projectId) {
+        return tasks.credentialPolicy(actor.session(), projectId);
+    }
 }

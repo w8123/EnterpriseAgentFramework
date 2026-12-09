@@ -70,4 +70,12 @@ describe('Agent detail information hierarchy', () => {
     expect(dialogTemplate).toContain('<details class="a2a-dialog-settings">')
     expect(dialogTemplate).toContain('添加到当前 Agent')
   })
+
+  it('mounts SDK dependency readiness inside the overview slot only for code-defined Agents', () => {
+    expect(agentEditTemplate).toContain('v-if="codeDefined && form.projectId && form.projectCode" #before-main')
+    expect(agentEditTemplate).toContain('title="代码定义依赖与发布核对"')
+    expect(agentEditTemplate).toContain('<SdkAgentReadinessDetail')
+    expect(agentEditTemplate).toContain(':show-agent-link="false"')
+    expect(agentEditTemplate).toContain('<ProjectResourceGrantsDrawer')
+  })
 })

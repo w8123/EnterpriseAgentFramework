@@ -16,11 +16,15 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 /** Runs the real mapper and SQL predicates; no external database is modified. */
 class PlatformAiConnectionPersistenceTest {
@@ -98,6 +102,49 @@ class PlatformAiConnectionPersistenceTest {
 
         assertEquals("EXPIRED", service.list(session(user(7L))).get(0).status());
         assertTrue(service.authenticate(created.token()).isEmpty());
+    }
+
+    @Test
+    void revokedCanBeEnabledExpiredCanBeEditedAndBothCanBeDeleted() {
+        var owner = session(user(7L));
+        var first = service.create(owner, new PlatformAiConnectionService.CreateConnection("我的 WorkBuddy", "OTHER", 7));
+        var second = service.create(owner, new PlatformAiConnectionService.CreateConnection("我的 Claude", "CLAUDE_CODE", 7));
+
+        // Active cannot be deleted directly
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> service.delete(owner, first.connection().id())).getStatusCode());
+
+        // Revoke -> Enable restores authentication
+        assertEquals("REVOKED", service.revoke(owner, first.connection().id()).status());
+        assertTrue(service.authenticate(first.token()).isEmpty());
+        assertEquals("ACTIVE", service.enable(owner, first.connection().id()).status());
+        assertTrue(service.authenticate(first.token()).isPresent());
+
+        // Expire -> Edit renews expiry and restores authentication
+        jdbc.update("UPDATE control_platform_ai_connection SET expires_at=? WHERE id=?",
+                LocalDateTime.now().minusMinutes(5), second.connection().id());
+        assertTrue(service.authenticate(second.token()).isEmpty());
+        var renewed = service.update(owner, second.connection().id(),
+                new PlatformAiConnectionService.UpdateConnection("我的 Claude（续期）", 30));
+        assertEquals("ACTIVE", renewed.status());
+        assertEquals("我的 Claude（续期）", renewed.label());
+        assertTrue(service.authenticate(second.token()).isPresent());
+
+        // Revoke first & expire second -> delete both removes them from list and blocks auth/further operations
+        service.revoke(owner, first.connection().id());
+        jdbc.update("UPDATE control_platform_ai_connection SET expires_at=? WHERE id=?",
+                LocalDateTime.now().minusMinutes(5), second.connection().id());
+        service.delete(owner, first.connection().id());
+        service.delete(owner, second.connection().id());
+
+        assertTrue(service.list(owner).isEmpty());
+        assertTrue(service.authenticate(first.token()).isEmpty());
+        assertTrue(service.authenticate(second.token()).isEmpty());
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(ResponseStatusException.class,
+                () -> service.enable(owner, first.connection().id())).getStatusCode());
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(ResponseStatusException.class,
+                () -> service.update(owner, second.connection().id(),
+                        new PlatformAiConnectionService.UpdateConnection("再次编辑", 30))).getStatusCode());
     }
 
     @Test

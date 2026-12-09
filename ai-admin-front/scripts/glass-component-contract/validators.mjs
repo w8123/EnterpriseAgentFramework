@@ -1377,6 +1377,54 @@ function isConditionalEmptyBodyClass(node) {
     isPropertyChain(property.initializer, ['props', 'preserveEmptyBody'])
 }
 
+function isConditionalPanelSurfaceClass(node) {
+  const expression = unwrapExpression(node)
+  if (!expression || !ts.isObjectLiteralExpression(expression) || expression.properties.length !== 1) return false
+  const property = expression.properties[0]
+  return Boolean(
+    ts.isPropertyAssignment(property) &&
+      isStringValue(property.name, 'glass-surface-panel') &&
+      isBinary(
+        property.initializer,
+        ts.SyntaxKind.EqualsEqualsEqualsToken,
+        (left) => isPropertyChain(left, ['props', 'surface']),
+        (right) => isStringValue(right, 'panel'),
+      ),
+  )
+}
+
+function isConditionalLoadingEmptyClass(node) {
+  const expression = unwrapExpression(node)
+  if (!expression || !ts.isObjectLiteralExpression(expression) || expression.properties.length !== 1) return false
+  const property = expression.properties[0]
+  const cond = ts.isPropertyAssignment(property) ? unwrapExpression(property.initializer) : undefined
+  return Boolean(
+    ts.isPropertyAssignment(property) &&
+      isStringValue(property.name, 'data-table-shell--loading-empty') &&
+      cond &&
+      ts.isBinaryExpression(cond) &&
+      cond.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+      isPropertyChain(cond.left, ['props', 'empty']) &&
+      isPropertyChain(cond.right, ['props', 'loading']),
+  )
+}
+
+function isConditionalWallpaperSampleClass(node) {
+  const expression = unwrapExpression(node)
+  if (!expression || !ts.isObjectLiteralExpression(expression) || expression.properties.length !== 1) return false
+  const property = expression.properties[0]
+  return Boolean(
+    ts.isPropertyAssignment(property) &&
+      isStringValue(property.name, 'samples-wallpaper') &&
+      isBinary(
+        property.initializer,
+        ts.SyntaxKind.EqualsEqualsEqualsToken,
+        (left) => isPropertyChain(left, ['props', 'source']),
+        (right) => isStringValue(right, 'wallpaper'),
+      ),
+  )
+}
+
 async function validateWorkbenchPanel(source, label) {
   const localFailures = await validateCommonSfc(source, label)
   const parsed = parse(source, { filename: label })
@@ -1608,7 +1656,7 @@ async function validateDataTableShell(source, label) {
   const elements = templateElements(ast)
   const styles = await compiledStyleCodes(descriptor, label)
 
-  const expectedProps = [
+  const baselineProps = [
     ['density', 'WorkbenchDensity', true],
     ['loading', 'boolean', true],
     ['empty', 'boolean', true],
@@ -1620,8 +1668,31 @@ async function validateDataTableShell(source, label) {
     ['pageSizes', 'number[]', true],
     ['paginationLayout', 'string', true],
   ]
-  if (!hasExactTypedProps(contract, expectedProps)) {
+  const surfaceAwareProps = [
+    ['density', 'WorkbenchDensity', true],
+    ['surface', ['panel', 'none'], true],
+    ['loading', 'boolean', true],
+    ['loadingText', 'string', true],
+    ['empty', 'boolean', true],
+    ['preserveEmptyBody', 'boolean', true],
+    ['emptyDescription', 'string', true],
+    ['currentPage', 'number', true],
+    ['pageSize', 'number', true],
+    ['total', 'number', true],
+    ['pageSizes', 'number[]', true],
+    ['paginationLayout', 'string', true],
+  ]
+  const usesSurfaceAwareContract = hasExactTypedProps(contract, surfaceAwareProps)
+  if (!hasExactTypedProps(contract, baselineProps) && !usesSurfaceAwareContract) {
     localFailures.push(`${label} must declare exactly the controlled table-shell props`)
+  }
+  if (usesSurfaceAwareContract) {
+    if (!defaultMatches(contract, 'surface', 'panel')) {
+      localFailures.push(`${label} surface must default to 'panel'`)
+    }
+    if (!defaultMatches(contract, 'loadingText', '正在加载')) {
+      localFailures.push(`${label} loadingText must default to '正在加载'`)
+    }
   }
   if (!defaultMatches(contract, 'density', 'comfortable')) {
     localFailures.push(`${label} density must default to 'comfortable'`)
@@ -1651,16 +1722,27 @@ async function validateDataTableShell(source, label) {
   if (!arraysEqual(slotNames, ['default', 'empty', 'pagination', 'toolbar'])) {
     localFailures.push(`${label} must expose exactly toolbar/default/empty/pagination slots`)
   }
-  if (
-    !rootElement ||
-    !classArrayMatchesExactly(rootElement, [
+  const matchesBaselineRootClasses =
+    rootElement &&
+    classArrayMatchesExactly(rootElement, [
       (entry) => isStringValue(entry, 'data-table-shell'),
       (entry) => isStringValue(entry, 'glass-surface-panel'),
       isDensityClassCall,
       isConditionalEmptyClass,
       isConditionalEmptyBodyClass,
     ])
-  ) {
+  const matchesSurfaceAwareRootClasses =
+    rootElement &&
+    classArrayMatchesExactly(rootElement, [
+      (entry) => isStringValue(entry, 'data-table-shell'),
+      (entry) => isStringValue(entry, 'glass-loading-surface'),
+      isConditionalPanelSurfaceClass,
+      isDensityClassCall,
+      isConditionalEmptyClass,
+      isConditionalLoadingEmptyClass,
+      isConditionalEmptyBodyClass,
+    ])
+  if (!matchesBaselineRootClasses && !matchesSurfaceAwareRootClasses) {
     localFailures.push(
       `${label} root must bind only data-table-shell, one glass-surface-panel, densityClass(props.density), and is-empty for empty && !loading`,
     )
@@ -1670,9 +1752,15 @@ async function validateDataTableShell(source, label) {
   }
   const recipeClasses = elements.flatMap((element) => [
     ...(staticAttributeValue(element, 'class')?.split(/\s+/) ?? []),
-    ...classArrayElements(element)
-      .filter((entry) => ts.isStringLiteralLike(entry))
-      .map((entry) => entry.text),
+    ...classArrayElements(element).flatMap((entry) => {
+      if (ts.isStringLiteralLike(entry)) return [entry.text]
+      if (ts.isObjectLiteralExpression(entry)) {
+        return entry.properties
+          .filter(ts.isPropertyAssignment)
+          .map((prop) => (ts.isStringLiteralLike(prop.name) || ts.isIdentifier(prop.name) ? prop.name.text : ''))
+      }
+      return []
+    }),
   ]).filter((name) => name.startsWith('glass-surface-'))
   if (!arraysEqual(recipeClasses, ['glass-surface-panel'])) {
     localFailures.push(`${label} must own exactly one glass-surface-panel recipe`)
@@ -1792,6 +1880,17 @@ function hasHomegrownOverlayScript(sourceFile) {
 function hasOnlyAllowedOverlayScriptStatements(sourceFile) {
   const seen = new Set()
   for (const statement of sourceFile.statements) {
+    if (
+      ts.isImportDeclaration(statement) &&
+      ts.isStringLiteral(statement.moduleSpecifier) &&
+      statement.moduleSpecifier.text === './LiquidGlassLayer.vue' &&
+      statement.importClause?.name?.text === 'LiquidGlassLayer' &&
+      !statement.importClause.namedBindings
+    ) {
+      if (seen.has('import:LiquidGlassLayer')) return false
+      seen.add('import:LiquidGlassLayer')
+      continue
+    }
     if (ts.isExpressionStatement(statement) && callExpression(statement.expression, 'defineOptions')) {
       if (seen.has('defineOptions')) return false
       seen.add('defineOptions')
@@ -1854,9 +1953,17 @@ function hasPrivateOverlayStyle(codes, rootClass) {
   })
 }
 
-function hasOnlyAllowedOverlayNestedProps(elements, rootElement) {
+function hasOnlyAllowedOverlayNestedProps(elements, rootElement, rootClass) {
   return elements.every((element) => {
     if (element === rootElement) return true
+    if (element.tag === 'LiquidGlassLayer') {
+      return (
+        element.props.length === 1 &&
+        element.props[0].type === 6 &&
+        element.props[0].name === 'host-selector' &&
+        element.props[0].value?.content === `.${rootClass}`
+      )
+    }
     return element.props.every((property) => {
       if (property.type === 6) {
         if (property.name.startsWith('data-')) return true
@@ -1890,7 +1997,16 @@ function hasOnlyAllowedOverlayNestedProps(elements, rootElement) {
 
 function hasExactOverlayTemplateTopology(ast, rootElement, rootTag, rootClass) {
   const entries = templateElementEntries(ast)
-  if (entries.length !== 8) return false
+  let normalized = entries
+  if (
+    entries.length === 9 &&
+    entries[1]?.parent === rootElement &&
+    entries[1]?.element.tag === 'LiquidGlassLayer' &&
+    staticAttributeValue(entries[1].element, 'host-selector') === `.${rootClass}`
+  ) {
+    normalized = [entries[0], ...entries.slice(2)]
+  }
+  if (normalized.length !== 8) return false
   const [
     rootEntry,
     headerProviderEntry,
@@ -1900,7 +2016,7 @@ function hasExactOverlayTemplateTopology(ast, rootElement, rootTag, rootClass) {
     defaultSlotEntry,
     footerProviderEntry,
     footerSlotEntry,
-  ] = entries
+  ] = normalized
   return Boolean(
     rootEntry.element === rootElement &&
       !rootEntry.parent &&
@@ -2133,7 +2249,7 @@ async function validateOverlayAdapter(source, label, options) {
     localFailures.push(`${label} must render a semantic description divider`)
   }
 
-  const allowedTags = new Set(['el-dialog', 'el-drawer', 'template', 'slot', 'p', 'hr'])
+  const allowedTags = new Set(['el-dialog', 'el-drawer', 'liquidglasslayer', 'template', 'slot', 'p', 'hr'])
   const ownsForbiddenElement = allElements.some(
     (element) => !allowedTags.has(element.tag.toLowerCase()),
   )
@@ -2167,6 +2283,7 @@ async function validateOverlayAdapter(source, label, options) {
   const ownsUnexpectedNestedProps = !hasOnlyAllowedOverlayNestedProps(
     allElements,
     rootElement,
+    rootClass,
   )
   const topologyEligible = Boolean(
     rootElement?.tag.toLowerCase() === rootTag &&
@@ -2181,8 +2298,12 @@ async function validateOverlayAdapter(source, label, options) {
   const ownsUnexpectedInterpolation = Boolean(
     descriptionIsValid && !hasExactOverlayInterpolation(ast, description),
   )
+  const hasLiquidGlassLayerChild = allElements.some((element) => element.tag === 'LiquidGlassLayer')
   const rootOwnsExtraBehavior = rootElement?.props.some((property) => {
-    if (property.type === 6) return property.name !== 'class' && !property.name.startsWith('data-')
+    if (property.type === 6) {
+      if (hasLiquidGlassLayerChild && property.name === 'append-to-body' && !property.value) return false
+      return property.name !== 'class' && !property.name.startsWith('data-')
+    }
     if (property.type !== 7) return false
     if (property.name === 'on') {
       return !(
@@ -2192,6 +2313,20 @@ async function validateOverlayAdapter(source, label, options) {
     }
     if (property.name === 'bind') {
       if (!property.arg) return !isPropertyChain(parseTemplateExpression(property.exp?.content), ['$attrs'])
+      if (
+        hasLiquidGlassLayerChild &&
+        rootTag === 'el-drawer' &&
+        property.arg.isStatic &&
+        property.arg.content === 'append-to-body' &&
+        isBinary(
+          parseTemplateExpression(property.exp?.content),
+          ts.SyntaxKind.ExclamationEqualsEqualsToken,
+          (left) => isPropertyChain(left, ['$attrs', 'modal']),
+          (right) => unwrapExpression(right)?.kind === ts.SyntaxKind.FalseKeyword,
+        )
+      ) {
+        return false
+      }
       return !(
         property.arg.isStatic &&
         ['model-value', 'title', sizeProp].includes(property.arg.content)
@@ -2408,6 +2543,11 @@ function isToneClassTemplate(node, sourceProperty) {
 async function validateMetricStrip(source, label) {
   const localFailures = await validateCommonSfc(source, label, {
     presentationReset: ['metric-strip', 'inline'],
+    allowedVariables: [
+      '--workbench-metric-icon-size',
+      '--workbench-metric-label-size',
+      '--workbench-metric-value-size',
+    ],
   })
   const parsed = parse(source, { filename: label })
   if (parsed.errors.length > 0) return localFailures
@@ -2459,8 +2599,10 @@ async function validateMetricStrip(source, label) {
   }
 
   const rootClasses = classArrayElements(rootElement)
+  const isMetricSurfaceRecipe = (entry) =>
+    isStringValue(entry, 'glass-surface-panel') || isStringValue(entry, 'glass-surface-frost')
   const hasRootClass = rootClasses.some((entry) => isStringValue(entry, 'metric-strip'))
-  const hasPanelRecipe = rootClasses.some((entry) => isStringValue(entry, 'glass-surface-panel'))
+  const hasPanelRecipe = rootClasses.some(isMetricSurfaceRecipe)
   const hasDensityClass = rootClasses.some(isDensityClassCall)
   if (!hasRootClass || !hasPanelRecipe || !hasDensityClass) {
     localFailures.push(
@@ -2469,8 +2611,14 @@ async function validateMetricStrip(source, label) {
   } else if (
     !classArrayMatchesExactly(rootElement, [
       (entry) => isStringValue(entry, 'metric-strip'),
-      (entry) => isStringValue(entry, 'glass-surface-panel'),
+      isMetricSurfaceRecipe,
       isDensityClassCall,
+    ]) &&
+    !classArrayMatchesExactly(rootElement, [
+      (entry) => isStringValue(entry, 'metric-strip'),
+      isMetricSurfaceRecipe,
+      isDensityClassCall,
+      isConditionalWallpaperSampleClass,
     ])
   ) {
     localFailures.push(`${label} root class binding must contain only the shared metric strip recipe`)
@@ -2810,7 +2958,6 @@ async function validateMetricIconBg(source, label) {
     }
   }
   const requiredVariables = [
-    '--brand-active',
     '--surface-glass-control',
     '--surface-glass-selected',
     '--inner-highlight',
@@ -2819,7 +2966,9 @@ async function validateMetricIconBg(source, label) {
       `--status-${tone}-soft`,
     ]),
   ]
-  if (!requiredVariables.every((variable) => styleUsesVariable(styles, variable))) {
+  const hasBrandToken =
+    styleUsesVariable(styles, '--brand-active') || styleUsesVariable(styles, '--brand-on-surface')
+  if (!hasBrandToken || !requiredVariables.every((variable) => styleUsesVariable(styles, variable))) {
     localFailures.push(`${label} styles must use the foundation brand/status/surface roles`)
   }
   for (const { property, value } of compiledRules(styles).flatMap(({ declarations }) => declarations)) {

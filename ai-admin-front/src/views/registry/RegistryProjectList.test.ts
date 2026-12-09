@@ -1,7 +1,7 @@
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import RegistryProjectList from './RegistryProjectList.vue'
-import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
+import AiHandoffPanel from '@/components/ai-access/AiHandoffPanel.vue'
 import type { ScanProject } from '@/types/scanProject'
 import type { RegistryEnrollmentToken, RegistryProjectRegisterRequest, RegistrySdkLanguage } from '@/types/registry'
 
@@ -79,7 +79,7 @@ function mountProjectList() {
           name: 'AppDialog',
           props: ['modelValue'],
           emits: ['close', 'update:modelValue'],
-          template: '<section v-if="modelValue"><slot /><slot name="footer" /></section>',
+          template: '<section v-if="modelValue"><slot name="header" title-id="dialog-title" /><slot /><slot name="footer" /></section>',
         },
         CollapsibleHeaderRegion: { template: '<div><slot /></div>' },
         MetricIconBg: true,
@@ -179,7 +179,10 @@ interface EnrollmentState {
   projects: ScanProject[]
   saving: boolean
   accessDialogVisible: boolean
+  accessDialogMode: 'ai' | 'manual'
+  accessDialogTab: 'sdk' | 'scan'
   enrollmentDialogVisible: boolean
+  enrollmentDialogMode: 'ai' | 'manual'
   enrollmentRegistered: boolean
   issuedEnrollment: RegistryEnrollmentToken | null
   enrollmentProject: RegistryProjectRegisterRequest | null
@@ -188,6 +191,8 @@ interface EnrollmentState {
   enrollmentSnippet: string
   enrollmentError: string
   retryEnrollmentError: string
+  openAccessDialog: (target?: 'ai' | 'sdk' | 'scan') => void
+  switchAccessDialogMode: (mode: 'ai' | 'manual', tab?: 'sdk' | 'scan') => void
   saveSdkProject: () => Promise<void>
   goDetail: (project: ScanProject) => void
   regenerateEnrollment: () => Promise<void>
@@ -231,6 +236,7 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
   function prepareForm() {
     const wrapper = mountProjectList()
     const state = wrapper.vm as unknown as EnrollmentState
+    state.openAccessDialog('sdk')
     Object.assign(state.sdkForm, {
       projectCode: ' bzjs21 ',
       name: ' 班组建设21 ',
@@ -240,7 +246,6 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
       baseUrl: ' http://127.0.0.1:8080 ',
       contextPath: ' /teams ',
     })
-    state.accessDialogVisible = true
     return { wrapper, state }
   }
 
@@ -276,6 +281,7 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
     ]) expect(state.enrollmentSnippet).toContain(line)
     expect(state.accessDialogVisible).toBe(false)
     expect(state.enrollmentDialogVisible).toBe(true)
+    expect(state.enrollmentDialogMode).toBe('manual')
     wrapper.unmount()
   })
 
@@ -337,30 +343,39 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
     wrapper.unmount()
   })
 
-  it('resumes with the saved technical stack and issues a new token only on explicit request', async () => {
+  it('resumes pending projects in AI mode by default and switches to manual token issuance on demand', async () => {
     const wrapper = mountProjectList()
     const state = wrapper.vm as unknown as EnrollmentState
     state.goDetail({ ...pendingProject, sdkLanguage: 'php' })
+    await flushPromises()
 
     expect(state.enrollmentDialogVisible).toBe(true)
+    expect(state.enrollmentDialogMode).toBe('ai')
     expect(state.enrollmentLanguage).toBe('php')
     expect(state.enrollmentProject?.baseUrl).toBe(pendingProject.baseUrl)
     expect(state.issuedEnrollment).toBeNull()
     expect(mocks.issueRegistryEnrollment).not.toHaveBeenCalled()
+    expect(mocks.getSdkArtifactManifest).not.toHaveBeenCalled()
     expect(mocks.push).not.toHaveBeenCalled()
+
+    const enrollmentDialog = wrapper.findAllComponents({ name: 'AppDialog' })[1]
+    const handoffPanel = enrollmentDialog.findComponent(AiHandoffPanel)
+    expect(handoffPanel.exists()).toBe(true)
+    expect(handoffPanel.props('scenario')).toBe('project-workbench-onboarding')
+    expect(handoffPanel.props('active')).toBe(true)
+    expect(handoffPanel.props('context')).toEqual({ projectCode: 'bzjs21' })
+    expect(enrollmentDialog.find('[data-testid="enrollment-switch-manual"]').exists()).toBe(true)
+
+    state.enrollmentDialogMode = 'manual'
+    await flushPromises()
+    expect(mocks.getSdkArtifactManifest).toHaveBeenCalledOnce()
 
     await state.regenerateEnrollment()
     expect(mocks.issueRegistryEnrollment).toHaveBeenCalledWith({ projectCode: pendingProject.projectCode, projectId: pendingProject.id })
     expect(state.issuedEnrollment).toEqual(enrollment)
     expect(state.enrollmentTokenVisible).toBe(false)
-    const enrollmentDialog = wrapper.findAllComponents({ name: 'AppDialog' })[1]
-    const handoffButton = enrollmentDialog.findComponent(AiHandoffButton)
-    expect(handoffButton.exists()).toBe(true)
-    expect(handoffButton.props('scenario')).toBe('project-workbench-onboarding')
-    expect(handoffButton.props('size')).toBe('small')
-    expect(handoffButton.props('source')).toBe('backdrop')
-    expect(handoffButton.props('context')).toEqual({ projectCode: 'bzjs21' })
-    expect(JSON.stringify(handoffButton.props('context'))).not.toContain(enrollment.enrollmentToken)
+    expect(enrollmentDialog.find('[data-testid="enrollment-switch-ai"]').exists()).toBe(true)
+    expect(JSON.stringify(handoffPanel.props('context'))).not.toContain(enrollment.enrollmentToken)
     wrapper.unmount()
   })
 
@@ -424,29 +439,54 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
     wrapper.unmount()
   })
 
-  it('structures project access dialog and enrollment dialog with shared liquid glass tabs and buttons', async () => {
+  it('opens project onboarding in AI mode by default with header switches to manual SDK and OpenAPI import', async () => {
     const wrapper = mountProjectList()
     const state = wrapper.vm as unknown as EnrollmentState
-    state.accessDialogVisible = true
-    state.goDetail(pendingProject)
     await flushPromises()
 
-    const headerHandoff = wrapper.find('header').findComponent(AiHandoffButton)
-    expect(headerHandoff.exists()).toBe(true)
-    expect(headerHandoff.props('scenario')).toBe('project-onboarding')
+    const headerActions = wrapper.find('header').findAllComponents({ name: 'LiquidGlassButton' })
+    expect(headerActions).toHaveLength(1)
+
+    state.openAccessDialog('ai')
+    await flushPromises()
 
     const accessDialog = wrapper.findAllComponents({ name: 'AppDialog' })[0]
-    expect(accessDialog.findComponent({ name: 'LiquidGlassTabs' }).exists()).toBe(true)
-    const accessButtons = accessDialog.findAllComponents({ name: 'LiquidGlassButton' })
-    expect(accessButtons.length).toBeGreaterThanOrEqual(2)
+    const aiPanel = accessDialog.findComponent(AiHandoffPanel)
+    expect(aiPanel.exists()).toBe(true)
+    expect(aiPanel.props('scenario')).toBe('project-onboarding')
+    expect(aiPanel.props('active')).toBe(true)
+    expect(accessDialog.find('[data-testid="project-access-manual"]').exists()).toBe(true)
+    expect(accessDialog.find('[data-testid="project-access-openapi"]').exists()).toBe(true)
+    expect(accessDialog.findComponent({ name: 'LiquidGlassTabs' }).exists()).toBe(false)
 
+    state.switchAccessDialogMode('manual', 'scan')
+    await flushPromises()
+    expect(state.accessDialogMode).toBe('manual')
+    expect(state.accessDialogTab).toBe('scan')
+    expect(accessDialog.findComponent({ name: 'LiquidGlassTabs' }).exists()).toBe(true)
+    expect(accessDialog.find('[data-testid="project-access-back-ai"]').exists()).toBe(true)
+    expect(accessDialog.find('[aria-label="扫描项目接入方式"]').exists()).toBe(false)
+
+    state.switchAccessDialogMode('manual', 'sdk')
+    await flushPromises()
+    expect(state.accessDialogTab).toBe('sdk')
+    const accessButtons = accessDialog.findAllComponents({ name: 'LiquidGlassButton' })
+    expect(accessButtons.length).toBeGreaterThanOrEqual(3)
+
+    state.goDetail(pendingProject)
+    await flushPromises()
     const enrollmentDialog = wrapper.findAllComponents({ name: 'AppDialog' })[1]
-    const enrollmentHandoff = enrollmentDialog.findComponent(AiHandoffButton)
+    const enrollmentHandoff = enrollmentDialog.findComponent(AiHandoffPanel)
     expect(enrollmentHandoff.exists()).toBe(true)
     expect(enrollmentHandoff.props('scenario')).toBe('project-workbench-onboarding')
     expect(enrollmentHandoff.props('context')).toEqual({ projectCode: 'bzjs21' })
+
+    state.enrollmentDialogMode = 'manual'
+    await flushPromises()
+    expect(enrollmentDialog.findComponent(AiHandoffPanel).exists()).toBe(false)
+    expect(enrollmentDialog.find('[data-testid="enrollment-switch-ai"]').exists()).toBe(true)
     const enrollmentButtons = enrollmentDialog.findAllComponents({ name: 'LiquidGlassButton' })
-    expect(enrollmentButtons.length).toBe(3)
+    expect(enrollmentButtons.length).toBeGreaterThanOrEqual(4)
     wrapper.unmount()
   })
 })

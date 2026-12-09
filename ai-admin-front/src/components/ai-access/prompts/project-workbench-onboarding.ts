@@ -8,6 +8,7 @@ const scenario: AiPromptScenario = {
   audience: ['developer'],
   connection: 'platform',
   summary: '在当前业务仓库通过 MCP 发起或继续项目接入，进度和结果回到 ReachAI。',
+  requiresProjectCode: true,
   order: 10,
   variables: [{ name: 'projectCode', label: '项目编码', required: true }],
   template: `${PLATFORM_PREAMBLE}

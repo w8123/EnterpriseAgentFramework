@@ -11,4 +11,17 @@ public interface McpPlatformEmbedPort {
     enum Change { DELETE_PAGE, UPDATE_POLICY }
     ResponseEntity<?> read(PlatformAuthenticatedSession actor, Read read, Map<String, Object> query);
     ResponseEntity<?> change(PlatformAuthenticatedSession actor, Change change, long id, Map<String, Object> body);
+
+    default ResponseEntity<?> pageActionEffectReview(PlatformAuthenticatedSession actor,
+                                                     String projectCode,
+                                                     String pageKey,
+                                                     String actionKey) {
+        throw new UnsupportedOperationException("pageActionEffectReview");
+    }
+
+    default ResponseEntity<?> personalMemoryIdentityLinks(PlatformAuthenticatedSession actor,
+                                                          long bindingId,
+                                                          int offset) {
+        throw new UnsupportedOperationException("personalMemoryIdentityLinks");
+    }
 }

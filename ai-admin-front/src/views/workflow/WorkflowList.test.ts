@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import WorkflowList from './WorkflowList.vue'
 import AppSidebar from '@/components/common/AppSidebar.vue'
+import PageProjectScopeSelect from '@/components/common/PageProjectScopeSelect.vue'
 import {
   acknowledgePlatformExplorationNotice,
   markPlatformSessionAnonymous,
@@ -22,7 +23,7 @@ import {
   PLATFORM_PERMISSION_WORKFLOW_READ,
   PLATFORM_PERMISSION_WORKFLOW_WRITE,
 } from '@/auth/platformAccess'
-import { providePageProjectScope } from '@/composables/usePageProjectScope'
+import { providePageProjectScope, usePageProjectScope } from '@/composables/usePageProjectScope'
 import { useAppStore } from '@/store/app'
 import { useProjectStore } from '@/store/project'
 import type { ScanProject } from '@/types/scanProject'
@@ -242,6 +243,15 @@ let sessionSequence = 0
 
 function createWorkflowRouter() {
   const Probe = defineComponent({ setup: () => () => h('div', 'probe') })
+  const AgentProbe = defineComponent({
+    setup: () => {
+      const scope = usePageProjectScope()
+      return () => h('div', [
+        h('span', scope?.selection.value === 'all' ? `全部 ${scope.resourceLabel.value}` : scope?.currentScopeLabel.value || ''),
+        h(PageProjectScopeSelect),
+      ])
+    },
+  })
   const routes: RouteRecordRaw[] = [
     {
       path: '/workflows',
@@ -258,7 +268,7 @@ function createWorkflowRouter() {
     {
       path: '/agent',
       name: 'AgentList',
-      component: Probe,
+      component: AgentProbe,
       meta: {
         projectScope: {
           permission: PLATFORM_PERMISSION_AGENT_READ,
@@ -646,31 +656,36 @@ describe('WorkflowList project scope integration', () => {
     expect(mounted.router.currentRoute.value.path).toBe('/workflows')
   })
 
-  it('uses the shared recovery control to expand the sidebar from a blocked scope', async () => {
+  it('recovers directly from a blocked scope via the in-page project selector without relying on the sidebar', async () => {
     authenticate(['project-a'])
+    mocks.listWorkflows.mockResolvedValue({ data: [createWorkflow('wf-a', 1, 'project-a')] })
     const mounted = await mountWorkflowList('/workflows', false, true)
-    const recoveryButton = mounted.wrapper.findAll('button').find((button) => (
-      button.text().includes('展开侧栏选择项目')
-    ))
-    expect(recoveryButton).toBeDefined()
-    await recoveryButton?.trigger('click')
-    expect(useAppStore().sidebarCollapsed).toBe(false)
     expect(mounted.wrapper.find('.workflow-scope-panel').exists()).toBe(true)
-    expect(mounted.wrapper.find('.toolbar').exists()).toBe(false)
+    const inlineSelect = mounted.workflowWrapper.find('.project-scope-state__picker').findComponent({ name: 'ElSelect' })
+    expect(inlineSelect.exists()).toBe(true)
+    inlineSelect.vm.$emit('update:modelValue', 1)
+    await settle()
+    expect(mounted.router.currentRoute.value.query).toMatchObject({ projectId: '1', projectCode: 'project-a' })
+    expect(mocks.listWorkflows).toHaveBeenCalledWith({ projectId: 1, projectCode: 'project-a' })
+    expect(mounted.wrapper.find('.workflow-scope-panel').exists()).toBe(false)
   })
 
-  it('offers the shared selector recovery for a missing project code with the sidebar collapsed', async () => {
+  it('offers in-page scope recovery for a missing project code while the sidebar stays collapsed', async () => {
     authenticate([], [], true, true)
     mocks.getScanProjects.mockResolvedValue({ data: [createProject(1, null)] })
+    mocks.listWorkflows.mockResolvedValue({ data: [] })
     const mounted = await mountWorkflowList('/workflows?projectId=1', false, true)
     expect(mounted.workflowWrapper.text()).toContain('缺少项目编码')
-    const recoveryButton = mounted.workflowWrapper.findAll('button').find((button) => (
-      button.text().includes('展开侧栏选择项目')
-    ))
-    expect(recoveryButton).toBeDefined()
-    await recoveryButton?.trigger('click')
-    expect(useAppStore().sidebarCollapsed).toBe(false)
     expect(mocks.listWorkflows).not.toHaveBeenCalled()
+    const inlineSelect = mounted.workflowWrapper.find('.project-scope-state__picker').findComponent({ name: 'ElSelect' })
+    expect(inlineSelect.exists()).toBe(true)
+    const options = inlineSelect.findAll('.el-option-stub')
+    expect(options.find((opt) => opt.attributes('data-value') === '1')?.attributes('data-disabled')).toBe('true')
+    inlineSelect.vm.$emit('update:modelValue', 'all')
+    await settle()
+    expect(mounted.router.currentRoute.value.query).toMatchObject({ scope: 'all' })
+    expect(mocks.listWorkflows).toHaveBeenCalledTimes(1)
+    expect(useAppStore().sidebarCollapsed).toBe(true)
   })
 
   it('does not silently change a selected create target when its catalog code changes', async () => {

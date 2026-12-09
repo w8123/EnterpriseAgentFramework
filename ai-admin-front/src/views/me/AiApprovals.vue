@@ -1,6 +1,7 @@
 <template>
-  <WorkbenchPage class="ai-approvals">
+  <WorkbenchPage class="ai-approvals" :class="{ 'ai-approvals--mobile': isMobile }">
     <PageHeader
+      v-if="!isMobile"
       variant="standard"
       presentation="plain"
       action-presentation="inline"
@@ -14,7 +15,11 @@
         <template #label>
           工作流审批<span v-if="workflowPending" class="ai-approvals__count">{{ workflowPending }}</span>
         </template>
-        <WorkflowApprovalList v-if="tab === 'workflows'" @pending-count="workflowPending = $event" />
+        <WorkflowApprovalList
+          v-if="tab === 'workflows'"
+          :focus-interaction-id="focusedInteractionId"
+          @pending-count="workflowPending = $event"
+        />
       </el-tab-pane>
       <el-tab-pane v-if="canReviewEmployees" name="employees">
         <template #label>
@@ -28,17 +33,17 @@
           我的 AI 申请<span v-if="minePending" class="ai-approvals__count">{{ minePending }}</span>
         </template>
         <LiquidGlassCard class="approvals-card" source="wallpaper">
-          <div class="section-heading">
-            <div>
+          <div class="section-heading" :class="{ 'section-heading--mobile': isMobile }">
+            <div v-if="!isMobile">
               <h2>我的 AI 申请</h2>
               <p>你的 AI 工具申请业务写入、配置修改或发布时，请核对范围、操作和完整内容。批准后，AI 才能执行一次。</p>
             </div>
-            <div class="section-actions">
+            <div class="section-actions" :class="{ 'section-actions--mobile': isMobile }">
               <div class="ai-approvals__filters" role="group" aria-label="按状态筛选">
                 <button type="button" :class="{ active: mineFilter === 'pending' }" @click="mineFilter = 'pending'">待我审核</button>
                 <button type="button" :class="{ active: mineFilter === 'all' }" @click="mineFilter = 'all'">全部</button>
               </div>
-              <LiquidGlassButton :loading="approvalsLoading" @click="loadApprovals">刷新审核</LiquidGlassButton>
+              <LiquidGlassButton :loading="approvalsLoading" @click="loadApprovals">{{ isMobile ? '刷新' : '刷新审核' }}</LiquidGlassButton>
             </div>
           </div>
           <p v-if="approvalsError" class="error-message" role="alert">{{ approvalsError }}</p>
@@ -62,7 +67,7 @@
       </el-tab-pane>
     </LiquidGlassTabs>
 
-    <AppDialog v-model="reviewOpen" :title="isRegistryEnrollment ? '审核首次注册授权' : isKnowledgeSettings ? '审核知识库设置' : isWorkflowPublication ? '审核 Workflow 发布' : isAgentPublication ? '审核 Agent 发布' : isPageAssistantSync ? '审核同步到页面副驾驶' : isWorkflowRollback ? '审核 Workflow 回滚' : isKnowledgeImportCommit ? '审核知识库文件入库' : isKnowledgeImportCancel ? '审核取消知识库导入' : isSkillGovernance ? `审核 Skill 版本${skillOperationLabel}` : isToolAcl ? `审核调用权限规则${aclOperationLabel}` : isBusinessSystem ? `审核业务系统${systemOperationLabel}` : isModelInstance ? `审核模型实例${modelOperationLabel}` : isProviderAccount ? `审核提供商账号${accountOperationLabel}` : isMcpPublication ? `审核 MCP 发布变更（${mcpOperationLabel}）` : isAutomation ? `审核自动化${automationOperationLabel}` : isRunReplay ? '审核运行重放' : isHttpConnection ? `审核 API 连接${httpConnectionLabel}` : isIdentityMapping ? `审核${identityMappingLabel}` : isKnowledgeDelete ? (reviewed?.arguments?.operation === 'DELETE_BASE' ? '审核删除知识库' : '审核删除知识库文件') : isCapabilityReview ? `审核能力变更${capabilityActionLabel}` : isEmbedChange ? (reviewed?.arguments?.operation === 'DELETE_PAGE' ? '审核删除嵌入页面' : '审核修改嵌入接入策略') : isApiGraphChange ? (reviewed?.arguments?.operation === 'REGENERATE' ? '审核重新生成 API 关系图' : '审核删除 API 关系') : isCredentialChange ? (reviewed?.arguments?.operation === 'DISABLE' ? '审核停用 Workflow 凭据' : '审核修改 Workflow 凭据') : isMemoryErasure ? '审核跨域记忆删除' : isAgentWorkflowPublish ? (reviewed?.arguments?.operation === 'KNOWLEDGE_QA' ? '审核给 Agent 挂知识问答并发布' : '审核 Agent 更新到最新 Workflow 版本') : isPageDelivery ? '审核页面 Workflow 交付' : isAgentLifecycle ? `审核${agentLifecycleLabel} Agent` : isBusinessIndex ? (reviewed?.arguments?.operation === 'DELETE' ? '审核删除业务索引' : '审核业务索引修改') : isAccountChange ? `审核${accountChangeLabel}` : isKnowledgeChunk ? (reviewed?.arguments?.operation === 'TOGGLE' ? '审核知识切片启停' : '审核知识切片改写') : '审核 AI 业务写入'" width="700px"
+    <AppDialog v-model="reviewOpen" :title="isRegistryEnrollment ? '审核首次注册授权' : isKnowledgeSettings ? '审核知识库设置' : isWorkflowPublication ? '审核 Workflow 发布' : isAgentPublication ? '审核 Agent 发布' : isPageAssistantSync ? '审核同步到页面副驾驶' : isWorkflowRollback ? '审核 Workflow 回滚' : isKnowledgeImportCommit ? '审核知识库文件入库' : isKnowledgeImportCancel ? '审核取消知识库导入' : isSkillGovernance ? `审核 Skill 版本${skillOperationLabel}` : isToolAcl ? `审核调用权限规则${aclOperationLabel}` : isBusinessSystem ? `审核业务系统${systemOperationLabel}` : isModelInstance ? `审核模型实例${modelOperationLabel}` : isProviderAccount ? `审核提供商账号${accountOperationLabel}` : isMcpPublication ? `审核 MCP 发布变更（${mcpOperationLabel}）` : isAutomation ? `审核自动化${automationOperationLabel}` : isRunReplay ? '审核运行重放' : isHttpConnection ? `审核 API 连接${httpConnectionLabel}` : isIdentityMapping ? `审核${identityMappingLabel}` : isKnowledgeDelete ? (reviewed?.arguments?.operation === 'DELETE_BASE' ? '审核删除知识库' : '审核删除知识库文件') : isCapabilityReview ? `审核能力变更${capabilityActionLabel}` : isEmbedChange ? (reviewed?.arguments?.operation === 'DELETE_PAGE' ? '审核删除嵌入页面' : '审核修改嵌入接入策略') : isApiGraphChange ? (reviewed?.arguments?.operation === 'REGENERATE' ? '审核重新生成 API 关系图' : '审核删除 API 关系') : isCredentialChange ? (reviewed?.arguments?.operation === 'DISABLE' ? '审核停用 Workflow 凭据' : '审核修改 Workflow 凭据') : isMemoryErasure ? '审核跨域记忆删除' : isAgentWorkflowPublish ? (reviewed?.arguments?.operation === 'KNOWLEDGE_QA' ? '审核给 Agent 挂知识问答并发布' : '审核 Agent 更新到最新 Workflow 版本') : isPageDelivery ? '审核页面 Workflow 交付' : isAgentLifecycle ? `审核${agentLifecycleLabel} Agent` : isBusinessIndex ? (reviewed?.arguments?.operation === 'DELETE' ? '审核删除业务索引' : '审核业务索引修改') : isAccountChange ? `审核${accountChangeLabel}` : isKnowledgeChunk ? (reviewed?.arguments?.operation === 'TOGGLE' ? '审核知识切片启停' : '审核知识切片改写') : '审核 AI 业务写入'" width="min(700px, 94vw)"
       :show-close="!deciding" :close-on-click-modal="!deciding" :close-on-press-escape="!deciding">
       <p v-if="reviewLoading" role="status">正在读取完整操作内容…</p>
       <p v-if="reviewError" class="error-message" role="alert">{{ reviewError }}</p>
@@ -370,7 +375,8 @@
 
 <script setup lang="ts">
 import { knowledgeSettingsReview } from './knowledgeSettingsReview'
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { listPlatformAiConnections, type PlatformAiConnection } from '@/api/platformAiConnections'
 import {
@@ -388,6 +394,9 @@ import {
 import McpWriteApprovalList from '@/views/mcp-hub/McpWriteApprovalList.vue'
 import WorkflowApprovalList from './components/WorkflowApprovalList.vue'
 import { useWorkflowApprovalCount } from '@/composables/useWorkflowApprovalCount'
+import { useMobileShell } from '@/utils/mobileShell'
+
+const isMobile = useMobileShell()
 
 // 管理人员审批员工 AI 写操作；每个人审核自己平台 AI 连接的业务写入和发布。
 const canReviewEmployees = computed(() => hasPlatformPermission(platformSessionUser.value?.permissions,
@@ -395,9 +404,31 @@ const canReviewEmployees = computed(() => hasPlatformPermission(platformSessionU
 const { count: workflowApprovalCount } = useWorkflowApprovalCount()
 const workflowPending = ref(workflowApprovalCount.value)
 watch(workflowApprovalCount, (value) => { workflowPending.value = value })
-// 有指派给自己的工作流审批时先打开它；否则沿用原来的默认页。
-const tab = ref<'workflows' | 'employees' | 'mine'>(workflowApprovalCount.value > 0
-  ? 'workflows' : canReviewEmployees.value ? 'employees' : 'mine')
+const injectedRoute = inject(routeLocationKey, null)
+function readQueryValue(key: string): string {
+  const fromRouter = injectedRoute?.query?.[key]
+  if (typeof fromRouter === 'string' && fromRouter.trim()) return fromRouter.trim()
+  if (typeof window !== 'undefined' && window.location.search) {
+    return new URLSearchParams(window.location.search).get(key)?.trim() ?? ''
+  }
+  return ''
+}
+
+const focusedInteractionId = computed(() => readQueryValue('interactionId'))
+function resolveInitialTab(): 'workflows' | 'employees' | 'mine' {
+  const requested = readQueryValue('tab')
+  if (focusedInteractionId.value || requested === 'workflows') return 'workflows'
+  if (requested === 'employees' && canReviewEmployees.value) return 'employees'
+  if (requested === 'mine') return 'mine'
+  return workflowApprovalCount.value > 0
+    ? 'workflows'
+    : canReviewEmployees.value
+      ? 'employees'
+      : 'mine'
+}
+
+// 有深链参数或有指派给自己的工作流审批时优先打开对应标签；否则沿用默认页。
+const tab = ref<'workflows' | 'employees' | 'mine'>(resolveInitialTab())
 const employeePending = ref(0)
 const mineFilter = ref<'pending' | 'all'>('pending')
 const connections = ref<PlatformAiConnection[]>([])
@@ -547,7 +578,7 @@ const accountTargetText = computed(() => {
   if (reviewed.value?.arguments?.operation === 'UPDATE_ROLE') return `${before?.roleName ?? ''}（${before?.roleCode ?? ''}，#${reviewed.value?.arguments?.targetId}）`
   return `${before?.displayName ?? ''}（${before?.username ?? ''}，#${reviewed.value?.arguments?.targetId}，当前${before?.status ?? ''}）`
 })
-const accountFieldLabels: Record<string, string> = { displayName: '姓名', email: '邮箱', mobile: '手机号', status: '状态', roleCode: '角色编码', roleName: '角色名称', description: '说明', permissionCodes: '权限' }
+const accountFieldLabels: Record<string, string> = { displayName: '姓名', email: '邮箱', mobile: '手机号', wecomUserId: '企微 ID', feishuUserId: '飞书 ID', status: '状态', roleCode: '角色编码', roleName: '角色名称', description: '说明', permissionCodes: '权限' }
 const platformAccountFields = computed(() => Object.entries(accountFieldLabels)
   .filter(([key]) => accountChangeAfter.value && key in accountChangeAfter.value && modelShow(accountChangeBefore.value?.[key]) !== modelShow(accountChangeAfter.value?.[key]))
   .map(([key, label]) => ({ key, label, before: modelShow(accountChangeBefore.value?.[key]), after: modelShow(accountChangeAfter.value?.[key]) })))
@@ -1154,8 +1185,12 @@ function formatTime(value?: string | null) {
   button.active { color: var(--brand-primary); font-weight: 600; background: var(--surface-glass-inset); }
 }
 
+.section-actions--mobile { width: 100%; justify-content: space-between; }
+.section-heading--mobile { margin-bottom: 4px; }
 @media (max-width: 640px) {
-  .section-heading, .section-actions, .connection-row { align-items: flex-start; flex-wrap: wrap; }
+  .section-heading:not(.section-heading--mobile), .section-actions:not(.section-actions--mobile), .connection-row { align-items: flex-start; flex-wrap: wrap; }
+  .review-facts { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .review-facts dd { margin-bottom: 8px; }
 }
 .chunk-text { white-space: pre-wrap; max-height: 240px; overflow: auto; }
 </style>

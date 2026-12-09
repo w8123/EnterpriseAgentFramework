@@ -32,12 +32,12 @@ AgentScope Supervisor 负责理解、规划、从版本化 Workflow-as-Tool 白�
 | 直达回答 | Workflow 回复节点打开「直达回答」（`directAnswer`）后，流程回复原样作为最终回答，不再经过计划和改写两轮模型调用 |
 | 适用流程 | 只对已验证的只读流程生效：节点只有只读业务方法和纯计算、模型节点，风险下限为 READ |
 | 调用方式 | 请求明确匹配一个直达流程时，模型可不写计划直接调用，运行时记录单步计划；一轮只走一个直达流程，其他情况走原有计划路径 |
-| 沉淀建议 | Agent 配置页列出近 30 天助手至少两次靠推理、且只调用一个只读能力完成的请求 |
-| 生成草稿 | 「生成流程草稿」创建 `用户问题 → 业务能力 → 按结果回答 → 回复` 的 Workflow 草稿，可在 Studio 里修改，不对员工生效 |
-| 确认启用 | 由有 Agent 和 Workflow 发布权限的人点「确认启用」，才会发布流程并发布带该流程的助手新版本 |
+| 沉淀建议 | 「流程进化」（`/evolution`）聚合近 7/30/90 天业务系统内对话的高频单步/多步（1–4 步）推理热区、已固化直达流与报错热区；Agent 配置页继续保留单步只读沉淀建议 |
+| 生成草稿 | 只读链可生成开启 `directAnswer` 的直达工作流草稿；含写操作的链路绝不静默启用，仅生成带 `HUMAN_APPROVAL`（`RUNNER` 审批门禁与批准/拒绝分支）的草稿并跳转 Studio 审核 |
+| 确认启用 | 仅全只读链支持一键启用，由具备 Agent 和 Workflow 发布权限的人确认后，发布直达流程并发布带该流程的助手新版本；项目开启「只读自动结晶」后每小时自动固化高热只读单步请求 |
 | 第二次跳过选工具 | 模型选中直达流程并原样交付回答后，在可信身份、同一会话且没有持久会话记忆或其他上下文时，完全相同的问题可跳过模型选工具。只匹配当前仍可执行的直达流程，发布契约和绑定契约均须明确只接收 `question` 且禁止额外字段；有其他业务输入、上下文依赖或条件无法确认时仍交给模型。记忆只在 Runtime 内存中，服务重启后重新积累 |
 
-接口：`GET /api/agents/{agentId}/learned-flows`、`POST /api/agents/{agentId}/learned-flows/draft`、`POST /api/agents/{agentId}/learned-flows/enable`。运行记录用 `directFlow`、`directFlowDelivered` 标出直达流程。用量页「费用」里的「推理与流程」按靠推理完成、走固定流程、普通对话三类统计次数、平均耗时和 Token（`GET /api/mcp/usage/routes`）。
+接口：`GET /api/flow-evolution/overview`、`POST /api/flow-evolution/crystallize`、`PUT /api/flow-evolution/projects/{projectCode}/auto-enable`（独立流程进化中心），以及兼容单助手面板的 `GET /api/agents/{agentId}/learned-flows`、`POST /api/agents/{agentId}/learned-flows/draft`、`POST /api/agents/{agentId}/learned-flows/enable`。运行记录用 `directFlow`、`directFlowDelivered` 标出直达流程。用量页「费用」里的「推理与流程」按靠推理完成、走固定流程、普通对话三类统计次数、平均耗时和 Token（`GET /api/mcp/usage/routes`）。
 
 ## 记忆与知识
 
@@ -77,3 +77,5 @@ Agent 配置的旧版 `/config-versions/draft`、`/{configVersionId}/publish` �
 外部 Skill 市场引入固定来源与不可变版本，仍走相同的范围、校验和审核链。标准 Skill 与业务能力、MCP Tool 的职责不合并。
 
 运行记录沉淀由 [AgentSkillRunCaptureService](../reachai-control-service/src/main/java/com/enterprise/ai/control/agentskill/AgentSkillRunCaptureService.java)确定性生成草稿；只描述工具、字段与调用顺序，不带真实业务参数值。保存进入 REVIEW_PENDING，再经原审核发布流程。员工按项目权限下载已发布包，不自动发布或推送到其 AI 工具。
+
+控制台可在不改动版本字节的前提下在线更新 Skill 显示名称与简介（`PATCH /api/skills/{skillId}`）；对非内置 Skill，支持在线新建（`POST /api/skills/author`）以及在线修改或新增包内文本文件生成不可变新版本（`POST /api/skills/{skillId}/versions/{versionId}/edit`），旧版本与已有 Agent 绑定保持不变。含脚本版本须经审核；无脚本且操作人同时具备审核与发布权限时可直接发布。详情页通过内部接口展示已精确锁定该 Skill 的活跃 Agent 与版本。外部 AI 工具下载支持两类入口：已发布的 `PUBLIC` Skill 提供固定免登直链（`/api/skills/public/{publisher}/{name}/latest.zip` 与指定版本）；非公开（`PRIVATE`/`PROJECT`/`SHARED`）已发布 Skill 可由有权成员签发 5 分钟至 7 天有效的 HMAC 签名下载链接（`/api/skills/downloads/{token}/{filename}`），版本一旦停用或撤销立即失效。

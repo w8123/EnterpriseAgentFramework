@@ -6,6 +6,7 @@ import com.enterprise.ai.control.identity.BusinessUserSyncService.BusinessSystem
 import com.enterprise.ai.control.mcp.application.port.AiToolConnectionRepository;
 import com.enterprise.ai.control.mcp.application.port.McpCallAuditRepository;
 import com.enterprise.ai.control.mcp.application.port.McpEmployeeAccessRepository;
+import com.enterprise.ai.control.mcp.application.port.McpEmployeeBrowserCoPilotPort;
 import com.enterprise.ai.control.mcp.application.port.McpPublicationRepository;
 import com.enterprise.ai.control.mcp.application.port.McpRuntimeExecutionGateway;
 import com.enterprise.ai.control.mcp.application.port.McpWriteApprovalRepository;
@@ -67,6 +68,7 @@ public class McpEmployeeProtocolService {
     private final ObjectMapper objectMapper;
     private final ObjectMapper canonicalMapper;
     private final EmployeeMemoryTools memoryTools;
+    private McpEmployeeBrowserCoPilotPort browserTools;
 
     public McpEmployeeProtocolService(AiToolConnectionRepository connectionRepository,
                                       McpEmployeeAccessRepository accessRepository,
@@ -103,6 +105,11 @@ public class McpEmployeeProtocolService {
         this.approvalRepository = approvalRepository;
         this.objectMapper = objectMapper;
         this.canonicalMapper = objectMapper.copy().configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
+    }
+
+    @Autowired(required = false)
+    public void setBrowserTools(McpEmployeeBrowserCoPilotPort browserTools) {
+        this.browserTools = browserTools;
     }
 
     /** Resolves the personal key to the employee and the systems still usable right now. */
@@ -266,20 +273,35 @@ public class McpEmployeeProtocolService {
                     .filter(tool -> !session.exposed().containsKey(String.valueOf(tool.get("name"))))
                     .forEach(tools::add);
         }
+        if (browserTools != null) {
+            browserTools.tools(session).stream()
+                    .filter(tool -> !session.exposed().containsKey(String.valueOf(tool.get("name"))))
+                    .forEach(tools::add);
+        }
         return tools;
     }
 
     /** MCP handshake instructions: how to use the employee's memories, with their current preferences. */
     public String instructions(EmployeeSession session) {
         if (session == null) return null;
-        String notice = session.systems().stream().flatMap(system -> system.revision().tools().stream())
-                .anyMatch(tool -> !tool.hasTrustedRiskContract())
-                ? "部分能力的风险契约需要管理员重新校验并发布 MCP 服务后才能使用。" : null;
-        String memory = null;
-        try { if (memoryTools != null) memory = memoryTools.instructions(session); }
-        catch (RuntimeException unavailable) { /* Risk notice must survive optional memory outages. */ }
-        if (notice == null) return memory;
-        return memory == null || memory.isBlank() ? notice : notice + "\n\n" + memory;
+        List<String> parts = new ArrayList<>();
+        if (session.systems().stream().flatMap(system -> system.revision().tools().stream())
+                .anyMatch(tool -> !tool.hasTrustedRiskContract())) {
+            parts.add("部分能力的风险契约需要管理员重新校验并发布 MCP 服务后才能使用。");
+        }
+        try {
+            if (memoryTools != null) {
+                String memory = memoryTools.instructions(session);
+                if (memory != null && !memory.isBlank()) parts.add(memory);
+            }
+        } catch (RuntimeException unavailable) {
+            /* Risk notice must survive optional memory outages. */
+        }
+        if (browserTools != null) {
+            String browser = browserTools.instructions(session);
+            if (browser != null && !browser.isBlank()) parts.add(browser);
+        }
+        return parts.isEmpty() ? null : String.join("\n\n", parts);
     }
 
     private static Map<String, Object> approvalStatusTool() {
@@ -307,6 +329,9 @@ public class McpEmployeeProtocolService {
         ExposedTool target = session.exposed().get(toolName.trim());
         if (target == null && memoryTools != null && EmployeeMemoryTools.handles(toolName)) {
             return new EmployeeCallResult(memoryTools.call(session, toolName, arguments), null);
+        }
+        if (target == null && browserTools != null && browserTools.handles(toolName)) {
+            return browserTools.call(session, toolName, arguments);
         }
         if (target == null && APPROVAL_STATUS_TOOL.equals(toolName.trim())
                 && session.exposed().values().stream().anyMatch(McpEmployeeProtocolService::needsApproval)) {
@@ -589,6 +614,8 @@ public class McpEmployeeProtocolService {
     public void audit(EmployeeAuditRequest request) {
         AiToolConnection connection = request.session() == null ? null : request.session().connection();
         SystemSession system = request.system();
+        Long projectId = system != null ? system.access().projectId() : request.overrideProjectId();
+        String projectCode = system != null ? system.access().projectCode() : request.overrideProjectCode();
         callAuditRepository.append(new McpCallAuditRepository.Entry(
                 "OUTBOUND",
                 system == null ? null : system.publication().id(),
@@ -597,8 +624,8 @@ public class McpEmployeeProtocolService {
                 null,
                 bounded(request.method() == null ? "unknown" : request.method(), 64),
                 bounded(request.toolName(), 128),
-                system == null ? null : system.access().projectId(),
-                system == null ? null : bounded(system.access().projectCode(), 96),
+                projectId,
+                bounded(projectCode, 96),
                 null,
                 connection == null ? null : bounded(connection.tenantId(), 96),
                 request.success(),
@@ -773,7 +800,11 @@ public class McpEmployeeProtocolService {
                                   Map<String, ExposedTool> exposed) {
     }
 
-    public record EmployeeCallResult(McpToolCallResult result, SystemSession system) {
+    public record EmployeeCallResult(McpToolCallResult result, SystemSession system,
+                                     Long overrideProjectId, String overrideProjectCode) {
+        public EmployeeCallResult(McpToolCallResult result, SystemSession system) {
+            this(result, system, null, null);
+        }
     }
 
     /** How an approved request ended; {@code refusal} explains a re-check that stopped it before running. */
@@ -787,6 +818,14 @@ public class McpEmployeeProtocolService {
     public record EmployeeAuditRequest(EmployeeSession session, SystemSession system, String method,
                                        String toolName, boolean success, Long latencyMs,
                                        String errorCategory, String requestBody, String responseBody,
-                                       String errorMessage, String traceId, String runId, String remoteIp) {
+                                       String errorMessage, String traceId, String runId, String remoteIp,
+                                       Long overrideProjectId, String overrideProjectCode) {
+        public EmployeeAuditRequest(EmployeeSession session, SystemSession system, String method,
+                                    String toolName, boolean success, Long latencyMs,
+                                    String errorCategory, String requestBody, String responseBody,
+                                    String errorMessage, String traceId, String runId, String remoteIp) {
+            this(session, system, method, toolName, success, latencyMs, errorCategory,
+                    requestBody, responseBody, errorMessage, traceId, runId, remoteIp, null, null);
+        }
     }
 }

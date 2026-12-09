@@ -8,11 +8,17 @@ import MainLayout from './MainLayout.vue'
 import { useAppStore } from '@/store/app'
 import { routes } from '@/router'
 
-vi.mock('@/composables/useTheme', () => ({ useTheme: () => ({ theme: 'light' }) }))
+vi.mock('@/composables/useTheme', () => ({
+  useTheme: () => ({
+    theme: 'light',
+    glassRefraction: ref(false),
+    reduceTransparency: ref(false),
+  }),
+}))
 vi.mock('@/composables/usePageProjectScope', () => ({ providePageProjectScope: vi.fn() }))
-vi.mock('@/auth/platformSession', () => ({ isPlatformAuthenticated: false, isPlatformWorkspaceReady: true }))
+vi.mock('@/auth/platformSession', () => ({ isPlatformAuthenticated: false, isPlatformWorkspaceReady: true, platformSessionUser: { value: null } }))
 vi.mock('@/components/common/AppSidebar.vue', () => ({ default: {
-  name: 'AppSidebar', props: ['collapsed', 'hideProjectPanel'], emits: ['toggle-collapse'],
+  name: 'AppSidebar', props: ['collapsed'], emits: ['toggle-collapse'],
   template: '<button data-test="sidebar" @click="$emit(\'toggle-collapse\')">{{ collapsed }}</button>',
 } }))
 vi.mock('@/components/common/AppBreadcrumb.vue', () => ({ default: { template: '<div />' } }))
@@ -44,9 +50,8 @@ async function setup(path = '/capabilities', desktopCollapsed = false) {
     { path: '/unrelated', component: page, meta: { compactSidebarOnNarrow: false } },
     { path: '/plain', component: page },
     { path: '/no-breadcrumb', component: page, meta: { hideBreadcrumb: true } },
-    // Mirrors the real router: the overview hides the sidebar project panel through route meta.
-    { path: '/dashboard', component: page, meta: { hideSidebarProjectPanel: true } },
-    { path: '/getting-started', component: page, meta: { hideSidebarProjectPanel: true } },
+    { path: '/dashboard', component: page, meta: { mobileSupported: true } },
+    { path: '/getting-started', component: page },
     { path: '/me/ai-connections', component: page, meta: aiConnectionsRoute.meta },
   ] })
   await router.push(path)
@@ -265,29 +270,44 @@ describe('MainLayout route continuity', () => {
     expect(listeners.size).toBe(0)
   })
 
-  it('hides sidebar project panel on overview / dashboard and getting-started', async () => {
+  it('keeps AppSidebar free of any route-toggled project panel across navigation', async () => {
+    width = 1280
     const { view, router } = await setup('/dashboard')
-    expect(view.findComponent({ name: 'AppSidebar' }).props('hideProjectPanel')).toBe(true)
+    const sidebar = () => view.findComponent({ name: 'AppSidebar' })
+    expect(sidebar().props()).toEqual({ collapsed: false })
     await router.push('/getting-started')
     await flushPromises()
-    expect(view.findComponent({ name: 'AppSidebar' }).props('hideProjectPanel')).toBe(true)
-    await router.push('/capabilities')
-    await flushPromises()
-    expect(view.findComponent({ name: 'AppSidebar' }).props('hideProjectPanel')).toBe(false)
-  })
-
-  it('hides the project selector on AI tool access and restores it when navigating away', async () => {
-    const { view, router } = await setup('/capabilities')
-    const sidebar = () => view.findComponent({ name: 'AppSidebar' }).props('hideProjectPanel')
-    expect(sidebar()).toBe(false)
+    expect(sidebar().props()).toEqual({ collapsed: false })
     await router.push('/me/ai-connections')
     await flushPromises()
-    expect(sidebar()).toBe(true)
-    await router.push('/me/ai-connections?tab=credentials')
-    await flushPromises()
-    expect(sidebar()).toBe(true)
+    expect(sidebar().props()).toEqual({ collapsed: false })
     await router.push('/capabilities')
     await flushPromises()
-    expect(sidebar()).toBe(false)
+    expect(sidebar().props()).toEqual({ collapsed: false })
+  })
+
+  it('switches to mobile shell on WeCom/Feishu mobile UA and gates developer routes', async () => {
+    const originalUa = navigator.userAgent
+    Object.defineProperty(window.navigator, 'userAgent', {
+      value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148 wxwork/4.1.20',
+      configurable: true,
+    })
+    try {
+      width = 390
+      const { view, router } = await setup('/dashboard')
+      expect(view.find('aside').exists()).toBe(false)
+      expect(view.find('[data-testid="mobile-topbar"]').exists()).toBe(true)
+      expect(view.find('[data-testid="mobile-tabbar"]').exists()).toBe(true)
+      expect(view.find('[data-testid="mobile-desktop-only-gate"]').exists()).toBe(false)
+
+      await router.push('/capabilities')
+      await flushPromises()
+      expect(view.find('[data-testid="mobile-desktop-only-gate"]').exists()).toBe(true)
+    } finally {
+      Object.defineProperty(window.navigator, 'userAgent', {
+        value: originalUa,
+        configurable: true,
+      })
+    }
   })
 })

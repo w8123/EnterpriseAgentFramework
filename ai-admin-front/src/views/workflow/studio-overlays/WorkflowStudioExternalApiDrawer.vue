@@ -89,7 +89,7 @@
             </div>
           </div>
           <div class="ext-api-meta-item ext-api-meta-full">
-            <span class="ext-api-meta-label">员工个人页直达链接（免管理员账号，通过业务系统会话直接填写表单运行）</span>
+            <span class="ext-api-meta-label">员工个人页直达链接（开启上方开关且发布后，员工免管理员账号可通过业务系统会话直接运行）</span>
             <div class="ext-api-copy-row">
               <code class="ext-api-mono">{{ employeePortalShareUrl }}</code>
               <LiquidGlassButton

@@ -1,4 +1,4 @@
 interface:
-  display_name: "ReachAI Capability Retrofit"
-  short_description: "Open more business operations of a connected system to ReachAI, with the developer choosing what to open."
-  default_prompt: "Use this skill to inventory, declare and sync new ReachAI business capabilities for the current business repository."
+  display_name: "ReachAI AI Transformation & Record"
+  short_description: "Retrofit business capabilities in conversation and report structured AI transformation records to ReachAI."
+  default_prompt: "Use this skill to inventory, confirm in chat, implement ReachAI capability declarations, and report the AI transformation record to ReachAI."

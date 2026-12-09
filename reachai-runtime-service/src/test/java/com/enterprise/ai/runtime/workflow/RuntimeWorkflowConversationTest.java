@@ -18,9 +18,11 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -138,5 +140,27 @@ class RuntimeWorkflowConversationTest {
         assertEquals("已记住你喜欢深色主题", secondCall.getMessages().get(2).getContent());
         assertEquals("user", secondCall.getMessages().get(3).getRole());
         assertEquals("我刚才喜欢什么？", secondCall.getMessages().get(3).getContent());
+    }
+
+    @Test
+    void failingDatabaseMapperWarnsOnceAndPreservesMultiTurnFallbackState() {
+        ObjectMapper objectMapper = new ObjectMapper();
+        RuntimeWorkflowConversationMapper failingMapper = mock(RuntimeWorkflowConversationMapper.class);
+        RuntimeException missingTable = new org.springframework.dao.InvalidDataAccessResourceUsageException(
+                "Table 'reach_ai.runtime_workflow_conversation' doesn't exist");
+        when(failingMapper.findByKey(anyString(), anyString(), anyString())).thenThrow(missingTable);
+        when(failingMapper.deleteExpired(any())).thenThrow(missingTable);
+
+        RuntimeWorkflowConversationService convService = new RuntimeWorkflowConversationService(failingMapper, objectMapper);
+        assertFalse(convService.hasLoggedDbFallbackWarning());
+
+        convService.recordTurn("ext:wf_1", "wf_1", "conv_fallback_1", Map.of("step", 1), "你好", "你好，请问需要什么帮助？");
+        assertTrue(convService.hasLoggedDbFallbackWarning());
+        assertEquals(1, convService.fallbackSize());
+
+        RuntimeWorkflowConversationService.ConversationState loaded = convService.load("ext:wf_1", "wf_1", "conv_fallback_1");
+        assertEquals(1, loaded.turnCount());
+        assertEquals(1, loaded.variables().get("step"));
+        assertEquals(2, loaded.messages().size());
     }
 }

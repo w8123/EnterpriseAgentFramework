@@ -50,6 +50,11 @@ final class ModelMcpPlatformWriteAdapter implements McpPlatformModelWritePort {
     }
 
     @Override
+    public ResponseEntity<?> price(String modelId) {
+        return unwrap(proxy.modelSend(HttpMethod.GET, "/model/instances/" + modelId + "/price", null));
+    }
+
+    @Override
     public ResponseEntity<?> account(AccountOperation operation, String accountId, Map<String, String> query, Object body) {
         String base = "/model/instances/provider-accounts";
         try {

@@ -191,8 +191,9 @@ public class McpEndpointController {
             payload.put("isError", false);
         } else {
             String code = result.errorCode() == null ? "MCP_TOOL_EXECUTION_FAILED" : result.errorCode();
-            // Only approval, memory and AI Coding task refusals carry a message written by ReachAI; runtime output stays private.
-            Object message = (code.startsWith("MCP_APPROVAL_") || code.startsWith("MCP_MEMORY_") || code.startsWith("MCP_AI_CODING_")) && result.output() != null
+            // Only approval, memory, AI Coding task and Platform gateway schema hints carry messages written by ReachAI; runtime output stays private.
+            Object message = (code.startsWith("MCP_APPROVAL_") || code.startsWith("MCP_MEMORY_")
+                    || code.startsWith("MCP_AI_CODING_") || code.startsWith("MCP_GATEWAY_")) && result.output() != null
                     ? result.output().get("message") : null;
             Map<String, Object> structured = new LinkedHashMap<>();
             structured.put("errorCode", code);
@@ -204,13 +205,23 @@ public class McpEndpointController {
                 structured.put("publicMessage", refusal);
                 message = refusal;
             }
-            if (caller instanceof PlatformCaller && "reachai_workflow_trial_read_only".equals(text(request.params().get("name")))
+            String effectiveToolName = result.publishedName() != null
+                    ? result.publishedName() : text(request.params().get("name"));
+            if (caller instanceof PlatformCaller && "reachai_workflow_trial_read_only".equals(effectiveToolName)
                     && McpPlatformProtocolService.isSafeWorkflowTrialError(code)
                     && result.output() != null && !result.output().isEmpty()) {
                 structured.put("details", result.output());
             }
+            boolean structuredText = false;
+            if (caller instanceof PlatformCaller && code.startsWith("MCP_GATEWAY_") && result.output() != null) {
+                for (String safeKey : List.of("tool", "replacedBy", "expectedExecutor", "expectedStage",
+                        "required", "inputSchema", "permissionsOutdated")) {
+                    if (result.output().containsKey(safeKey)) structured.put(safeKey, result.output().get(safeKey));
+                }
+                structuredText = true;
+            }
             payload.put("content", List.of(Map.of("type", "text",
-                    "text", message == null ? code : code + ": " + message)));
+                    "text", structuredText ? toJson(structured) : (message == null ? code : code + ": " + message))));
             payload.put("structuredContent", structured);
             payload.put("isError", true);
         }
@@ -219,9 +230,14 @@ public class McpEndpointController {
         putIfPresent(meta, "reachai/traceId", result.traceId());
         if (request.mode() == ProtocolMode.MODERN) meta.put(SERVER_INFO_META, serverInfo());
         if (!meta.isEmpty()) payload.put("_meta", meta);
+        String errorCategory = result.success() ? null
+                : (result.errorCode() != null && (result.errorCode().startsWith("MCP_WORKFLOW_BINDING_")
+                        || "MCP_GATEWAY_EXECUTOR_MISMATCH".equals(result.errorCode()))
+                ? McpProtocolError.POLICY.name()
+                : (result.errorCode() != null && result.errorCode().startsWith("MCP_GATEWAY_")
+                        ? McpProtocolError.PROTOCOL.name() : McpProtocolError.RUNTIME.name()));
         return new DispatchResult(success(request.id(), payload), false, result.success(),
-                result.success() ? null : (result.errorCode() != null && result.errorCode().startsWith("MCP_WORKFLOW_BINDING_")
-                        ? McpProtocolError.POLICY.name() : McpProtocolError.RUNTIME.name()), result.errorCode(),
+                errorCategory, result.errorCode(),
                 result.traceId(), result.runId(), result.publishedName());
     }
 
@@ -326,6 +342,8 @@ public class McpEndpointController {
     private final class EmployeeCaller implements Caller {
         private final EmployeeSession session;
         private SystemSession lastSystem;
+        private Long lastProjectId;
+        private String lastProjectCode;
 
         private EmployeeCaller(EmployeeSession session) {
             this.session = session;
@@ -358,6 +376,8 @@ public class McpEndpointController {
 
         private McpToolCallResult employeeResult(EmployeeCallResult called) {
             lastSystem = called.system();
+            lastProjectId = called.overrideProjectId();
+            lastProjectCode = called.overrideProjectCode();
             return called.result();
         }
 
@@ -376,13 +396,15 @@ public class McpEndpointController {
                     errorCategory,
                     auditPayloadSanitizer.capture(requestBody),
                     auditPayloadSanitizer.capture(responseBody),
-                    errorCode, traceId, runId, remoteIp));
+                    errorCode, traceId, runId, remoteIp,
+                    lastProjectId, lastProjectCode));
         }
     }
 
     private final class PlatformCaller implements Caller {
         private final ConnectionIdentity identity;
         private String attemptId;
+        private String effectiveToolName;
 
         private PlatformCaller(ConnectionIdentity identity) {
             this.identity = identity;
@@ -390,7 +412,7 @@ public class McpEndpointController {
 
         @Override
         public List<Map<String, Object>> visibleTools() {
-            return platformService.visibleTools(identity);
+            return platformService.protocolTools(identity);
         }
 
         @Override
@@ -400,7 +422,9 @@ public class McpEndpointController {
 
         @Override
         public McpToolCallResult callTool(String toolName, Map<String, Object> arguments) {
-            attemptId = platformService.recordWriteIntent(identity, toolName);
+            String resolved = platformService.effectiveAuditToolName(toolName, arguments);
+            effectiveToolName = resolved != null ? resolved : toolName;
+            attemptId = platformService.recordWriteIntent(identity, effectiveToolName);
             return platformService.callTool(identity, toolName, arguments);
         }
 
@@ -408,7 +432,8 @@ public class McpEndpointController {
         public void audit(String method, String toolName, Object requestBody, Object responseBody,
                           boolean success, String errorCategory, String errorCode, String traceId,
                           String runId, long startedAt, String remoteIp) {
-            platformService.audit(identity, method, toolName, success, errorCategory, errorCode,
+            String auditedTool = effectiveToolName != null ? effectiveToolName : toolName;
+            platformService.audit(identity, method, auditedTool, success, errorCategory, errorCode,
                     (System.nanoTime() - startedAt) / 1_000_000L, attemptId);
         }
     }

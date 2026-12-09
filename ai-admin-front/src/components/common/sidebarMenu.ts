@@ -26,6 +26,7 @@ import {
   Flag,
   Grid,
   Lock,
+  MagicStick,
   PieChart,
   Share,
   Clock,
@@ -137,6 +138,13 @@ export const sidebarMenu: SidebarEntry[] = [
     label: '运行中心',
     icon: Timer,
     anyPermissions: RUN_CENTER_PERMISSIONS,
+  },
+  {
+    kind: 'item',
+    index: '/evolution',
+    label: '流程进化',
+    icon: MagicStick,
+    requiredPermissions: [PLATFORM_PERMISSION_AGENT_READ],
   },
   {
     kind: 'item',
@@ -277,6 +285,7 @@ export function resolveActiveMenu(path: string, metaActiveMenu?: unknown): strin
   if (path.startsWith('/settings/auth-providers')) return '/settings/auth-providers'
   if (path.startsWith('/settings/tool-acl')) return '/settings/tool-acl'
   if (path.startsWith('/registry/projects')) return '/registry/projects'
+  if (path.startsWith('/evolution')) return '/evolution'
   if (path.startsWith('/automations') || path.startsWith('/runops/automations')) return '/automations'
   if (path.startsWith('/runops') || path.startsWith('/run-center')) return '/run-center'
   if (path.startsWith('/mcp-hub')) return '/mcp-hub'

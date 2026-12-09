@@ -46,6 +46,16 @@ public class RuntimeWorkflowManagementService {
         return definitions.findByKeySlug(keySlug).map(RuntimeWorkflowDefinitionView::fromEntity);
     }
 
+    public List<RuntimeWorkflowDefinitionService.WorkflowSummary> findSummariesByKeySlugs(
+            java.util.Collection<String> keySlugs) {
+        return definitions.findSummariesByKeySlugs(keySlugs);
+    }
+
+    public List<RuntimeWorkflowDefinitionService.WorkflowSummary> findSummariesByIds(
+            java.util.Collection<String> workflowIds) {
+        return definitions.findSummariesByIds(workflowIds);
+    }
+
     @Transactional
     public RuntimeWorkflowDefinitionView create(RuntimeWorkflowWriteCommand command) {
         requireCommand(command);

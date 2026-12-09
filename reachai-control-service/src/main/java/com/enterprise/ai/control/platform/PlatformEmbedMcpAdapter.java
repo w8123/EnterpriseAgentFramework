@@ -19,6 +19,38 @@ class PlatformEmbedMcpAdapter implements McpPlatformEmbedPort {
     private final PlatformEmbedCatalogController catalog;
     private final PlatformEmbedCredentialPolicyController policies;
     private final PlatformDelegatedRequestScope scope;
+    private PageActionEffectReviewController effectReviews;
+    private PersonalMemoryIdentityAdminController memoryIdentityLinks;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setEffectReviews(PageActionEffectReviewController effectReviews) {
+        this.effectReviews = effectReviews;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setMemoryIdentityLinks(PersonalMemoryIdentityAdminController memoryIdentityLinks) {
+        this.memoryIdentityLinks = memoryIdentityLinks;
+    }
+
+    @Override
+    public ResponseEntity<?> pageActionEffectReview(PlatformAuthenticatedSession actor,
+                                                    String projectCode,
+                                                    String pageKey,
+                                                    String actionKey) {
+        if (effectReviews == null) throw new IllegalStateException("PageActionEffectReviewController is unavailable");
+        admit(actor, "GET", "/api/registry/projects/" + projectCode + "/page-workbench/pages/" + pageKey
+                + "/actions/" + actionKey + "/effect-review");
+        return scope.run(actor, request -> ResponseEntity.ok(effectReviews.preview(request, projectCode, pageKey, actionKey)));
+    }
+
+    @Override
+    public ResponseEntity<?> personalMemoryIdentityLinks(PlatformAuthenticatedSession actor,
+                                                         long bindingId,
+                                                         int offset) {
+        if (memoryIdentityLinks == null) throw new IllegalStateException("PersonalMemoryIdentityAdminController is unavailable");
+        admit(actor, "GET", "/api/platform/personal-memory-identity-links");
+        return scope.run(actor, request -> ResponseEntity.ok(memoryIdentityLinks.list(request, bindingId, offset)));
+    }
 
     @Override
     public ResponseEntity<?> read(PlatformAuthenticatedSession actor, Read read, Map<String, Object> query) {

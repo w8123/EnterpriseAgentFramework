@@ -1,13 +1,13 @@
 <template>
   <WorkbenchPage class="dashboard-page" density="compact" full-height>
     <div ref="dashboardRoot" class="ops-dashboard glass-workspace-adaptive" :class="{ 'is-fullscreen': isFullscreen }">
-      <header class="ops-topbar">
-        <div class="ops-heading">
+      <header class="ops-topbar" :class="{ 'ops-topbar--mobile': isMobile }">
+        <div v-if="!isMobile" class="ops-heading">
           <h1>智能体运营中心</h1>
           <p>平台级 AI 运营态势与业务价值总览</p>
         </div>
 
-        <div class="ops-topbar__controls glass-surface-frost">
+        <div class="ops-topbar__controls glass-surface-frost" :class="{ 'ops-topbar__controls--mobile': isMobile }">
           <span
             v-if="scopeLabel !== '全部可见项目'"
             class="ops-scope-chip"
@@ -35,27 +35,29 @@
             title="刷新运营数据"
             @click="refresh()"
           ><span class="ops-icon-btn__icon" aria-hidden="true">↻</span></button>
-          <button
-            v-if="!overviewDenied && !editor.editing.value && !layoutNarrow"
-            type="button"
-            class="ops-icon-btn"
-            aria-label="编辑布局"
-            title="编辑布局"
-            data-testid="edit-layout"
-            @click="editor.beginEdit()"
-          ><span aria-hidden="true">✎</span></button>
-          <span
-            v-else-if="!overviewDenied && !editor.editing.value"
-            class="ops-editing-badge"
-            data-testid="narrow-edit-disabled"
-          >内容区小于 1000px，布局编辑不可用</span>
-          <span v-else-if="!overviewDenied" class="ops-editing-badge"><i aria-hidden="true" />布局编辑中</span>
-          <button
-            type="button"
-            class="ops-action-btn is-primary"
-            data-testid="toggle-fullscreen"
-            @click="toggleFullscreen"
-          ><span aria-hidden="true">⇱</span> {{ isFullscreen ? '退出大屏' : '进入大屏' }}</button>
+          <template v-if="!isMobile">
+            <button
+              v-if="!overviewDenied && !editor.editing.value && !layoutNarrow"
+              type="button"
+              class="ops-icon-btn"
+              aria-label="编辑布局"
+              title="编辑布局"
+              data-testid="edit-layout"
+              @click="editor.beginEdit()"
+            ><span aria-hidden="true">✎</span></button>
+            <span
+              v-else-if="!overviewDenied && !editor.editing.value"
+              class="ops-editing-badge"
+              data-testid="narrow-edit-disabled"
+            >内容区小于 1000px，布局编辑不可用</span>
+            <span v-else-if="!overviewDenied" class="ops-editing-badge"><i aria-hidden="true" />布局编辑中</span>
+            <button
+              type="button"
+              class="ops-action-btn is-primary"
+              data-testid="toggle-fullscreen"
+              @click="toggleFullscreen"
+            ><span aria-hidden="true">⇱</span> {{ isFullscreen ? '退出大屏' : '进入大屏' }}</button>
+          </template>
         </div>
       </header>
 
@@ -618,11 +620,19 @@ const dataWarning = computed(() => {
   return warnings.join('；')
 })
 
+import { isMobileShellForced, isMobileUserAgent, useMobileShell } from '@/utils/mobileShell'
+
+const isMobile = useMobileShell()
+
 function go(target: RouteLocationRaw) {
   void router.push(target)
 }
 
 function openAgent(agent: DashboardAgentRankingItem) {
+  if (isMobileUserAgent() || isMobileShellForced()) {
+    go({ path: '/runops', query: { agentId: agent.agentId || agent.key, days: String(rangeDays.value) } })
+    return
+  }
   if (agent.agentId) {
     go(`/agent/${encodeURIComponent(agent.agentId)}/edit`)
     return
@@ -631,6 +641,10 @@ function openAgent(agent: DashboardAgentRankingItem) {
 }
 
 function openProject(project: DashboardProjectSummaryItem) {
+  if (isMobileUserAgent() || isMobileShellForced()) {
+    go({ path: '/runops', query: { projectCode: project.projectCode, days: String(rangeDays.value) } })
+    return
+  }
   if (project.projectId) {
     go(`/registry/projects/${project.projectId}`)
     return

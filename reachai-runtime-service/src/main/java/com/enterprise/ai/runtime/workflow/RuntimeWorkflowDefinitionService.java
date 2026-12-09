@@ -143,6 +143,38 @@ public class RuntimeWorkflowDefinitionService {
                 .last("LIMIT 1")));
     }
 
+    /** Lightweight batched workflow lookup by keySlug (omits LONGTEXT graph/canvas JSON). */
+    public List<WorkflowSummary> findSummariesByKeySlugs(java.util.Collection<String> keySlugs) {
+        if (keySlugs == null || keySlugs.isEmpty()) return List.of();
+        List<String> slugs = keySlugs.stream().filter(StringUtils::hasText).map(String::trim).distinct().toList();
+        if (slugs.isEmpty()) return List.of();
+        return mapper.selectList(Wrappers.<RuntimeWorkflowDefinitionEntity>lambdaQuery()
+                        .select(RuntimeWorkflowDefinitionEntity::getId, RuntimeWorkflowDefinitionEntity::getProjectId,
+                                RuntimeWorkflowDefinitionEntity::getKeySlug, RuntimeWorkflowDefinitionEntity::getName,
+                                RuntimeWorkflowDefinitionEntity::getStatus)
+                        .in(RuntimeWorkflowDefinitionEntity::getKeySlug, slugs))
+                .stream()
+                .map(w -> new WorkflowSummary(w.getId(), w.getProjectId(), w.getKeySlug(), w.getName(), w.getStatus()))
+                .toList();
+    }
+
+    /** Lightweight batched workflow lookup by ID (omits LONGTEXT graph/canvas JSON). */
+    public List<WorkflowSummary> findSummariesByIds(java.util.Collection<String> workflowIds) {
+        if (workflowIds == null || workflowIds.isEmpty()) return List.of();
+        List<String> ids = workflowIds.stream().filter(StringUtils::hasText).map(String::trim).distinct().toList();
+        if (ids.isEmpty()) return List.of();
+        return mapper.selectList(Wrappers.<RuntimeWorkflowDefinitionEntity>lambdaQuery()
+                        .select(RuntimeWorkflowDefinitionEntity::getId, RuntimeWorkflowDefinitionEntity::getProjectId,
+                                RuntimeWorkflowDefinitionEntity::getKeySlug, RuntimeWorkflowDefinitionEntity::getName,
+                                RuntimeWorkflowDefinitionEntity::getStatus)
+                        .in(RuntimeWorkflowDefinitionEntity::getId, ids))
+                .stream()
+                .map(w -> new WorkflowSummary(w.getId(), w.getProjectId(), w.getKeySlug(), w.getName(), w.getStatus()))
+                .toList();
+    }
+
+    public record WorkflowSummary(String id, Long projectId, String keySlug, String name, String status) { }
+
     @Transactional
     public RuntimeWorkflowDefinitionEntity create(RuntimeWorkflowDefinitionEntity entity) {
         if (entity == null) {

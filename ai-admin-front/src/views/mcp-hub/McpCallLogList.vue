@@ -125,7 +125,7 @@ function directionLabel(direction?: string | null) {
   return direction === 'INBOUND' ? '入向' : '出向'
 }
 
-const aiToolLabels: Record<string, string> = { CLAUDE_CODE: 'Claude Code', CODEX: 'Codex', OTHER: '其他 AI 工具' }
+const aiToolLabels: Record<string, string> = { WORKBUDDY: 'WorkBuddy', CLAUDE_CODE: 'Claude Code', CODEX: 'Codex', OTHER: '其他 AI 工具' }
 
 function callerTitle(row: McpCallLogEntry) {
   if (row.connectionId != null) return row.clientName || `员工 ${row.externalUserId ?? ''}`.trim()

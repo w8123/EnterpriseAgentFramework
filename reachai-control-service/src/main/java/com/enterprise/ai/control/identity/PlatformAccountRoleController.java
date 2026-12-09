@@ -99,6 +99,9 @@ public class PlatformAccountRoleController {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "这个业务系统账号已经绑定了别的平台账号");
         }
         String password = businessLogin ? null : validatePassword(command.password());
+        String wecomUserId = ImIdentityBindingService.normalizeImUserId(command.wecomUserId(), "企业微信 ID");
+        String feishuUserId = ImIdentityBindingService.normalizeImUserId(command.feishuUserId(), "飞书 ID");
+        assertPlatformImUnique(null, wecomUserId, feishuUserId);
         List<NormalizedGrant> grants = normalizeGrants(command.grants());
         LocalDateTime now = LocalDateTime.now();
         PlatformUserEntity entity = new PlatformUserEntity();
@@ -106,13 +109,19 @@ public class PlatformAccountRoleController {
         entity.setDisplayName(requireLength(command.displayName(), "displayName", 128));
         entity.setEmail(optionalLength(command.email(), "email", 128));
         entity.setMobile(optionalLength(command.mobile(), "mobile", 64));
+        entity.setWecomUserId(wecomUserId);
+        entity.setFeishuUserId(feishuUserId);
         entity.setStatus(normalizeStatus(command.status(), "ACTIVE"));
         entity.setSourceProvider(loginProvider);
         entity.setExternalSubject(loginSubject);
         entity.setPasswordHash(password == null ? null : passwordEncoder.encode(password));
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
-        userMapper.insert(entity);
+        try {
+            userMapper.insert(entity);
+        } catch (org.springframework.dao.DuplicateKeyException conflict) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "用户名或企微/飞书 ID 已被其他平台账号绑定");
+        }
         replaceGrants(entity.getId(), grants, now);
         auditService.record(actor, "PLATFORM_ACCOUNT_CREATED", "PLATFORM_USER",
                 String.valueOf(entity.getId()), Map.of(
@@ -141,12 +150,33 @@ public class PlatformAccountRoleController {
             ensureNotFinalAdministrator(entity.getId());
         }
         String previousStatus = entity.getStatus();
+        String nextWecom = command.wecomUserId() != null
+                ? ImIdentityBindingService.normalizeImUserId(command.wecomUserId(), "企业微信 ID")
+                : entity.getWecomUserId();
+        String nextFeishu = command.feishuUserId() != null
+                ? ImIdentityBindingService.normalizeImUserId(command.feishuUserId(), "飞书 ID")
+                : entity.getFeishuUserId();
+        assertPlatformImUnique(entity.getId(), nextWecom, nextFeishu);
+        LocalDateTime now = LocalDateTime.now();
         entity.setDisplayName(requireLength(command.displayName(), "displayName", 128));
         entity.setEmail(optionalLength(command.email(), "email", 128));
         entity.setMobile(optionalLength(command.mobile(), "mobile", 64));
+        entity.setWecomUserId(nextWecom);
+        entity.setFeishuUserId(nextFeishu);
         entity.setStatus(nextStatus);
-        entity.setUpdatedAt(LocalDateTime.now());
-        userMapper.updateById(entity);
+        entity.setUpdatedAt(now);
+        try {
+            userMapper.updateById(entity);
+            if (command.wecomUserId() != null || command.feishuUserId() != null) {
+                userMapper.update(null, new LambdaUpdateWrapper<PlatformUserEntity>()
+                        .eq(PlatformUserEntity::getId, entity.getId())
+                        .set(PlatformUserEntity::getWecomUserId, nextWecom)
+                        .set(PlatformUserEntity::getFeishuUserId, nextFeishu)
+                        .set(PlatformUserEntity::getUpdatedAt, now));
+            }
+        } catch (org.springframework.dao.DuplicateKeyException conflict) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "企微或飞书 ID 已被其他平台账号绑定");
+        }
         int revokedSessions = 0;
         if (!"ACTIVE".equals(nextStatus)) revokedSessions = revokeSessions(entity.getId());
         auditService.record(actor, "PLATFORM_ACCOUNT_UPDATED", "PLATFORM_USER",
@@ -388,7 +418,29 @@ public class PlatformAccountRoleController {
                 user.getId(), user.getUsername(), user.getDisplayName(), user.getEmail(), user.getMobile(),
                 user.getStatus(), user.getSourceProvider(), instantText(user.getLastLoginAt()),
                 instantText(user.getCreatedAt()), instantText(user.getUpdatedAt()), activeSessions,
-                grants, "LOCAL".equalsIgnoreCase(user.getSourceProvider()) ? null : user.getExternalSubject());
+                grants, "LOCAL".equalsIgnoreCase(user.getSourceProvider()) ? null : user.getExternalSubject(),
+                user.getWecomUserId(), user.getFeishuUserId());
+    }
+
+    private void assertPlatformImUnique(Long excludeId, String wecomUserId, String feishuUserId) {
+        if (StringUtils.hasText(wecomUserId)) {
+            PlatformUserEntity existing = userMapper.selectOne(new LambdaQueryWrapper<PlatformUserEntity>()
+                    .eq(PlatformUserEntity::getWecomUserId, wecomUserId)
+                    .last("limit 1"));
+            if (existing != null && Objects.equals(wecomUserId, existing.getWecomUserId())
+                    && !Objects.equals(existing.getId(), excludeId)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "该企业微信 ID 已绑定其他平台账号");
+            }
+        }
+        if (StringUtils.hasText(feishuUserId)) {
+            PlatformUserEntity existing = userMapper.selectOne(new LambdaQueryWrapper<PlatformUserEntity>()
+                    .eq(PlatformUserEntity::getFeishuUserId, feishuUserId)
+                    .last("limit 1"));
+            if (existing != null && Objects.equals(feishuUserId, existing.getFeishuUserId())
+                    && !Objects.equals(existing.getId(), excludeId)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "该飞书 ID 已绑定其他平台账号");
+            }
+        }
     }
 
     private List<RoleManagementView> roleManagementViews() {
@@ -695,7 +747,17 @@ public class PlatformAccountRoleController {
             String status, String sourceProvider, String lastLoginAt, String createdAt,
             String updatedAt, long activeSessionCount,
             List<PlatformIdentityController.PlatformUserRoleGrantView> grants,
-            String loginSubject) {
+            String loginSubject, String wecomUserId, String feishuUserId) {
+
+        public AccountUserView(
+                Long id, String username, String displayName, String email, String mobile,
+                String status, String sourceProvider, String lastLoginAt, String createdAt,
+                String updatedAt, long activeSessionCount,
+                List<PlatformIdentityController.PlatformUserRoleGrantView> grants,
+                String loginSubject) {
+            this(id, username, displayName, email, mobile, status, sourceProvider, lastLoginAt,
+                    createdAt, updatedAt, activeSessionCount, grants, loginSubject, null, null);
+        }
     }
 
     /**
@@ -705,16 +767,28 @@ public class PlatformAccountRoleController {
     public record AccountUserCreateCommand(
             String username, String displayName, String email, String mobile,
             String password, String status, List<RoleGrantCommand> grants,
-            String loginProvider, String loginSubject) {
+            String loginProvider, String loginSubject,
+            String wecomUserId, String feishuUserId) {
+
+        public AccountUserCreateCommand(String username, String displayName, String email, String mobile,
+                                        String password, String status, List<RoleGrantCommand> grants,
+                                        String loginProvider, String loginSubject) {
+            this(username, displayName, email, mobile, password, status, grants, loginProvider, loginSubject, null, null);
+        }
 
         public AccountUserCreateCommand(String username, String displayName, String email, String mobile,
                                         String password, String status, List<RoleGrantCommand> grants) {
-            this(username, displayName, email, mobile, password, status, grants, null, null);
+            this(username, displayName, email, mobile, password, status, grants, null, null, null, null);
         }
     }
 
     public record AccountUserUpdateCommand(
-            String displayName, String email, String mobile, String status) {
+            String displayName, String email, String mobile, String status,
+            String wecomUserId, String feishuUserId) {
+
+        public AccountUserUpdateCommand(String displayName, String email, String mobile, String status) {
+            this(displayName, email, mobile, status, null, null);
+        }
     }
 
     public record PasswordResetCommand(String password) {

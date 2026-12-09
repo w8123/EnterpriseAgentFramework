@@ -36,7 +36,16 @@
             :loading="access.loading.value"
             :error="access.error.value"
             :busy-id="access.revokingId.value"
+            :busy-action="access.busyAction.value"
+            allow-enable
+            allow-edit
+            allow-delete
+            allow-sync-permissions
             @revoke="access.disconnect"
+            @sync-permissions="access.syncPermissions"
+            @enable="access.enable"
+            @edit="access.openEdit"
+            @delete="access.remove"
           />
         </LiquidGlassCard>
       </el-tab-pane>
@@ -54,6 +63,7 @@
       </el-tab-pane>
     </LiquidGlassTabs>
     <AiAccessStatusBar v-if="tab !== 'setup'" :items="access.statusItems.value" />
+    <PlatformAiCredentialEditDialog :access="access" />
   </WorkbenchPage>
 </template>
 
@@ -68,6 +78,7 @@ import AiAccessStatusBar from '@/components/ai-access/AiAccessStatusBar.vue'
 import AiCapabilityList from '@/components/ai-access/AiCapabilityList.vue'
 import AiCredentialTable from '@/components/ai-access/AiCredentialTable.vue'
 import AiCallRecords from '@/components/ai-access/AiCallRecords.vue'
+import PlatformAiCredentialEditDialog from '@/components/ai-access/PlatformAiCredentialEditDialog.vue'
 import PlatformAiSetupPanel from '@/components/ai-access/PlatformAiSetupPanel.vue'
 import { usePlatformAiAccess } from '@/components/ai-access/usePlatformAiAccess'
 

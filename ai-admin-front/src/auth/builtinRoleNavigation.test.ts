@@ -94,7 +94,7 @@ describe('role workspaces', () => {
       '概览', 'AI 工具接入', '项目管理', '业务能力', 'Agent', 'Workflow', 'Skill', '知识库', 'API 市场', 'MCP 开放', 'A2A 互联中心', '模型中心',
     ])
     expect(workspaceLabels('manager', roles.MANAGER)).toEqual([
-      '概览', 'AI 工具接入', '待办与审核', 'AI 使用情况', '员工连接与审批', '运行中心', '自动化中心', 'Agent', 'Workflow', 'Skill', '知识库', '业务用户', '调用权限',
+      '概览', 'AI 工具接入', '待办与审核', '流程进化', 'AI 使用情况', '员工连接与审批', '运行中心', '自动化中心', 'Agent', 'Workflow', 'Skill', '知识库', '业务用户', '调用权限',
     ])
     const fullLabels = visibleLabels(filterSidebarMenu(sidebarMenu, ['*']))
     fullLabels.splice(fullLabels.indexOf('概览') + 1, 0, 'AI 工具接入')

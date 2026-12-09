@@ -61,7 +61,28 @@ export interface AgentSkillDetail {
     canReview: boolean
     canPublish: boolean
     canBind: boolean
+    canEdit?: boolean
+    canAuthor?: boolean
   }
+}
+
+export interface AgentSkillAgentBinding {
+  agentId: string
+  agentName: string
+  projectCode?: string | null
+  agentConfigVersionId?: number | null
+  skillVersionId?: number | null
+  version?: string | null
+  activationMode?: string | null
+  enabled: boolean
+}
+
+export interface AgentSkillDownloadLink {
+  url: string
+  version: string
+  publicLink: boolean
+  expiresAt?: string | null
+  ttlSeconds: number
 }
 
 export interface AgentSkillAccessCapabilities {

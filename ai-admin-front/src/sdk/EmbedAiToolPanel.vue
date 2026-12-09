@@ -222,7 +222,7 @@ const zh = {
     PENDING: '等待审批', EXECUTING: '已通过，执行中', SUCCEEDED: '已通过并执行', FAILED: '已通过但执行失败',
     REJECTED: '已驳回', EXPIRED: '已过期',
   } as Record<string, string>,
-  tools: { CLAUDE_CODE: 'Claude Code', CODEX: 'Codex', OTHER: '其他 AI 工具' } as Record<string, string>,
+  tools: { WORKBUDDY: 'WorkBuddy', CLAUDE_CODE: 'Claude Code', CODEX: 'Codex', OTHER: '其他 AI 工具' } as Record<string, string>,
 }
 const en: typeof zh = {
   eyebrow: 'Connect your work assistant',
@@ -268,10 +268,10 @@ const en: typeof zh = {
     PENDING: 'Waiting for approval', EXECUTING: 'Approved, running', SUCCEEDED: 'Approved and done',
     FAILED: 'Approved but failed', REJECTED: 'Rejected', EXPIRED: 'Expired',
   },
-  tools: { CLAUDE_CODE: 'Claude Code', CODEX: 'Codex', OTHER: 'Other AI tool' },
+  tools: { WORKBUDDY: 'WorkBuddy', CLAUDE_CODE: 'Claude Code', CODEX: 'Codex', OTHER: 'Other AI tool' },
 }
 const t = computed(() => (props.locale === 'en-US' ? en : zh))
-const toolKinds = computed(() => ['CLAUDE_CODE', 'CODEX', 'OTHER']
+const toolKinds = computed(() => ['CLAUDE_CODE', 'CODEX', 'WORKBUDDY', 'OTHER']
   .map((value) => ({ value, label: t.value.tools[value] })))
 const toolGroupName = `eaf-aitool-${useId()}`
 const panel = ref<HTMLElement>()

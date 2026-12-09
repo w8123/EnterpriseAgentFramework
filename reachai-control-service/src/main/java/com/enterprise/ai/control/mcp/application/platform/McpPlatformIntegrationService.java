@@ -50,7 +50,7 @@ public class McpPlatformIntegrationService {
             Map.entry("knowledge-import", "导入知识库文档"),
             Map.entry("http-api-import", "整理和导入 HTTP 接口"),
             Map.entry("business-method-try", "检查并试用业务方法"),
-            Map.entry("capability-retrofit", "业务能力改造"),
+            Map.entry("capability-retrofit", "AI 改造业务能力与汇报改造记录"),
             Map.entry("doctor-project", "业务系统接入体检"),
             Map.entry("run-diagnose", "分析失败运行"),
             Map.entry("ai-coding-task", "编程任务交接与状态恢复"),

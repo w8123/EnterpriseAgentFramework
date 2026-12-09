@@ -48,10 +48,10 @@ export function useRegistryProjectWorkbench(deps: UseRegistryProjectWorkbenchDep
           disabled: !deps.project.value?.id,
           action: deps.goPageAssistantWizard,
         },
-        ...(deps.isSdkBackedProject.value && deps.goCapabilityRetrofit
+        ...(deps.goCapabilityRetrofit
           ? [{
-              title: '用 AI 改造业务能力',
-              desc: '写一句目标，让 Codex / Claude Code 扫描代码、列出候选能力给你勾选，改好后评审并发布给员工 AI 工具。',
+              title: 'AI 改造记录',
+              desc: '查看 WorkBuddy、Codex 等 AI 工具汇报的历次改造方案与排除边界，实时核对能力契约并衔接上线。',
               icon: MagicStick,
               tone: 'blue',
               disabled: !deps.project.value?.id,

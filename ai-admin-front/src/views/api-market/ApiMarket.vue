@@ -10,6 +10,11 @@
     >
       <template #actions>
         <div class="market-header-actions">
+          <PageProjectScopeSelect
+            v-if="activeTab === 'changes' || activeTab === 'sources'"
+            source="wallpaper"
+            class="market-header-project-scope"
+          />
           <LiquidGlassNav source="wallpaper" class="market-tabs" aria-label="API 市场功能导航">
             <button
               v-for="tab in tabs"
@@ -38,6 +43,7 @@
       :loading="loadingEntries" :empty="!loadingEntries && !entries.length" pagination-label="API 市场分页" @change="loadEntries">
       <template #toolbar>
       <LiquidGlassFilterBar class="catalog-toolbar" :show-reset="false" :loading="loadingEntries" @query="applyFilters">
+        <PageProjectScopeSelect class="catalog-project-scope" />
         <LiquidGlassInput
           v-model="filters.keyword"
           class="catalog-keyword"
@@ -363,6 +369,7 @@ import {
 } from '@element-plus/icons-vue'
 import { LiquidGlassPage, LiquidGlassTable, LiquidGlassFilterBar, LiquidGlassInput, LiquidGlassSelect, LiquidGlassButton, LiquidGlassNav, LiquidGlassCard, LiquidGlassEmptyState, LiquidGlassNotice } from '@/components/common/liquid-glass'
 import PageHeader from '@/components/common/PageHeader.vue'
+import PageProjectScopeSelect from '@/components/common/PageProjectScopeSelect.vue'
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
 import AppDialog from '@/components/common/AppDialog.vue'

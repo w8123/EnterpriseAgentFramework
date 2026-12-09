@@ -22,7 +22,12 @@ function expectMatches(source, pattern, label) {
   if (!pattern.test(source)) failures.push(`${label} does not match ${pattern}`)
 }
 
-const wizard = read('src/views/registry/PageAssistantWizard.vue')
+const wizard = [
+  read('src/views/registry/PageAssistantWizard.vue'),
+  read('src/views/registry/composables/usePageAssistantWizardActions.ts'),
+  read('src/views/registry/components/page-workbench/PageWorkbenchFindingDetailDrawer.vue'),
+  read('src/views/registry/components/page-workbench/PageWorkbenchAiTaskDetailDrawer.vue'),
+].join('\n')
 const tabs = read('src/views/registry/components/page-workbench/PageWorkbenchTabs.vue')
 const map = read('src/views/registry/components/page-workbench/PageWorkbenchMapPanel.vue')
 const pageCover = read(

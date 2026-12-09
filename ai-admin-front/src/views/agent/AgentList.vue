@@ -58,6 +58,7 @@
           @query="handleQuery"
           @reset="resetFilters"
         >
+          <PageProjectScopeSelect class="filter-control is-project-scope" />
           <LiquidGlassInput
             v-model="filterKeyword"
             :prefix-icon="Search"
@@ -272,11 +273,9 @@
         :title="scopeStateTitle"
         :message="scopeFeedbackMessage"
         :status="scopeStatus"
-        :show-select-project="scopeNeedsChoice && appStore.sidebarCollapsed"
         :can-retry="scopeCanRetry"
         :retrying="scopeRetrying"
         :retry-label="scopeRecoveryLabel"
-        @select-project="openScopeSelector"
         @retry="retryScope"
       />
     </section>
@@ -298,12 +297,12 @@ import {
   updateAgent,
 } from '@/api/workflow'
 import { LiquidGlassButton, LiquidGlassFilterBar, LiquidGlassInput, LiquidGlassSelect, LiquidGlassTable, LiquidGlassViewToggle, LiquidGlassPage } from '@/components/common/liquid-glass'
-import { useAppStore } from '@/store/app'
 import { usePageProjectScope } from '@/composables/usePageProjectScope'
 import { agentListActions, type AgentListActionId } from '@/utils/agentActions'
 import CollapsibleHeaderRegion from '@/components/common/CollapsibleHeaderRegion.vue'
 import MetricStrip from '@/components/common/MetricStrip.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
+import PageProjectScopeSelect from '@/components/common/PageProjectScopeSelect.vue'
 import ProjectScopeState from '@/components/common/ProjectScopeState.vue'
 import type { MetricStripItem } from '@/components/common/glassWorkbench'
 import { useCollapsiblePageHeader } from '@/composables/useCollapsiblePageHeader'
@@ -319,7 +318,6 @@ import {
 import { platformSessionUser } from '@/auth/platformSession'
 
 const router = useRouter()
-const appStore = useAppStore()
 const pageProjectScope = usePageProjectScope({ required: true })
 const scopeCanLoadData = pageProjectScope.canLoadData
 const scopeStatus = pageProjectScope.status
@@ -336,11 +334,6 @@ const agentScopeTagLabel = computed(() => (
 ))
 const scopeStateTitle = computed(() => (
   scopeStatus.value === 'pending' ? '正在确认项目范围' : '需要确认项目范围'
-))
-const scopeNeedsChoice = computed(() => (
-  pageProjectScope.status.value === 'blocked'
-    && (pageProjectScope.resolution.value?.kind === 'blocked')
-    && ['project-required', 'all-forbidden', 'project-not-found', 'project-forbidden', 'ambiguous-project', 'invalid-reference'].includes(pageProjectScope.resolution.value.reason)
 ))
 const scopeCanRetry = computed(() => (
   (pageProjectScope.recoveryAction.value === 'retry-catalog'
@@ -784,10 +777,6 @@ async function retryScope() {
   } finally {
     scopeRetrying.value = false
   }
-}
-
-function openScopeSelector() {
-  if (appStore.sidebarCollapsed) appStore.toggleSidebar()
 }
 
 onMounted(() => {

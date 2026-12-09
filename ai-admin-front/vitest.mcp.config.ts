@@ -14,7 +14,11 @@ export default defineConfig({
   },
   test: {
     environment: 'happy-dom',
-    include: ['src/views/mcp-hub/**/*.test.ts', 'src/views/usage/**/*.test.ts'],
+    include: [
+      'src/views/mcp-hub/**/*.test.ts',
+      'src/views/usage/**/*.test.ts',
+      'src/views/evolution/**/*.test.ts',
+    ],
     css: false,
   },
 })

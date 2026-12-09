@@ -141,10 +141,10 @@ function isSameResolvedScope(
 
 function blockedFeedback(reason: ProjectScopeBlockedReason, resourceLabel: string): string {
   const messages: Record<ProjectScopeBlockedReason, string> = {
-    'invalid-reference': '地址中的项目范围无效，请从左侧当前范围重新选择',
+    'invalid-reference': '地址中的项目范围无效，请重新选择项目范围',
     'all-forbidden': `当前账号没有全部 ${resourceLabel} 访问权限，请选择一个项目`,
     'project-not-found': '项目不存在或已不可见，请重新选择项目',
-    'ambiguous-project': '项目编码不唯一，请从左侧当前范围重新选择',
+    'ambiguous-project': '项目编码不唯一，请重新选择项目',
     'project-forbidden': `当前账号没有该项目的 ${resourceLabel} 查看权限，请重新选择项目`,
     'project-code-missing': `当前项目缺少项目编码，无法确认 ${resourceLabel} 范围`,
     'catalog-error': '项目目录加载失败，请重试或重新选择范围',

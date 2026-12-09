@@ -6,6 +6,7 @@ import ElementPlus from 'element-plus'
 import { platformSessionUser } from '@/auth/platformSession'
 import AiHandoffButton from './AiHandoffButton.vue'
 import AiHandoffDialog from './AiHandoffDialog.vue'
+import AiHandoffPanel from './AiHandoffPanel.vue'
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
@@ -19,6 +20,10 @@ vi.mock('@/api/platformAiConnections', () => ({
   listPlatformAiConnections: mocks.list,
   createPlatformAiConnection: mocks.create,
   revokePlatformAiConnection: mocks.revoke,
+  syncPlatformAiConnectionPermissions: vi.fn(),
+  enablePlatformAiConnection: vi.fn(),
+  updatePlatformAiConnection: vi.fn(),
+  deletePlatformAiConnection: vi.fn(),
   listPlatformAiCapabilities: mocks.capabilities,
 }))
 vi.mock('@/utils/aiCodingClipboard', () => ({ copyAiCodingText: mocks.copy }))
@@ -91,15 +96,28 @@ afterEach(() => {
 })
 
 describe('AiHandoffDialog', () => {
-  it('checks connection status on open and displays active credentials', async () => {
-    mocks.list.mockResolvedValue({ data: [activeConnection, revokedConnection] })
+  it('checks connection status on open, recedes Step 1 into a clickable bar with a right arrow icon, and emphasizes the task step', async () => {
+    const noisyConnection = { ...activeConnection, label: '[WFTEST] Automated Workflow Torture Test' }
+    mocks.list.mockResolvedValue({ data: [noisyConnection, revokedConnection] })
     await open({ projectCode: 'yudao-erp' })
 
     expect(mocks.list).toHaveBeenCalledTimes(1)
-    expect(document.body.textContent).toContain('已接入 1 个可用凭据（我的 Codex），可直接在第 2 步交给 AI。')
-    const connectButton = document.querySelector<HTMLButtonElement>('[data-testid="ai-handoff-connect"]')!
-    expect(connectButton.textContent?.trim()).toBe('管理 / 新增接入')
-    expect(connectButton.classList.contains('el-button--primary')).toBe(false)
+    expect(document.body.textContent).toContain('已连接 AI 工具')
+    expect(document.body.textContent).toContain('1 个可用凭据')
+    expect(document.body.textContent).not.toContain('Automated Workflow Torture Test')
+    expect(document.body.textContent).not.toContain('管理 / 新增接入')
+    expect(document.querySelector('.ai-handoff__connection')?.classList.contains('is-connected')).toBe(true)
+    expect(document.querySelector('.ai-handoff__task')?.classList.contains('is-primary')).toBe(true)
+    const connectBar = document.querySelector<HTMLButtonElement>('[data-testid="ai-handoff-connect"]')!
+    expect(connectBar.tagName).toBe('BUTTON')
+    expect(connectBar.getAttribute('aria-label')).toContain('管理或新增接入')
+    expect(connectBar.querySelector('.ai-handoff__connect-arrow')).not.toBeNull()
+    expect(copies()[0]!.classList.contains('el-button--primary')).toBe(true)
+    expect(copies()[0]!.classList.contains('el-button--small')).toBe(false)
+
+    connectBar.click()
+    await flushPromises()
+    expect(document.querySelector('.platform-ai-access-dialog')).not.toBeNull()
   })
 
   it('prompts for inline setup with a primary button when no active credentials exist', async () => {
@@ -110,6 +128,7 @@ describe('AiHandoffDialog', () => {
     const connectButton = document.querySelector<HTMLButtonElement>('[data-testid="ai-handoff-connect"]')!
     expect(connectButton.textContent?.trim()).toBe('连接 AI 工具')
     expect(connectButton.classList.contains('el-button--primary')).toBe(true)
+    expect(copies()[0]!.classList.contains('el-button--primary')).toBe(false)
   })
 
   it('degrades gracefully when connection check fails without blocking Step 2', async () => {
@@ -147,28 +166,68 @@ describe('AiHandoffDialog', () => {
     await flushPromises()
 
     expect(mocks.create).toHaveBeenCalledWith({ label: '我的 Codex', toolKind: 'CODEX', ttlDays: 180 })
-    expect(document.body.textContent).toContain('已接入 1 个可用凭据（我的 Codex），可直接在第 2 步交给 AI。')
-    expect(document.querySelector<HTMLButtonElement>('[data-testid="ai-handoff-connect"]')!.textContent?.trim()).toBe('管理 / 新增接入')
+    expect(document.body.textContent).toContain('已连接 AI 工具')
+    expect(document.body.textContent).toContain('1 个可用凭据')
+    const connectedBar = document.querySelector<HTMLButtonElement>('[data-testid="ai-handoff-connect"]')!
+    expect(connectedBar.classList.contains('is-connected')).toBe(true)
+    expect(connectedBar.querySelector('.ai-handoff__connect-arrow')).not.toBeNull()
     expect(wrapper!.emitted('update:modelValue')).toBeUndefined()
   })
 
-  it('keeps detailed instructions collapsed and previews the current project on request', async () => {
+  it('expands editable task instructions by default without a collapse toggle, copies edited text, and supports reset', async () => {
     await open({ projectCode: 'yudao-erp' })
-    expect(document.querySelector('[data-testid="ai-handoff-prompt"]')).toBeNull()
-    const toggle = document.querySelector<HTMLButtonElement>('.ai-handoff__preview-toggle')!
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    toggle.click()
+    expect(document.querySelector('.ai-handoff__preview-toggle')).toBeNull()
+    expect(document.querySelector('[data-testid="ai-handoff-reset"]')).toBeNull()
+
+    const prompt = document.querySelector<HTMLTextAreaElement>('[data-testid="ai-handoff-prompt"]')!
+    expect(prompt.tagName).toBe('TEXTAREA')
+    expect(prompt.value).toContain('reachai_integration_guide（topic="doctor-project"，projectCode="yudao-erp"）')
+
+    copies()[0]!.click()
     await flushPromises()
-    const prompt = document.querySelector('[data-testid="ai-handoff-prompt"]')!
-    expect(prompt.textContent).toContain('reachai_integration_guide（topic="doctor-project"，projectCode="yudao-erp"）')
-    expect(prompt.id).toBe(toggle.getAttribute('aria-controls'))
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    toggle.click()
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('已复制任务说明')
+
+    prompt.value = prompt.value.replace('<请在这里补充真实需求>', '重点排查订单模块心跳和权限')
+    prompt.dispatchEvent(new Event('input'))
     await flushPromises()
-    expect(document.querySelector('[data-testid="ai-handoff-prompt"]')).toBeNull()
+
+    expect(document.querySelector('[role="status"]')).toBeNull()
+    const resetButton = document.querySelector<HTMLButtonElement>('[data-testid="ai-handoff-reset"]')!
+    expect(resetButton.textContent?.trim()).toBe('恢复默认')
+
+    copies()[0]!.click()
+    await flushPromises()
+    expect(mocks.copy).toHaveBeenLastCalledWith(expect.stringContaining('重点排查订单模块心跳和权限'))
+
+    prompt.value = '   '
+    prompt.dispatchEvent(new Event('input'))
+    await flushPromises()
+    expect(copies()[0]!.disabled).toBe(true)
+
+    resetButton.click()
+    await flushPromises()
+    expect(prompt.value).toContain('<请在这里补充真实需求>')
+    expect(copies()[0]!.disabled).toBe(false)
+    expect(document.querySelector('[data-testid="ai-handoff-reset"]')).toBeNull()
   })
 
-  it('shows workflow examples as reference text without copy or preview actions', async () => {
+  it('shows the open-project-code step only for scenarios that work inside a business repository', async () => {
+    mocks.list.mockResolvedValue({ data: [activeConnection] })
+    await open({}, 'project-onboarding')
+
+    const workspaceStep = document.querySelector('[data-testid="ai-handoff-workspace-step"]')!
+    expect(workspaceStep).not.toBeNull()
+    expect(workspaceStep.textContent).toContain('用 AI 工具打开项目代码')
+    expect(workspaceStep.querySelector('.ai-handoff__step')?.textContent?.trim()).toBe('2')
+    expect(document.querySelector('.ai-handoff__task .ai-handoff__step')?.textContent?.trim()).toBe('3')
+
+    await wrapper!.setProps({ scenario: 'doctor-project', context: { projectCode: 'yudao-erp' } })
+    await flushPromises()
+    expect(document.querySelector('[data-testid="ai-handoff-workspace-step"]')).toBeNull()
+    expect(document.querySelector('.ai-handoff__task .ai-handoff__step')?.textContent?.trim()).toBe('2')
+  })
+
+  it('shows workflow examples as reference text without copy or prompt textarea', async () => {
     await open({ projectCode: 'orders', workflowKey: 'current-workflow' }, 'workflow-draft')
     const examples = document.querySelector('[aria-label="提示词示例"]')!
     expect(examples.tagName).toBe('UL')
@@ -190,17 +249,18 @@ describe('AiHandoffDialog', () => {
     await flushPromises()
     expect(mocks.copy).not.toHaveBeenCalled()
     await wrapper!.setProps({ context: { taskId: 'task-1', claimCode: 'fixture-code' } })
+    expect(document.querySelector<HTMLTextAreaElement>('[data-testid="ai-handoff-prompt"]')?.value).toContain('taskId="task-1"，claimCode="fixture-code"')
     copies()[0]!.click()
     await flushPromises()
     expect(mocks.copy).toHaveBeenCalledWith(expect.stringContaining('taskId="task-1"，claimCode="fixture-code"'))
   })
 
-  it('expands actual task instructions for manual copying when clipboard access fails', async () => {
+  it('keeps actual task instructions visible for manual copying when clipboard access fails', async () => {
     mocks.copy.mockResolvedValue({ copied: false, method: 'manual' })
     await open({ taskId: 'task-1', claimCode: 'fixture-code' }, 'ai-coding-task')
     copies()[0]!.click()
     await flushPromises()
-    expect(document.querySelector('[data-testid="ai-handoff-prompt"]')?.textContent).toContain('taskId="task-1"，claimCode="fixture-code"')
+    expect(document.querySelector<HTMLTextAreaElement>('[data-testid="ai-handoff-prompt"]')?.value).toContain('taskId="task-1"，claimCode="fixture-code"')
     expect(document.querySelector('[role="alert"]')?.textContent).toContain('手动复制')
     expect(copies().every(button => !button.disabled)).toBe(true)
   })
@@ -222,16 +282,21 @@ describe('AiHandoffDialog', () => {
     expect(mocks.copy.mock.calls[mocks.copy.mock.calls.length - 1]![0]).toContain('projectCode="new-project"')
   })
 
-  it('resets copied feedback and previews when reopened', async () => {
+  it('resets copied feedback and prompt edits when reopened', async () => {
     await open({ projectCode: 'orders' })
+    const prompt = document.querySelector<HTMLTextAreaElement>('[data-testid="ai-handoff-prompt"]')!
+    prompt.value = '自定义任务说明'
+    prompt.dispatchEvent(new Event('input'))
+    await flushPromises()
     copies()[0]!.click()
-    document.querySelector<HTMLButtonElement>('.ai-handoff__preview-toggle')!.click()
     await flushPromises()
     await wrapper!.setProps({ modelValue: false })
     await wrapper!.setProps({ modelValue: true })
     await flushPromises()
     expect(document.querySelector('[role="status"]')).toBeNull()
-    expect(document.querySelector('[data-testid="ai-handoff-prompt"]')).toBeNull()
+    const reopenedPrompt = document.querySelector<HTMLTextAreaElement>('[data-testid="ai-handoff-prompt"]')!
+    expect(reopenedPrompt.value).toContain('projectCode="orders"')
+    expect(document.querySelector('[data-testid="ai-handoff-reset"]')).toBeNull()
   })
 
   it('handles an unknown scenario without offering an empty copy action', async () => {
@@ -265,5 +330,34 @@ describe('AiHandoffDialog', () => {
     expect(document.querySelector('[data-testid="slot-notice"]')?.textContent).toBe('自定义提示')
     expect(document.querySelector('[data-testid="slot-fallback"]')?.textContent).toBe('备选入口')
     expect(document.querySelector('[data-testid="slot-footer"]')?.textContent).toBe('底部按钮')
+  })
+
+  it('supports a custom inline #task slot in AiHandoffPanel with connection status and copy controls', async () => {
+    mocks.list.mockResolvedValue({ data: [activeConnection] })
+    const Host = defineComponent({
+      components: { AiHandoffPanel },
+      template: `
+        <AiHandoffPanel scenario="project-workbench-onboarding" :context="{ projectCode: 'wftest-sdk' }">
+          <template #task="{ hasActiveConnection, copyButtonType, copy, copied }">
+            <button
+              data-testid="inline-custom-copy"
+              :data-connected="String(hasActiveConnection)"
+              :data-type="copyButtonType"
+              @click="copy"
+            >{{ copied ? '已复制' : '复制任务说明' }}</button>
+          </template>
+        </AiHandoffPanel>
+      `,
+    })
+    wrapper = mount(Host, { attachTo: document.body, global: { plugins: [ElementPlus] } })
+    await flushPromises()
+
+    const customCopy = document.querySelector<HTMLButtonElement>('[data-testid="inline-custom-copy"]')!
+    expect(customCopy.dataset.connected).toBe('true')
+    expect(customCopy.dataset.type).toBe('primary')
+    customCopy.click()
+    await flushPromises()
+    expect(mocks.copy).toHaveBeenCalledWith(expect.stringContaining('projectCode="wftest-sdk"'))
+    expect(customCopy.textContent?.trim()).toBe('已复制')
   })
 })

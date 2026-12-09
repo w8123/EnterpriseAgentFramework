@@ -69,6 +69,100 @@ class McpPlatformUploadToolsServiceTest {
         assertEquals(400, tools.submitKnowledgeImport(actor, upload.uploadId(), "kb", "unknown", 500, 50).getStatusCode().value());
     }
 
+    @Test void sharedMapperSharesUploadsAcrossControlInstancesAndConsumesAtomicallyOnce() {
+        var rows = new java.util.concurrent.ConcurrentHashMap<String, com.enterprise.ai.control.mcp.infrastructure.persistence.McpPlatformUploadEntity>();
+        var sharedMapper = mock(com.enterprise.ai.control.mcp.infrastructure.persistence.McpPlatformUploadMapper.class);
+        when(sharedMapper.insert(any())).thenAnswer(inv -> {
+            com.enterprise.ai.control.mcp.infrastructure.persistence.McpPlatformUploadEntity entity = inv.getArgument(0);
+            rows.put(entity.getUploadId(), entity);
+            return 1;
+        });
+        when(sharedMapper.countActiveByConnection(anyLong(), any())).thenAnswer(inv -> {
+            long connId = inv.getArgument(0);
+            java.time.LocalDateTime now = inv.getArgument(1);
+            return rows.values().stream()
+                    .filter(r -> r.getConnectionId() == connId && r.getExpiresAt().isAfter(now))
+                    .count();
+        });
+        when(sharedMapper.selectActiveMetadata(anyString(), anyLong(), any())).thenAnswer(inv -> {
+            String id = inv.getArgument(0);
+            long connId = inv.getArgument(1);
+            java.time.LocalDateTime now = inv.getArgument(2);
+            var row = rows.get(id);
+            if (row == null || row.getConnectionId() != connId || !row.getExpiresAt().isAfter(now)) return null;
+            var meta = new com.enterprise.ai.control.mcp.infrastructure.persistence.McpPlatformUploadEntity();
+            meta.setUploadId(row.getUploadId());
+            meta.setConnectionId(row.getConnectionId());
+            meta.setFileName(row.getFileName());
+            meta.setSizeBytes(row.getSizeBytes());
+            meta.setSha256(row.getSha256());
+            meta.setExpiresAt(row.getExpiresAt());
+            return meta;
+        });
+        when(sharedMapper.selectActiveWithContent(anyString(), anyLong(), any())).thenAnswer(inv -> {
+            String id = inv.getArgument(0);
+            long connId = inv.getArgument(1);
+            java.time.LocalDateTime now = inv.getArgument(2);
+            var row = rows.get(id);
+            return (row != null && row.getConnectionId() == connId && row.getExpiresAt().isAfter(now)) ? row : null;
+        });
+        when(sharedMapper.consumeActive(anyString(), anyLong(), any())).thenAnswer(inv -> {
+            String id = inv.getArgument(0);
+            long connId = inv.getArgument(1);
+            java.time.LocalDateTime now = inv.getArgument(2);
+            var removed = new java.util.concurrent.atomic.AtomicInteger(0);
+            rows.computeIfPresent(id, (k, row) -> {
+                if (row.getConnectionId() == connId && row.getExpiresAt().isAfter(now)) {
+                    removed.set(1);
+                    return null;
+                }
+                return row;
+            });
+            return removed.get();
+        });
+
+        Clock clock = Clock.fixed(Instant.parse("2026-12-08T04:00:00Z"), ZoneOffset.UTC);
+        var replicaA = new McpPlatformUploadStore(directory.resolve("node-a"), clock, sharedMapper);
+        var replicaB = new McpPlatformUploadStore(directory.resolve("node-b"), clock, sharedMapper);
+
+        byte[] payload = "跨节点上传包".getBytes(StandardCharsets.UTF_8);
+        var uploadedOnA = replicaA.put(actor, "../跨节点.zip", new ByteArrayInputStream(payload));
+        assertEquals("跨节点.zip", uploadedOnA.fileName());
+
+        // Replica B describes and non-consumingly reads the upload uploaded on Replica A
+        var describedOnB = replicaB.describe(actor, uploadedOnA.uploadId());
+        assertEquals(uploadedOnA.sha256(), describedOnB.sha256());
+        assertArrayEquals(payload, replicaB.read(actor, uploadedOnA.uploadId(), false));
+        // Wrong connection is still isolated (404)
+        assertEquals(404, assertThrows(ResponseStatusException.class,
+                () -> replicaB.describe(identity(99L), uploadedOnA.uploadId())).getStatusCode().value());
+
+        // Replica B consumes once -> subsequent reads on both Replica A and Replica B return 404
+        assertArrayEquals(payload, replicaB.read(actor, uploadedOnA.uploadId(), true));
+        assertEquals(404, assertThrows(ResponseStatusException.class,
+                () -> replicaA.read(actor, uploadedOnA.uploadId(), false)).getStatusCode().value());
+        assertEquals(404, assertThrows(ResponseStatusException.class,
+                () -> replicaB.read(actor, uploadedOnA.uploadId(), true)).getStatusCode().value());
+    }
+
+    @Test void unmigratedUploadTableFallsBackToLocalDiskWithoutLosingStream() {
+        var brokenMapper = mock(com.enterprise.ai.control.mcp.infrastructure.persistence.McpPlatformUploadMapper.class);
+        var dbDown = new org.springframework.dao.InvalidDataAccessResourceUsageException("Table control_mcp_platform_upload doesn't exist");
+        when(brokenMapper.insert(any())).thenThrow(dbDown);
+        when(brokenMapper.selectActiveMetadata(anyString(), anyLong(), any())).thenThrow(dbDown);
+        when(brokenMapper.selectActiveWithContent(anyString(), anyLong(), any())).thenThrow(dbDown);
+
+        var store = new McpPlatformUploadStore(directory.resolve("fallback"), Clock.systemUTC(), brokenMapper);
+        assertFalse(store.isPersistenceFallbackWarned());
+        byte[] content = "降级上传内容".getBytes(StandardCharsets.UTF_8);
+        var upload = store.put(actor, "fallback.txt", new ByteArrayInputStream(content));
+        assertTrue(store.isPersistenceFallbackWarned());
+        assertEquals("fallback.txt", store.describe(actor, upload.uploadId()).fileName());
+        assertArrayEquals(content, store.read(actor, upload.uploadId(), true));
+        assertEquals(404, assertThrows(ResponseStatusException.class,
+                () -> store.read(actor, upload.uploadId(), false)).getStatusCode().value());
+    }
+
     private static PlatformAiConnectionService.ConnectionIdentity identity(long connectionId) {
         return new PlatformAiConnectionService.ConnectionIdentity(connectionId, "CODEX",
                 new PlatformAuthenticatedSession(new PlatformPrincipal(42L, "operator", "操作员"), "session", null, List.of(), List.of(), List.of()));

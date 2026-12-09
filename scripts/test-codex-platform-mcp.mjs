@@ -84,34 +84,36 @@ try {
   for (let attempt = 0; attempt < 20 && !found; attempt++) {
     const status = await call('mcpServerStatus/list', { threadId, detail: 'toolsAndAuthOnly' })
     const entry = status.data.find(item => item.name === server)
-    found = Boolean(entry?.tools?.reachai_platform_profile && entry?.tools?.reachai_workflow_create_draft
-      && entry?.tools?.reachai_business_method_invoke_read_only && entry?.tools?.reachai_business_index_search
-      && entry?.tools?.reachai_agent_create && entry?.tools?.reachai_agent_config_versions && entry?.tools?.reachai_agent_workflow_freshness
-      && entry?.tools?.reachai_agent_draft_context && entry?.tools?.reachai_agent_save_draft
-      && entry?.tools?.reachai_agent_copy_version_to_draft
-      && entry?.tools?.reachai_workflow_trial_read_only && entry?.tools?.reachai_workflow_trial_status
-      && entry?.tools?.reachai_agent_request_publish && entry?.tools?.reachai_agent_execute_approved_publish
-      && entry?.tools?.reachai_platform_approvals_list && entry?.tools?.reachai_workflow_request_publish
-      && entry?.tools?.reachai_workflow_execute_approved_publish && entry?.tools?.reachai_workflow_versions
-      && entry?.tools?.reachai_models_list && entry?.tools?.reachai_model_get && entry?.tools?.reachai_skills_list
-      && entry?.tools?.reachai_skill_get && entry?.tools?.reachai_skill_access && entry?.tools?.reachai_skill_version_get
-      && entry?.tools?.reachai_skill_bindable_versions && entry?.tools?.reachai_skill_reviews && entry?.tools?.reachai_skill_file_preview
-      && entry?.tools?.reachai_knowledge_bases_list && entry?.tools?.reachai_knowledge_files && entry?.tools?.reachai_knowledge_stats
-      && entry?.tools?.reachai_knowledge_dashboard && entry?.tools?.reachai_knowledge_chunks && entry?.tools?.reachai_knowledge_hit_logs
-      && entry?.tools?.reachai_knowledge_file_chunks && entry?.tools?.reachai_knowledge_dependencies
-      && entry?.tools?.reachai_knowledge_settings_context && entry?.tools?.reachai_knowledge_settings_preview
-      && entry?.tools?.reachai_knowledge_settings_request_save && entry?.tools?.reachai_knowledge_settings_execute_approved_save)
+    found = Boolean(entry?.tools?.reachai_context && entry?.tools?.reachai_guide
+      && entry?.tools?.reachai_catalog && entry?.tools?.reachai_tool_schema
+      && entry?.tools?.reachai_read && entry?.tools?.reachai_trial
+      && entry?.tools?.reachai_write_draft && entry?.tools?.reachai_approval
+      && Object.keys(entry.tools).length === 8)
     if (!found) await new Promise(resolve => setTimeout(resolve, 250))
   }
-  if (!found) throw new Error('Codex did not discover the fixture platform tool')
+  if (!found) throw new Error('Codex did not discover the 8 permanent platform gateway tools')
+  const ctx = await call('mcpServer/tool/call', {
+    threadId, server, tool: 'reachai_context', arguments: { includeProjects: false },
+  })
+  if (ctx.isError || ctx.structuredContent?.username !== 'fixture-user') {
+    throw new Error('Codex reachai_context tool did not return the expected fixture identity')
+  }
+  const catalogOverview = await call('mcpServer/tool/call', {
+    threadId, server, tool: 'reachai_catalog', arguments: {},
+  })
+  if (catalogOverview.isError || !Array.isArray(catalogOverview.structuredContent?.modules)) {
+    throw new Error('Codex reachai_catalog overview failed')
+  }
+  // Verify gateway executors AND legacy direct-call backward compatibility.
   const result = await call('mcpServer/tool/call', {
     threadId, server, tool: 'reachai_platform_profile', arguments: {},
   })
   if (result.isError || result.structuredContent?.username !== 'fixture-user') {
-    throw new Error('Codex platform profile tool did not return the expected fixture identity')
+    throw new Error('Codex legacy platform profile tool did not return the expected fixture identity')
   }
   const models = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_models_list', arguments: { projectCode: 'orders', modelType: 'LLM' },
+    threadId, server, tool: 'reachai_read',
+    arguments: { tool: 'reachai_models_list', arguments: { projectCode: 'orders', modelType: 'LLM' } },
   })
   const settingsContext = await call('mcpServer/tool/call', { threadId, server, tool: 'reachai_knowledge_settings_context', arguments: { kbCode: 'fixture-kb' } })
   if (settingsContext.isError || settingsContext.structuredContent?.data?.revision !== 'a'.repeat(64)) throw new Error('Codex fixture Knowledge settings context failed')

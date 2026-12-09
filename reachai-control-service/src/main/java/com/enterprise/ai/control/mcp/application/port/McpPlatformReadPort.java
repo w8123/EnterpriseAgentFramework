@@ -32,4 +32,31 @@ public interface McpPlatformReadPort {
     ResponseEntity<?> getEvalDataset(PlatformAuthenticatedSession actor, long datasetId);
     ResponseEntity<?> listEvalExperiments(PlatformAuthenticatedSession actor, String agentId);
     ResponseEntity<?> getEvalExperiment(PlatformAuthenticatedSession actor, long experimentId);
+    default ResponseEntity<?> getAgentSdkReadiness(PlatformAuthenticatedSession actor, String agentId) {
+        throw new UnsupportedOperationException("getAgentSdkReadiness");
+    }
+    default ResponseEntity<?> listAgentSdkRegistrationAttempts(PlatformAuthenticatedSession actor, long projectId, String projectCode) {
+        throw new UnsupportedOperationException("listAgentSdkRegistrationAttempts");
+    }
+    default ResponseEntity<?> listHttpEgressHosts(PlatformAuthenticatedSession actor) {
+        throw new UnsupportedOperationException("listHttpEgressHosts");
+    }
+    default ResponseEntity<?> getWorkflowExternalApi(PlatformAuthenticatedSession actor, String workflowId) {
+        throw new UnsupportedOperationException("getWorkflowExternalApi");
+    }
+    default ResponseEntity<?> listWorkflowExternalApiKeys(PlatformAuthenticatedSession actor, String workflowId) {
+        throw new UnsupportedOperationException("listWorkflowExternalApiKeys");
+    }
+    default ResponseEntity<?> listAgentLearnedFlows(PlatformAuthenticatedSession actor, String agentId, Integer days) {
+        throw new UnsupportedOperationException("listAgentLearnedFlows");
+    }
+    default ResponseEntity<?> listPendingLearnedFlows(PlatformAuthenticatedSession actor, String projectCode, Integer days) {
+        throw new UnsupportedOperationException("listPendingLearnedFlows");
+    }
+    default ResponseEntity<?> getProjectEvalSummary(PlatformAuthenticatedSession actor, String projectCode) {
+        throw new UnsupportedOperationException("getProjectEvalSummary");
+    }
+    default ResponseEntity<?> listEvalEvaluatorSuites(PlatformAuthenticatedSession actor) {
+        throw new UnsupportedOperationException("listEvalEvaluatorSuites");
+    }
 }

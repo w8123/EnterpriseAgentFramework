@@ -35,6 +35,18 @@ class AiCodingTaskMcpPlatformAdapter implements McpPlatformAiCodingPort {
     private final AiCodingConnectionClaimService claims;
     private final AiCodingTaskApplicationService tasks;
     private final AiCodingTaskTokenGuard guard;
+    private AiCodingCredentialPolicyConsoleController credentialPolicies;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setCredentialPolicies(AiCodingCredentialPolicyConsoleController credentialPolicies) {
+        this.credentialPolicies = credentialPolicies;
+    }
+
+    @Override
+    public ResponseEntity<?> credentialPolicy(PlatformAuthenticatedSession actor, long projectId) {
+        if (credentialPolicies == null) throw new IllegalStateException("AiCodingCredentialPolicyConsoleController is unavailable");
+        return scope.run(actor, request -> credentialPolicies.get(projectId, request));
+    }
 
     @Override
     public ResponseEntity<?> list(PlatformAuthenticatedSession actor, Long projectId, String projectCode, String taskKind,

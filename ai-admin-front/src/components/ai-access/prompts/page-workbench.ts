@@ -8,6 +8,7 @@ const scenario: AiPromptScenario = {
   audience: ['developer'],
   connection: 'platform',
   summary: '把页面接入任务交给 AI：给业务页面登记页面动作、接上嵌入对话，结果回到页面工作台验收。',
+  requiresProjectCode: true,
   order: 10,
   variables: [
     { name: 'projectCode', label: '项目编码', required: true },

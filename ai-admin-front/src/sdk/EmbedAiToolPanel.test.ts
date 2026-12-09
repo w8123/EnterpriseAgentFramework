@@ -241,4 +241,38 @@ describe('EmbedAiToolPanel', () => {
     expect(wrapper.find('.eaf-aitool__close').exists()).toBe(false)
     expect(wrapper.find('[data-testid="open-portal"]').exists()).toBe(false)
   })
+
+  it('supports creating a WorkBuddy connection for the employee', async () => {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url.endsWith('/options')) return ok(options)
+      if (init?.method === 'POST') {
+        return ok({
+          connection: { id: 9, toolKind: 'WORKBUDDY', state: 'ACTIVE', systems: [] },
+          setup: {
+            endpointUrl: 'https://reachai.example.com/mcp/employee',
+            kind: 'CONFIG',
+            content: '{"mcpServers":{"reachai":{"type":"http","url":"https://reachai.example.com/mcp/employee"}}}',
+            hint: '打开 WorkBuddy「连接器 → 自定义连接器」',
+          },
+        })
+      }
+      return ok([])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mount(EmbedAiToolPanel, {
+      props: { apiBase: '/api/embed', getToken: () => Promise.resolve('tok') },
+    })
+    await flushPromises()
+
+    const wbRadio = wrapper.find<HTMLInputElement>('input[type="radio"][value="WORKBUDDY"]')
+    expect(wbRadio.exists()).toBe(true)
+    await wbRadio.setValue()
+    await wrapper.find('.eaf-aitool__primary').trigger('click')
+    await flushPromises()
+
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ toolKind: 'WORKBUDDY', systems: ['yudao-erp'] })
+    expect(wrapper.text()).toContain('WorkBuddy')
+  })
 })

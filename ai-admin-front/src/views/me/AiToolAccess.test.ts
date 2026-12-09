@@ -7,12 +7,18 @@ import AiToolAccess from './AiToolAccess.vue'
 import { platformAiSetup } from './platformAiSetup'
 import { useSidebarWorkspace } from '@/composables/useSidebarWorkspace'
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), revoke: vi.fn(), capabilities: vi.fn(),
-  calls: vi.fn(), listApprovals: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  list: vi.fn(), create: vi.fn(), revoke: vi.fn(), syncPermissions: vi.fn(), enable: vi.fn(), update: vi.fn(), remove: vi.fn(),
+  capabilities: vi.fn(), calls: vi.fn(), listApprovals: vi.fn(),
+}))
 vi.mock('@/api/platformAiConnections', () => ({
   listPlatformAiConnections: mocks.list,
   createPlatformAiConnection: mocks.create,
   revokePlatformAiConnection: mocks.revoke,
+  syncPlatformAiConnectionPermissions: mocks.syncPermissions,
+  enablePlatformAiConnection: mocks.enable,
+  updatePlatformAiConnection: mocks.update,
+  deletePlatformAiConnection: mocks.remove,
   listPlatformAiCapabilities: mocks.capabilities,
   listPlatformAiCalls: mocks.calls,
 }))
@@ -58,6 +64,10 @@ beforeEach(() => {
   mocks.list.mockResolvedValue({ data: [] })
   mocks.create.mockResolvedValue({ data: { connection, token: 'rpi_one_time_secret' } })
   mocks.revoke.mockResolvedValue({ data: { ...connection, status: 'REVOKED' } })
+  mocks.syncPermissions.mockResolvedValue({ data: { ...connection, permissionsOutdated: false } })
+  mocks.enable.mockResolvedValue({ data: { ...connection, status: 'ACTIVE' } })
+  mocks.update.mockResolvedValue({ data: { ...connection, label: '我的 Claude（续期）', status: 'ACTIVE' } })
+  mocks.remove.mockResolvedValue({ data: undefined })
   mocks.capabilities.mockResolvedValue({ data: [] })
   mocks.calls.mockResolvedValue({ data: [] })
   mocks.listApprovals.mockResolvedValue({ data: [] })
@@ -252,6 +262,71 @@ describe('AI 工具接入 (console)', () => {
     await flushPromises()
     expect(mocks.revoke).toHaveBeenCalledWith(19)
     expect(mocks.list).toHaveBeenCalledTimes(2)
+  })
+
+  it('prompts and syncs new account permissions onto an existing active credential without rotating its token', async () => {
+    const outdated = { ...connection, id: 25, label: '我的 TRAE', toolKind: 'OTHER', permissionsOutdated: true }
+    mocks.list
+      .mockResolvedValueOnce({ data: [outdated, connection] })
+      .mockResolvedValueOnce({ data: [{ ...outdated, permissionsOutdated: false }, connection] })
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+
+    await mountPage()
+    await openTab('访问凭据')
+
+    const rows = [...document.querySelectorAll('[data-testid="credential-row"]')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0].querySelector('[data-testid="credential-permissions-outdated"]')?.textContent).toBe('有新权限可同步')
+    expect(rows[1].querySelector('[data-testid="credential-permissions-outdated"]')).toBeNull()
+    expect([...rows[0].querySelectorAll('button')].map(item => item.textContent?.trim())).toEqual(['同步最新权限', '停用'])
+    expect([...rows[1].querySelectorAll('button')].map(item => item.textContent?.trim())).toEqual(['停用'])
+
+    ;(rows[0].querySelectorAll('button')[0] as HTMLButtonElement).click()
+    await flushPromises()
+    expect(mocks.syncPermissions).toHaveBeenCalledWith(25)
+    expect(document.querySelector('[data-testid="credential-permissions-outdated"]')).toBeNull()
+  })
+
+  it('shows enable and delete for revoked credentials, and edit and delete for expired credentials', async () => {
+    const revoked = { ...connection, id: 21, label: '我的 WorkBuddy', toolKind: 'OTHER', status: 'REVOKED' }
+    const expired = { ...connection, id: 22, label: '我的 Claude Code', toolKind: 'CLAUDE_CODE', status: 'EXPIRED' }
+    mocks.list.mockResolvedValue({ data: [connection, revoked, expired] })
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    await mountPage()
+    await openTab('访问凭据')
+
+    const rows = [...document.querySelectorAll('[data-testid="credential-row"]')]
+    expect(rows).toHaveLength(3)
+    const rowButtons = (row: Element) => [...row.querySelectorAll('button')].map(item => item.textContent?.trim())
+    expect(rowButtons(rows[0])).toEqual(['停用'])
+    expect(rowButtons(rows[1])).toEqual(['启用', '删除'])
+    expect(rowButtons(rows[2])).toEqual(['编辑', '删除'])
+
+    // Enable revoked credential
+    ;(rows[1].querySelectorAll('button')[0] as HTMLButtonElement).click()
+    await flushPromises()
+    expect(mocks.enable).toHaveBeenCalledWith(21)
+
+    // Delete revoked credential
+    ;(rows[1].querySelectorAll('button')[1] as HTMLButtonElement).click()
+    await flushPromises()
+    expect(mocks.remove).toHaveBeenCalledWith(21)
+
+    // Edit expired credential
+    ;(rows[2].querySelectorAll('button')[0] as HTMLButtonElement).click()
+    await flushPromises()
+    const editInput = document.querySelector('input[aria-label="编辑凭据名称"]') as HTMLInputElement
+    expect(editInput.value).toBe('我的 Claude Code')
+    editInput.value = '我的 Claude（续期）'
+    editInput.dispatchEvent(new Event('input', { bubbles: true }))
+    button('保存并恢复使用').click()
+    await flushPromises()
+    expect(mocks.update).toHaveBeenCalledWith(22, { label: '我的 Claude（续期）', ttlDays: 180 })
+
+    // Delete expired credential
+    ;(rows[2].querySelectorAll('button')[1] as HTMLButtonElement).click()
+    await flushPromises()
+    expect(mocks.remove).toHaveBeenCalledWith(22)
   })
 
   it('groups what the AI can do and names calls by what they did', async () => {

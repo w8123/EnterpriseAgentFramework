@@ -34,19 +34,18 @@ AI Coding 将接入和改造目标交给外部编码工具，并在平台中保�
 
 页面扫描识别路由、组件与接口，不凭名称推断价值。分析结果区分 `confirmedFact`、`technicalInference`、`openQuestion`，给出代码引用、实施参考与验收标准。资源绑定必须关联真实项目和页面，发布与回放能回到同一业务对象。
 
-## 业务能力改造
+首次接入项目时，编码工具在完成 SDK 与全局 Page Bridge 宿主自检后，通过 `reachai_onboarding_checkpoint_report` 将候选业务模块（自动剔除登录鉴权、菜单字典、物理删除等底层系统接口）汇报到 `control_project_onboarding_checkpoint`。开发者既可在编码工具对话中回复，也可直接在项目接入工作台点选模块卡片或处理敏感写接口（编码工具通过 `reachai_onboarding_await_decision` 读取同步决定）；超过 5 分钟无心跳时工作台自动展示断线恢复提示词，新对话调用 `reachai_onboarding_checkpoint` 即可从断点继续。全部所选模块就绪后，必须由人在工作台核对提交类操作确认方式并点击「确认并开放使用」，才会同步页面动作策略（`submit_policy`）并启用员工使用。
 
-已接入的业务系统可以用 `CAPABILITY_RETROFIT` 任务让开发者自己的编码工具开放更多业务能力。入口在项目详情「用 AI 改造业务能力」（`/registry/projects/{projectCode}/capability-retrofit`），内置 Skill 为 `reachai-capability-retrofit`。
+## AI 改造记录
 
-| 阶段 | 事实来源 |
+项目的智能化改造采用「**外部 AI 编程工具主场协作 + 平台改造账本留档与实时事实对账**」模式，入口为项目详情「AI 改造记录」（`/registry/projects/{projectCode}/retrofit-records`，兼容旧路径 `/capability-retrofit` 重定向），内置 Skill 为 `reachai-capability-retrofit`。不设网页前置派单或阻塞打勾工单，适用全部项目（SDK 代码声明项目、OpenAPI / HTTP API 导入项目及混合改造项目）。
+
+| 层次 | 事实来源与治理规则 |
 | --- | --- |
-| 盘点 | 编码工具只读扫描，提交一个 `retrofit-select-` 开头的任务问题，body 为 `reachai.capability-retrofit-candidates.v1`（最多 20 项） |
-| 勾选 | 开发者在页面勾选，或在编码工具对话里明确说明后由工具代答；answer 为 `reachai.capability-retrofit-selection.v1` 或逗号分隔的 candidateKey |
-| 实施与同步 | 只给选中的方法加 SDK 声明；未勾选前任务内 `SDK_SYNC` 被拒绝 |
-| 报告 | `reachai.capability-retrofit-report.v1`，声明的能力必须都在勾选范围内 |
-| 验收 | `SELECTION_CONFIRMED` 与 `CAPABILITIES_ACCEPTED`：报告里的能力在能力评审中被人接受后才通过 |
-
-能力状态由 Capability 内部接口 `GET /internal/capability/projects/by-id/{projectId}/business-method-states` 按项目给出（ACCEPTED / PENDING_REVIEW / NOT_SYNCED / DISABLED）。不改代码时报告 `mode=OPENAPI_IMPORT`，按 HTTP API keySlug 核对。评审接受与发布给员工 MCP 仍由人操作，页面上的「加入并发布」复用 MCP 发布接口和其权限。
+| 工具连接与身份溯源 | 开发者通过已授权的平台连接（WorkBuddy、Codex、Claude Code、Cursor、TRAE 等任意 MCP 客户端）调用 `reachai_retrofit_records`（只读）与 `reachai_retrofit_record`（汇报 / 更新）。提交人、`connectionId`、`toolLabel` 与 `toolKind` 由 Control 从认证连接提取；更新记录正文仅限创建人本人，支持 `clientRecordKey` 幂等去重与 `expectedRevision` 乐观并发校验，服务端自动拦截含明文令牌/密钥的文本 |
+| 汇报快照（Reported Claim） | 存于 Control 拥有的 `control_project_retrofit_record`（`reachai.retrofit-record.v1`）：区分 `stage=PLANNED`（仅保存只读盘点方案）与 `stage=IMPLEMENTED`（已完成代码或接口改造），记录 `objective`、`planSummary`、`capabilities[]`、明确排除的不开放高危项 `excludedItems[]`、协同资产 `relatedAssets[]`、改动文件与本地测试记录 |
+| 平台实时核验（Live Platform Truth） | Control 读取时动态向 Capability（`GET /internal/capability/projects/by-id/{projectId}/business-method-states` 与项目工具目录）及本地 `control_mcp_publication` 已发布快照对账，自动推导 `PLAN_ONLY` / `WAITING_SYNC` / `PENDING_REVIEW` / `READY_TO_OPEN` / `LIVE` 落地状态。若平台实际同步的 `sideEffect` 低于 AI 汇报预期（如汇报 `WRITE` 而代码同步为 `READ`），立即标记读写契约降级风险告警（`hasRiskDowngrade=true`） |
+| 人工审核与上线 | AI 汇报文字绝不替代能力接纳或对外发布。团队成员可在控制台添加评审备注（`reviewerNote`）、归档作废记录、一键触发签名 `SDK_SYNC`，并在能力目录核对接纳后通过页面复用 MCP 发布权限将能力开放给员工 AI 工具 |
 
 ## Workflow API
 

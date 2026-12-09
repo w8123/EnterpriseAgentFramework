@@ -1,7 +1,7 @@
 <template>
   <WorkbenchPage class="my-home-page">
-    <div class="my-home-content">
-      <PageHeader title="我的工作台" :description="`${displayName}，从熟悉的系统开始，让 AI 帮你把事情办好。`" presentation="plain" action-presentation="inline" :artwork="false" compact>
+    <div class="my-home-content" :class="{ 'my-home-content--mobile': isMobile }">
+      <PageHeader v-if="!isMobile" title="我的工作台" :description="`${displayName}，从熟悉的系统开始，让 AI 帮你把事情办好。`" presentation="plain" action-presentation="inline" :artwork="false" compact>
         <template #actions>
           <LiquidGlassButton source="wallpaper" :disabled="busy || loading" @click="connectionHelp = true"><Link aria-hidden="true" />连接系统</LiquidGlassButton>
         </template>
@@ -9,7 +9,10 @@
       <section class="my-systems" aria-labelledby="my-systems-title" :aria-busy="loading">
         <div class="my-section-heading">
           <h2 id="my-systems-title">我的业务系统 <span v-if="systems.length">{{ systems.length }}</span></h2>
-          <LiquidGlassButton v-if="systems.length > 6" link :disabled="busy" @click="allSystemsOpen = true">全部系统 <ArrowRight aria-hidden="true" /></LiquidGlassButton>
+          <div class="my-section-actions">
+            <LiquidGlassButton v-if="isMobile" link :disabled="busy || loading" @click="connectionHelp = true"><Link aria-hidden="true" />连接系统</LiquidGlassButton>
+            <LiquidGlassButton v-if="systems.length > 6" link :disabled="busy" @click="allSystemsOpen = true">全部系统 <ArrowRight aria-hidden="true" /></LiquidGlassButton>
+          </div>
         </div>
         <div v-if="loading" class="my-home-status" role="status"><el-icon class="is-loading"><Loading /></el-icon>正在加载系统和业务连接…</div>
         <div v-else-if="loadError" class="my-home-notice" role="alert">{{ loadError }}<LiquidGlassButton link :disabled="busy" @click="load">重试</LiquidGlassButton></div>
@@ -19,7 +22,7 @@
         <p v-else-if="!loading && !loadError" class="my-home-muted">还没有连接业务系统。从业务系统的 AI 面板进入个人页，即可添加到这里。</p>
         <p v-if="connectionNotice" class="my-home-notice" role="status">{{ connectionNotice }}<LiquidGlassButton v-if="selected?.connection?.expired" link @click="connectionHelp = true">重新连接</LiquidGlassButton><LiquidGlassButton v-else link :disabled="busy || loading" @click="load">重新检查</LiquidGlassButton></p>
       </section>
-      <LiquidGlassCard v-show="false" source="wallpaper" class="my-assistant-surface" aria-label="AI 业务助手">
+      <LiquidGlassCard v-if="assistantSurfaceEnabled" source="wallpaper" class="my-assistant-surface" aria-label="AI 业务助手">
         <div class="my-assistant-context">
           <span class="my-assistant-label"><ChatDotRound aria-hidden="true" /> AI 助手</span>
           <div v-if="systems.length" class="my-assistant-scope">
@@ -42,7 +45,7 @@
         </div>
         <p v-if="capabilitiesError" class="my-home-muted my-assistant-footnote">{{ capabilitiesError }}</p>
       </LiquidGlassCard>
-      <LiquidGlassCard v-show="false" source="wallpaper" class="my-recent" aria-labelledby="my-recent-title" :aria-busy="activityLoading">
+      <LiquidGlassCard v-if="assistantSurfaceEnabled && (!isMobile || pendingApprovals.length > 0 || calls.length > 0)" source="wallpaper" class="my-recent" aria-labelledby="my-recent-title" :aria-busy="activityLoading">
         <div class="my-section-heading">
           <h2 id="my-recent-title">最近办的事</h2>
           <LiquidGlassButton v-if="calls.length || approvals.length" link @click="activityOpen = true">查看全部 <ArrowRight aria-hidden="true" /></LiquidGlassButton>
@@ -62,7 +65,7 @@
           <p v-else-if="!activityError && !pendingApprovals.length" class="my-home-muted">还没有办事记录。先从上方说说你想办的事。</p>
         </template>
       </LiquidGlassCard>
-      <nav v-show="false" class="my-home-shortcuts" aria-label="个人设置">
+      <nav v-if="assistantSurfaceEnabled && !isMobile" class="my-home-shortcuts" aria-label="个人设置">
         <RouterLink v-if="hasPlatformRole" to="/me/ai-connections"><Monitor aria-hidden="true" />AI 工具接入<ArrowRight aria-hidden="true" /></RouterLink>
         <RouterLink to="/me/memories"><Collection aria-hidden="true" />我的记忆<ArrowRight aria-hidden="true" /></RouterLink>
       </nav>
@@ -72,7 +75,8 @@
       <ol class="my-connection-steps">
         <li>打开{{ selected?.name || '你要使用的业务系统' }}，登录你的账号。</li>
         <li>在 AI 助手面板中，选择「在我的 AI 工具中使用」，再点「在浏览器里管理」。</li>
-        <li>在个人页点击「在工作台中使用」。</li>
+        <li v-if="assistantSurfaceEnabled">在个人页点击「在工作台中使用」。</li>
+        <li v-else>在个人页即可使用「我的助手」「工作流应用」或接入自己的 AI 工具。</li>
       </ol>
       <p class="my-home-muted">连接保留在当前浏览器标签页，业务登录过期后需要重新连接。这里的对话可以查询和办理已开放的业务；填写当前页面表单等操作，请在原业务系统的 AI 面板中完成。</p>
       <template #footer>
@@ -87,7 +91,7 @@
       </div>
       <p v-if="!filteredSystems.length" class="my-home-muted">没有找到匹配的系统，试试其他名称。</p>
     </AppDialog>
-    <AppDrawer v-model="activityOpen" title="最近办的事" size="min(620px, 100vw)">
+    <AppDrawer v-if="assistantSurfaceEnabled" v-model="activityOpen" title="最近办的事" size="min(620px, 100vw)">
       <p class="my-home-muted">{{ selected?.name }} · 当前业务身份的最近 50 条 AI 工具调用，以及已提交的审批。</p>
       <h3 v-if="approvals.length">操作审批</h3>
       <ul class="my-activity-list">
@@ -114,7 +118,13 @@ import { platformSessionUser } from '@/auth/platformSession'
 import type { EmployeeCall } from '@/api/employeePortal'
 import WorkbenchSystemCard from './me/components/WorkbenchSystemCard.vue'
 import WorkbenchAssistant from './me/components/WorkbenchAssistant.vue'
+import { isWorkbenchAssistantEnabled } from './me/myWorkbench'
 import { useMyWorkbench } from './me/useMyWorkbench'
+import { useMobileShell } from '@/utils/mobileShell'
+
+const isMobile = useMobileShell()
+
+const assistantSurfaceEnabled = computed(() => isWorkbenchAssistantEnabled())
 
 const { systems, selected, selectedCode, visibleSystems, pinned, loading, loadError, connectionNotice, busy,
   suggestions, calls, approvals, pendingApprovals, toolLabels, activityLoading, activityError, capabilitiesError,
@@ -152,6 +162,9 @@ function approvalLabel(status: string) {
 .my-home-page { min-height: 100%; }
 .my-home-content { width: min(1080px, 100%); align-self: center; display: flex; flex-direction: column; gap: 24px; padding-block: 6px 20px; }
 .my-home-content > :deep(.app-page-header) { padding-inline: 0; }
+.my-home-content--mobile { gap: 14px; padding-block: 0 12px; }
+.my-section-actions { display: flex; align-items: center; gap: 10px; }
+.my-section-Actions svg, .my-section-actions svg { width: 14px; height: 14px; }
 .my-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; min-height: 28px; }
 .my-section-heading h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; font-weight: 650; color: var(--text-primary); }
 .my-section-heading h2 span { color: var(--text-muted); font-size: 12px; font-weight: 450; }

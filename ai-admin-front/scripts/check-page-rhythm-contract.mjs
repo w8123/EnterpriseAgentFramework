@@ -131,6 +131,7 @@ const STANDARD_PAGE_FILES = new Set([
   'src/views/agent/AgentEdit.vue',
   'src/views/skill-market/SkillMarket.vue',
   'src/views/skill/SkillCenter.vue',
+  'src/views/skill/SkillDetail.vue',
   'src/views/automation/AutomationCenter.vue',
   'src/views/api-market/ApiMarket.vue',
   'src/views/capability/BusinessCapabilityWorkbench.vue',
@@ -159,6 +160,7 @@ const STANDARD_PAGE_FILES = new Set([
   'src/views/me/AiApprovals.vue',
   'src/views/compliance/DataErasure.vue',
   'src/views/usage/AiUsageOverview.vue',
+  'src/views/evolution/FlowEvolutionCenter.vue',
 ])
 
 const PROJECT_WORKBENCH_PAGE_FILES = new Set([
@@ -2107,7 +2109,7 @@ function createRepositoryFixture() {
     projectWorkbenchDirectComponentFiles: PROJECT_WORKBENCH_DIRECT_COMPONENT_FILES,
     exemptPageFiles: EXEMPT_PAGE_FILES,
     listFillPageFiles: LIST_FILL_PAGE_FILES,
-    expectedSetSizes: { standard: 35, projectWorkbench: 8, exempt: 3 },
+    expectedSetSizes: { standard: 37, projectWorkbench: 8, exempt: 3 },
     expectedListFillSize: 14,
   }
 }

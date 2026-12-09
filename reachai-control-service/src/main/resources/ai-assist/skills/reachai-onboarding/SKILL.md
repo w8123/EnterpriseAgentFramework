@@ -124,6 +124,19 @@ Prefer minimal, reviewable changes:
 12. Follow `protocolGuide.eventStateRules` and use `reachai_ai_coding_task_event` for real STARTED and PROGRESS events. In WAITING_USER, PROGRESS preserves the state and open questions. Use `reachai_ai_coding_task_ask` for blocking ambiguities and `reachai_ai_coding_task_questions` to read answers; send RESUMED only after all answers. Validate against the task-context JSON Schema, then submit exactly one logical result through `reachai_ai_coding_task_artifact` with its declared contract, artifact key and client event ID. Do not invent success evidence.
 13. Report changed files, commands run, results, SDK sync verification status, the observed SDK sync callback target, its route/login/CSRF handling, optional scan package choices, gateway route/token broker status, front-end integration status, and whether the user-scoped secret still needs to be configured.
 
+## Continuous Module & Page Bridge Onboarding
+
+To ensure employees' AI tools (such as WorkBuddy) and the embedded assistant can operate across real business modules end-to-end, maintain the project's lightweight onboarding checkpoint throughout the lifecycle:
+
+1. **Resume Check First**: At the start of any new or resumed conversation, call `reachai_onboarding_checkpoint(projectCode)` first. If a checkpoint exists, honor its saved `stage`, `repoContext`, user-confirmed `modules` selection, and resolved `pendingRiskItems`, continuing directly from the breakpoint without re-scanning completed modules.
+2. **Base Connectivity Heartbeat**: While installing the SDK, gateway routes, business identity bridge, and global front-end Embed/Page Bridge host, report concise Chinese progress logs with `reachai_onboarding_checkpoint_report(stage="CONNECTING")`. Never include tokens, passwords, or raw source files.
+3. **Full-Repo Module Discovery & Dual-End Selection**: Immediately after SDK registration and live instance heartbeat pass, scan front-end routes/pages and back-end business services/controllers. Automatically place authentication, menu/dictionary plumbing, and destructive admin endpoints into `excludedItems`. Report the candidate business modules via `reachai_onboarding_checkpoint_report(stage="SELECTING_MODULES", modules=..., excludedItems=...)`, present the numbered list concisely in chat, and call `reachai_onboarding_await_decision` so the developer can confirm either in chat or by clicking module cards directly on the ReachAI Project Onboarding Workbench.
+4. **Low-Interruption Batch Retrofit**: Once scope is confirmed, process the selected modules batch-by-batch without interrupting the developer on routine modules:
+   - Register standard `Page Bridge` actions on each business page (`setFilters`, `search`, `readTable`, `openItem` for list pages; `readForm`, `fillDraft`, `submitForm` with `confirmRequired=true` for form/order pages).
+   - Declare matching back-end capabilities (`@ReachCapability` / SDK declarations) with accurate `READ` / `WRITE` side effects.
+   - Only pause with `stage="AWAITING_RISK_CONFIRM"` and `pendingRiskItems` if you encounter an ambiguous sensitive write endpoint (such as bypassing approval workflows); accept the developer's answer from either chat or `reachai_onboarding_await_decision`.
+5. **Ready to Open**: After local compilation, tests, and `SDK_SYNC` pass for all selected modules, report `reachai_onboarding_checkpoint_report(stage="READY_TO_OPEN", syncPagesToCatalog=true)` and direct the developer to click **「确认并开放使用」** on the ReachAI Project Onboarding Workbench.
+
 ## References
 
 - For exact Java SDK signatures, read `references/java-sdk-api-reference.md`;

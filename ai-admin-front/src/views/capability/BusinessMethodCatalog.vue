@@ -27,6 +27,14 @@
     <template v-else>
       <div v-if="businessScopeReady && currentProject" class="method-catalog-actions">
         <span class="method-catalog-actions-label">{{ currentProject.name }}</span>
+        <el-button
+          v-if="!sidebarProjectId && pageProjectScope?.isActive?.value"
+          link
+          type="primary"
+          @click="pageProjectScope.selectScope(currentProject.id)"
+        >
+          进入项目范围
+        </el-button>
         <AiHandoffButton
           scenario="business-method-try"
           :context="{ projectCode: currentProject.projectCode }"
@@ -75,6 +83,10 @@
           <el-option v-if="invalidProjectFilter" :value="projectFilterValue"
             label="所选项目不可用" disabled />
         </LiquidGlassSelect>
+        <PageProjectScopeSelect
+          v-else-if="pageProjectScope?.isActive?.value"
+          class="filter-control is-project-scope"
+        />
         <LiquidGlassSelect
           :model-value="query.filters.value.groupId"
           class="filter-control is-classification"
@@ -226,6 +238,7 @@ import { useCatalogClassificationMode } from './composables/useCatalogClassifica
 import type { CatalogClassificationGroup, CatalogClassificationSubjectType } from '@/types/semanticDoc'
 import { classificationMemberships, classificationNavigationGroups } from './components/catalogClassification'
 import { businessMethodReadiness } from './businessMethodDetail'
+import PageProjectScopeSelect from '@/components/common/PageProjectScopeSelect.vue'
 import ProjectScopeState, { type ProjectScopeStateStatus } from '@/components/common/ProjectScopeState.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
 import { getBusinessMethod, getBusinessMethods } from '@/api/businessMethod'

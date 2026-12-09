@@ -35,7 +35,7 @@
           <LiquidGlassInput
             v-model="filters.keyword"
             clearable
-            placeholder="搜索统一用户、姓名、邮箱、手机号"
+            placeholder="搜索统一用户、姓名、邮箱、手机号或企微/飞书 ID"
             aria-label="搜索业务用户"
             :prefix-icon="Search"
           />
@@ -67,6 +67,15 @@
         <template #default="{ row }">
           <div class="muted">{{ row.email || '-' }}</div>
           <div class="muted">{{ row.mobile || '-' }}</div>
+        </template>
+      </el-table-column>
+      <el-table-column label="企微 / 飞书" min-width="175">
+        <template #default="{ row }">
+          <div v-if="row.wecomUserId || row.feishuUserId" class="tag-list">
+            <el-tag v-if="row.wecomUserId" size="small" effect="plain">企微: {{ row.wecomUserId }}</el-tag>
+            <el-tag v-if="row.feishuUserId" size="small" effect="plain" type="success">飞书: {{ row.feishuUserId }}</el-tag>
+          </div>
+          <span v-else class="muted">未绑定</span>
         </template>
       </el-table-column>
       <el-table-column prop="tenantId" label="租户" width="110" />
@@ -120,6 +129,12 @@
         </el-form-item>
         <el-form-item label="手机号">
           <el-input v-model="editingUser.mobile" />
+        </el-form-item>
+        <el-form-item label="企微 UserID">
+          <el-input v-model="editingUser.wecomUserId" clearable maxlength="128" placeholder="企业微信成员账号，清空则解绑" />
+        </el-form-item>
+        <el-form-item label="飞书用户 ID">
+          <el-input v-model="editingUser.feishuUserId" clearable maxlength="128" placeholder="飞书 user_id 或 ou_...，清空则解绑" />
         </el-form-item>
         <el-form-item label="状态">
           <el-select v-model="editingUser.status">
@@ -313,7 +328,11 @@ function resetFilters() {
 
 function openUserDialog(row: BusinessUserView) {
   if (!canManageBusinessUsers.value) return
-  editingUser.value = { ...row }
+  editingUser.value = {
+    ...row,
+    wecomUserId: row.wecomUserId ?? '',
+    feishuUserId: row.feishuUserId ?? '',
+  }
   userDialogOpen.value = true
 }
 
@@ -327,6 +346,8 @@ async function saveUser() {
       email: editingUser.value.email,
       mobile: editingUser.value.mobile,
       status: editingUser.value.status,
+      wecomUserId: (editingUser.value.wecomUserId ?? '').trim(),
+      feishuUserId: (editingUser.value.feishuUserId ?? '').trim(),
     })
     ElMessage.success('已保存业务用户资料')
     userDialogOpen.value = false

@@ -146,9 +146,31 @@
       </section>
 
       <section class="login-zone glass-surface-overlay" aria-labelledby="login-form-heading">
-        <span class="login-zone-kicker">PLATFORM CONSOLE</span>
+        <span class="login-zone-kicker">{{ isMobileDeviceView ? 'MOBILE WORKSPACE' : 'PLATFORM CONSOLE' }}</span>
         <h2 id="login-form-heading" class="login-title">登录工作台</h2>
-        <p class="login-subtitle">使用平台账号进入管理控制台</p>
+        <p class="login-subtitle">{{ isMobileDeviceView ? '支持管理者与业务人员在移动端对话办事与审批' : '使用平台账号进入管理控制台' }}</p>
+
+        <div v-if="imAutoRedirecting" class="im-login-redirecting" role="status" data-testid="im-auto-redirecting">
+          正在通过{{ currentImLabel }}免登…
+        </div>
+
+        <template v-else>
+          <div v-if="pendingBindLabel" class="im-login-banner im-login-banner--info" role="status" data-testid="im-pending-bind-banner">
+            <strong>当前{{ pendingBindLabel }}尚未绑定账号</strong>
+            <span>使用下方平台账号或业务系统账号登录一次即可自动绑定，下次打开直接免登。</span>
+          </div>
+          <div v-if="ssoErrorBanner" class="im-login-banner im-login-banner--error" role="alert" data-testid="im-sso-error-banner">
+            <span>{{ ssoErrorBanner }}</span>
+          </div>
+
+          <a
+            v-if="currentClientImLogin && !pendingBindLabel"
+            class="im-direct-login-button"
+            :href="imLoginHref(currentClientImLogin.code)"
+            data-testid="im-direct-login-btn"
+          >
+            {{ currentClientImLogin.label }}一键免登
+          </a>
 
         <el-form class="login-form" label-position="top" aria-label="ReachAI 平台登录" @submit.prevent="handleLogin">
           <el-form-item label="用户名">
@@ -194,12 +216,13 @@
           <p class="business-logins__hint">员工直接用业务系统的账号进来，不用另外记 ReachAI 密码。</p>
         </div>
 
-        <details class="dev-hint">
+        <details v-if="!isMobileDeviceView" class="dev-hint">
           <summary>本地开发登录说明</summary>
           <p>
             本地开发默认账号 <code>admin</code> / <code>admin123</code>，已为你预填。生产部署必须关闭 LOCAL 登录或替换默认凭据。
           </p>
         </details>
+        </template>
       </section>
     </div>
     <AppDialog
@@ -243,11 +266,16 @@ import {
   applyPlatformLogin,
   businessLoginStartUrl,
   businessPasswordLogin,
+  getPublicImLoginStatus,
+  imLoginStartUrl,
   listBusinessLoginButtons,
   loginPlatform,
   type BusinessLoginButton,
+  type ImLoginButton,
+  type ImSsoProviderCode,
 } from '@/api/platformAuth'
 import { sanitizePlatformRedirect } from '@/auth/platformSession'
+import { detectImClient, imClientLabel, isMobileShellForced, isMobileUserAgent } from '@/utils/mobileShell'
 import '@/conversation/styles/conversation-tokens.css'
 
 type FoundationKey = 'agent' | 'workflow' | 'knowledge' | 'model' | 'capability' | 'runops'
@@ -383,11 +411,13 @@ function handleMotionPreferenceChange() {
 onMounted(() => {
   reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
   reducedMotionQuery.addEventListener('change', handleMotionPreferenceChange)
-  scenarios.forEach((scenario) => {
-    const image = new Image()
-    image.src = scenario.image
-  })
-  startScenarioTimer()
+  if (!isMobileDeviceView.value && window.innerWidth > 768) {
+    scenarios.forEach((scenario) => {
+      const image = new Image()
+      image.src = scenario.image
+    })
+    startScenarioTimer()
+  }
 })
 
 onBeforeUnmount(() => {
@@ -399,6 +429,28 @@ const router = useRouter()
 const route = useRoute()
 const loading = ref(false)
 const businessLogins = ref<BusinessLoginButton[]>([])
+const imLogins = ref<ImLoginButton[]>([])
+const serverPendingBind = ref<ImSsoProviderCode | null>(null)
+const ssoErrorBanner = ref('')
+const imAutoRedirecting = ref(false)
+
+const currentImClient = computed(() => detectImClient())
+const currentImLabel = computed(() => imClientLabel(currentImClient.value))
+const isMobileDeviceView = computed(() => isMobileUserAgent() || isMobileShellForced())
+
+const pendingBindCode = computed<ImSsoProviderCode | null>(() => {
+  const q = route.query.im_bind
+  if (q === 'wecom' || q === 'feishu') return q
+  return serverPendingBind.value
+})
+const pendingBindLabel = computed(() => imClientLabel(pendingBindCode.value))
+const currentClientImLogin = computed(
+  () => imLogins.value.find((item) => item.code === currentImClient.value) ?? null,
+)
+
+function imLoginHref(code: ImSsoProviderCode) {
+  return imLoginStartUrl(code, sanitizePlatformRedirect(route.query.redirect))
+}
 
 /** 「用芋道 ERP 账号登录」: a space only next to Latin letters or digits. */
 function businessLoginText(label: string) {
@@ -447,13 +499,32 @@ async function loadBusinessLogins() {
   }
 }
 
+async function loadImLoginsAndAutoSignIn() {
+  try {
+    const { data } = await getPublicImLoginStatus()
+    imLogins.value = Array.isArray(data?.providers) ? data.providers : []
+    serverPendingBind.value = data?.pendingBindProvider ?? null
+  } catch {
+    imLogins.value = []
+    serverPendingBind.value = null
+  }
+  const client = currentImClient.value
+  const skipAuto = Boolean(route.query.im_skip || route.query.sso_error || route.query.im_bind)
+  if (client && !skipAuto && imLogins.value.some((item) => item.code === client)) {
+    imAutoRedirecting.value = true
+    window.location.assign(imLoginHref(client))
+  }
+}
+
 onMounted(() => {
   void loadBusinessLogins()
   const ssoError = route.query.sso_error
   if (typeof ssoError === 'string' && ssoError) {
+    ssoErrorBanner.value = ssoError
     ElMessage.error({ message: ssoError, duration: 8000 })
     void router.replace({ query: { ...route.query, sso_error: undefined } })
   }
+  void loadImLoginsAndAutoSignIn()
 })
 const form = reactive({
   username: 'admin',
@@ -1382,6 +1453,57 @@ async function handleLogin() {
   color: var(--brand-primary);
   font-family: var(--font-family-mono);
   font-weight: 700;
+}
+
+.im-login-redirecting {
+  padding: 28px 16px;
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  background: var(--surface-elevated);
+  font-size: 14px;
+  text-align: center;
+}
+
+.im-login-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.im-login-banner--info {
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  background: var(--surface-elevated);
+}
+
+.im-login-banner--error {
+  border: 1px solid var(--status-danger, var(--el-color-danger));
+  color: var(--status-danger, var(--el-color-danger));
+  background: var(--surface-elevated);
+}
+
+.im-direct-login-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 40px;
+  margin-bottom: 14px;
+  padding: 8px 14px;
+  box-sizing: border-box;
+  border: 1px solid var(--brand-primary);
+  border-radius: var(--radius-md);
+  color: var(--brand-primary);
+  background: var(--surface-elevated);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
 }
 
 .speaker-swap-enter-active,

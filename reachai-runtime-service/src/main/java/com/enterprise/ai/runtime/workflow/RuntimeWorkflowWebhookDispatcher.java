@@ -46,6 +46,7 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
     private final boolean allowPrivateHosts;
     private volatile WorkflowHttpEgressPolicy egressPolicy;
     private volatile WorkflowHttpClient workflowHttpClient;
+    private volatile String publicBaseUrl;
     private final ExecutorService executor = new ThreadPoolExecutor(
             2,
             8,
@@ -85,6 +86,14 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
     @Autowired(required = false)
     public void setWorkflowHttpClient(WorkflowHttpClient workflowHttpClient) {
         this.workflowHttpClient = workflowHttpClient;
+    }
+
+    @Autowired(required = false)
+    public void setPublicBaseUrl(
+            @org.springframework.beans.factory.annotation.Value(
+                    "${reachai.public-base-url:${REACHAI_MCP_HUB_PUBLIC_BASE_URL:${REACHAI_PUBLIC_URL:}}}")
+            String publicBaseUrl) {
+        this.publicBaseUrl = normalizePublicBaseUrl(publicBaseUrl);
     }
 
     public record CallbackConfig(String url, String secret, String format, String projectCode, boolean untrustedExternalCaller) {
@@ -271,7 +280,7 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
                     : (StringUtils.hasText(config.projectCode()) ? config.projectCode() : notification.projectCode());
             validateCallbackUrl(config.url(), callerProjectCode);
             String format = normalizeFormat(config.format());
-            Map<String, Object> payload = buildApprovalCardPayload(format, notification);
+            Map<String, Object> payload = buildApprovalCardPayload(format, notification, this.publicBaseUrl);
             String body = objectMapper.writeValueAsString(payload);
             String timestamp = String.valueOf(Instant.now().getEpochSecond());
             for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -344,10 +353,16 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
     }
 
     public static Map<String, Object> buildApprovalCardPayload(String format, ApprovalNotification n) {
+        return buildApprovalCardPayload(format, n, null);
+    }
+
+    public static Map<String, Object> buildApprovalCardPayload(
+            String format, ApprovalNotification n, String publicBaseUrl) {
         String normalized = StringUtils.hasText(format) ? format.trim().toLowerCase(Locale.ROOT) : "standard";
-        Map<String, Object> envelope = buildApprovalStandardEnvelope(n);
+        String approvalUrl = buildApprovalPageUrl(publicBaseUrl, n.interactionId());
+        Map<String, Object> envelope = buildApprovalStandardEnvelope(n, approvalUrl);
         String heading = "[ReachAI 待审批] " + (StringUtils.hasText(n.title()) ? n.title() : "人工确认");
-        String md = approvalCardMarkdown(n);
+        String md = approvalCardMarkdown(n, approvalUrl);
         return switch (normalized) {
             case "feishu" -> {
                 Map<String, Object> card = new LinkedHashMap<>();
@@ -355,11 +370,20 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
                 card.put("header", Map.of(
                         "title", Map.of("tag", "plain_text", "content", heading),
                         "template", "orange"));
-                card.put("elements", List.of(
-                        Map.of("tag", "markdown", "content", md),
-                        Map.of("tag", "note", "elements", List.of(
-                                Map.of("tag", "plain_text",
-                                        "content", "签名回调接口: POST " + n.callbackPath())))));
+                List<Map<String, Object>> elements = new java.util.ArrayList<>();
+                elements.add(Map.of("tag", "markdown", "content", md));
+                if (StringUtils.hasText(approvalUrl)) {
+                    elements.add(Map.of("tag", "action", "actions", List.of(
+                            Map.of(
+                                    "tag", "button",
+                                    "text", Map.of("tag", "plain_text", "content", "在手机端 / 控制台打开审批"),
+                                    "type", "primary",
+                                    "url", approvalUrl))));
+                }
+                elements.add(Map.of("tag", "note", "elements", List.of(
+                        Map.of("tag", "plain_text",
+                                "content", "签名回调接口: POST " + n.callbackPath()))));
+                card.put("elements", List.copyOf(elements));
                 Map<String, Object> payload = new LinkedHashMap<>();
                 payload.put("msg_type", "interactive");
                 payload.put("card", card);
@@ -367,11 +391,16 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
                 yield payload;
             }
             case "dingtalk" -> {
+                Map<String, Object> actionCard = new LinkedHashMap<>();
+                actionCard.put("title", heading);
+                actionCard.put("text", "### " + heading + "\n\n" + md);
+                if (StringUtils.hasText(approvalUrl)) {
+                    actionCard.put("singleTitle", "打开 ReachAI 处理审批");
+                    actionCard.put("singleURL", approvalUrl);
+                }
                 Map<String, Object> payload = new LinkedHashMap<>();
                 payload.put("msgtype", "actionCard");
-                payload.put("actionCard", Map.of(
-                        "title", heading,
-                        "text", "### " + heading + "\n\n" + md));
+                payload.put("actionCard", actionCard);
                 payload.put("reachai", envelope);
                 yield payload;
             }
@@ -386,7 +415,7 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
         };
     }
 
-    private static Map<String, Object> buildApprovalStandardEnvelope(ApprovalNotification n) {
+    private static Map<String, Object> buildApprovalStandardEnvelope(ApprovalNotification n, String approvalUrl) {
         Map<String, Object> env = new LinkedHashMap<>();
         env.put("event", "workflow.approval.pending");
         env.put("timestamp", Instant.now().toString());
@@ -400,10 +429,11 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
         if (StringUtils.hasText(n.assignees())) env.put("assignees", n.assignees());
         if (StringUtils.hasText(n.expiresAt())) env.put("expiresAt", n.expiresAt());
         env.put("callbackPath", n.callbackPath());
+        if (StringUtils.hasText(approvalUrl)) env.put("approvalUrl", approvalUrl);
         return env;
     }
 
-    private static String approvalCardMarkdown(ApprovalNotification n) {
+    private static String approvalCardMarkdown(ApprovalNotification n, String approvalUrl) {
         StringBuilder sb = new StringBuilder();
         if (StringUtils.hasText(n.workflowName())) sb.append("- **工作流**: ").append(n.workflowName()).append('\n');
         if (StringUtils.hasText(n.runnerName())) sb.append("- **发起人**: ").append(n.runnerName()).append('\n');
@@ -414,8 +444,38 @@ public class RuntimeWorkflowWebhookDispatcher implements WorkflowApprovalWebhook
             String summary = n.message().length() > 1000 ? n.message().substring(0, 1000) + "..." : n.message();
             sb.append("\n").append(summary).append('\n');
         }
+        if (StringUtils.hasText(approvalUrl)) {
+            sb.append("\n[打开 ReachAI 处理此项审批](").append(approvalUrl).append(")\n");
+        }
         sb.append("\n回调接口: `POST ").append(n.callbackPath()).append("`（支持 `approve` / `reject`）");
         return sb.toString().trim();
+    }
+
+    static String buildApprovalPageUrl(String publicBaseUrl, String interactionId) {
+        String normalizedBase = normalizePublicBaseUrl(publicBaseUrl);
+        if (!StringUtils.hasText(normalizedBase) || !StringUtils.hasText(interactionId)) {
+            return null;
+        }
+        return normalizedBase + "/me/ai-approvals?tab=workflows&interactionId="
+                + java.net.URLEncoder.encode(interactionId.trim(), StandardCharsets.UTF_8);
+    }
+
+    private static String normalizePublicBaseUrl(String raw) {
+        if (!StringUtils.hasText(raw)) return null;
+        String trimmed = raw.trim();
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        try {
+            URI uri = URI.create(trimmed);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            if ((!"http".equals(scheme) && !"https".equals(scheme)) || !StringUtils.hasText(uri.getHost())) {
+                return null;
+            }
+            return trimmed;
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
     }
 
     public static String signHmacSha256(String secret, String message) {

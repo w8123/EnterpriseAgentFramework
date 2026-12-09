@@ -194,6 +194,12 @@
   margin-left: auto;
 }
 
+.ops-topbar__controls--mobile {
+  width: 100%;
+  margin-left: 0;
+  justify-content: space-between;
+}
+
 .ops-range {
   display: flex;
   padding: 3px;

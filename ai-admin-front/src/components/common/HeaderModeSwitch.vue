@@ -90,14 +90,44 @@ const emit = defineEmits<{
 }
 
 .header-mode-switch.is-filled {
+  padding: 4px;
+  gap: 4px;
+  border: 1px solid var(--border-glass-edge);
+  border-radius: var(--radius-pill);
+  background: var(--surface-glass-inset);
+  box-shadow: var(--shadow-glass-inset);
+
   .header-mode-switch__item {
-    min-height: 36px;
-    border-radius: var(--radius-md);
+    min-height: 32px;
+    padding: 0 16px;
+    border-radius: var(--radius-pill);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
   }
 
   .header-mode-switch__item:not(.is-active) {
-    border-color: var(--border-subtle);
-    background: var(--surface-glass-control);
+    border-color: transparent;
+    background: transparent;
+    color: var(--text-secondary);
+  }
+
+  .header-mode-switch__item:not(.is-active):hover {
+    background: var(--surface-hover);
+    color: var(--text-primary);
+    transform: none;
+  }
+
+  .header-mode-switch__item.is-active {
+    border-color: var(--border-glass-edge);
+    background: var(--surface-solid-control);
+    color: var(--brand-on-surface);
+    font-weight: 700;
+    box-shadow: var(--shadow-panel), var(--inner-highlight);
+  }
+
+  .header-mode-switch__item.is-active:hover {
+    transform: none;
   }
 }
 

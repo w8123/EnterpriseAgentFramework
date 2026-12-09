@@ -13,7 +13,7 @@
       <template #toolbar>
         <div class="panel-toolbar">
           <div class="panel-toolbar__filters">
-            <LiquidGlassInput v-model="keyword" clearable :prefix-icon="Search" placeholder="搜索用户名、姓名、邮箱或手机号" aria-label="搜索平台账号" />
+            <LiquidGlassInput v-model="keyword" clearable :prefix-icon="Search" placeholder="搜索用户名、姓名、邮箱、手机号或企微/飞书 ID" aria-label="搜索平台账号" />
             <LiquidGlassSelect v-model="statusFilter" class="compact-filter" dropdown-title="账号状态" aria-label="账号状态">
               <el-option label="全部状态" value="ALL" />
               <el-option label="启用" value="ACTIVE" />
@@ -53,6 +53,15 @@
               <el-icon><Key v-if="row.sourceProvider === 'LOCAL'" /><Connection v-else /></el-icon>
               {{ row.sourceProvider === 'LOCAL' ? '本地密码' : ssoSourceLabel(row) }}
             </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="企微 / 飞书" min-width="175">
+          <template #default="{ row }">
+            <div v-if="row.wecomUserId || row.feishuUserId" class="tag-list">
+              <el-tag v-if="row.wecomUserId" size="small" effect="plain">企微: {{ row.wecomUserId }}</el-tag>
+              <el-tag v-if="row.feishuUserId" size="small" effect="plain" type="success">飞书: {{ row.feishuUserId }}</el-tag>
+            </div>
+            <span v-else class="muted">未绑定</span>
           </template>
         </el-table-column>
         <el-table-column label="角色与范围" min-width="280">
@@ -135,6 +144,22 @@
           </el-form-item>
           <el-form-item label="手机号">
             <el-input v-model="accountForm.mobile" maxlength="64" />
+          </el-form-item>
+          <el-form-item label="企业微信 UserID">
+            <el-input
+              v-model="accountForm.wecomUserId"
+              clearable
+              maxlength="128"
+              placeholder="企微通讯录成员账号，清空则解绑"
+            />
+          </el-form-item>
+          <el-form-item label="飞书用户 ID / OpenID">
+            <el-input
+              v-model="accountForm.feishuUserId"
+              clearable
+              maxlength="128"
+              placeholder="飞书 user_id 或 ou_...，清空则解绑"
+            />
           </el-form-item>
           <el-form-item v-if="accountDialogMode === 'create' && ssoOptions.length" label="登录方式">
             <el-radio-group v-model="accountForm.loginMode">
@@ -297,6 +322,8 @@ interface AccountFormState {
   displayName: string
   email: string
   mobile: string
+  wecomUserId: string
+  feishuUserId: string
   password: string
   status: 'ACTIVE' | 'INACTIVE'
   loginMode: 'LOCAL' | 'SSO'
@@ -309,6 +336,8 @@ const accountForm = reactive<AccountFormState>({
   displayName: '',
   email: '',
   mobile: '',
+  wecomUserId: '',
+  feishuUserId: '',
   password: '',
   status: 'ACTIVE',
   loginMode: 'LOCAL',
@@ -345,7 +374,7 @@ const filteredAccounts = computed(() => {
     if (sourceFilter.value === 'LOCAL' && account.sourceProvider !== 'LOCAL') return false
     if (sourceFilter.value === 'EXTERNAL' && account.sourceProvider === 'LOCAL') return false
     if (!term) return true
-    return [account.username, account.displayName, account.email, account.mobile]
+    return [account.username, account.displayName, account.email, account.mobile, account.wecomUserId, account.feishuUserId]
       .some((value) => value?.toLowerCase().includes(term))
   })
 })
@@ -359,8 +388,8 @@ watch([keyword, statusFilter, sourceFilter], () => { currentPage.value = 1 })
 
 function resetAccountForm() {
   Object.assign(accountForm, {
-    username: '', displayName: '', email: '', mobile: '', password: '', status: 'ACTIVE',
-    loginMode: 'LOCAL', loginProvider: '', loginSubject: '',
+    username: '', displayName: '', email: '', mobile: '', wecomUserId: '', feishuUserId: '',
+    password: '', status: 'ACTIVE', loginMode: 'LOCAL', loginProvider: '', loginSubject: '',
   })
   accountGrants.value = []
   editingAccountId.value = null
@@ -380,6 +409,8 @@ function openEdit(account: PlatformAccountUserView) {
     displayName: account.displayName || account.username,
     email: account.email || '',
     mobile: account.mobile || '',
+    wecomUserId: account.wecomUserId || '',
+    feishuUserId: account.feishuUserId || '',
     password: '',
     status: account.status as 'ACTIVE' | 'INACTIVE',
   })
@@ -445,6 +476,8 @@ async function submitAccount() {
         grants: editorRowsToCommands(accountGrants.value, projectStore.projects),
         loginProvider: accountForm.loginMode === 'SSO' ? accountForm.loginProvider : undefined,
         loginSubject: accountForm.loginMode === 'SSO' ? accountForm.loginSubject.trim() : undefined,
+        wecomUserId: accountForm.wecomUserId.trim() || undefined,
+        feishuUserId: accountForm.feishuUserId.trim() || undefined,
       })
       ElMessage.success('平台账号已创建')
     } else if (editingAccountId.value != null) {
@@ -453,6 +486,8 @@ async function submitAccount() {
         email: accountForm.email || undefined,
         mobile: accountForm.mobile || undefined,
         status: accountForm.status,
+        wecomUserId: accountForm.wecomUserId.trim(),
+        feishuUserId: accountForm.feishuUserId.trim(),
       })
       ElMessage.success('账号资料已保存')
     }

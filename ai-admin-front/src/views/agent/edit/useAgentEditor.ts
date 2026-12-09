@@ -189,6 +189,7 @@ export function useAgentEditor() {
   const draftRevision = ref<string | null>(null)
   const sourceDefinition = ref<Pick<Agent, 'sourceCode' | 'sourceRevision'> | null>(null)
   const codeDefined = computed(() => sourceDefinition.value !== null)
+  const sdkReadinessRefresh = ref(0)
   const createdAgentId = ref<string | null>(null)
   const entryConfigText = ref('{}')
   const sourceDependencies = computed<{ workflows: string[]; executor?: string }>(() => {
@@ -1161,6 +1162,7 @@ export function useAgentEditor() {
       currentConfig.value = active
       draftRevision.value = null
       try { await loadAgentConfig() } catch { ElMessage.warning('配置已发布，但编辑器刷新失败，请重新加载。') }
+      sdkReadinessRefresh.value++
       void refreshWorkflowFreshness()
       activeSection.value = 'overview'
       ElMessage.success(`Agent 配置 v${active.versionNo} 已发布`)
@@ -1463,6 +1465,7 @@ export function useAgentEditor() {
     writableScanProjects,
     canWriteAgent,
     codeDefined,
+    sdkReadinessRefresh,
     sourceDefinition,
     sourceDependencies,
     canDebugAgent,

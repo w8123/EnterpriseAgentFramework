@@ -22,6 +22,7 @@ export function guideScenario(input: GuidePromptInput): AiPromptScenario {
     audience: ['developer'],
     connection: 'platform',
     summary: input.summary,
+    requiresProjectCode: true,
     order: input.order,
     variables: [{ name: 'projectCode', label: '项目编码', required: true }],
     template: `${PLATFORM_PREAMBLE}

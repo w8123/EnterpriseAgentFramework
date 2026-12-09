@@ -25,5 +25,5 @@ export function useResponsiveSidebar(options: ResponsiveSidebarOptions) {
     else options.togglePreference()
   }
 
-  return { isSidebarCollapsed, toggleSidebar }
+  return { isSidebarCollapsed, isNarrowViewport: narrow, toggleSidebar }
 }

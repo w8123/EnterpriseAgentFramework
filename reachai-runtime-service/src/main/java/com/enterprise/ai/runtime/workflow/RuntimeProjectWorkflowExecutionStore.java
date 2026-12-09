@@ -2,6 +2,8 @@ package com.enterprise.ai.runtime.workflow;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
@@ -16,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Persistence and cross-instance idempotency store for project-driven workflow executions.
@@ -29,6 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class RuntimeProjectWorkflowExecutionStore {
 
     public static final String EXTERNAL_SCOPE_PREFIX = "wfapi:";
+    private static final Logger log = LoggerFactory.getLogger(RuntimeProjectWorkflowExecutionStore.class);
     private static final int MAX_MEMORY_ENTRIES = 2_000;
 
     public static String externalWorkflowScope(String workflowId) {
@@ -51,6 +55,7 @@ public class RuntimeProjectWorkflowExecutionStore {
 
     private final ConcurrentHashMap<String, MemoryEntry> memory = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, IdempotencyEntry> memoryIdem = new ConcurrentHashMap<>();
+    private final AtomicBoolean dbFallbackWarned = new AtomicBoolean(false);
 
     @Autowired
     public RuntimeProjectWorkflowExecutionStore(
@@ -91,15 +96,20 @@ public class RuntimeProjectWorkflowExecutionStore {
                 rememberInMemory(projectCode, initialView, fingerprint, null);
                 return ClaimOutcome.claimedNew();
             } catch (DuplicateKeyException dup) {
-                RuntimeProjectWorkflowExecutionEntity existing = findByIdempotencyKeyDb(projectCode, idempotencyKey);
-                if (existing != null) {
-                    if (!fingerprint.equals(existing.getRequestFingerprint())) {
-                        return ClaimOutcome.conflicted();
+                try {
+                    RuntimeProjectWorkflowExecutionEntity existing = findByIdempotencyKeyDb(projectCode, idempotencyKey);
+                    if (existing != null) {
+                        if (!fingerprint.equals(existing.getRequestFingerprint())) {
+                            return ClaimOutcome.conflicted();
+                        }
+                        return ClaimOutcome.deduplicated(toView(existing));
                     }
-                    return ClaimOutcome.deduplicated(toView(existing));
+                } catch (DataAccessException ex) {
+                    logDbFallbackOnce("claimIdempotent.selectExisting", ex);
                 }
-            } catch (DataAccessException ignored) {
+            } catch (DataAccessException ex) {
                 // If table has not been migrated yet in an older environment, degrade cleanly to local cache.
+                logDbFallbackOnce("claimIdempotent", ex);
             }
         }
         String key = projectCode + ":" + idempotencyKey;
@@ -150,8 +160,9 @@ public class RuntimeProjectWorkflowExecutionStore {
                 }
                 mapper.updateById(entity);
             }
-        } catch (DataAccessException ignored) {
+        } catch (DataAccessException ex) {
             // Preserve runtime availability even if the optional upgrade SQL has not been applied yet.
+            logDbFallbackOnce("save", ex);
         }
     }
 
@@ -165,8 +176,8 @@ public class RuntimeProjectWorkflowExecutionStore {
                     }
                     return Optional.of(toView(entity));
                 }
-            } catch (DataAccessException ignored) {
-                // Fall back to local cache.
+            } catch (DataAccessException ex) {
+                logDbFallbackOnce("findById", ex);
             }
         }
         MemoryEntry entry = memory.get(executionId);
@@ -187,8 +198,8 @@ public class RuntimeProjectWorkflowExecutionStore {
                     }
                     return Optional.of(toView(entity));
                 }
-            } catch (DataAccessException ignored) {
-                // Fall back to local cache.
+            } catch (DataAccessException ex) {
+                logDbFallbackOnce("findByWorkflowId", ex);
             }
         }
         MemoryEntry entry = memory.get(executionId);
@@ -213,8 +224,8 @@ public class RuntimeProjectWorkflowExecutionStore {
                 if (rows != null) {
                     return rows.stream().map(this::toView).toList();
                 }
-            } catch (DataAccessException ignored) {
-                // Fall back to local cache.
+            } catch (DataAccessException ex) {
+                logDbFallbackOnce("listByBusinessKey", ex);
             }
         }
         return memory.values().stream()
@@ -237,8 +248,8 @@ public class RuntimeProjectWorkflowExecutionStore {
                     }
                     return Optional.ofNullable(parseJsonMap(entity.getOtelTraceJson()));
                 }
-            } catch (DataAccessException ignored) {
-                // Fall back to local cache.
+            } catch (DataAccessException ex) {
+                logDbFallbackOnce("findOtelTrace", ex);
             }
         }
         MemoryEntry entry = memory.get(executionId);
@@ -246,6 +257,19 @@ public class RuntimeProjectWorkflowExecutionStore {
             return Optional.ofNullable(parseJsonMap(entry.otelTraceJson()));
         }
         return Optional.empty();
+    }
+
+    boolean hasLoggedDbFallbackWarning() {
+        return dbFallbackWarned.get();
+    }
+
+    private void logDbFallbackOnce(String operation, DataAccessException ex) {
+        if (dbFallbackWarned.compareAndSet(false, true)) {
+            log.warn("runtime_project_workflow_execution unavailable during {}; falling back to single-instance in-memory execution store (apply sql/upgrade-20261206-project-workflow-executions.sql per sql/README.md): {}: {}",
+                    operation,
+                    ex == null ? "DataAccessException" : ex.getClass().getSimpleName(),
+                    ex == null ? "" : ex.getMessage());
+        }
     }
 
     private RuntimeProjectWorkflowExecutionEntity findByIdempotencyKeyDb(String projectCode, String idempotencyKey) {

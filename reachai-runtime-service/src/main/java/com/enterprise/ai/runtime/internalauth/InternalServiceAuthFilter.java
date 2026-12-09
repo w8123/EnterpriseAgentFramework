@@ -247,6 +247,9 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
 
     private static boolean isLearnedFlowPath(String path) {
         return "/api/learned-flows/pending".equals(path)
+                || "/api/flow-evolution/overview".equals(path)
+                || "/api/flow-evolution/crystallize".equals(path)
+                || path.startsWith("/api/flow-evolution/projects/")
                 || path.matches("/api/agents/[^/]+/learned-flows(?:/(?:draft|enable))?");
     }
 

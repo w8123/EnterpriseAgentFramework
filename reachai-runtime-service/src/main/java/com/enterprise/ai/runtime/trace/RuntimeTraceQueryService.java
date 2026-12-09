@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -20,7 +21,7 @@ import java.util.stream.Stream;
 
 @Service
 @RequiredArgsConstructor
-public class RuntimeTraceQueryService implements RuntimeTraceRecordQuery, RuntimeCapabilityCallQuery {
+public class RuntimeTraceQueryService implements RuntimeTraceRecordQuery, RuntimeCapabilityCallQuery, RuntimeFlowEvolutionQuery {
 
     private static final TypeReference<List<Map<String, Object>>> CANDIDATES_TYPE = new TypeReference<>() {
     };
@@ -33,6 +34,35 @@ public class RuntimeTraceQueryService implements RuntimeTraceRecordQuery, Runtim
     public List<Map<String, Object>> findSuccessfulCapabilityCalls(String agentId, LocalDateTime since, int limit) {
         return spanMapper.selectCapabilityCalls(agentId, since, limit).stream()
                 .map(row -> Collections.unmodifiableMap(new LinkedHashMap<>(row))).toList();
+    }
+
+    @Override
+    public List<Map<String, Object>> findEvolutionEmbedRuns(String projectCode, LocalDateTime since, int limit) {
+        String code = StringUtils.hasText(projectCode) ? projectCode.trim() : null;
+        return spanMapper.selectEvolutionEmbedRuns(code, since, limit).stream()
+                .map(row -> Collections.unmodifiableMap(new LinkedHashMap<>(row))).toList();
+    }
+
+    @Override
+    public List<Map<String, Object>> findEvolutionSpansByTraceIds(Collection<String> traceIds) {
+        if (traceIds == null || traceIds.isEmpty()) return List.of();
+        List<String> unique = new ArrayList<>();
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        for (String id : traceIds) {
+            if (StringUtils.hasText(id) && seen.add(id.trim())) {
+                unique.add(id.trim());
+            }
+        }
+        if (unique.isEmpty()) return List.of();
+        List<Map<String, Object>> all = new ArrayList<>();
+        final int batchSize = 400;
+        for (int i = 0; i < unique.size(); i += batchSize) {
+            List<String> chunk = unique.subList(i, Math.min(unique.size(), i + batchSize));
+            for (Map<String, Object> row : spanMapper.selectEvolutionSpansByTraceIds(chunk)) {
+                all.add(Collections.unmodifiableMap(new LinkedHashMap<>(row)));
+            }
+        }
+        return all;
     }
 
     @Override

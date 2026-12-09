@@ -1,10 +1,12 @@
 import { controlRequest } from './request'
 import type {
   AgentSkillAccessCapabilities,
+  AgentSkillAgentBinding,
   AgentSkillBundleDiscovery,
   AgentSkillCaptureDraft,
   AgentSkillCaptureSource,
   AgentSkillDetail,
+  AgentSkillDownloadLink,
   AgentSkillFilePreview,
   AgentSkillImportResult,
   AgentSkillReview,
@@ -38,6 +40,87 @@ export function listBindableAgentSkillVersions(params?: { search?: string; agent
 
 export function getAgentSkill(skillId: number) {
   return controlRequest.get<AgentSkillDetail>(`/api/skills/${skillId}`)
+}
+
+export function updateAgentSkillMetadata(
+  skillId: number,
+  body: { displayName: string; description: string },
+) {
+  return controlRequest.patch<AgentSkillSummary>(`/api/skills/${skillId}`, body)
+}
+
+export function authorAgentSkill(body: {
+  publisher?: string
+  name: string
+  displayName: string
+  description?: string
+  visibility: string
+  projectCode?: string
+  version?: string
+  skillMd: string
+  publishImmediately?: boolean
+}) {
+  return controlRequest.post<AgentSkillImportResult>('/api/skills/author', body, { timeout: 60000 })
+}
+
+export function editAgentSkillVersionFile(
+  skillId: number,
+  versionId: number,
+  body: {
+    path: string
+    content: string
+    version?: string
+    releaseNote?: string
+    publishImmediately?: boolean
+  },
+) {
+  return controlRequest.post<AgentSkillImportResult>(
+    `/api/skills/${skillId}/versions/${versionId}/edit`,
+    body,
+    { timeout: 60000 },
+  )
+}
+
+export function approveAndPublishAgentSkill(
+  skillId: number,
+  versionId: number,
+  body?: { comment?: string; setDefault?: boolean },
+) {
+  return controlRequest.post<AgentSkillVersion>(
+    `/api/skills/${skillId}/versions/${versionId}/approve-and-publish`,
+    body || {},
+  )
+}
+
+export function listAgentSkillAgentBindings(skillId: number) {
+  return controlRequest.get<AgentSkillAgentBinding[]>(`/api/skills/${skillId}/agent-bindings`, {
+    errorFeedback: 'local',
+  })
+}
+
+export function createAgentSkillDownloadLink(
+  skillId: number,
+  versionId: number,
+  body?: { ttlSeconds?: number },
+) {
+  return controlRequest.post<AgentSkillDownloadLink>(
+    `/api/skills/${skillId}/versions/${versionId}/download-links`,
+    body || {},
+  )
+}
+
+export function buildPublicSkillDownloadUrl(
+  skill: Pick<AgentSkillSummary, 'publisher' | 'name'>,
+  version?: string | null,
+  origin?: string,
+) {
+  const base = (origin ?? (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '')
+  const publisher = encodeURIComponent(skill.publisher)
+  const name = encodeURIComponent(skill.name)
+  if (version?.trim()) {
+    return `${base}/api/skills/public/${publisher}/${name}/versions/${encodeURIComponent(version.trim())}.zip`
+  }
+  return `${base}/api/skills/public/${publisher}/${name}/latest.zip`
 }
 
 export function getAgentSkillReviews(skillId: number, versionId: number) {

@@ -254,6 +254,15 @@ onBeforeUnmount(() => window.clearTimeout(refreshTimer))
 
 <template>
   <div class="eval-panel">
+    <LiquidGlassNotice
+      type="info"
+      title="直达流程沉淀已升级为独立的「流程进化」模块"
+      description="新的「流程进化」中心提供高频问题热力分布、多步链路结晶与审批草稿生成；本页的旧版待确认列表将逐步废弃。"
+    >
+      <template #actions>
+        <LiquidGlassButton type="primary" @click="router.push('/evolution')">前往流程进化</LiquidGlassButton>
+      </template>
+    </LiquidGlassNotice>
     <p class="view-description">
       让每个接入的业务系统自动变好用。每个系统都可以每天自动考一次助手：平台按系统开放的只读查询能力自动出题，助手用一个只读评测账号回答，
       只会查询，不会新建、修改或提交审批。通过率下降或变慢时，在这里第一时间看到。

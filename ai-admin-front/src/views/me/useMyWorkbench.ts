@@ -7,7 +7,7 @@ import {
   type EmployeeProfile, type EmployeeCapabilities, type EmployeeCall, type EmployeeApproval,
 } from '@/api/employeePortal'
 import {
-  businessSystemUrl, readPortalToken, readWorkbenchConnections, writeWorkbenchConnections,
+  businessSystemUrl, isWorkbenchAssistantEnabled, readPortalToken, readWorkbenchConnections, writeWorkbenchConnections,
   readWorkbenchPreferences, writeWorkbenchPreferences, MAX_WORKBENCH_SYSTEMS,
   type WorkbenchConnection,
 } from './myWorkbench'
@@ -158,6 +158,10 @@ export function useMyWorkbench() {
     approvals.value = []
     activityError.value = ''
     capabilitiesError.value = ''
+    if (!isWorkbenchAssistantEnabled()) {
+      activityLoading.value = false
+      return
+    }
     const token = selected.value?.connection?.expired ? undefined : selected.value?.connection?.token
     activityLoading.value = Boolean(token)
     if (!token) return

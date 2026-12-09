@@ -2,10 +2,14 @@ import { computed, reactive, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   createPlatformAiConnection,
+  deletePlatformAiConnection,
+  enablePlatformAiConnection,
   listPlatformAiCalls,
   listPlatformAiCapabilities,
   listPlatformAiConnections,
   revokePlatformAiConnection,
+  syncPlatformAiConnectionPermissions,
+  updatePlatformAiConnection,
   type CreatedPlatformAiConnection,
   type PlatformAiCall,
   type PlatformAiCapability,
@@ -95,6 +99,11 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
   const createError = ref('')
   const creating = ref(false)
   const revokingId = ref<number | null>(null)
+  const busyAction = ref<'revoke' | 'enable' | 'delete' | 'sync' | null>(null)
+  const editingRow = ref<AiCredentialRow | null>(null)
+  const editForm = reactive<{ label: string; ttlDays: number }>({ label: '', ttlDays: 180 })
+  const savingEdit = ref(false)
+  const editError = ref('')
   const created = ref<CreatedPlatformAiConnection | null>(null)
   const toolKind = ref<AiToolKind>('OTHER')
   const clientId = ref<AiClientId | null>(null)
@@ -150,7 +159,24 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     })
   })
 
-  const toolDescriptions = computed(() => new Map(capabilities.value.map(item => [item.name, item.description])))
+  const GATEWAY_TOOL_LABELS: Record<string, string> = {
+    reachai_context: '查看平台连接身份与环境上下文',
+    reachai_guide: '读取平台场景引导与操作规范',
+    reachai_catalog: '浏览与检索平台工具目录',
+    reachai_tool_schema: '查看平台工具最新参数契约',
+    reachai_read: '执行平台只读查询工具',
+    reachai_trial: '执行平台只读试运行与探测工具',
+    reachai_write_draft: '执行平台工作区草稿变更工具',
+    reachai_approval: '提交或执行平台本人审核操作',
+  }
+
+  const toolDescriptions = computed(() => {
+    const map = new Map<string, string>(Object.entries(GATEWAY_TOOL_LABELS))
+    for (const item of capabilities.value) {
+      map.set(item.name, item.description)
+    }
+    return map
+  })
 
   const capabilityGroups = computed<AiCapabilityGroup[]>(() => capabilities.value.length ? [{
     key: 'platform',
@@ -174,6 +200,7 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     createdAt: connection.createdAt,
     expiresAt: connection.expiresAt,
     lastUsedAt: connection.lastUsedAt,
+    permissionsOutdated: Boolean(connection.permissionsOutdated),
   })))
 
   const callRecords = computed<AiCallRecord[]>(() => calls.value.map(call => ({
@@ -329,6 +356,7 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     } catch { return }
     if (owner !== ownerId.value || generation !== ownerGeneration) return
     revokingId.value = row.id
+    busyAction.value = 'revoke'
     try {
       await revokePlatformAiConnection(row.id)
       if (owner !== ownerId.value || generation !== ownerGeneration) return
@@ -340,7 +368,158 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     } catch {
       if (owner === ownerId.value && generation === ownerGeneration) ElMessage.error('停用凭据失败，请重试。')
     } finally {
-      if (owner === ownerId.value && generation === ownerGeneration) revokingId.value = null
+      if (owner === ownerId.value && generation === ownerGeneration) {
+        revokingId.value = null
+        busyAction.value = null
+      }
+    }
+  }
+
+  async function syncPermissions(row: AiCredentialRow) {
+    if (revokingId.value !== null) return
+    const owner = ownerId.value
+    if (owner === null) return
+    const generation = ownerGeneration
+    try {
+      await ElMessageBox.confirm(
+        `将把你账号当前最新的角色与平台权限同步到“${row.name}”。原连接密钥（Token）保持不变，无需修改客户端配置。`,
+        '同步最新权限',
+        { confirmButtonText: '同步权限', cancelButtonText: '取消', type: 'info' },
+      )
+    } catch { return }
+    if (owner !== ownerId.value || generation !== ownerGeneration) return
+    revokingId.value = row.id
+    busyAction.value = 'sync'
+    try {
+      await syncPlatformAiConnectionPermissions(row.id)
+      if (owner !== ownerId.value || generation !== ownerGeneration) return
+      ElMessage.success('已同步最新权限，原密钥无需更换')
+      await loadConnections()
+      if (owner === ownerId.value && generation === ownerGeneration) {
+        options.onChanged?.()
+      }
+    } catch {
+      if (owner === ownerId.value && generation === ownerGeneration) {
+        ElMessage.error('同步权限失败，请重试。')
+      }
+    } finally {
+      if (owner === ownerId.value && generation === ownerGeneration) {
+        revokingId.value = null
+        busyAction.value = null
+      }
+    }
+  }
+
+  async function enable(row: AiCredentialRow) {
+    if (revokingId.value !== null) return
+    const owner = ownerId.value
+    if (owner === null) return
+    const generation = ownerGeneration
+    try {
+      await ElMessageBox.confirm(`启用“${row.name}”后，该 AI 工具将可以继续使用这条凭据。`, '启用凭据', {
+        confirmButtonText: '启用', cancelButtonText: '取消', type: 'info',
+      })
+    } catch { return }
+    if (owner !== ownerId.value || generation !== ownerGeneration) return
+    revokingId.value = row.id
+    busyAction.value = 'enable'
+    try {
+      const { data } = await enablePlatformAiConnection(row.id)
+      if (owner !== ownerId.value || generation !== ownerGeneration) return
+      if (data?.status === 'EXPIRED') {
+        ElMessage.warning('凭据已恢复，但已超过有效期，请点击“编辑”延长有效期。')
+      } else {
+        ElMessage.success('凭据已启用')
+      }
+      await loadConnections()
+      if (owner === ownerId.value && generation === ownerGeneration) {
+        options.onChanged?.()
+      }
+    } catch {
+      if (owner === ownerId.value && generation === ownerGeneration) ElMessage.error('启用凭据失败，请重试。')
+    } finally {
+      if (owner === ownerId.value && generation === ownerGeneration) {
+        revokingId.value = null
+        busyAction.value = null
+      }
+    }
+  }
+
+  async function remove(row: AiCredentialRow) {
+    if (revokingId.value !== null) return
+    const owner = ownerId.value
+    if (owner === null) return
+    const generation = ownerGeneration
+    try {
+      await ElMessageBox.confirm(`删除“${row.name}”后将无法恢复，确定要删除这条凭据吗？`, '删除凭据', {
+        confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning',
+      })
+    } catch { return }
+    if (owner !== ownerId.value || generation !== ownerGeneration) return
+    revokingId.value = row.id
+    busyAction.value = 'delete'
+    try {
+      await deletePlatformAiConnection(row.id)
+      if (owner !== ownerId.value || generation !== ownerGeneration) return
+      if (editingRow.value?.id === row.id) closeEdit()
+      ElMessage.success('凭据已删除')
+      await loadConnections()
+      if (owner === ownerId.value && generation === ownerGeneration) {
+        options.onChanged?.()
+      }
+    } catch {
+      if (owner === ownerId.value && generation === ownerGeneration) ElMessage.error('删除凭据失败，请重试。')
+    } finally {
+      if (owner === ownerId.value && generation === ownerGeneration) {
+        revokingId.value = null
+        busyAction.value = null
+      }
+    }
+  }
+
+  function openEdit(row: AiCredentialRow) {
+    editingRow.value = row
+    editForm.label = row.name
+    editForm.ttlDays = 180
+    editError.value = ''
+  }
+
+  function closeEdit() {
+    editingRow.value = null
+    editError.value = ''
+    savingEdit.value = false
+  }
+
+  async function saveEdit() {
+    const target = editingRow.value
+    if (!target || savingEdit.value) return
+    const label = editForm.label.trim()
+    if (!label) {
+      editError.value = '请输入凭据名称。'
+      return
+    }
+    const owner = ownerId.value
+    if (owner === null) return
+    const generation = ownerGeneration
+    savingEdit.value = true
+    editError.value = ''
+    try {
+      await updatePlatformAiConnection(target.id, { label, ttlDays: editForm.ttlDays })
+      if (owner !== ownerId.value || generation !== ownerGeneration) return
+      closeEdit()
+      ElMessage.success('凭据已更新并恢复使用')
+      await loadConnections()
+      if (owner === ownerId.value && generation === ownerGeneration) {
+        options.onChanged?.()
+      }
+    } catch {
+      if (owner === ownerId.value && generation === ownerGeneration) {
+        editError.value = '保存凭据失败，请检查网络后重试。'
+      }
+    } finally {
+      if (owner === ownerId.value && generation === ownerGeneration) {
+        savingEdit.value = false
+      }
     }
   }
 
@@ -354,6 +533,10 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     creating.value = false
     loading.value = false
     revokingId.value = null
+    busyAction.value = null
+    editingRow.value = null
+    savingEdit.value = false
+    editError.value = ''
     error.value = ''
     createError.value = ''
     capabilities.value = []
@@ -376,6 +559,11 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     createError,
     creating,
     revokingId,
+    busyAction,
+    editingRow,
+    editForm,
+    savingEdit,
+    editError,
     created,
     toolKind,
     clientId,
@@ -405,6 +593,12 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     loadAll,
     createConnection,
     disconnect,
+    syncPermissions,
+    enable,
+    remove,
+    openEdit,
+    closeEdit,
+    saveEdit,
     clearCreated,
   }
 }

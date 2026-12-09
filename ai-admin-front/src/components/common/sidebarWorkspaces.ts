@@ -94,6 +94,7 @@ export const sidebarWorkspaces: SidebarWorkspace[] = [
       aiConnectionsEntry,
       group('使用与审批'),
       { kind: 'item', index: AI_APPROVALS_PATH, label: '待办与审核', icon: DocumentChecked },
+      entry('/evolution'),
       entry('/usage'),
       entry('/mcp-hub', '员工连接与审批'),
       entry('/run-center'),

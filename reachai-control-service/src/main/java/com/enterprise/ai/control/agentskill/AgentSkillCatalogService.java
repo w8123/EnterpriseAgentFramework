@@ -9,6 +9,7 @@ import com.enterprise.ai.control.agentskill.AgentSkillContracts.ReviewCommand;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.ReviewView;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.SkillDetail;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.SkillSummary;
+import com.enterprise.ai.control.agentskill.AgentSkillContracts.UpdateMetadataCommand;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.VersionView;
 import com.enterprise.ai.control.agentskill.AgentSkillPackageInspector.PackageInspection;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -381,22 +382,93 @@ public class AgentSkillCatalogService {
     }
 
     public VersionView latestPublished(String publisher, String name) {
+        return publicPublishedPackage(publisher, name, null).version();
+    }
+
+    @Transactional
+    public SkillSummary updateMetadata(Long skillId, UpdateMetadataCommand command) {
+        if (command == null) {
+            throw new AgentSkillException("SKILL_REQUEST_INVALID", HttpStatus.BAD_REQUEST,
+                    "编辑内容不能为空");
+        }
+        AgentSkillEntity skill = requireSkill(skillId);
+        String displayName = trimToNull(command.displayName(), 128, "displayName");
+        if (displayName == null) {
+            throw new AgentSkillException("SKILL_REQUEST_INVALID", HttpStatus.BAD_REQUEST,
+                    "显示名称不能为空");
+        }
+        skill.setDisplayName(displayName);
+        if (command.description() != null) {
+            String normalizedDescription = command.description().trim();
+            if (normalizedDescription.length() > 1024) {
+                throw new AgentSkillException("SKILL_REQUEST_INVALID", HttpStatus.BAD_REQUEST,
+                        "简介长度不能超过 1024 个字符");
+            }
+            skill.setDescription(normalizedDescription);
+        }
+        LocalDateTime now = LocalDateTime.now();
+        skill.setUpdatedBy(operator(command.operator()));
+        skill.setUpdatedAt(now);
+        skillMapper.updateById(skill);
+        return summary(skill);
+    }
+
+    public BindingDescriptor publicPublishedPackage(String publisher, String name, String exactVersion) {
         AgentSkillEntity skill = requireSkill(publisher(publisher), requiredName(name));
-        AgentSkillVersionEntity version = skill.getLatestVersionId() == null
-                ? null
-                : versionMapper.selectById(skill.getLatestVersionId());
-        if (version == null || !STATUS_PUBLISHED.equals(version.getStatus())) {
-            version = versionMapper.selectOne(Wrappers.<AgentSkillVersionEntity>lambdaQuery()
-                    .eq(AgentSkillVersionEntity::getSkillId, skill.getId())
-                    .eq(AgentSkillVersionEntity::getStatus, STATUS_PUBLISHED)
-                    .orderByDesc(AgentSkillVersionEntity::getPublishedAt)
-                    .orderByDesc(AgentSkillVersionEntity::getId)
-                    .last("LIMIT 1"));
+        if (!"ACTIVE".equalsIgnoreCase(skill.getStatus())) {
+            throw AgentSkillException.notFound("Published Skill not found: " + publisher + "/" + name);
         }
-        if (version == null) {
-            throw AgentSkillException.notFound("Published Skill version not found: " + publisher + "/" + name);
+        AgentSkillVersionEntity version;
+        if (StringUtils.hasText(exactVersion)) {
+            version = findVersion(skill.getId(), exactVersion.trim());
+            if (version == null || !STATUS_PUBLISHED.equals(version.getStatus())) {
+                throw AgentSkillException.notFound(
+                        "Published Skill version not found: " + publisher + "/" + name + "@" + exactVersion.trim());
+            }
+        } else {
+            version = resolvePreferredPublishedVersion(skill);
+            if (version == null) {
+                throw AgentSkillException.notFound("Published Skill version not found: " + publisher + "/" + name);
+            }
         }
-        return versionView(version);
+        return new BindingDescriptor(summary(skill), versionView(version));
+    }
+
+    public BindingDescriptor publishedVersionPackage(Long skillId, Long versionId) {
+        AgentSkillEntity skill = requireSkill(skillId);
+        if (!"ACTIVE".equalsIgnoreCase(skill.getStatus())) {
+            throw AgentSkillException.notFound("Published Skill not found: " + skillId);
+        }
+        AgentSkillVersionEntity version = requireVersion(skillId, versionId);
+        if (!STATUS_PUBLISHED.equals(version.getStatus())) {
+            throw AgentSkillException.notFound("Published Skill version not found: " + skillId + "#" + versionId);
+        }
+        return new BindingDescriptor(summary(skill), versionView(version));
+    }
+
+    private AgentSkillVersionEntity resolvePreferredPublishedVersion(AgentSkillEntity skill) {
+        if (skill.getDefaultVersionId() != null) {
+            AgentSkillVersionEntity defaultVersion = versionMapper.selectById(skill.getDefaultVersionId());
+            if (defaultVersion != null
+                    && skill.getId().equals(defaultVersion.getSkillId())
+                    && STATUS_PUBLISHED.equals(defaultVersion.getStatus())) {
+                return defaultVersion;
+            }
+        }
+        if (skill.getLatestVersionId() != null) {
+            AgentSkillVersionEntity latest = versionMapper.selectById(skill.getLatestVersionId());
+            if (latest != null
+                    && skill.getId().equals(latest.getSkillId())
+                    && STATUS_PUBLISHED.equals(latest.getStatus())) {
+                return latest;
+            }
+        }
+        return versionMapper.selectOne(Wrappers.<AgentSkillVersionEntity>lambdaQuery()
+                .eq(AgentSkillVersionEntity::getSkillId, skill.getId())
+                .eq(AgentSkillVersionEntity::getStatus, STATUS_PUBLISHED)
+                .orderByDesc(AgentSkillVersionEntity::getPublishedAt)
+                .orderByDesc(AgentSkillVersionEntity::getId)
+                .last("LIMIT 1"));
     }
 
     public byte[] packageBytes(Long skillId, Long versionId) {

@@ -18,6 +18,10 @@
 | `control_activity_setting` | `reachai-control-service` | - | 主动感知：每个业务系统的采集开关、搜索词、隐藏姓名和保留天数 |
 | `control_activity_insight` | `reachai-control-service` | - | 主动感知：归纳出的常用流程、易错步骤，以及推荐给员工的快捷操作 |
 | `control_employee_business_token` | `reachai-control-service` | - | 员工登录业务系统后托管的 AES-GCM 加密业务令牌（支持多实例 Control 共享与重启保留） |
+| `control_employee_portal_session` | `reachai-control-service` | - | 员工个人页一次性换票与会话元数据（仅存 SHA-256 `token_digest`，支持多实例 Control 共享与跨节点即时登出吊销） |
+| `control_mcp_platform_upload` | `reachai-control-service` | - | `/mcp/platform/uploads` 平台 AI 连接临时文件暂存（上限 20 MB、1 小时 TTL、按连接隔离与原子单次消费） |
+| `control_project_retrofit_record` | `reachai-control-service` | - | 项目 AI 改造记录：外部 AI 编程工具汇报的改造方案、排除边界、验证摘要与涉及能力快照；能力接纳与开放状态实时回源核对 |
+| `control_project_onboarding_checkpoint` | `reachai-control-service` | - | 项目接入工作台模块级检查点：保存工程技术栈摘要、业务模块卡片、双端选择确认、敏感接口处理决定、工作记录与最近心跳时间，用于跨窗口/断线续接 |
 | `control_a2a_publication` | `reachai-control-service` | - | A2A Hub local Agent publication aggregate and current immutable revision |
 | `control_a2a_publication_revision` | `reachai-control-service` | - | Immutable A2A 1.0 Agent Card publication snapshot and conformance evidence |
 | `control_a2a_remote_agent` | `reachai-control-service` | - | Stable remote Agent catalog identity, trust and health state |

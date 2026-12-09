@@ -9,8 +9,8 @@ import geminiIcon from '@/assets/ai-coding-providers/gemini-color.svg'
 import openclawIcon from '@/assets/ai-coding-providers/openclaw-color.svg'
 import hermesIcon from '@/assets/ai-coding-providers/hermesagent.svg'
 
-export type AiToolKind = 'CLAUDE_CODE' | 'CODEX' | 'OTHER'
-export type AiClientId = AiToolKind | 'WORKBUDDY' | 'TRAE' | 'DOUBAO' | 'CURSOR' | 'GEMINI_CLI' | 'OPENCLAW' | 'HERMES'
+export type AiToolKind = 'WORKBUDDY' | 'CLAUDE_CODE' | 'CODEX' | 'OTHER'
+export type AiClientId = AiToolKind | 'TRAE' | 'DOUBAO' | 'CURSOR' | 'GEMINI_CLI' | 'OPENCLAW' | 'HERMES'
 
 export interface AiToolOption {
   value: AiClientId
@@ -24,21 +24,56 @@ export interface AiToolOption {
   docsUrl?: string
 }
 
+const WORKBUDDY_EMPLOYEE_OPTION: AiToolOption = {
+  value: 'WORKBUDDY',
+  kind: 'WORKBUDDY',
+  label: 'WorkBuddy',
+  hint: '办公助手',
+  icon: workbuddyIcon,
+  manual: true,
+  guide: '打开 WorkBuddy「连接器 → 自定义连接器」，按生成的接入配置添加服务并启用连接器。',
+  docsUrl: 'https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Connector',
+}
+
+const CLAUDE_CODE_OPTION: AiToolOption = {
+  value: 'CLAUDE_CODE',
+  kind: 'CLAUDE_CODE',
+  label: 'Claude Code',
+  hint: '编程助手',
+  icon: claudeIcon,
+  guide: '把安装提示词粘贴到 Claude Code，让它添加连接并检查工具列表。',
+}
+
+const CODEX_OPTION: AiToolOption = {
+  value: 'CODEX',
+  kind: 'CODEX',
+  label: 'Codex',
+  hint: '编程助手',
+  icon: codexIcon,
+  guide: '把安装提示词粘贴到 Codex，让它添加连接并检查工具列表。',
+}
+
+const OTHER_OPTION: AiToolOption = {
+  value: 'OTHER',
+  kind: 'OTHER',
+  label: '其他 AI 工具',
+  hint: '兼容 MCP',
+  guide: '把安装提示词交给支持 MCP 的 AI 工具，按说明添加连接。',
+}
+
 export const AI_TOOL_OPTIONS: AiToolOption[] = [
-  { value: 'CLAUDE_CODE', kind: 'CLAUDE_CODE', label: 'Claude Code', hint: '编程助手', icon: claudeIcon,
-    guide: '把安装提示词粘贴到 Claude Code，让它添加连接并检查工具列表。' },
-  { value: 'CODEX', kind: 'CODEX', label: 'Codex', hint: '编程助手', icon: codexIcon,
-    guide: '把安装提示词粘贴到 Codex，让它添加连接并检查工具列表。' },
-  { value: 'OTHER', kind: 'OTHER', label: '其他 AI 工具', hint: '兼容 MCP',
-    guide: '把安装提示词交给支持 MCP 的 AI 工具，按说明添加连接。' },
+  CLAUDE_CODE_OPTION,
+  CODEX_OPTION,
+  WORKBUDDY_EMPLOYEE_OPTION,
+  OTHER_OPTION,
 ]
 
-/** Client-specific guidance shares the existing OTHER connection protocol. */
+/** Client-specific guidance for platform connections. */
 export const PLATFORM_AI_TOOL_OPTIONS: AiToolOption[] = [
-  { value: 'WORKBUDDY', kind: 'OTHER', label: 'WorkBuddy', hint: '办公助手', icon: workbuddyIcon, manual: true,
-    guide: '打开「连接器 → 自定义连接器」，按生成的接入配置添加服务，再信任并启用连接器。',
-    docsUrl: 'https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Connector' },
-  AI_TOOL_OPTIONS[0]!, AI_TOOL_OPTIONS[1]!,
+  { ...WORKBUDDY_EMPLOYEE_OPTION, kind: 'WORKBUDDY',
+    guide: '打开「连接器 → 自定义连接器」，按生成的接入配置添加服务，再信任并启用连接器。' },
+  CLAUDE_CODE_OPTION,
+  CODEX_OPTION,
   { value: 'TRAE', kind: 'OTHER', label: 'TRAE', hint: '编程助手', icon: traeIcon, manual: true,
     guide: '打开「设置 → MCP」，添加自定义远程服务，填写生成的服务地址与认证信息。',
     docsUrl: 'https://docs.trae.cn/ide_add-mcp-servers' },
@@ -52,7 +87,7 @@ export const PLATFORM_AI_TOOL_OPTIONS: AiToolOption[] = [
     guide: '在支持远程 MCP 的运行环境中添加服务，填写生成的地址与认证信息，再加载工具列表。' },
   { value: 'HERMES', kind: 'OTHER', label: 'Hermes Agent', hint: '个人智能体', icon: hermesIcon, monochrome: true, manual: true,
     guide: '在智能体的 MCP 配置中添加远程服务，填写生成的地址与认证信息，再加载工具列表。' },
-  { ...AI_TOOL_OPTIONS[2]!, label: '企业自建智能体', hint: '兼容 MCP', manual: true,
+  { ...OTHER_OPTION, label: '企业自建智能体', hint: '兼容 MCP', manual: true,
     guide: '在企业智能体的 MCP 设置中添加远程服务，填写服务地址与认证信息。' },
 ]
 
@@ -71,6 +106,7 @@ export interface AiCredentialRow {
   createdAt?: string | null
   expiresAt?: string | null
   lastUsedAt?: string | null
+  permissionsOutdated?: boolean
 }
 
 /** One row of 「任务记录」. */
@@ -162,7 +198,7 @@ export function buildInstallPrompt(input: InstallPromptInput) {
     : `${step}. 重新加载 MCP 配置，列出 reachai 提供的工具，确认能看到它们后告诉我「已接好」，并用一两句话说说你现在能帮我做什么。`)
   lines.push('', '注意：上面的内容包含我的个人密钥，不要上传到代码仓库，也不要发给任何人。按平台列出的能力和影响范围操作；需要审核的操作先提交审核，批准后才执行。')
   if (input.platformGuides) {
-    lines.push('', '后续执行 ReachAI 平台任务前，调用 reachai_integration_guide 获取操作指引：先省略 topic 读取目录，再按我的目标读取对应主题。无需让我查找或复制技术模板。在后续新对话里，如果我提出宽泛需求（如建 Workflow、查项目接入）但未明确提到 ReachAI，请先向我简短确认是否要在 ReachAI 平台中处理，确认后再执行。')
+    lines.push('', '后续执行 ReachAI 平台任务前，调用 reachai_guide（兼容 reachai_integration_guide）获取操作指引：先省略 topic 读取目录，再按我的目标读取对应主题（会自动附带最新工具参数契约，也可通过 reachai_catalog 按模块检索最新能力）。无需让我查找或复制技术模板。在后续新对话里，如果我提出宽泛需求（如建 Workflow、查项目接入）但未明确提到 ReachAI，请先向我简短确认是否要在 ReachAI 平台中处理，确认后再执行。')
   }
   return lines.join('\n')
 }

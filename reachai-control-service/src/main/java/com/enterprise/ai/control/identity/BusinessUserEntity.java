@@ -24,6 +24,10 @@ public class BusinessUserEntity {
 
     private String mobile;
 
+    private String wecomUserId;
+
+    private String feishuUserId;
+
     private String status;
 
     private String source;

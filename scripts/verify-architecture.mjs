@@ -4,6 +4,7 @@ const checks = [
   'scripts/check-backend-domain-dependencies.mjs',
   'scripts/check-internal-module-boundaries.mjs',
   'scripts/check-runtime-kernel-structure.mjs',
+  'scripts/check-backend-core-structure.mjs',
   'scripts/check-service-table-ownership.mjs',
   'scripts/check-internal-api-contracts.mjs',
   'scripts/check-physical-service-route-contracts.mjs',

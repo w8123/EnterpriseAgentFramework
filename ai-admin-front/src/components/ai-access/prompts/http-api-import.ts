@@ -8,6 +8,7 @@ const scenario: AiPromptScenario = {
   audience: ['developer'],
   connection: 'platform',
   summary: 'AI 读业务系统代码，整理出 HTTP 接口上传到项目，接纳后试调用只读接口。',
+  requiresProjectCode: true,
   order: 10,
   variables: [{ name: 'projectCode', label: '项目编码', required: true }],
   template: `${PLATFORM_PREAMBLE}

@@ -16,8 +16,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -57,5 +59,63 @@ class PlatformAiConnectionControllerTest {
                 .andExpect(jsonPath("$.connection.id").value(19))
                 .andExpect(jsonPath("$.token").value("rpi_once"));
         verify(connections).create(eq(actor), any());
+    }
+
+    @Test
+    void enableUpdateAndDeleteRequireLoginAndCsrfProof() throws Exception {
+        PlatformAiConnectionService connections = mock(PlatformAiConnectionService.class);
+        PlatformBearerAuthService bearer = mock(PlatformBearerAuthService.class);
+        PlatformUserEntity user = new PlatformUserEntity();
+        user.setId(7L);
+        PlatformAuthenticatedSession actor = new PlatformAuthenticatedSession(PlatformPrincipal.fromUser(user),
+                "pls_7", LocalDateTime.now().plusHours(1), List.of(), List.of(), List.of());
+        when(bearer.resolveSessionToken("browser-session")).thenReturn(Optional.of(actor));
+        PlatformAiConnectionService.ConnectionView view = new PlatformAiConnectionService.ConnectionView(
+                19L, "已续期 Codex", "CODEX", "rpi_hint", "ACTIVE", null, null, null, null);
+        when(connections.enable(actor, 19L)).thenReturn(view);
+        when(connections.update(eq(actor), eq(19L), any())).thenReturn(view);
+        when(connections.syncPermissions(actor, 19L)).thenReturn(view);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new PlatformAiConnectionController(connections,
+                        new PlatformRequestAuthorization(mock(PlatformAuthorizationService.class))))
+                .addInterceptors(new PlatformConsoleAuthInterceptor(bearer,
+                        new PlatformSessionCookieService(new PlatformAuthProperties())))
+                .build();
+        Cookie cookie = new Cookie(PlatformSessionCookieService.SESSION_COOKIE_NAME, "browser-session");
+        String updateJson = "{\"label\":\"已续期 Codex\",\"ttlDays\":30}";
+
+        mvc.perform(post("/api/me/ai-connections/19/enable").cookie(cookie))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/me/ai-connections/19/sync-permissions").cookie(cookie))
+                .andExpect(status().isForbidden());
+        mvc.perform(put("/api/me/ai-connections/19").cookie(cookie)
+                        .contentType(MediaType.APPLICATION_JSON).content(updateJson))
+                .andExpect(status().isForbidden());
+        mvc.perform(delete("/api/me/ai-connections/19").cookie(cookie))
+                .andExpect(status().isForbidden());
+
+        mvc.perform(post("/api/me/ai-connections/19/enable").cookie(cookie)
+                        .header(PlatformConsoleAuthInterceptor.CSRF_HEADER, "pls_7"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.status").value("ACTIVE"));
+        mvc.perform(post("/api/me/ai-connections/19/sync-permissions").cookie(cookie)
+                        .header(PlatformConsoleAuthInterceptor.CSRF_HEADER, "pls_7"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.permissionsOutdated").value(false));
+        mvc.perform(put("/api/me/ai-connections/19").cookie(cookie)
+                        .header(PlatformConsoleAuthInterceptor.CSRF_HEADER, "pls_7")
+                        .contentType(MediaType.APPLICATION_JSON).content(updateJson))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.label").value("已续期 Codex"));
+        mvc.perform(delete("/api/me/ai-connections/19").cookie(cookie)
+                        .header(PlatformConsoleAuthInterceptor.CSRF_HEADER, "pls_7"))
+                .andExpect(status().isNoContent())
+                .andExpect(header().string("Cache-Control", "no-store"));
+        verify(connections).enable(actor, 19L);
+        verify(connections).syncPermissions(actor, 19L);
+        verify(connections).update(eq(actor), eq(19L), eq(new PlatformAiConnectionService.UpdateConnection("已续期 Codex", 30)));
+        verify(connections).delete(actor, 19L);
     }
 }

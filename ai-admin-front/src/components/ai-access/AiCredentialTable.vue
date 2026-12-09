@@ -30,20 +30,74 @@
             <td>{{ formatAccessTime(row.expiresAt) }}</td>
             <td>{{ row.lastUsedAt ? formatAccessTime(row.lastUsedAt) : '还未使用' }}</td>
             <td>
-              <span class="ai-credentials__status" :class="row.status === 'ACTIVE' ? 'is-active' : 'is-off'">
-                {{ credentialStatusLabel(row.status) }}
-              </span>
+              <div class="ai-credentials__status-group">
+                <span class="ai-credentials__status" :class="row.status === 'ACTIVE' ? 'is-active' : 'is-off'">
+                  {{ credentialStatusLabel(row.status) }}
+                </span>
+                <span
+                  v-if="allowSyncPermissions && row.status === 'ACTIVE' && row.permissionsOutdated"
+                  class="ai-credentials__outdated"
+                  data-testid="credential-permissions-outdated"
+                  title="你的账号有新增平台权限尚未同步到此凭据快照"
+                >有新权限可同步</span>
+              </div>
             </td>
             <td class="ai-credentials__ops">
-              <LiquidGlassButton
-                v-if="row.status === 'ACTIVE'"
-                link
-                type="danger"
-                :loading="busyId === row.id"
-                :disabled="busyId !== null && busyId !== row.id"
-                @click="emit('revoke', row)"
-              >停用</LiquidGlassButton>
-              <span v-else class="ai-credentials__muted">-</span>
+              <div class="ai-credentials__ops-actions">
+                <template v-if="row.status === 'ACTIVE'">
+                  <LiquidGlassButton
+                    v-if="allowSyncPermissions && row.permissionsOutdated"
+                    link
+                    type="primary"
+                    :loading="busyId === row.id && busyAction === 'sync'"
+                    :disabled="busyId !== null && (busyId !== row.id || busyAction !== 'sync')"
+                    @click="emit('syncPermissions', row)"
+                  >同步最新权限</LiquidGlassButton>
+                  <LiquidGlassButton
+                    link
+                    type="danger"
+                    :loading="busyId === row.id && (!busyAction || busyAction === 'revoke')"
+                    :disabled="busyId !== null && (busyId !== row.id || (!!busyAction && busyAction !== 'revoke'))"
+                    @click="emit('revoke', row)"
+                  >停用</LiquidGlassButton>
+                </template>
+                <template v-else-if="row.status === 'REVOKED' && (allowEnable || allowDelete)">
+                  <LiquidGlassButton
+                    v-if="allowEnable"
+                    link
+                    type="primary"
+                    :loading="busyId === row.id && busyAction === 'enable'"
+                    :disabled="busyId !== null && (busyId !== row.id || busyAction !== 'enable')"
+                    @click="emit('enable', row)"
+                  >启用</LiquidGlassButton>
+                  <LiquidGlassButton
+                    v-if="allowDelete"
+                    link
+                    type="danger"
+                    :loading="busyId === row.id && busyAction === 'delete'"
+                    :disabled="busyId !== null && (busyId !== row.id || busyAction !== 'delete')"
+                    @click="emit('delete', row)"
+                  >删除</LiquidGlassButton>
+                </template>
+                <template v-else-if="row.status === 'EXPIRED' && (allowEdit || allowDelete)">
+                  <LiquidGlassButton
+                    v-if="allowEdit"
+                    link
+                    type="primary"
+                    :disabled="busyId !== null"
+                    @click="emit('edit', row)"
+                  >编辑</LiquidGlassButton>
+                  <LiquidGlassButton
+                    v-if="allowDelete"
+                    link
+                    type="danger"
+                    :loading="busyId === row.id && busyAction === 'delete'"
+                    :disabled="busyId !== null && (busyId !== row.id || busyAction !== 'delete')"
+                    @click="emit('delete', row)"
+                  >删除</LiquidGlassButton>
+                </template>
+                <span v-else class="ai-credentials__muted">-</span>
+              </div>
             </td>
           </tr>
         </tbody>
@@ -61,9 +115,29 @@ withDefaults(defineProps<{
   loading?: boolean
   error?: string
   busyId?: number | null
-}>(), { loading: false, error: '', busyId: null })
+  busyAction?: 'revoke' | 'enable' | 'delete' | 'sync' | null
+  allowEnable?: boolean
+  allowEdit?: boolean
+  allowDelete?: boolean
+  allowSyncPermissions?: boolean
+}>(), {
+  loading: false,
+  error: '',
+  busyId: null,
+  busyAction: null,
+  allowEnable: false,
+  allowEdit: false,
+  allowDelete: false,
+  allowSyncPermissions: false,
+})
 
-const emit = defineEmits<{ (event: 'revoke', row: AiCredentialRow): void }>()
+const emit = defineEmits<{
+  (event: 'revoke', row: AiCredentialRow): void
+  (event: 'enable', row: AiCredentialRow): void
+  (event: 'edit', row: AiCredentialRow): void
+  (event: 'delete', row: AiCredentialRow): void
+  (event: 'syncPermissions', row: AiCredentialRow): void
+}>()
 </script>
 
 <style scoped lang="scss">
@@ -85,6 +159,18 @@ const emit = defineEmits<{ (event: 'revoke', row: AiCredentialRow): void }>()
 
 .ai-credentials__scope { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .ai-credentials__ops { text-align: right !important; }
+.ai-credentials__ops-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.ai-credentials__status-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 
 .ai-credentials__status {
   padding: 1px 8px;
@@ -94,5 +180,13 @@ const emit = defineEmits<{ (event: 'revoke', row: AiCredentialRow): void }>()
 
   &.is-active { color: var(--status-success); }
   &.is-off { color: var(--text-secondary); }
+}
+
+.ai-credentials__outdated {
+  padding: 1px 8px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  color: var(--status-warning);
+  font-size: 12px;
 }
 </style>

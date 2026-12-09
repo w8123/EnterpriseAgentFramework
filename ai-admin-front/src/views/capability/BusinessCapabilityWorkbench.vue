@@ -3,6 +3,8 @@
     <PageHeader variant="standard" compact :artwork="false" presentation="plain" action-presentation="inline" domain="platform" title="业务能力"
       description="查找和维护业务方法与 HTTP API。">
       <template #actions><div class="business-capability-navigation">
+      <PageProjectScopeSelect v-if="pageProjectScope?.isActive?.value && activeWorkspace !== 'catalog'"
+        source="wallpaper" :allow-all="false" class="capability-header-scope-select" />
       <LiquidGlassNav v-if="!classificationMode.active.value" source="wallpaper" class="business-capability-workspaces" aria-label="业务能力工作视图">
         <router-link v-for="view in workspaces" :key="view.value" :to="workspaceLocation(view.value)"
           :class="{ 'is-active': activeSection === view.value }" :aria-current="activeSection === view.value ? 'page' : undefined">
@@ -42,14 +44,17 @@ import { ArrowDown, Close, EditPen, Folder, SetUp, Share } from '@element-plus/i
 import { isNavigationFailure, useRoute, useRouter } from 'vue-router'
 import WorkbenchPage from '@/components/common/WorkbenchPage.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
+import PageProjectScopeSelect from '@/components/common/PageProjectScopeSelect.vue'
 import { LiquidGlassButton, LiquidGlassDropdown, LiquidGlassNav, LiquidGlassTabs } from '@/components/common/liquid-glass'
 import { platformSessionId } from '@/auth/platformSession'
+import { usePageProjectScope } from '@/composables/usePageProjectScope'
 import { provideCatalogClassificationMode } from './composables/useCatalogClassificationMode'
 import { BUSINESS_METHOD_CATALOG_PATH, HTTP_API_CATALOG_PATH, businessCapabilityWorkspaceLocation,
   type BusinessCapabilityCategory, type BusinessCapabilityWorkspace } from './businessCapabilityRoutes'
 
 const route = useRoute()
 const router = useRouter()
+const pageProjectScope = usePageProjectScope()
 const classificationMode = provideCatalogClassificationMode()
 const toolsTrigger = ref<{ focus: () => void }>()
 const tabs = [

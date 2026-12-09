@@ -50,6 +50,13 @@ public class PlatformIdentityController {
     private final PlatformSessionCookieService sessionCookieService;
     private final PasswordEncoder platformPasswordEncoder;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ImIdentityBindingService imIdentityBindingService;
+
+    void setImIdentityBindingService(ImIdentityBindingService imIdentityBindingService) {
+        this.imIdentityBindingService = imIdentityBindingService;
+    }
+
     @PostMapping("/api/platform/auth/login")
     public ResponseEntity<PlatformLoginResult> login(
             HttpServletRequest httpRequest,
@@ -81,10 +88,15 @@ public class PlatformIdentityController {
                 issuedSession.session());
         authAuditService.record(authenticatedSession, "PLATFORM_LOGIN_SUCCEEDED", "PLATFORM_USER",
                 String.valueOf(user.getId()), Map.of("provider", "LOCAL"));
+        List<String> cookies = new ArrayList<>();
+        cookies.add(sessionCookieService.issueCookie(httpRequest, issuedSession.accessToken()));
+        cookies.add(sessionCookieService.expireLegacyCookie(httpRequest));
+        if (imIdentityBindingService != null) {
+            imIdentityBindingService.consumeAndTryBindPlatformUser(httpRequest, user.getId())
+                    .ifPresent(cookies::add);
+        }
         return ResponseEntity.ok()
-                .header("Set-Cookie",
-                        sessionCookieService.issueCookie(httpRequest, issuedSession.accessToken()),
-                        sessionCookieService.expireLegacyCookie(httpRequest))
+                .header("Set-Cookie", cookies.toArray(new String[0]))
                 .header("Cache-Control", "no-store")
                 .body(new PlatformLoginResult(
                         authProperties.getSessionTtl().toSeconds(),
@@ -118,9 +130,9 @@ public class PlatformIdentityController {
     @GetMapping("/api/platform/auth-providers")
     public ResponseEntity<List<PlatformAuthProviderView>> listAuthProviders(HttpServletRequest request) {
         requirePlatformAdmin(request);
-        // Business-system login entries have their own page (/api/platform/sso-providers).
+        // Business-system and mobile IM login entries have their own dedicated management panels.
         return ResponseEntity.ok(authProviderMapper.selectList(new LambdaQueryWrapper<PlatformAuthProviderEntity>()
-                        .ne(PlatformAuthProviderEntity::getProviderType, "BUSINESS_OAUTH")
+                        .notIn(PlatformAuthProviderEntity::getProviderType, List.of("BUSINESS_OAUTH", "IM_OAUTH"))
                         .orderByAsc(PlatformAuthProviderEntity::getId))
                 .stream()
                 .map(this::toAuthProviderView)

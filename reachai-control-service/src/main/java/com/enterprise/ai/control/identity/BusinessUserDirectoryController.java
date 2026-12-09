@@ -53,7 +53,11 @@ public class BusinessUserDirectoryController {
                         .or()
                         .like(BusinessUserEntity::getEmail, trim(keyword))
                         .or()
-                        .like(BusinessUserEntity::getMobile, trim(keyword)));
+                        .like(BusinessUserEntity::getMobile, trim(keyword))
+                        .or()
+                        .like(BusinessUserEntity::getWecomUserId, trim(keyword))
+                        .or()
+                        .like(BusinessUserEntity::getFeishuUserId, trim(keyword)));
         Long total = businessUserMapper.selectCount(base);
         List<BusinessUserView> records = businessUserMapper.selectList(base
                         .orderByDesc(BusinessUserEntity::getUpdatedAt)
@@ -91,8 +95,29 @@ public class BusinessUserDirectoryController {
         if (StringUtils.hasText(request.status())) {
             entity.setStatus(request.status().trim());
         }
-        entity.setUpdatedAt(LocalDateTime.now());
-        businessUserMapper.updateById(entity);
+        String nextWecom = request.wecomUserId() != null
+                ? ImIdentityBindingService.normalizeImUserId(request.wecomUserId(), "企业微信 ID")
+                : entity.getWecomUserId();
+        String nextFeishu = request.feishuUserId() != null
+                ? ImIdentityBindingService.normalizeImUserId(request.feishuUserId(), "飞书 ID")
+                : entity.getFeishuUserId();
+        assertBusinessImUnique(entity.getId(), nextWecom, nextFeishu);
+        LocalDateTime now = LocalDateTime.now();
+        entity.setWecomUserId(nextWecom);
+        entity.setFeishuUserId(nextFeishu);
+        entity.setUpdatedAt(now);
+        try {
+            businessUserMapper.updateById(entity);
+            if (request.wecomUserId() != null || request.feishuUserId() != null) {
+                businessUserMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<BusinessUserEntity>()
+                        .eq(BusinessUserEntity::getId, entity.getId())
+                        .set(BusinessUserEntity::getWecomUserId, nextWecom)
+                        .set(BusinessUserEntity::getFeishuUserId, nextFeishu)
+                        .set(BusinessUserEntity::getUpdatedAt, now));
+            }
+        } catch (DuplicateKeyException conflict) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "企微或飞书 ID 已被其他业务用户绑定");
+        }
         authAuditService.record(
                 actor,
                 "BUSINESS_USER_PROFILE_UPDATED",
@@ -260,7 +285,30 @@ public class BusinessUserDirectoryController {
                         .map(ExternalUserRoleBindingEntity::getRoleCode)
                         .filter(StringUtils::hasText)
                         .distinct()
-                        .toList());
+                        .toList(),
+                entity.getWecomUserId(),
+                entity.getFeishuUserId());
+    }
+
+    private void assertBusinessImUnique(Long excludeId, String wecomUserId, String feishuUserId) {
+        if (StringUtils.hasText(wecomUserId)) {
+            BusinessUserEntity existing = businessUserMapper.selectOne(new LambdaQueryWrapper<BusinessUserEntity>()
+                    .eq(BusinessUserEntity::getWecomUserId, wecomUserId)
+                    .last("limit 1"));
+            if (existing != null && java.util.Objects.equals(wecomUserId, existing.getWecomUserId())
+                    && !java.util.Objects.equals(existing.getId(), excludeId)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "该企业微信 ID 已绑定其他业务用户");
+            }
+        }
+        if (StringUtils.hasText(feishuUserId)) {
+            BusinessUserEntity existing = businessUserMapper.selectOne(new LambdaQueryWrapper<BusinessUserEntity>()
+                    .eq(BusinessUserEntity::getFeishuUserId, feishuUserId)
+                    .last("limit 1"));
+            if (existing != null && java.util.Objects.equals(feishuUserId, existing.getFeishuUserId())
+                    && !java.util.Objects.equals(existing.getId(), excludeId)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "该飞书 ID 已绑定其他业务用户");
+            }
+        }
     }
 
     private ExternalIdentityView toExternalIdentityView(ExternalUserBindingEntity entity) {
@@ -328,8 +376,28 @@ public class BusinessUserDirectoryController {
             String updatedAt,
             int bindingCount,
             List<String> externalIdentities,
-            List<String> roleCodes
+            List<String> roleCodes,
+            String wecomUserId,
+            String feishuUserId
     ) {
+        public BusinessUserView(
+                Long id,
+                String tenantId,
+                String globalUserId,
+                String displayName,
+                String email,
+                String mobile,
+                String status,
+                String source,
+                String lastSeenAt,
+                String createdAt,
+                String updatedAt,
+                int bindingCount,
+                List<String> externalIdentities,
+                List<String> roleCodes) {
+            this(id, tenantId, globalUserId, displayName, email, mobile, status, source,
+                    lastSeenAt, createdAt, updatedAt, bindingCount, externalIdentities, roleCodes, null, null);
+        }
     }
 
     public record BusinessUserUpdateCommand(
@@ -337,8 +405,18 @@ public class BusinessUserDirectoryController {
             String displayName,
             String email,
             String mobile,
-            String status
+            String status,
+            String wecomUserId,
+            String feishuUserId
     ) {
+        public BusinessUserUpdateCommand(
+                String globalUserId,
+                String displayName,
+                String email,
+                String mobile,
+                String status) {
+            this(globalUserId, displayName, email, mobile, status, null, null);
+        }
     }
 
     public record ExternalIdentityView(

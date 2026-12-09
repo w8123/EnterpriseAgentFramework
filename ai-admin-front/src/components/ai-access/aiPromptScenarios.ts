@@ -46,6 +46,8 @@ export interface AiPromptScenario {
   variables: AiPromptVariable[]
   /** 提示词正文，变量写成 {{name}}。 */
   template: string
+  /** 执行前是否需要先在 AI 工具中打开业务项目代码目录。 */
+  requiresProjectCode?: boolean
   /** 功能弹窗中的静态示例；未提供时展示实际任务的交接入口。 */
   examples?: AiPromptExample[]
   /** 接好后可以试的一句话。 */

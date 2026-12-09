@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowApprovalAssignment;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -33,10 +34,25 @@ public class RuntimeInteractionExpiryProcessor {
     private final RuntimeInteractionExpiryTracePort tracePort;
     private final RuntimeSupervisorApprovalService supervisorApprovals;
     private volatile WorkflowExternalDecisionResumePort externalDecisionResumePort;
+    private volatile ObjectProvider<WorkflowExternalDecisionResumePort> externalDecisionResumePortProvider;
 
     @Autowired(required = false)
+    public void setExternalDecisionResumePortProvider(
+            ObjectProvider<WorkflowExternalDecisionResumePort> externalDecisionResumePortProvider) {
+        this.externalDecisionResumePortProvider = externalDecisionResumePortProvider;
+    }
+
     public void setExternalDecisionResumePort(WorkflowExternalDecisionResumePort externalDecisionResumePort) {
         this.externalDecisionResumePort = externalDecisionResumePort;
+    }
+
+    private WorkflowExternalDecisionResumePort resolveExternalDecisionResumePort() {
+        WorkflowExternalDecisionResumePort direct = this.externalDecisionResumePort;
+        if (direct != null) {
+            return direct;
+        }
+        ObjectProvider<WorkflowExternalDecisionResumePort> provider = this.externalDecisionResumePortProvider;
+        return provider == null ? null : provider.getIfAvailable();
     }
 
     public List<RuntimeInteractionSessionEntity> findExpiredCandidates(LocalDateTime now, int batchSize) {
@@ -159,7 +175,7 @@ public class RuntimeInteractionExpiryProcessor {
     }
 
     private void notifyExternalDecisionAfterCommit(RuntimeInteractionSessionEntity session, String decisionSource) {
-        WorkflowExternalDecisionResumePort port = this.externalDecisionResumePort;
+        WorkflowExternalDecisionResumePort port = resolveExternalDecisionResumePort();
         if (port == null || session == null || !"WORKFLOW".equals(session.getSourceType())
                 || !StringUtils.hasText(session.getAppId()) || !StringUtils.hasText(session.getRunId())) {
             return;

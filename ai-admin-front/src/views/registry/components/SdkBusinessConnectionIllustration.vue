@@ -90,24 +90,69 @@ const connectorCorePath = 'M 752 181 H 794'
 
 <style scoped lang="scss">
 .sdk-business-connection {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   min-width: 0;
+  margin: 0;
   text-align: center;
 }
 
 .sdk-business-connection__status {
-  color: var(--text-muted);
-  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border-glass-edge);
+  border-radius: var(--radius-pill);
+  background: var(--surface-glass-inset);
+  box-shadow: var(--glass-rim-double);
+  color: var(--text-secondary);
+  font-size: 12px;
   font-weight: 650;
+  line-height: 1.4;
+
+  &::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--status-warning);
+    box-shadow: 0 0 0 3px var(--status-warning-soft);
+  }
 }
 
 .sdk-business-connection[data-state='connected'] .sdk-business-connection__status {
-  color: var(--brand-on-surface);
+  border-color: color-mix(in srgb, var(--status-success) 28%, var(--border-glass-edge));
+  color: var(--status-success);
+
+  &::before {
+    background: var(--status-success);
+    box-shadow: 0 0 0 3px var(--status-success-soft);
+  }
+}
+
+.sdk-business-connection[data-state='unknown'] .sdk-business-connection__status::before {
+  background: var(--status-neutral);
+  box-shadow: 0 0 0 3px var(--status-neutral-soft);
 }
 
 .sdk-business-connection__art {
   position: relative;
-  overflow: hidden;
+  width: 100%;
+  overflow: visible;
   aspect-ratio: 1188 / 276;
+
+  &::before {
+    content: '';
+    position: absolute;
+    inset: -12% 14%;
+    border-radius: 50%;
+    background: radial-gradient(closest-side, rgb(var(--brand-primary-rgb) / 0.14), transparent 76%);
+    pointer-events: none;
+  }
 
   > img,
   > svg {
@@ -118,14 +163,25 @@ const connectorCorePath = 'M 752 181 H 794'
     height: auto;
     transform: translateY(-50%);
   }
+
+  > img {
+    filter: drop-shadow(0 14px 22px rgb(var(--brand-primary-rgb) / 0.14));
+  }
+}
+
+.sdk-business-connection[data-state='connected'] .sdk-business-connection__art::before {
+  background: radial-gradient(closest-side, rgb(var(--brand-primary-rgb) / 0.24), transparent 74%);
 }
 
 .sdk-business-connection__endpoints {
   display: flex;
   justify-content: space-between;
+  width: 100%;
+  margin-top: 8px;
   color: var(--text-secondary);
-  font-size: clamp(12px, 1vw, 15px);
+  font-size: 13px;
   font-weight: 650;
+  letter-spacing: 0.01em;
 
   > span:first-child {
     width: 46%;

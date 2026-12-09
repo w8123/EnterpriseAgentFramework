@@ -98,15 +98,16 @@ class PlatformMcpReadFlowTest {
                         "nodeType", "PAGE_ACTION", "reason", "可能操作页面", "credential", "private-secret")), "secret", "private-secret")))
                 .when(trials).run(any(), any(), any());
         mvc.perform(request(token, """
-                {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reachai_workflow_trial_read_only",
-                "arguments":{"workflowId":"wf-orders","trialId":"00000000-0000-0000-0000-000000000007",
-                "expectedRevision":"saved-r1","inputParams":{}}}}
+                {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reachai_trial",
+                "arguments":{"tool":"reachai_workflow_trial_read_only","arguments":{"workflowId":"wf-orders","trialId":"00000000-0000-0000-0000-000000000007",
+                "expectedRevision":"saved-r1","inputParams":{}}}}}
                 """, true)).andExpect(status().isOk()).andExpect(jsonPath("$.result.isError").value(true))
                 .andExpect(jsonPath("$.result.structuredContent.errorCode").value("WORKFLOW_TRIAL_GRAPH_UNSUPPORTED"))
                 .andExpect(jsonPath("$.result.structuredContent.details.blockedNodes[0].nodeName").value("打开单据"))
                 .andExpect(jsonPath("$.result.structuredContent.details.secret").doesNotExist())
                 .andExpect(jsonPath("$.result.structuredContent.details.blockedNodes[0].credential").doesNotExist());
-        verify(audit).record(eq(session), eq("PLATFORM_AI_TOOL_STARTED"), eq("PLATFORM_AI_CONNECTION"), eq("19"), any());
+        verify(audit).record(eq(session), eq("PLATFORM_AI_TOOL_STARTED"), eq("PLATFORM_AI_CONNECTION"), eq("19"),
+                org.mockito.ArgumentMatchers.argThat(details -> "reachai_workflow_trial_read_only".equals(((Map<?, ?>) details).get("toolName"))));
     }
 
     @Test
@@ -167,16 +168,25 @@ class PlatformMcpReadFlowTest {
                 """, false)).andExpect(status().isOk()).andExpect(jsonPath("$.result.protocolVersion").value("2025-11-25"));
         mvc.perform(request(token, """
                 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
-                """, true)).andExpect(status().isOk()).andExpect(jsonPath("$.result.tools[0].name").value("reachai_platform_profile"));
+                """, true)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.tools.length()").value(8))
+                .andExpect(jsonPath("$.result.tools[0].name").value("reachai_context"))
+                .andExpect(jsonPath("$.result.tools[4].name").value("reachai_read"));
         mvc.perform(request(token, """
-                {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reachai_workflow_get","arguments":{"workflowId":"wf-orders"}}}
+                {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reachai_read","arguments":{"tool":"reachai_workflow_get","arguments":{"workflowId":"wf-orders"}}}}
+                """, true)).andExpect(status().isOk()).andExpect(jsonPath("$.result.isError").value(false))
+                .andExpect(jsonPath("$.result.structuredContent.data.id").value("wf-orders"));
+        // Legacy cached direct tool names remain backward-compatible before the IDE restarts.
+        mvc.perform(request(token, """
+                {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"reachai_workflow_get","arguments":{"workflowId":"wf-orders"}}}
                 """, true)).andExpect(status().isOk()).andExpect(jsonPath("$.result.isError").value(false))
                 .andExpect(jsonPath("$.result.structuredContent.data.id").value("wf-orders"));
         mvc.perform(request(token, """
-                {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"reachai_workflow_get","arguments":{"workflowId":"wf-billing"}}}
+                {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"reachai_read","arguments":{"tool":"reachai_workflow_get","arguments":{"workflowId":"wf-billing"}}}}
                 """, true)).andExpect(status().isOk()).andExpect(jsonPath("$.error.code").value(-32002));
-        verify(audit, times(2)).record(eq(identity.session()), eq("PLATFORM_AI_TOOL_CALLED"),
-                eq("PLATFORM_AI_CONNECTION"), eq("19"), any());
+        verify(audit, times(3)).record(eq(identity.session()), eq("PLATFORM_AI_TOOL_CALLED"),
+                eq("PLATFORM_AI_CONNECTION"), eq("19"),
+                org.mockito.ArgumentMatchers.argThat(details -> "reachai_workflow_get".equals(((Map<?, ?>) details).get("toolName"))));
     }
 
     @Test

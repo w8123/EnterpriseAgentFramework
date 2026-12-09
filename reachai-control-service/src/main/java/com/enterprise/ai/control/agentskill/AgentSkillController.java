@@ -1,19 +1,26 @@
 package com.enterprise.ai.control.agentskill;
 
+import com.enterprise.ai.control.agentskill.AgentSkillContracts.AuthorSkillCommand;
+import com.enterprise.ai.control.agentskill.AgentSkillContracts.DownloadLinkView;
+import com.enterprise.ai.control.agentskill.AgentSkillContracts.EditFileCommand;
+import com.enterprise.ai.control.agentskill.AgentSkillContracts.FilePreview;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.ImportCommand;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.ImportResult;
-import com.enterprise.ai.control.agentskill.AgentSkillContracts.FilePreview;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.ReviewCommand;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.ReviewView;
+import com.enterprise.ai.control.agentskill.AgentSkillContracts.SkillAgentBindingView;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.SkillDetail;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.SkillSummary;
+import com.enterprise.ai.control.agentskill.AgentSkillContracts.UpdateMetadataCommand;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.VersionView;
+import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
 import com.enterprise.ai.control.identity.PlatformAuthAuditService;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformConsoleAuthInterceptor;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -21,6 +28,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -39,7 +47,6 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/skills")
-@RequiredArgsConstructor
 public class AgentSkillController {
 
     static final String READ_PERMISSION = "skill:read";
@@ -51,6 +58,36 @@ public class AgentSkillController {
     private final AgentSkillAccessPolicy accessPolicy;
     private final AgentSkillPackageInspector packageInspector;
     private final PlatformAuthAuditService auditService;
+    private final AgentSkillDownloadLinkService downloadLinkService;
+    private final AgentSkillAuthoringService authoringService;
+    private final RuntimeProxyClient runtimeClient;
+
+    @Autowired
+    public AgentSkillController(AgentSkillCatalogService catalogService,
+                                AgentSkillAccessPolicy accessPolicy,
+                                AgentSkillPackageInspector packageInspector,
+                                PlatformAuthAuditService auditService,
+                                AgentSkillDownloadLinkService downloadLinkService,
+                                AgentSkillAuthoringService authoringService,
+                                @Autowired(required = false) RuntimeProxyClient runtimeClient) {
+        this.catalogService = catalogService;
+        this.accessPolicy = accessPolicy;
+        this.packageInspector = packageInspector;
+        this.auditService = auditService;
+        this.downloadLinkService = downloadLinkService;
+        this.authoringService = authoringService;
+        this.runtimeClient = runtimeClient;
+    }
+
+    AgentSkillController(AgentSkillCatalogService catalogService,
+                         AgentSkillAccessPolicy accessPolicy,
+                         AgentSkillPackageInspector packageInspector,
+                         PlatformAuthAuditService auditService) {
+        this(catalogService, accessPolicy, packageInspector, auditService,
+                new AgentSkillDownloadLinkService(catalogService, new ObjectMapper(), null, ""),
+                new AgentSkillAuthoringService(catalogService, accessPolicy, packageInspector),
+                null);
+    }
 
     @GetMapping
     public List<SkillSummary> list(HttpServletRequest request,
@@ -103,7 +140,149 @@ public class AgentSkillController {
                 new AgentSkillContracts.SkillActions(
                         accessPolicy.canAccess(session, REVIEW_PERMISSION, detail.skill()),
                         accessPolicy.canAccess(session, PUBLISH_PERMISSION, detail.skill()),
-                        accessPolicy.canAccess(session, "skill:bind", detail.skill())));
+                        accessPolicy.canAccess(session, "skill:bind", detail.skill()),
+                        accessPolicy.canEditMetadata(session, detail.skill()),
+                        accessPolicy.canAuthorVersion(session, detail.skill())));
+    }
+
+    @PostMapping("/author")
+    public ImportResult authorSkill(HttpServletRequest request,
+                                    @RequestBody AuthorSkillRequest body) {
+        PlatformAuthenticatedSession actor = require(request, IMPORT_PERMISSION);
+        String visibility = body == null || !StringUtils.hasText(body.visibility()) ? "PRIVATE" : body.visibility();
+        String projectCode = body == null ? null : body.projectCode();
+        accessPolicy.requireImportScope(actor, IMPORT_PERMISSION, visibility, projectCode);
+        ImportResult result = authoringService.authorNewSkill(new AuthorSkillCommand(
+                body == null ? null : body.publisher(),
+                body == null ? null : body.name(),
+                body == null ? null : body.displayName(),
+                body == null ? null : body.description(),
+                visibility,
+                projectCode,
+                body == null ? null : body.version(),
+                body == null ? null : body.skillMd(),
+                body != null && Boolean.TRUE.equals(body.publishImmediately()),
+                actor(actor),
+                actor.user() == null ? null : actor.user().getId()), actor);
+        Map<String, Object> auditDetails = new LinkedHashMap<>();
+        auditDetails.put("skillId", result.skill().id());
+        auditDetails.put("name", result.skill().name());
+        auditDetails.put("version", result.version().version());
+        auditDetails.put("status", result.version().status());
+        auditService.record(actor, "AGENT_SKILL_AUTHORED", "AGENT_SKILL_VERSION",
+                result.version().id().toString(), auditDetails);
+        return result;
+    }
+
+    @PostMapping("/{skillId}/versions/{versionId}/edit")
+    public ImportResult editVersionFile(HttpServletRequest request,
+                                        @PathVariable Long skillId,
+                                        @PathVariable Long versionId,
+                                        @RequestBody EditVersionFileRequest body) {
+        PlatformAuthenticatedSession actor = require(request, IMPORT_PERMISSION);
+        ImportResult result = authoringService.editVersionFile(skillId, versionId, new EditFileCommand(
+                body == null ? null : body.path(),
+                body == null ? null : body.content(),
+                body == null ? null : body.version(),
+                body == null ? null : body.releaseNote(),
+                body != null && Boolean.TRUE.equals(body.publishImmediately()),
+                actor(actor),
+                actor.user() == null ? null : actor.user().getId()), actor);
+        Map<String, Object> auditDetails = new LinkedHashMap<>();
+        auditDetails.put("skillId", skillId);
+        auditDetails.put("baseVersionId", versionId);
+        auditDetails.put("path", body == null ? null : body.path());
+        auditDetails.put("version", result.version().version());
+        auditDetails.put("status", result.version().status());
+        auditService.record(actor, "AGENT_SKILL_VERSION_AUTHORED", "AGENT_SKILL_VERSION",
+                result.version().id().toString(), auditDetails);
+        return result;
+    }
+
+    @PostMapping("/{skillId}/versions/{versionId}/approve-and-publish")
+    public VersionView approveAndPublish(HttpServletRequest request,
+                                         @PathVariable Long skillId,
+                                         @PathVariable Long versionId,
+                                         @RequestBody(required = false) ApproveAndPublishRequest body) {
+        PlatformAuthenticatedSession actor = require(request, REVIEW_PERMISSION);
+        SkillDetail existing = catalogService.detail(skillId);
+        accessPolicy.requireAccess(actor, REVIEW_PERMISSION, existing.skill());
+        accessPolicy.requireAccess(actor, PUBLISH_PERMISSION, existing.skill());
+        boolean setDefault = body == null || body.setDefault() == null || body.setDefault();
+        VersionView result = authoringService.approveAndPublish(
+                skillId,
+                versionId,
+                body == null ? null : body.comment(),
+                setDefault,
+                actor(actor));
+        auditService.record(actor, "AGENT_SKILL_APPROVED_AND_PUBLISHED", "AGENT_SKILL_VERSION",
+                versionId.toString(),
+                Map.of("skillId", skillId, "version", result.version(), "status", result.status(), "setDefault", setDefault));
+        return result;
+    }
+
+    @GetMapping("/{skillId}/agent-bindings")
+    public List<SkillAgentBindingView> agentBindings(HttpServletRequest request,
+                                                     @PathVariable Long skillId) {
+        PlatformAuthenticatedSession session = require(request, READ_PERMISSION);
+        SkillDetail detail = catalogService.detail(skillId);
+        accessPolicy.requireAccess(session, READ_PERMISSION, detail.skill());
+        if (runtimeClient == null) {
+            return List.of();
+        }
+        try {
+            ResponseEntity<List<Map<String, Object>>> response = runtimeClient.listSkillAgentBindings(skillId);
+            List<Map<String, Object>> rows = response == null || !response.getStatusCode().is2xxSuccessful()
+                    ? List.of() : response.getBody();
+            if (rows == null || rows.isEmpty()) {
+                return List.of();
+            }
+            return rows.stream()
+                    .map(this::toAgentBindingView)
+                    .filter(item -> item != null && accessPolicy.canReadAgentProject(session, item.projectCode()))
+                    .toList();
+        } catch (Exception ignored) {
+            return List.of();
+        }
+    }
+
+    @PatchMapping("/{skillId}")
+    public SkillSummary updateMetadata(HttpServletRequest request,
+                                       @PathVariable Long skillId,
+                                       @RequestBody UpdateMetadataRequest body) {
+        PlatformAuthenticatedSession actor = require(request, READ_PERMISSION);
+        SkillDetail existing = catalogService.detail(skillId);
+        accessPolicy.requireEditMetadata(actor, existing.skill());
+        SkillSummary updated = catalogService.updateMetadata(skillId, new UpdateMetadataCommand(
+                body == null ? null : body.displayName(),
+                body == null ? null : body.description(),
+                actor(actor)));
+        Map<String, Object> auditDetails = new LinkedHashMap<>();
+        auditDetails.put("skillId", updated.id());
+        auditDetails.put("displayName", updated.displayName());
+        auditService.record(actor, "AGENT_SKILL_METADATA_UPDATED", "AGENT_SKILL",
+                skillId.toString(), auditDetails);
+        return updated;
+    }
+
+    @PostMapping("/{skillId}/versions/{versionId}/download-links")
+    public DownloadLinkView createDownloadLink(HttpServletRequest request,
+                                               @PathVariable Long skillId,
+                                               @PathVariable Long versionId,
+                                               @RequestBody(required = false) DownloadLinkRequest body) {
+        PlatformAuthenticatedSession actor = require(request, READ_PERMISSION);
+        SkillDetail detail = catalogService.detail(skillId);
+        accessPolicy.requireAccess(actor, READ_PERMISSION, detail.skill());
+        VersionView version = catalogService.version(skillId, versionId);
+        DownloadLinkView link = downloadLinkService.issue(
+                detail.skill(),
+                version,
+                body == null ? null : body.ttlSeconds(),
+                AgentSkillDownloadLinkService.requestBaseUrl(request));
+        auditService.record(actor, "AGENT_SKILL_DOWNLOAD_LINK_CREATED", "AGENT_SKILL_VERSION",
+                versionId.toString(),
+                Map.of("skillId", skillId, "version", version.version(), "ttlSeconds", link.ttlSeconds()));
+        return link;
     }
 
     @GetMapping("/{skillId}/versions/{versionId}")
@@ -328,5 +507,58 @@ public class AgentSkillController {
     }
 
     public record ReviewRequest(String decision, String comment, JsonNode findings) {
+    }
+
+    public record UpdateMetadataRequest(String displayName, String description) {
+    }
+
+    public record DownloadLinkRequest(Long ttlSeconds) {
+    }
+
+    public record AuthorSkillRequest(
+            String publisher,
+            String name,
+            String displayName,
+            String description,
+            String visibility,
+            String projectCode,
+            String version,
+            String skillMd,
+            Boolean publishImmediately) {
+    }
+
+    public record EditVersionFileRequest(
+            String path,
+            String content,
+            String version,
+            String releaseNote,
+            Boolean publishImmediately) {
+    }
+
+    public record ApproveAndPublishRequest(String comment, Boolean setDefault) {
+    }
+
+    private SkillAgentBindingView toAgentBindingView(Map<String, Object> row) {
+        if (row == null) return null;
+        String agentId = row.get("agentId") == null ? null : String.valueOf(row.get("agentId"));
+        if (!StringUtils.hasText(agentId)) return null;
+        return new SkillAgentBindingView(
+                agentId,
+                row.get("agentName") == null ? agentId : String.valueOf(row.get("agentName")),
+                row.get("projectCode") == null ? null : String.valueOf(row.get("projectCode")),
+                longOrNull(row.get("agentConfigVersionId")),
+                longOrNull(row.get("skillVersionId")),
+                row.get("version") == null ? null : String.valueOf(row.get("version")),
+                row.get("activationMode") == null ? null : String.valueOf(row.get("activationMode")),
+                Boolean.TRUE.equals(row.get("enabled")));
+    }
+
+    private static Long longOrNull(Object value) {
+        if (value instanceof Number num) return num.longValue();
+        try {
+            return value == null ? null : Long.valueOf(String.valueOf(value));
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 }
