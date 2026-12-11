@@ -127,10 +127,11 @@ public class RuntimeWorkflowReadOnlyTrialService {
         String errorCode = run.success() ? null : failed != null && failed.errorCode() != null ? failed.errorCode() : run.errorCode();
         String errorMessage = run.success() ? null : failed != null && failed.errorMessage() != null
                 ? failed.errorMessage() : humanMessage(run.errorCode(), run.errorMessage());
+        String failedNodeId = run.success() ? null : (failed == null ? run.currentNodeId() : failed.nodeId());
+        String failedNodeName = run.success() ? null : (failed == null ? null : failed.nodeName());
         return new TrialResult(run.success(), run.status(), run.runId(), run.traceId(), saved.getId(),
                 command.expectedRevision(), run.answer(), map(state.get("var")), steps, trialTargets, elapsed,
-                errorCode, failed == null ? run.currentNodeId() : failed.nodeId(),
-                failed == null ? null : failed.nodeName(), errorMessage);
+                errorCode, failedNodeId, failedNodeName, errorMessage);
     }
 
     /** Plan the saved bytes and the canonical form the executor runs; both must pin the same external nodes. */

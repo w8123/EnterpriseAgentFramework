@@ -13,10 +13,11 @@ import type {
 } from '@/types/aiCodingTask'
 import {
   AI_CODING_EXECUTION_STATUS_OPTIONS,
-  aiCodingConnectionStatusLabel,
-  aiCodingExecutionStatusTagType,
-  aiCodingExecutionStatusLabel,
+  aiCodingConnectionStatusDescription,
   aiCodingProviderLabel,
+  aiCodingTaskIsDisconnected,
+  aiCodingTaskStatusLabel,
+  aiCodingTaskStatusTagType,
 } from '@/utils/aiCodingPresentation'
 import {
   pageWorkbenchTaskSummary,
@@ -44,8 +45,10 @@ const emit = defineEmits<{
   refresh: []
 }>()
 
+type TaskStatusFilter = 'ALL' | 'DISCONNECTED' | AiCodingExecutionStatus
+
 const typeFilter = ref<'ALL' | PageTaskKind>('ALL')
-const statusFilter = ref<'ALL' | AiCodingExecutionStatus>('ALL')
+const statusFilter = ref<TaskStatusFilter>('ALL')
 const keyword = ref('')
 const activityMode = computed(() => props.variant === 'activity')
 
@@ -53,8 +56,12 @@ const filteredTasks = computed(() => {
   const normalizedKeyword = keyword.value.trim().toLowerCase()
   return props.tasks.filter((task) => {
     const typeMatched = typeFilter.value === 'ALL' || task.taskKind === typeFilter.value
+    const disconnected = aiCodingTaskIsDisconnected(task)
     const statusMatched =
-      statusFilter.value === 'ALL' || task.executionStatus === statusFilter.value
+      statusFilter.value === 'ALL'
+      || (statusFilter.value === 'DISCONNECTED'
+        ? disconnected
+        : task.executionStatus === statusFilter.value && !disconnected)
     const keywordMatched =
       !normalizedKeyword ||
       [task.title, task.objective, pageKey(task), task.taskId]
@@ -76,10 +83,11 @@ const typeOptions: Array<{ value: 'ALL' | PageTaskKind; label: string }> = [
 ]
 
 const statusOptions: Array<{
-  value: 'ALL' | AiCodingExecutionStatus
+  value: TaskStatusFilter
   label: string
 }> = [
   { value: 'ALL', label: '全部状态' },
+  { value: 'DISCONNECTED', label: '已断开' },
   ...AI_CODING_EXECUTION_STATUS_OPTIONS,
 ]
 
@@ -119,8 +127,8 @@ function typeLabel(type: string) {
   return typeOptions.find((option) => option.value === type)?.label || type
 }
 
-function statusLabel(status: AiCodingExecutionStatus) {
-  return aiCodingExecutionStatusLabel(status)
+function statusLabel(task: AiCodingTask) {
+  return aiCodingTaskStatusLabel(task)
 }
 
 function pageKey(task: AiCodingTask) {
@@ -222,11 +230,11 @@ function formatDateTime(value?: string) {
           <span>
             <strong>{{ pageWorkbenchTaskTitle(task.title, typeLabel(task.taskKind)) }}</strong>
             <el-tag
-              :type="aiCodingExecutionStatusTagType(task.executionStatus)"
+              :type="aiCodingTaskStatusTagType(task)"
               effect="plain"
               size="small"
             >
-              {{ statusLabel(task.executionStatus) }}
+              {{ statusLabel(task) }}
             </el-tag>
           </span>
           <small>
@@ -234,14 +242,14 @@ function formatDateTime(value?: string) {
             <template v-if="pageKey(task)"> · {{ pageKey(task) }}</template>
             · {{ task.accessMode === 'READ_ONLY' ? '只读' : '可写' }}
             ·
-            {{ aiCodingConnectionStatusLabel(task.connection.status) }}
+            {{ aiCodingConnectionStatusDescription(task.connection) }}
           </small>
           <p>
             {{
               pageWorkbenchTaskSummary(
                 task.lastMessage,
                 task.objective,
-                statusLabel(task.executionStatus),
+                statusLabel(task),
               )
             }}
           </p>

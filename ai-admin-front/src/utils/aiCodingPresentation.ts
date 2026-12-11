@@ -115,11 +115,32 @@ export function aiCodingExecutionStatusTagType(
   return status ? 'primary' : 'info'
 }
 
+type AiCodingTaskStatusInput = Pick<AiCodingTask, 'executionStatus' | 'connection'>
+  & Partial<Pick<AiCodingTask, 'executionMode'>>
+
+export function aiCodingTaskIsDisconnected(
+  task?: AiCodingTaskStatusInput | null,
+): boolean {
+  if (!task || task.executionMode === 'MANAGED_SANDBOX') return false
+  if (!aiCodingExecutionAcceptsClientAccess(task.executionStatus)) return false
+  if (task.executionStatus === 'WAITING_USER') return false
+  return task.connection.status === 'TIMED_OUT'
+    || (task.executionStatus === 'RUNNING' && task.connection.status === 'CLOSED')
+}
+
+export function aiCodingTaskStatusLabel(
+  task?: AiCodingTaskStatusInput | null,
+): string {
+  if (!task) return '—'
+  if (aiCodingTaskIsDisconnected(task)) return '已断开'
+  return aiCodingExecutionStatusLabel(task.executionStatus)
+}
+
 export function aiCodingTaskStatusTagType(
-  task?: Pick<AiCodingTask, 'executionStatus' | 'connection'> | null,
+  task?: AiCodingTaskStatusInput | null,
 ): AiCodingTagType {
   if (!task) return 'info'
-  if (task.connection.status === 'TIMED_OUT') return 'warning'
+  if (aiCodingTaskIsDisconnected(task) || task.connection.status === 'TIMED_OUT') return 'warning'
   return aiCodingExecutionStatusTagType(task.executionStatus)
 }
 

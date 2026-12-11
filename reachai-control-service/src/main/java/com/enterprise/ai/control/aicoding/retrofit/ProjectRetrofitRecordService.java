@@ -1057,7 +1057,7 @@ public class ProjectRetrofitRecordService {
         } catch (FeignException.NotFound notFound) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有找到项目：" + trimmed);
         }
-        Object idObj = raw == null ? null : raw.get("id");
+        Object idObj = raw == null ? null : raw.getOrDefault("projectId", raw.get("id"));
         if (!(idObj instanceof Number projectId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有找到项目：" + trimmed);
         }

@@ -360,6 +360,16 @@ export function usePageAssistantWizardActions(options: {
     activeTab.value = 'online'
   }
 
+  function openOnboardingWorkbench(moduleKey?: string) {
+    if (!projectCode.value) return
+    const query = moduleKey ? { expandModule: moduleKey } : undefined
+    void router.push({
+      name: 'SdkAccessWizard',
+      params: { projectCode: projectCode.value },
+      query,
+    })
+  }
+
   async function refreshPageAccessCenter() {
     try {
       await Promise.all([refreshPages(), refreshTasks()])
@@ -635,6 +645,16 @@ export function usePageAssistantWizardActions(options: {
     if (journey.nextAction.code === 'VIEW_ONLINE') {
       closePageDetail()
       activeTab.value = 'online'
+      return
+    }
+    if (journey.nextAction.code === 'VIEW_PAGE_CAPABILITIES') {
+      selectedPageId.value = page.id
+      if (detailPageId.value !== page.id) await openPageDetail(page)
+      detailCapabilityWorkspace.value = 'actions'
+      return
+    }
+    if (journey.nextAction.code === 'OPEN_ONBOARDING_WORKBENCH') {
+      openOnboardingWorkbench(page.moduleKey)
       return
     }
     if (journey.nextAction.code === 'REFRESH_STATUS') {
@@ -1094,6 +1114,7 @@ export function usePageAssistantWizardActions(options: {
     openInlineDebugWorkspace,
     openJourneyHistory,
     openJourneyOnline,
+    openOnboardingWorkbench,
     refreshPageAccessCenter,
     openModelCenterFromAcceptance,
     confirmAcceptanceActivity,

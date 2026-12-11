@@ -29,10 +29,34 @@ export interface OnboardingModuleCard {
   moduleKey: string
   moduleName: string
   selected: boolean
+  recommended?: boolean
   status: 'DISCOVERED' | 'SKIPPED' | 'QUEUED' | 'IN_PROGRESS' | 'DONE' | 'OPENED' | string
   summary?: string
   pages: OnboardingPageSummary[]
   capabilities: OnboardingCapabilitySummary[]
+}
+
+export interface OnboardingScopeGuidance {
+  projectScale: 'SMALL' | 'LARGE' | string
+  recommendedMode: 'FULL' | 'PILOT_INCREMENTAL' | string
+  backendCapabilityMode?: 'ANNOTATION' | string
+  thresholds?: {
+    maxModules: number
+    maxPages: number
+    maxCapabilities: number
+  }
+  totalModules: number
+  totalPages: number
+  totalCapabilities: number
+  selectedModulesCount: number
+  openedModulesCount: number
+  queuedModulesCount: number
+  remainingModulesCount: number
+  remainingPagesCount: number
+  remainingCapabilitiesCount: number
+  recommendedModuleKeys: string[]
+  incrementalRound?: number
+  summary: string
 }
 
 export interface OnboardingExcludedItem {
@@ -103,6 +127,7 @@ export interface ProjectOnboardingCheckpointView {
   disconnectTimeoutMinutes: number
   progressPercent: number
   selectionConfirmed: boolean
+  scopeGuidance?: OnboardingScopeGuidance
   repoContext: OnboardingRepoContext
   modules: OnboardingModuleCard[]
   excludedItems: OnboardingExcludedItem[]

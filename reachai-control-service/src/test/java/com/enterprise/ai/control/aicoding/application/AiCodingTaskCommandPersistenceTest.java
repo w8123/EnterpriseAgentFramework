@@ -433,6 +433,32 @@ class AiCodingTaskCommandPersistenceTest {
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM control_ai_coding_task_event", Integer.class));
     }
 
+    @Test
+    void disconnectedEventExpiresActiveLeaseAndAllowsLaterProgress() {
+        String id = startTask();
+        var disconnected = application.recordEvent(id, event("bye-1", "DISCONNECTED", null));
+        assertEquals("RUNNING", disconnected.executionStatus());
+        verify(handoffs).expireActiveLease(id);
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM control_ai_coding_task_event WHERE task_id=? AND event_type='DISCONNECTED'",
+                Integer.class, id));
+        var resumed = application.recordEvent(id, event("back-1", "PROGRESS", null));
+        assertEquals("RUNNING", resumed.executionStatus());
+    }
+
+    @Test
+    void completeProjectOnboardingByWorkbenchClosesActiveOnboardingTasks() {
+        String id = startTask();
+        jdbc.update("UPDATE control_ai_coding_task SET task_kind='PROJECT_ONBOARDING' WHERE task_id=?", id);
+        int closed = application.completeProjectOnboardingByWorkbench("orders", "admin", "工作台已确认开放", null);
+        assertEquals(1, closed);
+        assertEquals("COMPLETED", jdbc.queryForObject(
+                "SELECT execution_status FROM control_ai_coding_task WHERE task_id=?", String.class, id));
+        assertNotNull(jdbc.queryForObject(
+                "SELECT completed_at FROM control_ai_coding_task WHERE task_id=?", java.sql.Timestamp.class, id));
+        verify(handoffs).closeTaskHandoffs(id, "PROJECT_ONBOARDING_OPENED");
+    }
+
     private String startTask() {
         String id = application.create(command()).taskId();
         application.recordEvent(id, event("start", "STARTED", null));

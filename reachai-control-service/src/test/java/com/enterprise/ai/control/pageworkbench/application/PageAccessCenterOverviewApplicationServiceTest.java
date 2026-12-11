@@ -4,6 +4,9 @@ import com.enterprise.ai.control.aicoding.application.AiCodingTaskApplicationSer
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ConnectionView;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskTargetView;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskView;
+import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingCheckpointService;
+import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingCheckpointService.OnboardingPageProjection;
+import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingCheckpointService.OnboardingProjectSnapshot;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageAccessCenterOverviewView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ActionView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageView;
@@ -14,6 +17,8 @@ import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -237,6 +242,119 @@ class PageAccessCenterOverviewApplicationServiceTest {
         assertThat(result.summary().activeCount()).isZero();
         assertThat(result.summary().waitingCount()).isZero();
         assertThat(result.summary().unavailableCount()).isZero();
+    }
+
+    @Test
+    void unifiesPlanAOnboardingOpenedInProgressReadyAndScannedOnlyPages() {
+        ProjectOnboardingCheckpointService checkpointService = mock(ProjectOnboardingCheckpointService.class);
+        service.setOnboardingCheckpointService(checkpointService);
+
+        LocalDateTime now = LocalDateTime.of(2026, 12, 11, 10, 0);
+        PageView openedPage = new PageView(
+                101L, 20L, "mall", "mall.cart", "cart", "购物车管理", "购物车", null,
+                "/cart", "http://localhost:8080/cart", "src/views/Cart.vue",
+                "AI_ONBOARDING", "ACTIVE", now, now, List.of(), List.of(action()));
+        PageView readyPage = new PageView(
+                102L, 20L, "mall", "mall.order", "order", "我的订单", "我的订单", null,
+                "/order", "http://localhost:8080/order", "src/views/Order.vue",
+                "AI_ONBOARDING", "ACTIVE", now, now, List.of(), List.of(action()));
+        PageView inProgressPage = new PageView(
+                103L, 20L, "mall", "mall.address", "address", "收货地址", "地址列表", null,
+                "/address", "http://localhost:8080/address", "src/views/Address.vue",
+                "AI_SCAN", "ACTIVE", now, null, List.of(), List.of());
+        PageView scannedOnlyPage = new PageView(
+                104L, 20L, "mall", "user.profile", "user-profile", "个人中心", "个人中心", null,
+                "/user", "http://localhost:8080/user", "src/views/User.vue",
+                "AI_SCAN", "ACTIVE", now, null, List.of(), List.of());
+
+        when(pageCatalog.listPages("mall", false))
+                .thenReturn(List.of(openedPage, readyPage, inProgressPage, scannedOnlyPage));
+        when(checkpointService.readProjectSnapshot("mall")).thenReturn(Optional.of(
+                new OnboardingProjectSnapshot(20L, "mall", "RETROFITTING", "admin", now, Map.of(
+                        "mall.cart", new OnboardingPageProjection("cart", "购物车管理", "OPENED", true, "mall.cart", "购物车", "/cart", null, "DONE", true, false, false, false),
+                        "mall.order", new OnboardingPageProjection("order", "我的订单", "DONE", true, "mall.order", "我的订单", "/order", null, "DONE", false, true, false, false),
+                        "mall.address", new OnboardingPageProjection("address", "收货地址", "QUEUED", true, "mall.address", "地址列表", "/address", null, "IDLE", false, false, true, false),
+                        "user.profile", new OnboardingPageProjection("user-profile", "个人中心", "SKIPPED", false, "user.profile", "个人中心", "/user", null, "IDLE", false, false, false, true)
+                ))));
+
+        PageAccessCenterOverviewView result = service.overview("mall");
+
+        assertThat(result.summary().discoveredCount()).isEqualTo(4);
+        assertThat(result.summary().completedCount()).isEqualTo(1);
+        assertThat(result.summary().activeCount()).isEqualTo(1);
+        assertThat(result.summary().waitingCount()).isEqualTo(2);
+
+        Map<String, PageWorkbenchContract.PageAccessJourneyView> byKey = result.pages().stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        PageWorkbenchContract.PageAccessJourneyView::pageKey, item -> item));
+
+        assertThat(byKey.get("mall.cart")).satisfies(j -> {
+            assertThat(j.stage()).isEqualTo("COMPLETE");
+            assertThat(j.status()).isEqualTo("COMPLETE");
+            assertThat(j.completedSteps()).isEqualTo(4);
+            assertThat(j.statusLabel()).isEqualTo("已接入");
+            assertThat(j.nextAction().code()).isEqualTo("VIEW_PAGE_CAPABILITIES");
+        });
+        assertThat(byKey.get("mall.order")).satisfies(j -> {
+            assertThat(j.stage()).isEqualTo("PUBLISH_CONFIRMATION");
+            assertThat(j.status()).isEqualTo("ACTION_REQUIRED");
+            assertThat(j.statusLabel()).isEqualTo("待确认开放");
+            assertThat(j.nextAction().code()).isEqualTo("OPEN_ONBOARDING_WORKBENCH");
+        });
+        assertThat(byKey.get("mall.address")).satisfies(j -> {
+            assertThat(j.stage()).isEqualTo("AI_IMPLEMENTATION");
+            assertThat(j.status()).isEqualTo("ACTIVE");
+            assertThat(j.statusLabel()).isEqualTo("模块接入中");
+            assertThat(j.nextAction().code()).isEqualTo("OPEN_ONBOARDING_WORKBENCH");
+        });
+        assertThat(byKey.get("user.profile")).satisfies(j -> {
+            assertThat(j.stage()).isEqualTo("GOAL_SELECTION");
+            assertThat(j.status()).isEqualTo("WAITING");
+            assertThat(j.statusLabel()).isEqualTo("该页面未接入");
+            assertThat(j.nextAction().code()).isEqualTo("OPEN_ONBOARDING_WORKBENCH");
+        });
+    }
+
+    @Test
+    void marksRunningPageTaskAsDisconnectedWhenConnectionTimedOut() {
+        LocalDateTime now = LocalDateTime.of(2026, 12, 11, 10, 0);
+        TaskView timedOutTask = new TaskView(
+                "impl-disconnected",
+                20L,
+                "orders",
+                "PAGE_ASSISTANT",
+                "CODE_IMPLEMENTATION",
+                "v1",
+                "CODEX",
+                "接入订单列表",
+                "实现筛选动作",
+                "READ_WRITE",
+                "RUNNING",
+                "contract",
+                "v1",
+                "AI 已暂停当前会话",
+                "tester",
+                now,
+                null,
+                null,
+                now,
+                now,
+                new ConnectionView("TIMED_OUT", "LEASE_EXPIRED", "CODEX", "mcp:1",
+                        null, now, now, now.minusMinutes(1), now.plusHours(24), null),
+                List.of(pageTarget()),
+                List.of());
+        when(taskService.list(isNull(), any(), isNull(), isNull(), anyInt()))
+                .thenReturn(List.of(timedOutTask));
+
+        PageAccessCenterOverviewView result = service.overview("orders");
+
+        assertThat(result.pages()).singleElement().satisfies(journey -> {
+            assertThat(journey.stage()).isEqualTo("AI_IMPLEMENTATION");
+            assertThat(journey.status()).isEqualTo("ACTION_REQUIRED");
+            assertThat(journey.statusLabel()).isEqualTo("已断开");
+            assertThat(journey.title()).contains("已断开");
+            assertThat(journey.nextAction().code()).isEqualTo("OPEN_TASK");
+        });
     }
 
     private PageView page() {

@@ -785,7 +785,7 @@ for (const forbidden of ['setInterval(', 'setTimeout(', 'mock', '模拟数据'])
   expectExcludes(composable, forbidden, 'useBusinessPageWorkbench')
 }
 
-for (const required of ['reachai_integration_guide', 'topic="page-workbench"', 'taskId', 'claimCode']) {
+for (const required of ['reachai_guide', 'topic="page-workbench"', 'taskId', 'claimCode']) {
   expectIncludes(mcpPagePrompt, required, 'MCP page task prompt')
 }
 for (const required of ['reachai_ai_coding_task_claim', 'reachai_ai_coding_task_context', 'topic="ai-coding-task"']) {

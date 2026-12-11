@@ -3,6 +3,9 @@ package com.enterprise.ai.control.pageworkbench.application;
 import com.enterprise.ai.control.aicoding.application.AiCodingTaskApplicationService;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskTargetView;
 import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.TaskView;
+import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingCheckpointService;
+import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingCheckpointService.OnboardingPageProjection;
+import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingCheckpointService.OnboardingProjectSnapshot;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.FindingView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageAccessActivityView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageAccessCenterOverviewView;
@@ -51,9 +54,24 @@ public class PageAccessCenterOverviewApplicationService {
     private final AiCodingTaskApplicationService taskService;
     private final PageWorkbenchPublishedApplicationService publishedService;
     private final PageMapSummaryApplicationService pageMapSummaryService;
+    private ProjectOnboardingCheckpointService onboardingCheckpointService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setOnboardingCheckpointService(ProjectOnboardingCheckpointService onboardingCheckpointService) {
+        this.onboardingCheckpointService = onboardingCheckpointService;
+    }
 
     public PageAccessCenterOverviewView overview(String projectCode) {
         String code = requireText(projectCode, "projectCode");
+        if (onboardingCheckpointService != null) {
+            onboardingCheckpointService.ensureCatalogSynced(code);
+        }
+        Optional<OnboardingProjectSnapshot> onboardingSnapshot = onboardingCheckpointService == null
+                ? Optional.empty()
+                : onboardingCheckpointService.readProjectSnapshot(code);
+        Map<String, OnboardingPageProjection> onboardingByPage = onboardingSnapshot
+                .map(OnboardingProjectSnapshot::pagesByKey)
+                .orElse(Map.of());
         List<PageView> pages = pageCatalog.listPages(code, false);
         List<FindingView> findings = pageAnalysis.list(code, null, null);
         List<TaskView> tasks = taskService.list(null, code, null, null, 200);
@@ -95,6 +113,7 @@ public class PageAccessCenterOverviewApplicationService {
                         findingsByPage.getOrDefault(page.pageKey(), List.of()),
                         tasksByPage.getOrDefault(page.pageKey(), List.of()),
                         publishedByPage.get(page.pageKey()),
+                        onboardingByPage.get(page.pageKey()),
                         publishedStateAvailable))
                 .sorted(journeyComparator())
                 .toList();
@@ -120,6 +139,7 @@ public class PageAccessCenterOverviewApplicationService {
             List<FindingView> findings,
             List<TaskView> tasks,
             PublishedWorkflowView published,
+            OnboardingPageProjection onboardingPage,
             boolean runtimeAvailable) {
         int unread = (int) findings.stream()
                 .filter(item -> "UNREAD".equals(item.status()))
@@ -148,6 +168,12 @@ public class PageAccessCenterOverviewApplicationService {
             if (acceptance.isPresent()) {
                 TaskView task = acceptance.get();
                 if (COMPLETED.equals(task.executionStatus())) {
+                    if (onboardingCheckpointService != null && (onboardingPage == null || !onboardingPage.opened())) {
+                        try {
+                            onboardingCheckpointService.recordSinglePageCompleted(page.projectCode(), page.pageKey());
+                        } catch (RuntimeException ignored) {
+                        }
+                    }
                     return view(page, "COMPLETE", "COMPLETE", 4, 4,
                             "接入完成", "页面接入已完成",
                             "页面操作、工作流发布和真实业务验收均已通过。",
@@ -267,6 +293,61 @@ public class PageAccessCenterOverviewApplicationService {
                             "基于已选目标创建代码实施活动。", true),
                     null, unread, kept, null);
         }
+
+        int activeActionCount = page.actions() == null ? 0 : (int) page.actions().stream()
+                .filter(a -> a != null && "ACTIVE".equalsIgnoreCase(a.status()))
+                .count();
+        boolean openedByOnboarding = onboardingPage != null
+                ? onboardingPage.opened()
+                : ("AI_ONBOARDING".equalsIgnoreCase(page.sourceType())
+                        && activeActionCount > 0
+                        && page.lastVerifiedAt() != null);
+        if (openedByOnboarding) {
+            return view(page, "COMPLETE", "COMPLETE", 4, 4,
+                    "已接入", "已通过项目接入工作台接入",
+                    activeActionCount > 0
+                            ? String.format("已登记 %d 个页面操作并向员工开放；可查看或在线调试页面操作，也可按需扩展专属工作流。", activeActionCount)
+                            : "所属业务模块已在项目接入工作台确认开放；可查看页面能力或按需扩展专属工作流。",
+                    action("VIEW_PAGE_CAPABILITIES", "查看页面能力",
+                            "查看已接入的页面操作、在线调试，或按需扩展专属页面工作流。", true),
+                    null, unread, kept, null);
+        }
+
+        if (onboardingPage != null && onboardingPage.readyToOpen()) {
+            return view(page, "PUBLISH_CONFIRMATION", "ACTION_REQUIRED", 3, 2,
+                    "待确认开放", "下一步：在项目接入工作台确认开放",
+                    "所属业务模块已完成代码接入与页面操作登记，前往「项目接入工作台」核对提交规则并确认开放后即可生效。",
+                    action("OPEN_ONBOARDING_WORKBENCH", "去工作台确认开放",
+                            "前往项目接入工作台确认开放所属业务模块。", true),
+                    null, unread, kept, null);
+        }
+
+        if (onboardingPage != null && onboardingPage.inProgress()) {
+            return view(page, "AI_IMPLEMENTATION", "ACTIVE", 2, 1,
+                    "模块接入中", "所属模块正在项目接入工作台接入",
+                    "所属业务模块已加入项目接入工作台当前接入批次，完成改造并确认开放后本页将自动转为已接入。",
+                    action("OPEN_ONBOARDING_WORKBENCH", "查看接入进度",
+                            "前往项目接入工作台查看所属模块的实时接入进度。", true),
+                    null, unread, kept, null);
+        }
+
+        boolean scannedOnlyUnonboarded = (onboardingPage != null && onboardingPage.scannedOnly())
+                || ("AI_SCAN".equalsIgnoreCase(page.sourceType()) && activeActionCount == 0);
+        if (scannedOnlyUnonboarded) {
+            boolean managedByOnboarding = onboardingPage != null;
+            return view(page, "GOAL_SELECTION", "WAITING", 1, 0,
+                    "该页面未接入", "已扫描建档，该页面未接入",
+                    unread > 0
+                            ? String.format("该页面仅完成静态扫描建档，已有 %d 条 AI 建议可供选择，也可前往项目接入工作台勾选所属模块继续接入。", unread)
+                            : "该页面仅完成静态扫描建档，尚未接入页面操作与后端能力；可在「项目接入工作台」勾选所属模块继续接入，或点击页面发起单页接入。",
+                    managedByOnboarding
+                            ? action("OPEN_ONBOARDING_WORKBENCH", "去工作台接入模块",
+                                    "前往项目接入工作台勾选所属模块继续接入。", true)
+                            : action("SELECT_GOAL", "开始接入",
+                                    "选择 AI 建议或直接描述页面接入目标。", true),
+                    null, unread, kept, null);
+        }
+
         return view(page, "GOAL_SELECTION", "WAITING", 1, 0,
                 "等待接入", "下一步：确认接入目标",
                 unread > 0
@@ -289,19 +370,27 @@ public class PageAccessCenterOverviewApplicationService {
             String defaultTitle) {
         boolean actionRequired = WAITING_USER.equals(task.executionStatus())
                 || ACCEPTANCE_READY.equals(task.executionStatus());
+        boolean disconnected = !actionRequired
+                && task.connection() != null
+                && "TIMED_OUT".equals(task.connection().status());
         String title = actionRequired
                 ? (WAITING_USER.equals(task.executionStatus())
                         ? "下一步：回答 AI 的问题"
                         : "下一步：审阅 AI 实施结果")
-                : defaultTitle;
-        return view(page, stage, actionRequired ? "ACTION_REQUIRED" : "ACTIVE",
+                : (disconnected ? "AI 连接已断开，可继续或取消" : defaultTitle);
+        String statusLabel = actionRequired
+                ? "等待你处理"
+                : (disconnected ? "已断开" : "正在进行");
+        return view(page, stage, (actionRequired || disconnected) ? "ACTION_REQUIRED" : "ACTIVE",
                 currentStep, completedSteps,
-                actionRequired ? "等待你处理" : "正在进行",
+                statusLabel,
                 title,
                 taskMessage(task, actionRequired
                         ? "活动需要你的输入，处理后 AI 会从原活动继续。"
-                        : "进度、问题与结果会持续回到当前页面。"),
-                action("OPEN_TASK", actionRequired ? "立即处理" : "查看进度",
+                        : (disconnected
+                                ? "AI 编程工具已停止心跳或断开连接，可重新续接，或打开活动详情取消任务。"
+                                : "进度、问题与结果会持续回到当前页面。")),
+                action("OPEN_TASK", actionRequired ? "立即处理" : (disconnected ? "查看并处理" : "查看进度"),
                         "打开当前活动详情。", true),
                 task, unread, kept, published);
     }

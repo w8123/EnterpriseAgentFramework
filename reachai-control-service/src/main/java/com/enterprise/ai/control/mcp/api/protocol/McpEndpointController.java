@@ -215,7 +215,7 @@ public class McpEndpointController {
             boolean structuredText = false;
             if (caller instanceof PlatformCaller && code.startsWith("MCP_GATEWAY_") && result.output() != null) {
                 for (String safeKey : List.of("tool", "replacedBy", "expectedExecutor", "expectedStage",
-                        "required", "inputSchema", "permissionsOutdated")) {
+                        "detail", "required", "inputSchema", "permissionsOutdated")) {
                     if (result.output().containsKey(safeKey)) structured.put(safeKey, result.output().get(safeKey));
                 }
                 structuredText = true;

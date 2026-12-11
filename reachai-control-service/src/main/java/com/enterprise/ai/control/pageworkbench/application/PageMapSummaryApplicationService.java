@@ -49,7 +49,7 @@ public class PageMapSummaryApplicationService {
                         ? pageCatalog.listPages(projectCode, false)
                         : loadedPages).stream()
                         .map(PageView::sourceType)
-                        .anyMatch("AI_SCAN"::equals);
+                        .anyMatch(source -> "AI_SCAN".equals(source) || "AI_ONBOARDING".equals(source));
         return new PageMapSummaryView(
                 scanned,
                 text(result, "repositoryBranch"),

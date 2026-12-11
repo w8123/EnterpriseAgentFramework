@@ -319,4 +319,155 @@ describe('OnboardingModuleClosedLoopPanel', () => {
     expect(view.find('[data-testid="module-card-purchase"]').exists()).toBe(true)
     expect(view.emitted('opened')).toBeTruthy()
   })
+
+  it('displays large-project pilot guidance, un-onboarded page badges, and incremental expansion from OPENED', async () => {
+    const openedWithRemaining = buildFixture({
+      hasCheckpoint: true,
+      stage: 'OPENED',
+      revision: 8,
+      progressPercent: 100,
+      openedBy: 'alice',
+      scopeGuidance: {
+        projectScale: 'LARGE',
+        recommendedMode: 'PILOT_INCREMENTAL',
+        backendCapabilityMode: 'ANNOTATION',
+        thresholds: { maxModules: 6, maxPages: 15, maxCapabilities: 30 },
+        totalModules: 8,
+        totalPages: 18,
+        totalCapabilities: 36,
+        selectedModulesCount: 2,
+        openedModulesCount: 2,
+        queuedModulesCount: 0,
+        remainingModulesCount: 1,
+        remainingPagesCount: 2,
+        remainingCapabilitiesCount: 3,
+        recommendedModuleKeys: ['product'],
+        incrementalRound: 0,
+        summary: '大项目：建议分批接入。',
+      },
+      modules: [
+        {
+          moduleKey: 'product',
+          moduleName: '商品中心',
+          selected: true,
+          recommended: true,
+          status: 'OPENED',
+          pages: [{ pageKey: 'mall.product.list', title: '商品列表', routePattern: '/products', writeOperation: false, status: 'DONE' }],
+          capabilities: [{ name: 'productSearch', title: '搜索商品', sideEffect: 'READ', status: 'DONE' }],
+        },
+        {
+          moduleKey: 'finance',
+          moduleName: '财务结算',
+          selected: false,
+          recommended: false,
+          status: 'SKIPPED',
+          pages: [
+            { pageKey: 'finance.bill.list', title: '结算单列表', routePattern: '/finance/bills', writeOperation: false, status: 'IDLE' },
+            { pageKey: 'finance.invoice.list', title: '发票管理', routePattern: '/finance/invoices', writeOperation: true, status: 'IDLE' },
+          ],
+          capabilities: [{ name: 'financeBillList', title: '查询结算单', sideEffect: 'READ', status: 'IDLE' }],
+        },
+      ],
+    })
+    api.getCheckpoint.mockResolvedValueOnce(openedWithRemaining)
+
+    const view = mountPanel()
+    await flushPromises()
+
+    expect(view.text()).toContain('另有 2 张页面未接入')
+    // Collapsed bar stays clean: incremental trigger lives inside expanded "查看模块" panel
+    expect(view.find('[data-testid="start-incremental-expand-btn"]').exists()).toBe(false)
+    expect(view.find('[data-testid="remaining-modules-pill"]').text()).toContain('1 个未接入')
+
+    await view.find('[data-testid="toggle-opened-modules-btn"]').trigger('click')
+    const expandBtn = view.find('[data-testid="start-incremental-expand-btn"]')
+    expect(expandBtn.exists()).toBe(true)
+    expect(expandBtn.text()).toContain('继续接入剩余 1 个模块')
+
+    await expandBtn.trigger('click')
+    expect(view.find('[data-testid="incremental-action-bar"]').exists()).toBe(true)
+    expect(view.find('[data-testid="module-card-finance"]').text()).toContain('未接入')
+
+    // Open detail dialog for un-onboarded module -> explicitly displays 「该页面未接入」
+    await view.find('[data-testid="module-card-finance"] .module-card__detail-btn').trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('该页面未接入')
+    expect(document.body.textContent).toContain('尚未生成前端 Page Bridge 代码与后端 @ReachCapability 注解')
+
+    // Select finance for incremental onboarding and confirm
+    await view.find('[data-testid="module-card-finance"]').trigger('click')
+    api.updateSelection.mockResolvedValueOnce(
+      buildFixture({
+        ...openedWithRemaining,
+        stage: 'RETROFITTING',
+        revision: 9,
+        resumePrompt: '继续增量接入 ReachAI 项目 yudao-erp：仅针对 财务结算',
+        modules: [
+          openedWithRemaining.modules[0],
+          { ...openedWithRemaining.modules[1], selected: true, status: 'QUEUED' },
+        ],
+      }),
+    )
+
+    await view.find('[data-testid="confirm-incremental-selection-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(api.updateSelection).toHaveBeenCalledWith('yudao-erp', {
+      selectedModuleKeys: ['product', 'finance'],
+      confirmStart: true,
+      expectedRevision: 8,
+    })
+    expect(view.find('[data-testid="copy-incremental-prompt-btn"]').exists()).toBe(true)
+  })
+
+  it('auto-opens incremental selection for initialExpandModule and links to Page Access Center from module detail', async () => {
+    const openedWithRemaining = buildFixture({
+      hasCheckpoint: true,
+      stage: 'OPENED',
+      revision: 8,
+      progressPercent: 100,
+      openedBy: 'alice',
+      modules: [
+        {
+          moduleKey: 'product',
+          moduleName: '商品中心',
+          selected: true,
+          status: 'OPENED',
+          pages: [{ pageKey: 'mall.product.list', title: '商品列表', routePattern: '/products', writeOperation: false, status: 'DONE' }],
+          capabilities: [{ name: 'productSearch', title: '搜索商品', sideEffect: 'READ', status: 'DONE' }],
+        },
+        {
+          moduleKey: 'user-profile',
+          moduleName: '个人中心',
+          selected: false,
+          status: 'SKIPPED',
+          pages: [{ pageKey: 'user.profile', title: '个人中心', routePattern: '/user', writeOperation: false, status: 'IDLE' }],
+          capabilities: [],
+        },
+      ],
+    })
+    api.getCheckpoint.mockResolvedValueOnce(openedWithRemaining)
+
+    const view = mountPanel({ initialExpandModule: 'user-profile' })
+    await flushPromises()
+
+    expect(view.find('[data-testid="incremental-action-bar"]').exists()).toBe(true)
+    expect(view.find('[data-testid="module-card-user-profile"]').classes()).toContain('is-selected')
+
+    // Outer summary bar keeps Page Access Center out; module detail links directly to that module in Page Access Center
+    expect(view.findAll('button').some((b) => b.text().trim() === '页面接入中心')).toBe(false)
+    await view.find('[data-testid="module-card-user-profile"] .module-card__detail-btn').trigger('click')
+    await flushPromises()
+    const pageCenterLink = Array.from(document.body.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '在页面接入中心查看',
+    )
+    expect(pageCenterLink).toBeDefined()
+    pageCenterLink!.click()
+    await flushPromises()
+    expect(pushMock).toHaveBeenCalledWith({
+      name: 'PageAssistantWizard',
+      params: { projectCode: 'yudao-erp' },
+      query: { module: 'user-profile' },
+    })
+  })
 })

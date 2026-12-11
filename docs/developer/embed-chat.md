@@ -70,9 +70,9 @@ const chat = await ReachAI.createEafChat({
 
 除了调用后端业务方法，AI 还可以直接操作当前页面：筛选列表、跳转、填表单。比如员工说「只看罗技的产品」，AI 直接在产品列表页上筛选。
 
-做法是在页面里用 `createEafPageBridge()` 显式注册这个页面允许的动作，再把 bridge 交给助手。平台在项目详情的 **业务页面工作台** 里管理这些页面：
+做法是在页面里用 `createEafPageBridge()` 显式注册这个页面允许的动作，再把 bridge 交给助手。平台在项目详情的 **页面接入中心** 里统一查看和管理所有已接入与仅扫描建档的未接入页面（与「项目接入工作台」双向同步）：
 
-![业务页面工作台](../images/manual/dev-page-assistant.webp)
+![页面接入中心](../images/manual/dev-page-assistant.webp)
 
 点 **扫描新页面** 发现页面，对某个页面点 **开始接入**，按向导确认目标、注册动作、验收。也可以交给你的 AI 来做，见 [交给我的 AI](ai-tool-handoff.md)。
 

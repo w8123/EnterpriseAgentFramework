@@ -286,7 +286,7 @@ onMounted(async () => {
           @click="openDetail(row)"
         >
           <div class="mobile-approval-card__head">
-            <strong>{{ row.toolName }}</strong>
+            <strong>#{{ row.id }} · {{ row.toolName }}</strong>
             <el-tag :type="stateTones[row.state] ?? 'info'" size="small">{{ stateLabels[row.state] ?? row.state }}</el-tag>
           </div>
           <p class="mobile-approval-card__meta">
@@ -314,7 +314,7 @@ onMounted(async () => {
         <el-table-column label="要做的操作" min-width="220">
           <template #default="{ row }">
             <div class="cell-stack">
-              <strong>{{ row.toolName }}</strong>
+              <strong>#{{ row.id }} · {{ row.toolName }}</strong>
               <small>{{ systemName(row) }}<template v-if="row.arguments != null"> · {{ argumentPreview(row.arguments) }}</template></small>
             </div>
           </template>
@@ -339,12 +339,13 @@ onMounted(async () => {
       <div v-loading="detailLoading" class="detail-body">
         <template v-if="detail && detail.toolName">
           <el-descriptions :column="isMobile ? 1 : 2" border size="small">
-            <el-descriptions-item label="员工">{{ detail.userName || detail.externalUserId }}（账号 {{ detail.externalUserId }}）</el-descriptions-item>
-            <el-descriptions-item label="AI 工具">{{ toolLabels[detail.toolKind ?? ''] ?? detail.toolKind ?? '-' }}</el-descriptions-item>
-            <el-descriptions-item label="业务系统">{{ systemName(detail) }}</el-descriptions-item>
+            <el-descriptions-item label="审批单号">#{{ detail.id }}</el-descriptions-item>
             <el-descriptions-item label="状态">
               <el-tag :type="stateTones[detail.state] ?? 'info'" size="small">{{ stateLabels[detail.state] ?? detail.state }}</el-tag>
             </el-descriptions-item>
+            <el-descriptions-item label="员工">{{ detail.userName || detail.externalUserId }}（账号 {{ detail.externalUserId }}）</el-descriptions-item>
+            <el-descriptions-item label="AI 工具">{{ toolLabels[detail.toolKind ?? ''] ?? detail.toolKind ?? '-' }}</el-descriptions-item>
+            <el-descriptions-item label="业务系统" :span="2">{{ systemName(detail) }}</el-descriptions-item>
             <el-descriptions-item label="能力" :span="2">
               <strong>{{ detail.toolName }}</strong>
               <span v-if="detail.toolDescription" class="muted"> · {{ detail.toolDescription }}</span>

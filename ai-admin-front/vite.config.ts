@@ -56,6 +56,9 @@ export default defineConfig(({ command }) => {
         changeOrigin: true,
         timeout: 600_000,
         proxyTimeout: 600_000,
+        configure(proxy) {
+          proxy.on('proxyReq', forwardDevOrigin)
+        },
       },
       /** Knowledge console routes go through Control, which checks the platform session. */
       '/ai': {

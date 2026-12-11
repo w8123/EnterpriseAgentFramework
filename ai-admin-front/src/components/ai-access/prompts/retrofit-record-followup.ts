@@ -17,7 +17,7 @@ const scenario: AiPromptScenario = {
   ],
   template: `${PLATFORM_PREAMBLE}
 
-请先调用 reachai_integration_guide（topic="capability-retrofit"，projectCode="{{projectCode}}"）和 reachai_retrofit_records（projectCode="{{projectCode}}"，recordCode="{{recordCode}}"）读取这条已有的 AI 改造记录及平台实时对账状态，再按我的补充要求完成改造并调用 reachai_retrofit_record（传入 recordCode="{{recordCode}}"）更新该记录。
+请先调用 reachai_guide（topic="capability-retrofit"，projectCode="{{projectCode}}"）和 reachai_retrofit_records（projectCode="{{projectCode}}"，recordCode="{{recordCode}}"）读取这条已有的 AI 改造记录及平台实时对账状态，再按我的补充要求完成改造并调用 reachai_retrofit_record（传入 recordCode="{{recordCode}}"）更新该记录。
 
 任务：继续完善 AI 改造记录「{{title}}」
 上下文：projectCode="{{projectCode}}"，recordCode="{{recordCode}}"

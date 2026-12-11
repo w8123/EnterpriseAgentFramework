@@ -117,4 +117,35 @@ class McpPlatformIntegrationServiceTest {
         assertEquals("1 项有问题，1 项需要注意", body.get("summary"));
         assertFalse(((List<?>) body.get("localChecks")).isEmpty());
     }
+
+    @Test
+    void doctorFallsBackToGlobalModelsWhenProjectHasNoScopedModel() {
+        var globalActor = new PlatformAuthenticatedSession(
+                new PlatformPrincipal(8L, "admin", "Admin"),
+                "s2",
+                LocalDateTime.now().plusHours(1),
+                List.of("PLATFORM_ADMIN"),
+                List.of("platform:read", "model:read"),
+                List.of(new com.enterprise.ai.control.identity.PlatformPermissionGrant("model:read", "GLOBAL", "*")));
+        var globalIdentity = new ConnectionIdentity(4L, "CODEX", globalActor);
+
+        doReturn(ResponseEntity.ok(Map.of("summary", Map.of("discoveredCount", 1, "completedCount", 0, "activeCount", 0),
+                "runtimeAvailable", true))).when(pages).read(eq(globalActor), eq("orders"), eq(McpPlatformProjectPagesPort.Read.ACCESS_CENTER), anyMap());
+        doReturn(ResponseEntity.ok(List.of(Map.of("status", "UP")))).when(pages)
+                .read(eq(globalActor), eq("orders"), eq(McpPlatformProjectPagesPort.Read.INSTANCES), anyMap());
+        doReturn(ResponseEntity.ok(List.of(Map.of("status", "ACTIVE")))).when(embed)
+                .read(eq(globalActor), eq(McpPlatformEmbedPort.Read.CREDENTIAL_POLICIES), anyMap());
+        doReturn(ResponseEntity.ok(Map.of("items", List.of()))).when(models)
+                .list(eq(globalActor), eq("orders"), eq("LLM"), any(), eq(false), anyInt(), anyInt());
+        doReturn(ResponseEntity.ok(Map.of("items", List.of(Map.of("id", "m1", "status", "ACTIVE"))))).when(models)
+                .list(eq(globalActor), eq(null), eq("LLM"), any(), eq(false), anyInt(), anyInt());
+        doReturn(ResponseEntity.ok(List.of())).when(publications).read(eq(globalActor), any(), any(), anyMap());
+        doReturn(ResponseEntity.ok(Map.of("runtime", "UP"))).when(status).read(eq(globalActor), any());
+
+        Map<?, ?> body = (Map<?, ?>) service.doctor(globalIdentity, "orders").getBody();
+        List<?> checks = (List<?>) body.get("checks");
+        Map<String, String> byKey = new java.util.HashMap<>();
+        for (Object item : checks) byKey.put((String) ((Map<?, ?>) item).get("key"), (String) ((Map<?, ?>) item).get("status"));
+        assertEquals("PASS", byKey.get("MODEL"));
+    }
 }

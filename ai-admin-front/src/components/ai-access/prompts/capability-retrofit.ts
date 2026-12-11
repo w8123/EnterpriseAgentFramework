@@ -15,7 +15,7 @@ const scenario: AiPromptScenario = {
   ],
   template: `${PLATFORM_PREAMBLE}
 
-请先读取 reachai_integration_guide（topic="capability-retrofit"，projectCode="{{projectCode}}"）提供的操作指引，再按指引协助我完成项目改造并汇报 AI 改造记录。
+请先读取 reachai_guide（topic="capability-retrofit"，projectCode="{{projectCode}}"）提供的操作指引，再按指引协助我完成项目改造并汇报 AI 改造记录。
 
 上下文：projectCode="{{projectCode}}"
 我的需求：<请在这里补充真实改造目标>`,

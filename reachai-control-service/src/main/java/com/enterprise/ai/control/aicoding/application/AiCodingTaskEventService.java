@@ -16,6 +16,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 
@@ -28,6 +29,34 @@ public class AiCodingTaskEventService {
     private final AiCodingHandoffApplicationService handoffService;
     private final AiCodingSensitiveJsonSanitizer sanitizer;
     private final AiCodingTaskJsonSupport json;
+
+    @Transactional
+    public int completeProjectOnboardingByWorkbench(
+            String projectCode,
+            String actor,
+            String summary,
+            LocalDateTime createdAtOrBefore) {
+        if (projectCode == null || projectCode.isBlank()) {
+            return 0;
+        }
+        String normalizedActor = AiCodingTaskValues.optionalText(
+                actor,
+                "actor",
+                AiCodingTaskValues.ACTOR_NAME_MAX_CHARACTERS);
+        String message = AiCodingTaskValues.firstText(
+                summary,
+                "项目接入工作台已确认开放，接入任务已完成");
+        List<AiCodingTaskEntity> activeTasks = stateChanges.findActiveProjectOnboardingTasks(
+                projectCode.trim(),
+                createdAtOrBefore);
+        int completed = 0;
+        for (AiCodingTaskEntity task : activeTasks) {
+            stateChanges.completeProjectOnboardingByWorkbench(task, normalizedActor, message);
+            handoffService.closeTaskHandoffs(task.getTaskId(), "PROJECT_ONBOARDING_OPENED");
+            completed++;
+        }
+        return completed;
+    }
 
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public AiCodingTaskEntity cancel(String taskId, String actor) {
@@ -81,6 +110,9 @@ public class AiCodingTaskEventService {
                     case "RESUMED" -> AiCodingTaskValues.firstText(
                             command.message(),
                             "AI Coding 客户端已读取回答并继续");
+                    case "DISCONNECTED" -> AiCodingTaskValues.firstText(
+                            command.message(),
+                            "AI 编程工具已结束当前会话并断开连接");
                     default -> throw new IllegalArgumentException(
                             "unsupported eventType: " + eventType);
                 }),
@@ -161,6 +193,26 @@ public class AiCodingTaskEventService {
                         safePayload,
                         actorType,
                         actorName);
+            }
+            case "DISCONNECTED" -> {
+                if (current != ExecutionStatus.RUNNING
+                        && current != ExecutionStatus.WAITING_USER) {
+                    throw new IllegalStateException(
+                            "DISCONNECTED is only valid for RUNNING or WAITING_USER tasks; "
+                                    + "current status is " + current);
+                }
+                task.setLastMessage(eventMessage);
+                task.setUpdatedAt(LocalDateTime.now());
+                stateChanges.requireUpdated(task);
+                stateChanges.appendEvent(
+                        task,
+                        clientEventId,
+                        eventType,
+                        eventMessage,
+                        safePayload,
+                        actorType,
+                        actorName);
+                handoffService.expireActiveLease(taskId);
             }
             case "FAILED" -> stateChanges.transition(
                     task,

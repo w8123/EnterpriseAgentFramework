@@ -12,7 +12,7 @@ const scenario: AiPromptScenario = {
   variables: [{ name: 'knowledgeBaseCode', label: '知识库编码' }],
   template: `${PLATFORM_PREAMBLE}
 
-请先读取 reachai_integration_guide（topic="knowledge-import"）提供的操作指引，再按指引完成本次任务。
+请先读取 reachai_guide（topic="knowledge-import"）提供的操作指引，再按指引完成本次任务。
 
 任务：把本地文档导入知识库
 上下文：knowledgeBaseCode="{{knowledgeBaseCode}}"

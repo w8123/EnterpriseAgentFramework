@@ -29,6 +29,6 @@ export function guideScenario(input: GuidePromptInput): AiPromptScenario {
 
 目标：${input.goal}（ReachAI 项目编码：{{projectCode}}）。
 
-请先调用 reachai_integration_guide，参数 topic="${input.topic}"、projectCode="{{projectCode}}"，读取接入教程及操作规则，再按指引完成本次任务。`,
+请先调用 reachai_guide，参数 topic="${input.topic}"、projectCode="{{projectCode}}"，读取接入教程及操作规则，再按指引完成本次任务。`,
   }
 }

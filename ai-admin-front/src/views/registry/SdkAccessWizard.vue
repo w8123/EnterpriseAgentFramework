@@ -550,6 +550,7 @@
           :project-online="projectOnlineInstanceCount > 0"
           :can-write="canWriteProject"
           :active="accessMode === 'ai-coding'"
+          :initial-expand-module="initialExpandModule"
           @opened="loadAll"
           @stage-change="closedLoopStage = $event"
         />
@@ -608,8 +609,8 @@
                 <h3>{{ onboardingTask.title }}</h3>
                 <p>{{ aiCodingProviderLabel(onboardingTask.executorProvider) }}</p>
               </div>
-              <el-tag :type="aiCodingExecutionStatusTagType(onboardingTask.executionStatus)" effect="light" size="small" round>
-                {{ aiCodingExecutionStatusLabel(onboardingTask.executionStatus) }}
+              <el-tag :type="aiCodingTaskStatusTagType(onboardingTask)" effect="light" size="small" round>
+                {{ aiCodingTaskStatusLabel(onboardingTask) }}
               </el-tag>
             </div>
             <AiCodingTaskMetadata :task="onboardingTask" compact />
@@ -660,7 +661,7 @@
             <p v-else class="ai-workbench-note" role="status">{{ emptyTaskActivityText }}</p>
           </LiquidGlassCard>
 
-          <LiquidGlassCard v-if="panels.heartbeat !== 'hidden'" class="ai-workbench-panel ai-heartbeat-panel" source="backdrop" aria-label="业务服务心跳">
+          <LiquidGlassCard v-if="panels.heartbeat !== 'hidden'" class="ai-workbench-panel ai-heartbeat-panel" :data-state="panels.heartbeat" source="backdrop" aria-label="业务服务心跳">
             <header class="ai-panel-header">
               <h2>
                 <svg class="ai-heartbeat-panel__icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -837,7 +838,7 @@ import AiCodingTaskMetadata from '@/components/ai-coding/AiCodingTaskMetadata.vu
 import AiCodingTaskTimeline from '@/components/ai-coding/AiCodingTaskTimeline.vue'
 import { aiCodingProviderIcons } from '@/components/ai-coding/aiCodingProviderIcons'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   ArrowRight,
@@ -852,7 +853,7 @@ import {
 } from '@element-plus/icons-vue'
 import { useTheme } from '@/composables/useTheme'
 import { useAiCodingTask } from '@/composables/useAiCodingTask'
-import { aiCodingExecutionIsTerminal, aiCodingExecutionStatusLabel, aiCodingExecutionStatusTagType, aiCodingProviderLabel } from '@/utils/aiCodingPresentation'
+import { aiCodingExecutionIsTerminal, aiCodingProviderLabel, aiCodingTaskStatusLabel, aiCodingTaskStatusTagType } from '@/utils/aiCodingPresentation'
 import { normalizeBusinessPageUrl } from '@/utils/businessPageUrl'
 import { formatDateTime } from '@/utils/dateTime'
 import CodeSnippetBlock from '@/components/common/CodeSnippetBlock.vue'
@@ -897,7 +898,12 @@ import {
   shouldShowSdkDiagnosticPanels,
 } from '@/views/registry/sdkAccessWizardViewModel'
 const { theme } = useTheme()
+const route = useRoute()
 const router = useRouter()
+const initialExpandModule = computed(() => {
+  const raw = Array.isArray(route.query.expandModule) ? route.query.expandModule[0] : route.query.expandModule
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : ''
+})
 const javaCapabilitySnippet = `@ReachCapability(
     name = "order.query", title = "查询订单",
     description = "查询当前用户有权查看的订单",

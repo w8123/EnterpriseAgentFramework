@@ -564,14 +564,14 @@ export const routes: RouteRecordRaw[] = [
         component: () => import('@/views/registry/PageAssistantWizard.vue'),
         meta: {
           requiredPermissions: [PLATFORM_PERMISSION_READ],
-          title: '业务页面工作台',
+          title: '页面接入中心',
           layoutMode: 'project-workbench',
           activeMenu: '/registry/projects',
           breadcrumb: [
             { title: '智能化改造' },
             { title: '项目管理', to: { path: '/registry/projects' } },
             { title: '项目详情', to: toProjectDetail },
-            { title: '业务页面工作台' },
+            { title: '页面接入中心' },
           ],
         },
       },

@@ -96,7 +96,9 @@ class RuntimeWorkflowReadOnlyTrialServiceTest {
                 current.platformActorId(), current.allowedTargets(), current.message(), params, current.deadlineEpochMs());
         executeScopes(new RuntimeWorkflowDebugService.DebugRunResult("run-1", "trace-1", null, "WORKFLOW", true, "COMPLETED",
                 "ok", "answer", List.of(), null, List.of(), Map.of(), null, null));
-        assertTrue(service.run(request).success());
+        var result = service.run(request);
+        assertTrue(result.success());
+        assertNull(result.failedNodeId());
         verify(debug).runReadOnlyTrial(any(), any(), eq(params), any(), any());
     }
 

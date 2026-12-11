@@ -28,14 +28,17 @@ import { onBeforeUnmount, onMounted } from 'vue'
 import { createEafChat } from '@reachai/embed-chat'
 import '@reachai/embed-chat/style.css'
 
+const AGENT_ID = '替换为 Agent ID'
+
 let chat
 async function reachAiToken(context) {
   const response = await fetch('/reachai/embed/token', {   // 换成你的换票接口
     method: 'POST',
     credentials: 'include',
     signal: context?.signal,
-    headers: { 'Content-Type': 'application/json' },        // 业务系统要求的 CSRF 头也加在这里
+    headers: { 'Content-Type': 'application/json' },        // 若业务系统用自定义登录头（如 token / Authorization）或 CSRF 头也加在这里
     body: JSON.stringify({
+      agentId: AGENT_ID,                                    // Java Starter 必填，须与 createEafChat 的 agentId 一致
       pageKey: context?.pageKey,
       pageInstanceId: context?.pageInstanceId,              // 原样转发，不要自己生成
       route: context?.route,
@@ -51,7 +54,7 @@ async function reachAiToken(context) {
 onMounted(async () => {
   chat = await createEafChat({
     mount: '#reachai-chat',
-    agentId: '替换为 Agent ID',
+    agentId: AGENT_ID,
     apiBase: '{{reachaiUrl}}',
     position: 'bottom-right',
     tokenProvider: reachAiToken,
@@ -75,7 +78,8 @@ onBeforeUnmount(() => chat?.destroy())
 
 ## 常见问题
 
+- **400（换票接口报错）**：确认请求体已传 `agentId`（Java Starter 校验必填）以及 `pageInstanceId`、`route`、`origin`；本地开发如用 Vite，请在 `vite.config` 中为 `/reachai` 配置反向代理到业务后端。
 - **403**：来源不在智能体允许来源里，或这个账号没有该智能体 / 页面的权限。
-- **401**：换票接口没带上业务登录态（检查 `credentials: 'include'`、Cookie 域、CSRF 头）。
-- **没有样式或布局错乱**：没有引入同一版本的 `style.css`，或打包时丢了它引用的图片资源。
+- **401**：换票接口没带上业务登录态（检查 `credentials: 'include'`、Cookie 域、自定义登录头或 CSRF 头）。
+- **没有样式、悬浮球变形或布局错乱**：确认引入同一版本的 `style.css` 且打包保留其图片资源；若项目启用了 `postcss-pxtorem` / `postcss-px-to-viewport`，需在配置中排除 `.eaf-chat` / `.eaf-aitool` / `.reachai-` 选择器（例如 `selectorBlackList: [/^\.eaf-/, /^\.reachai-/]`），避免 SDK 像素单位被等比缩放变形。
 - **pageInstanceId 不一致**：不要自己生成，SDK、换票接口、会话和 Page Bridge 必须用同一个。

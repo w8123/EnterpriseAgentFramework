@@ -13,7 +13,7 @@ const scenario: AiPromptScenario = {
   variables: [{ name: 'projectCode', label: '项目编码', required: true }],
   template: `${PLATFORM_PREAMBLE}
 
-请先读取 reachai_integration_guide（topic="http-api-import"，projectCode="{{projectCode}}"）提供的操作指引，再按指引完成本次任务。
+请先读取 reachai_guide（topic="http-api-import"，projectCode="{{projectCode}}"）提供的操作指引，再按指引完成本次任务。
 
 任务：从代码里整理 HTTP 接口导入 ReachAI
 上下文：projectCode="{{projectCode}}"

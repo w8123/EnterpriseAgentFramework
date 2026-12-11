@@ -24,6 +24,7 @@ const eventLabels: Record<string, string> = {
   QUESTION: 'AI 编程工具提问',
   QUESTION_ANSWERED: '用户已回答',
   RESUMED: '继续执行',
+  DISCONNECTED: 'AI 连接已断开',
   RESULT_SUBMITTED: 'AI 编程工具已提交',
   ARTIFACT_REJECTED: '结果校验未通过',
   RESULT_APPLIED: '结果已应用',

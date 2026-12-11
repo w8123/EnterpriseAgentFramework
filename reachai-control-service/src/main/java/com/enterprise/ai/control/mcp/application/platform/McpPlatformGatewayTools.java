@@ -694,6 +694,9 @@ final class McpPlatformGatewayTools {
             if (!requestedName.equals(inner.name())) extra.put("replacedBy", inner.name());
             extra.put("expectedExecutor", executor);
             if (stage != null) extra.put("expectedStage", stage);
+            if (failure.getMessage() != null && !failure.getMessage().isBlank()) {
+                extra.put("detail", failure.getMessage());
+            }
             extra.put("required", inner.required());
             extra.put("inputSchema", schemaOf(inner));
             return gatewayError("MCP_GATEWAY_PARAMS_INVALID",

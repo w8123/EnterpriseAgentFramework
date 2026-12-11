@@ -13,7 +13,7 @@ const scenario: AiPromptScenario = {
   variables: [],
   template: `${PLATFORM_PREAMBLE}
 
-请先读取 reachai_integration_guide（topic="project-onboarding"）提供的操作指引，再按指引完成本次任务。
+请先读取 reachai_guide（topic="project-onboarding"）提供的操作指引，再按指引完成本次任务。
 
 任务：从当前仓库接入 ReachAI
 我的需求：<请在这里补充真实需求>`,

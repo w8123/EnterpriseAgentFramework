@@ -9,6 +9,8 @@ import {
   aiCodingExecutionIsTerminal,
   aiCodingExecutionStatusTagType,
   aiCodingExecutionStatusLabel,
+  aiCodingTaskIsDisconnected,
+  aiCodingTaskStatusLabel,
   aiCodingTaskStatusTagType,
 } from './aiCodingPresentation'
 
@@ -70,5 +72,25 @@ describe('aiCodingPresentation', () => {
       executionStatus: 'RUNNING',
       connection: { status: 'TIMED_OUT' },
     })).toBe('warning')
+    expect(aiCodingTaskIsDisconnected({
+      executionStatus: 'RUNNING',
+      connection: { status: 'TIMED_OUT' },
+    })).toBe(true)
+    expect(aiCodingTaskStatusLabel({
+      executionStatus: 'RUNNING',
+      connection: { status: 'TIMED_OUT' },
+    })).toBe('已断开')
+    expect(aiCodingTaskStatusLabel({
+      executionStatus: 'RUNNING',
+      connection: { status: 'ACTIVE' },
+    })).toBe('执行中')
+    expect(aiCodingTaskStatusLabel({
+      executionStatus: 'WAITING_USER',
+      connection: { status: 'TIMED_OUT' },
+    })).toBe('待回答')
+    expect(aiCodingTaskStatusLabel({
+      executionStatus: 'COMPLETED',
+      connection: { status: 'CLOSED' },
+    })).toBe('已完成')
   })
 })

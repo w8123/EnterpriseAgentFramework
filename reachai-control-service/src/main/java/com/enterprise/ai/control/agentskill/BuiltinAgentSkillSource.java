@@ -37,7 +37,7 @@ public class BuiltinAgentSkillSource {
             "reachai-capability-retrofit", new Descriptor(
                     "reachai-capability-retrofit", "0.2.0", "ReachAI AI transformation skill: conversational retrofit, SDK/OpenAPI capability declaration, and structured transformation record reporting."),
             "reachai-onboarding", new Descriptor(
-                    "reachai-onboarding", "0.6.14", "ReachAI SDK onboarding skill for AI coding tools."),
+                    "reachai-onboarding", "0.6.16", "ReachAI SDK onboarding skill for AI coding tools."),
             "workflow-ai-coding", new Descriptor(
                     "workflow-ai-coding", "0.1.6", "ReachAI Workflow AI Coding skill for editing, validating, and debugging workflow drafts."));
 

@@ -10,8 +10,8 @@ import type { AiCodingTaskDetail } from '@/types/aiCodingTask'
 import {
   aiCodingExecutionAcceptsClientAccess,
   aiCodingExecutionIsTerminal,
-  aiCodingExecutionStatusTagType,
-  aiCodingExecutionStatusLabel,
+  aiCodingTaskStatusLabel,
+  aiCodingTaskStatusTagType,
 } from '@/utils/aiCodingPresentation'
 
 const props = withDefaults(defineProps<{
@@ -213,11 +213,11 @@ function artifactTagType(status: string) {
             </div>
             <div class="ai-task-hero__meta">
               <el-tag
-                :type="aiCodingExecutionStatusTagType(task.executionStatus)"
+                :type="aiCodingTaskStatusTagType(task)"
                 effect="light"
                 round
               >
-                {{ aiCodingExecutionStatusLabel(task.executionStatus) }}
+                {{ aiCodingTaskStatusLabel(task) }}
               </el-tag>
             </div>
           </div>
@@ -231,11 +231,11 @@ function artifactTagType(status: string) {
           class="ai-task-summary-toolbar"
         >
           <el-tag
-            :type="aiCodingExecutionStatusTagType(task.executionStatus)"
+            :type="aiCodingTaskStatusTagType(task)"
             effect="light"
             round
           >
-            {{ aiCodingExecutionStatusLabel(task.executionStatus) }}
+            {{ aiCodingTaskStatusLabel(task) }}
           </el-tag>
           <nav
             v-if="!readOnly"

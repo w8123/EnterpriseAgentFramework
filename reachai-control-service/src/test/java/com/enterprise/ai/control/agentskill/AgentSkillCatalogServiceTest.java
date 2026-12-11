@@ -371,6 +371,24 @@ class AgentSkillCatalogServiceTest {
         assertEquals("1.0.0", catalogService.publicPublishedPackage("community", "public-guide", "1.0.0").version().version());
     }
 
+    @Test
+    void upgradedBuiltinPromotesDefaultAndLatestPublishedVersion() throws IOException {
+        ImportCommand v1Command = new ImportCommand(
+                "reachai", null, null, "PUBLIC", "BUILTIN", "classpath:builtin-upgrade", "SYSTEM");
+        VersionView v1 = catalogService.importTrustedBuiltin(
+                skillZip("builtin-upgrade", "Builtin v1.", "0.6.0"), v1Command);
+        assertEquals(v1.id(), catalogService.detail(v1.skillId()).skill().defaultVersionId());
+        assertEquals("0.6.0", catalogService.latestPublished("reachai", "builtin-upgrade").version());
+
+        ImportCommand v2Command = new ImportCommand(
+                "reachai", null, null, "PUBLIC", "BUILTIN", "classpath:builtin-upgrade", "SYSTEM");
+        VersionView v2 = catalogService.importTrustedBuiltin(
+                skillZip("builtin-upgrade", "Builtin v2.", "0.6.14"), v2Command);
+        assertEquals(v2.id(), catalogService.detail(v1.skillId()).skill().latestVersionId());
+        assertEquals(v2.id(), catalogService.detail(v1.skillId()).skill().defaultVersionId());
+        assertEquals("0.6.14", catalogService.latestPublished("reachai", "builtin-upgrade").version());
+    }
+
     private static byte[] skillZip(String name, String description, String declaredVersion) throws IOException {
         return skillZip(name, description, declaredVersion, 0L);
     }

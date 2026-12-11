@@ -12,7 +12,7 @@ const scenario: AiPromptScenario = {
   variables: [],
   template: `${PLATFORM_PREAMBLE}
 
-请先读取 reachai_integration_guide（topic="platform-basics"）提供的通用规则，再按当前账号可用工具完成本次任务。
+请先读取 reachai_guide（topic="platform-basics"）提供的通用规则，再按当前账号可用工具完成本次任务。
 
 可用工具：
 - 只读查看与统计：reachai_business_indexes_list、reachai_business_index_get、reachai_business_index_stats

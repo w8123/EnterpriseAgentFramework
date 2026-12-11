@@ -92,7 +92,9 @@ export const PLATFORM_AI_TOOL_OPTIONS: AiToolOption[] = [
 ]
 
 export function aiToolLabel(kind?: string | null) {
-  return AI_TOOL_OPTIONS.find(option => option.value === kind)?.label ?? 'AI 工具'
+  return AI_TOOL_OPTIONS.find(option => option.value === kind)?.label
+    ?? PLATFORM_AI_TOOL_OPTIONS.find(option => option.value === kind)?.label
+    ?? 'AI 工具'
 }
 
 /** One row of 「访问凭据」. */

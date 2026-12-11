@@ -18,7 +18,7 @@ const scenario: AiPromptScenario = {
   ],
   template: `${PLATFORM_PREAMBLE}
 
-请先读取 reachai_integration_guide（topic="workflow-draft"，projectCode="{{projectCode}}"）提供的操作指引，再按指引完成本次任务。
+请先读取 reachai_guide（topic="workflow-draft"，projectCode="{{projectCode}}"）提供的操作指引，再按指引完成本次任务。
 
 任务：修改、调试或发布当前 Workflow
 上下文：projectCode="{{projectCode}}"，workflowKey="{{workflowKey}}"

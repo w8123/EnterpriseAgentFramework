@@ -294,8 +294,18 @@ public class McpPlatformProtocolService {
         } catch (FeignException failure) {
             return failed(failure.status() > 0 ? failure.status() : 502);
         } catch (IllegalArgumentException failure) {
-            throw new McpDomainException("MCP_PARAMS_INVALID", "invalid platform tool arguments");
+            throw new McpDomainException("MCP_PARAMS_INVALID", safeParamReason(failure.getMessage()));
         }
+    }
+
+    private static String safeParamReason(String raw) {
+        if (raw == null || raw.isBlank()) return "invalid platform tool arguments";
+        String clean = raw.replaceAll("[\\p{Cntrl}&&[^\\t]]", " ").trim();
+        String lower = clean.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("bearer ") || lower.contains("secret") || lower.contains("password") || lower.contains("rpi_")) {
+            return "invalid platform tool arguments";
+        }
+        return clean.length() > 240 ? clean.substring(0, 240) : clean;
     }
 
     private ResponseEntity<?> dispatchToDomain(ConnectionIdentity identity, String name, Map<String, Object> arguments) {

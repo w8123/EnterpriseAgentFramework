@@ -139,9 +139,32 @@ const detailPageId = computed(() => {
 
 const detailMode = computed(() => detailPageId.value != null)
 
+const initialModuleFilter = computed(() => {
+  const raw = Array.isArray(route.query.module) ? route.query.module[0] : route.query.module
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : ''
+})
+
+const onboardedOnlinePages = computed(() => {
+  const journeyByKey = new Map(accessCenter.value.pages.map((item) => [item.pageKey, item]))
+  return pages.value.filter((page) => {
+    const journey = journeyByKey.get(page.pageKey)
+    return journey?.status === 'COMPLETE' && page.actions.length > 0
+  })
+})
+
+const onlineCapabilityCount = computed(() => {
+  const publishedKeys = new Set(published.value.map((item) => item.pageKey))
+  const onboardedExtraCount = onboardedOnlinePages.value.filter(
+    (page) => !publishedKeys.has(page.pageKey),
+  ).length
+  return published.value.length + onboardedExtraCount
+})
+
 function defaultDetailCapabilityWorkspace(page: ProjectPage): PageDetailCapabilityWorkspace {
-  if (!page.resources.length) return 'resources'
   const journey = accessCenter.value.pages.find((item) => item.pageId === page.id)
+  if (journey?.status === 'COMPLETE') return 'implementation'
+  if (page.sourceType === 'AI_SCAN' && !page.resources.length && !page.actions.length) return 'goals'
+  if (!page.resources.length) return 'resources'
   return journey?.stage === 'AI_IMPLEMENTATION' ? 'implementation' : 'goals'
 }
 
@@ -192,6 +215,7 @@ const {
   openInlineDebugWorkspace,
   openJourneyHistory,
   openJourneyOnline,
+  openOnboardingWorkbench,
   refreshPageAccessCenter,
   openModelCenterFromAcceptance,
   confirmAcceptanceActivity,
@@ -206,6 +230,7 @@ const {
   confirmWorkflowDelivery,
   submitPageMapScan,
   submitTask,
+  openTaskComposer,
   reopenTaskHandoff,
   updateFindingStatus,
   openFindingDetail,
@@ -319,6 +344,14 @@ watch(activeTab, async (tab) => {
     ElMessage.error((error as Error).message || '刷新当前工作区失败')
   }
 })
+
+defineExpose({
+  openPageSourceDialog,
+  submitPageMapScan,
+  openTaskComposer,
+  taskForm,
+  submitTask,
+})
 </script>
 
 <template>
@@ -337,6 +370,13 @@ watch(activeTab, async (tab) => {
         <el-tag type="info" effect="light">{{ projectCode }}</el-tag>
       </template>
       <template #actions>
+        <el-button
+          v-if="projectCode"
+          :icon="Connection"
+          @click="openOnboardingWorkbench()"
+        >
+          项目接入工作台
+        </el-button>
         <el-button type="primary" :icon="Plus" @click="openPageSourceDialog()">
           扫描新页面
         </el-button>
@@ -351,7 +391,7 @@ watch(activeTab, async (tab) => {
     <main v-else-if="detailMode" class="page-access-detail-route">
       <ProjectWorkbenchLoadErrorState
         v-if="loadError"
-        title="页面接入工作台加载失败"
+        title="页面接入中心加载失败"
         :message="loadError"
         :loading="loading"
         @retry="loadAll"
@@ -391,6 +431,7 @@ watch(activeTab, async (tab) => {
         @history="openJourneyHistory"
         @refresh="refreshWorkbenchStatus"
         @online="openJourneyOnline"
+        @open-workbench="openOnboardingWorkbench"
         @task-refresh="handleTaskRefresh"
         @task-answer="handleTaskAnswer"
         @task-reissue="reopenTaskHandoff"
@@ -408,12 +449,12 @@ watch(activeTab, async (tab) => {
         v-model="activeTab"
         :page-count="accessCenter.summary.discoveredCount"
         :activity-count="accessCenter.activities.length"
-        :online-count="accessCenter.onlineCapabilities.length"
+        :online-count="onlineCapabilityCount"
       />
 
       <ProjectWorkbenchLoadErrorState
         v-if="loadError"
-        title="业务页面工作台加载失败"
+        title="页面接入中心加载失败"
         :message="loadError"
         :loading="loading"
         @retry="loadAll"
@@ -434,6 +475,7 @@ watch(activeTab, async (tab) => {
           :journeys="accessCenter.pages"
           :summary="accessCenter.summary"
           :modules="modules"
+          :initial-module="initialModuleFilter"
           :loading="loading"
           @scan="openPageSourceDialog"
           @detail="openPageDetail"
@@ -454,11 +496,14 @@ watch(activeTab, async (tab) => {
         <PageWorkbenchPublishedPanel
           v-else
           :workflows="published"
+          :onboarded-pages="onboardedOnlinePages"
           :unavailable="publishedUnavailable"
           :loading="loading"
           @refresh="refreshAccessCenter"
           @accept="startPublishedAcceptance"
           @run="openPublishedRun"
+          @open-page="openPageDetail"
+          @debug-page="openInlineDebugWorkspace"
         />
       </template>
     </main>

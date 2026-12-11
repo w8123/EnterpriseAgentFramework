@@ -181,7 +181,7 @@ describe('AiHandoffDialog', () => {
 
     const prompt = document.querySelector<HTMLTextAreaElement>('[data-testid="ai-handoff-prompt"]')!
     expect(prompt.tagName).toBe('TEXTAREA')
-    expect(prompt.value).toContain('reachai_integration_guide（topic="doctor-project"，projectCode="yudao-erp"）')
+    expect(prompt.value).toContain('reachai_guide（topic="doctor-project"，projectCode="yudao-erp"）')
 
     copies()[0]!.click()
     await flushPromises()

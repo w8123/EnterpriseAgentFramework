@@ -12,7 +12,7 @@ const scenario: AiPromptScenario = {
   variables: [{ name: 'projectCode', label: '项目编码' }],
   template: `${PLATFORM_PREAMBLE}
 
-请先读取 reachai_integration_guide（topic="platform-basics"，projectCode="{{projectCode}}"）提供的通用规则，再按当前账号可用工具完成本次任务。
+请先读取 reachai_guide（topic="platform-basics"，projectCode="{{projectCode}}"）提供的通用规则，再按当前账号可用工具完成本次任务。
 
 可用工具：
 - 只读查看与就绪检查：reachai_automations_list、reachai_automation_readiness、reachai_automation_get、reachai_automation_occurrences

@@ -233,7 +233,11 @@ public class ControlProjectAgentProvisioningService {
                             "Requested Agent Supervisor model is not an ACTIVE LLM instance: "
                                     + requestedModelInstanceId.trim()));
         }
-        List<String> ids = activeModels.stream()
+        List<Map<String, Object>> preferred = activeModels.stream()
+                .filter(item -> !isMockOrTestStubModel(item))
+                .toList();
+        List<Map<String, Object>> candidates = preferred.isEmpty() ? activeModels : preferred;
+        List<String> ids = candidates.stream()
                 .map(item -> stringValue(item.get("id")))
                 .filter(StringUtils::hasText)
                 .toList();
@@ -241,6 +245,14 @@ public class ControlProjectAgentProvisioningService {
                 "No ACTIVE LLM model instance is available for the Agent Supervisor");
         String cheapest = cheapestPriced(ids);
         return cheapest != null ? cheapest : ids.get(0);
+    }
+
+    private static boolean isMockOrTestStubModel(Map<String, Object> item) {
+        String name = stringValue(item.get("name"));
+        String modelName = stringValue(item.get("modelName"));
+        String lowerName = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+        String lowerModel = modelName == null ? "" : modelName.toLowerCase(java.util.Locale.ROOT);
+        return lowerName.startsWith("[wftest]") || lowerName.contains("mock") || lowerModel.startsWith("mock-");
     }
 
     /**

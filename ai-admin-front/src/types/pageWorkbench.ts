@@ -1,4 +1,4 @@
-export type PageSourceType = 'AI_SCAN' | 'MANUAL' | 'SDK'
+export type PageSourceType = 'AI_SCAN' | 'AI_ONBOARDING' | 'MANUAL' | 'SDK'
 export type PageLifecycleStatus = 'ACTIVE' | 'ARCHIVED'
 export type PageDetailCapabilityWorkspace =
   | 'resources'
@@ -310,6 +310,8 @@ export interface PageAccessNextAction {
     | 'START_ACCEPTANCE'
     | 'RETRY_ACCEPTANCE'
     | 'VIEW_ONLINE'
+    | 'VIEW_PAGE_CAPABILITIES'
+    | 'OPEN_ONBOARDING_WORKBENCH'
     | 'REFRESH_STATUS'
   label: string
   message: string

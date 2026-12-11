@@ -12,7 +12,7 @@ const scenario: AiPromptScenario = {
   variables: [{ name: 'projectCode', label: '项目编码' }],
   template: `${PLATFORM_PREAMBLE}
 
-请先读取 reachai_integration_guide（topic="mcp-publication"，projectCode="{{projectCode}}"）提供的操作指引，再按指引完成本次任务。
+请先读取 reachai_guide（topic="mcp-publication"，projectCode="{{projectCode}}"）提供的操作指引，再按指引完成本次任务。
 
 任务：把能力开放给员工的 AI 工具
 上下文：projectCode="{{projectCode}}"

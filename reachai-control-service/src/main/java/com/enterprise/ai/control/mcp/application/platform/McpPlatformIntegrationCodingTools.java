@@ -127,9 +127,9 @@ final class McpPlatformIntegrationCodingTools {
                     PlatformPermissions.PLATFORM_WRITE, Map.of("taskId", text("任务标识")), List.of("taskId"), false),
             new Tool("reachai_ai_coding_task_events", "读取已领取任务的事件记录，可只取某个事件之后的。",
                     PlatformPermissions.PLATFORM_READ, Map.of("taskId", text("任务标识"), "afterEventId", integer("只返回这个事件之后的")), List.of("taskId")),
-            new Tool("reachai_ai_coding_task_event", "给已领取的任务写回进度：STARTED、PROGRESS、RESUMED 等。message 用简体中文写真实进展；同一事件重试时 clientEventId 保持不变。",
+            new Tool("reachai_ai_coding_task_event", "给已领取的任务写回进度或结束会话状态：STARTED、PROGRESS、RESUMED、DISCONNECTED、FAILED。停止或暂离本地会话且尚未提交最终结果时，调用 DISCONNECTED 让平台立即显示「已断开」（不撤销凭据，后续可原连接继续）。message 用简体中文写真实进展；同一事件重试时 clientEventId 保持不变。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("taskId", text("任务标识"), "clientEventId", text("本次事件的唯一标识，重试时不变"),
-                    "eventType", text("STARTED、PROGRESS、RESUMED 等"), "message", text("简体中文的进展说明"),
+                    "eventType", text("STARTED、PROGRESS、RESUMED、DISCONNECTED 或 FAILED"), "message", text("简体中文的进展说明"),
                     "payload", Map.of("type", "object", "description", "可选的结构化附加信息")),
                     List.of("taskId", "clientEventId", "eventType", "message"), false),
             new Tool("reachai_ai_coding_task_questions", "读取已领取任务里的问题和用户的回答；还有 OPEN 的问题时不要写 STARTED 或 RESUMED。",
@@ -239,13 +239,60 @@ final class McpPlatformIntegrationCodingTools {
                                             "frontendDir", text("前端目录"), "verifyCommand", text("编译或验证命令"),
                                             "breakpointNote", text("当前断点说明")))),
                             Map.entry("modules", Map.of("type", "array", "maxItems", 40, "description", "识别或更新的业务模块清单",
-                                    "items", Map.of("type", "object"))),
+                                    "items", Map.of("type", "object", "required", List.of("moduleKey", "moduleName"),
+                                            "properties", Map.ofEntries(
+                                                    Map.entry("moduleKey", text("模块唯一编码，如 orders、goods")),
+                                                    Map.entry("moduleName", text("模块中文名称，如 订单管理")),
+                                                    Map.entry("description", text("模块职责简介")),
+                                                    Map.entry("selected", Map.of("type", "boolean", "description", "是否默认勾选接入（小项目 ≤6模块/≤15页/≤30接口 全选；大项目仅推荐勾选 2~3 个核心首批模块，其余设为 false 仅建档）")),
+                                                    Map.entry("recommended", Map.of("type", "boolean", "description", "可选：是否标记为大项目推荐首批试点模块")),
+                                                    Map.entry("status", Map.of("type", "string", "enum", List.of("DISCOVERED", "QUEUED", "IN_PROGRESS", "RUNNING", "DONE", "SKIPPED"), "description", "模块接入状态")),
+                                                    Map.entry("pages", Map.of("type", "array", "description", "该模块下的业务页面清单",
+                                                            "items", Map.of("type", "object", "required", List.of("pageKey", "title"),
+                                                                    "properties", Map.ofEntries(
+                                                                            Map.entry("pageKey", text("页面唯一标识")),
+                                                                            Map.entry("title", text("页面中文标题")),
+                                                                            Map.entry("routePattern", text("前端路由模式，如 /order 或 /product/:id")),
+                                                                            Map.entry("componentPath", text("前端组件路径")),
+                                                                            Map.entry("actionsSummary", text("页面动作简要说明")),
+                                                                            Map.entry("writeOperation", Map.of("type", "boolean", "description", "页面是否包含写/提交类动作")),
+                                                                            Map.entry("status", Map.of("type", "string", "enum", List.of("IDLE", "RUNNING", "DONE", "FAILED"), "description", "页面接入进度")),
+                                                                            Map.entry("actions", Map.of("type", "array", "description", "页面显式 Page Bridge 动作清单",
+                                                                                    "items", Map.of("type", "object", "required", List.of("actionKey", "title"),
+                                                                                            "properties", Map.of(
+                                                                                                    "actionKey", text("动作标识"),
+                                                                                                    "title", text("动作中文名称"),
+                                                                                                    "riskLevel", Map.of("type", "string", "enum", List.of("READ", "WRITE", "HIGH"), "description", "动作风险等级"),
+                                                                                                    "confirmRequired", Map.of("type", "boolean", "description", "执行前是否需用户确认"),
+                                                                                                    "submitPolicy", Map.of("type", "string", "enum", List.of("PAGE_CONFIRM", "AUTO", "DRAFT_APPROVAL"), "description", "提交类动作确认策略"))))))))),
+                                                    Map.entry("capabilities", Map.of("type", "array", "description", "该模块下的后端业务能力清单",
+                                                            "items", Map.of("type", "object", "required", List.of("name", "title"),
+                                                                    "properties", Map.of(
+                                                                            "name", text("能力标识/方法名"),
+                                                                            "title", text("能力中文名称"),
+                                                                            "sideEffect", Map.of("type", "string", "enum", List.of("READ", "WRITE", "IRREVERSIBLE"), "description", "读写与副作用级别"),
+                                                                            "status", Map.of("type", "string", "enum", List.of("IDLE", "RUNNING", "DONE", "FAILED"), "description", "后端接入进度"))))))))),
                             Map.entry("excludedItems", Map.of("type", "array", "maxItems", 60, "description", "自动跳过的系统底层或高危接口",
-                                    "items", Map.of("type", "object"))),
+                                    "items", Map.of("type", "object", "required", List.of("target", "reason"),
+                                            "properties", Map.of(
+                                                    "target", text("被排除的接口路径、页面路由或代码方法"),
+                                                    "title", text("中文名称"),
+                                                    "category", text("排除分类，如 AUTH、ADMIN、HIGH_RISK"),
+                                                    "reason", text("不开放的原因"))))),
                             Map.entry("pendingRiskItems", Map.of("type", "array", "maxItems", 20, "description", "需开发者拍板的模糊敏感写接口",
-                                    "items", Map.of("type", "object"))),
+                                    "items", Map.of("type", "object", "required", List.of("itemKey", "title", "reason"),
+                                            "properties", Map.of(
+                                                    "itemKey", text("敏感项唯一标识"),
+                                                    "moduleKey", text("所属模块编码"),
+                                                    "title", text("敏感操作中文名称"),
+                                                    "reason", text("敏感原因与风险说明"),
+                                                    "resolution", Map.of("type", "string", "enum", List.of("PENDING", "SKIP", "KEEP_WITH_APPROVAL"), "description", "处理结论，初始填 PENDING"))))),
                             Map.entry("queueItems", Map.of("type", "array", "maxItems", 30, "description", "可选的任务清单覆盖项",
-                                    "items", Map.of("type", "object"))),
+                                    "items", Map.of("type", "object", "required", List.of("title"),
+                                            "properties", Map.of(
+                                                    "title", text("任务项标题"),
+                                                    "status", Map.of("type", "string", "enum", List.of("TODO", "DOING", "DONE"), "description", "任务状态"),
+                                                    "meta", text("简短状态文案"))))),
                             Map.entry("clientEventId", text("工作记录幂等标识")),
                             Map.entry("logMessage", text("简短自然的简体中文工作进展记录")),
                             Map.entry("syncPagesToCatalog", Map.of("type", "boolean", "description", "是否将已选模块的页面与 Page Bridge 动作同步登记到页面目录"))),
@@ -407,8 +454,14 @@ final class McpPlatformIntegrationCodingTools {
                 }
             case "reachai_retrofit_record" -> {
                     Map<String, Object> command = new LinkedHashMap<>(arguments);
-                    for (String field : List.of("projectCode", "title", "objective", "planSummary")) {
-                        command.put(field, requiredText(arguments, field));
+                    command.put("projectCode", requiredText(arguments, "projectCode"));
+                    command.put("title", requiredText(arguments, "title"));
+                    for (String longField : List.of("objective", "planSummary")) {
+                        Object raw = arguments.get(longField);
+                        if (!(raw instanceof String value) || value.isBlank() || value.length() > 4000) {
+                            throw new McpDomainException("MCP_PARAMS_INVALID", longField + " must be a non-empty string (<= 4000 chars)");
+                        }
+                        command.put(longField, value.trim());
                     }
                     yield ctx.requireRetrofit().reportRecord(identity, command);
                 }

@@ -55,7 +55,7 @@ public class ProjectOnboardingMcpAdapter implements McpPlatformProjectOnboarding
         }
         onboardingLock.acquire(code);
         Map<String, Object> project = projects.getProjectByCode(code);
-        Object rawId = project == null ? null : project.get("id");
+        Object rawId = project == null ? null : project.getOrDefault("projectId", project.get("id"));
         if (!(rawId instanceof Number projectId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "项目尚未注册，请先完成首次注册授权和 SDK 注册");
         }

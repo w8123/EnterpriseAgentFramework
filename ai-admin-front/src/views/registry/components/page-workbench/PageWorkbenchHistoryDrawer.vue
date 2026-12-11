@@ -11,9 +11,9 @@ import AppDrawer from '@/components/common/AppDrawer.vue'
 import type { AiCodingTask } from '@/types/aiCodingTask'
 import type { ProjectPage, PublishedPageWorkflow } from '@/types/pageWorkbench'
 import {
-  aiCodingExecutionStatusLabel,
-  aiCodingExecutionStatusTagType,
   aiCodingProviderLabel,
+  aiCodingTaskStatusLabel,
+  aiCodingTaskStatusTagType,
 } from '@/utils/aiCodingPresentation'
 import {
   pageWorkbenchPageName,
@@ -103,10 +103,10 @@ function formatDateTime(value?: string) {
           <span>
             <span><strong>{{ taskKindLabel(task.taskKind) }}</strong><time>{{ formatDateTime(task.updatedAt) }}</time></span>
             <small>{{ aiCodingProviderLabel(task.executorProvider) }} · {{ pageWorkbenchTaskTitle(task.title, taskKindLabel(task.taskKind)) }}</small>
-            <p>{{ pageWorkbenchTaskSummary(task.lastMessage, task.objective, aiCodingExecutionStatusLabel(task.executionStatus)) }}</p>
+            <p>{{ pageWorkbenchTaskSummary(task.lastMessage, task.objective, aiCodingTaskStatusLabel(task)) }}</p>
           </span>
-          <el-tag :type="aiCodingExecutionStatusTagType(task.executionStatus)" effect="plain" size="small">
-            {{ aiCodingExecutionStatusLabel(task.executionStatus) }}
+          <el-tag :type="aiCodingTaskStatusTagType(task)" effect="plain" size="small">
+            {{ aiCodingTaskStatusLabel(task) }}
           </el-tag>
         </button>
       </div>

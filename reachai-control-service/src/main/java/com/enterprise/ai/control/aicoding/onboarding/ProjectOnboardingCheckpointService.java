@@ -1,6 +1,7 @@
 package com.enterprise.ai.control.aicoding.onboarding;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.enterprise.ai.control.aicoding.application.AiCodingTaskEventService;
 import com.enterprise.ai.control.aicoding.retrofit.ProjectRetrofitRecordContract;
 import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingClient;
 import com.enterprise.ai.control.identity.PlatformAiConnectionService;
@@ -16,6 +17,7 @@ import com.enterprise.ai.control.mcp.domain.publication.McpPublication;
 import com.enterprise.ai.control.mcp.domain.publication.McpPublicationItem;
 import com.enterprise.ai.control.mcp.domain.publication.McpPublicationItemKind;
 import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingPageCatalogPort.ActionSyncSpec;
+import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingPageCatalogPort.CatalogPageState;
 import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingPageCatalogPort.PageSyncSpec;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -83,6 +85,13 @@ public class ProjectOnboardingCheckpointService {
     public static final Set<String> RISK_RESOLUTIONS = Set.of("PENDING", "SKIP", "KEEP_WITH_APPROVAL");
 
     static final Duration DISCONNECT_TIMEOUT = Duration.ofMinutes(5);
+    public static final int SMALL_PROJECT_MAX_MODULES = 6;
+    public static final int SMALL_PROJECT_MAX_PAGES = 15;
+    public static final int SMALL_PROJECT_MAX_CAPABILITIES = 30;
+    public static final int LARGE_PROJECT_PILOT_TARGET_MODULES = 3;
+    public static final int LARGE_PROJECT_PILOT_MAX_PAGES = 10;
+    public static final int LARGE_PROJECT_PILOT_MAX_CAPABILITIES = 20;
+    public static final String BACKEND_CAPABILITY_MODE_ANNOTATION = "ANNOTATION";
     private static final int MAX_MODULES = 40;
     private static final int MAX_WORK_LOGS = 50;
     private static final DateTimeFormatter TIME_HM = DateTimeFormatter.ofPattern("HH:mm");
@@ -95,6 +104,7 @@ public class ProjectOnboardingCheckpointService {
     private McpEmployeeAccessService employeeAccessService;
     private McpPublicationApplicationService publicationService;
     private McpPublicationRepository publicationRepository;
+    private AiCodingTaskEventService aiCodingTaskEventService;
 
     @Autowired
     public ProjectOnboardingCheckpointService(ProjectOnboardingCheckpointMapper checkpointMapper,
@@ -127,6 +137,11 @@ public class ProjectOnboardingCheckpointService {
         this.publicationRepository = publicationRepository;
     }
 
+    @Autowired(required = false)
+    public void setAiCodingTaskEventService(AiCodingTaskEventService aiCodingTaskEventService) {
+        this.aiCodingTaskEventService = aiCodingTaskEventService;
+    }
+
     public record ModuleSelectionCommand(List<String> selectedModuleKeys, Boolean confirmStart, Integer expectedRevision) {
     }
 
@@ -139,6 +154,39 @@ public class ProjectOnboardingCheckpointService {
     public record WritePolicyChoice(String targetKey, String targetKind, String pageKey, String actionKey, String policy) {
     }
 
+    public record OnboardingPageProjection(String moduleKey,
+                                           String moduleName,
+                                           String moduleStatus,
+                                           boolean moduleSelected,
+                                           String pageKey,
+                                           String title,
+                                           String routePattern,
+                                           String componentPath,
+                                           String pageStatus,
+                                           boolean opened,
+                                           boolean readyToOpen,
+                                           boolean inProgress,
+                                           boolean scannedOnly) {
+    }
+
+    public record OnboardingProjectSnapshot(long projectId,
+                                            String projectCode,
+                                            String stage,
+                                            String openedBy,
+                                            LocalDateTime openedAt,
+                                            Map<String, OnboardingPageProjection> pagesByKey) {
+    }
+
+    public record CatalogPageSyncItem(String pageKey,
+                                      String moduleKey,
+                                      String moduleName,
+                                      String title,
+                                      String routePattern,
+                                      String componentPath,
+                                      boolean onboarded,
+                                      List<ActionSyncSpec> actions) {
+    }
+
     // =========================================================================
     // CONSOLE OPERATIONS
     // =========================================================================
@@ -147,7 +195,403 @@ public class ProjectOnboardingCheckpointService {
         requireProjectPermission(actor, projectCode, false);
         ProjectMeta project = requireProject(projectCode);
         ProjectOnboardingCheckpointEntity entity = findByProjectIdSafe(project.projectId());
+        if (entity != null) {
+            ensureCatalogSyncedForEntity(entity, project.businessPageUrl());
+        }
         return buildView(project, entity, LocalDateTime.now());
+    }
+
+    // =========================================================================
+    // UNIFIED CROSS-WORKBENCH PROJECTION & BIDIRECTIONAL SYNC
+    // =========================================================================
+
+    public Optional<OnboardingProjectSnapshot> readProjectSnapshot(String projectCode) {
+        if (!StringUtils.hasText(projectCode)) {
+            return Optional.empty();
+        }
+        ProjectOnboardingCheckpointEntity entity = findByProjectCodeSafe(projectCode.trim());
+        if (entity == null || entity.getProjectId() == null) {
+            return Optional.empty();
+        }
+        ObjectNode root = parseRoot(entity.getCheckpointJson());
+        String stage = StringUtils.hasText(entity.getStage()) ? entity.getStage().trim().toUpperCase(Locale.ROOT) : STAGE_NOT_STARTED;
+        Map<String, OnboardingPageProjection> pagesByKey = new LinkedHashMap<>();
+        for (JsonNode mNode : ensureArray(root, "modules")) {
+            String moduleKey = text(mNode.get("moduleKey"));
+            String moduleName = textOrDefault(mNode.get("moduleName"), moduleKey);
+            String moduleStatus = text(mNode.get("status")).toUpperCase(Locale.ROOT);
+            boolean moduleSelected = mNode.path("selected").asBoolean(false);
+            for (JsonNode pNode : mNode.path("pages")) {
+                String pageKey = text(pNode.get("pageKey"));
+                if (pageKey.isEmpty()) {
+                    continue;
+                }
+                String title = textOrDefault(pNode.get("title"), pageKey);
+                String routePattern = pNode.hasNonNull("routePattern") ? pNode.get("routePattern").asText() : null;
+                String componentPath = pNode.hasNonNull("componentPath") ? pNode.get("componentPath").asText() : null;
+                String pageStatus = text(pNode.get("status")).toUpperCase(Locale.ROOT);
+                boolean opened = "OPENED".equals(moduleStatus)
+                        || "OPENED".equals(pageStatus)
+                        || (moduleSelected && STAGE_OPENED.equals(stage));
+                boolean readyToOpen = !opened && moduleSelected
+                        && ("DONE".equals(moduleStatus) || STAGE_READY_TO_OPEN.equals(stage));
+                boolean inProgress = !opened && !readyToOpen && moduleSelected
+                        && ("QUEUED".equals(moduleStatus)
+                        || "IN_PROGRESS".equals(moduleStatus)
+                        || "RUNNING".equals(moduleStatus)
+                        || STAGE_RETROFITTING.equals(stage)
+                        || STAGE_AWAITING_RISK_CONFIRM.equals(stage));
+                boolean scannedOnly = !opened && !readyToOpen && !inProgress;
+                pagesByKey.put(pageKey, new OnboardingPageProjection(
+                        moduleKey,
+                        moduleName,
+                        moduleStatus,
+                        moduleSelected,
+                        pageKey,
+                        title,
+                        routePattern,
+                        componentPath,
+                        pageStatus,
+                        opened,
+                        readyToOpen,
+                        inProgress,
+                        scannedOnly));
+            }
+        }
+        return Optional.of(new OnboardingProjectSnapshot(
+                entity.getProjectId(),
+                entity.getProjectCode(),
+                stage,
+                entity.getOpenedBy(),
+                entity.getOpenedAt(),
+                pagesByKey));
+    }
+
+    /**
+     * Idempotently backfills any pages present in the onboarding checkpoint that are missing
+     * or stale in the canonical Page Workbench catalog ({@code control_project_page}).
+     */
+    public synchronized void ensureCatalogSynced(String projectCode) {
+        if (!StringUtils.hasText(projectCode) || pageCatalogPort == null) {
+            return;
+        }
+        ProjectOnboardingCheckpointEntity entity = findByProjectCodeSafe(projectCode.trim());
+        if (entity == null || entity.getProjectId() == null) {
+            return;
+        }
+        ensureCatalogSyncedForEntity(entity, null);
+    }
+
+    private void ensureCatalogSyncedForEntity(ProjectOnboardingCheckpointEntity entity, String knownBusinessPageUrl) {
+        if (entity == null || entity.getProjectId() == null || pageCatalogPort == null) {
+            return;
+        }
+        ObjectNode root = parseRoot(entity.getCheckpointJson());
+        ArrayNode modules = ensureArray(root, "modules");
+        if (modules.isEmpty()) {
+            return;
+        }
+        Map<String, CatalogPageState> catalogStates = pageCatalogPort.listCatalogPageStates(entity.getProjectId());
+        String stage = StringUtils.hasText(entity.getStage()) ? entity.getStage().trim().toUpperCase(Locale.ROOT) : STAGE_NOT_STARTED;
+        boolean includeOnboardedSelected = STAGE_OPENED.equals(stage);
+        boolean needsSync = false;
+        for (JsonNode mNode : modules) {
+            boolean selected = mNode.path("selected").asBoolean(false);
+            String modStatus = text(mNode.get("status")).toUpperCase(Locale.ROOT);
+            String modKey = text(mNode.get("moduleKey"));
+            String modName = text(mNode.get("moduleName"));
+            boolean modOnboarded = "OPENED".equals(modStatus)
+                    || (selected && (includeOnboardedSelected || "DONE".equals(modStatus)));
+            for (JsonNode pNode : mNode.path("pages")) {
+                String pageKey = text(pNode.get("pageKey"));
+                if (pageKey.isEmpty()) {
+                    continue;
+                }
+                boolean pageOnboarded = modOnboarded || "OPENED".equalsIgnoreCase(text(pNode.get("status")));
+                CatalogPageState existing = catalogStates.get(pageKey);
+                if (existing == null) {
+                    needsSync = true;
+                    break;
+                }
+                if (pageOnboarded && ("AI_SCAN".equalsIgnoreCase(existing.sourceType()) || existing.activeActionCount() == 0)) {
+                    needsSync = true;
+                    break;
+                }
+                if ((!modKey.isEmpty() && !StringUtils.hasText(existing.moduleKey()))
+                        || (!modName.isEmpty() && !StringUtils.hasText(existing.moduleName()))) {
+                    needsSync = true;
+                    break;
+                }
+            }
+            if (needsSync) {
+                break;
+            }
+        }
+        if (STAGE_OPENED.equals(stage) && aiCodingTaskEventService != null) {
+            try {
+                aiCodingTaskEventService.completeProjectOnboardingByWorkbench(
+                        entity.getProjectCode(),
+                        StringUtils.hasText(entity.getOpenedBy()) ? entity.getOpenedBy() : "system",
+                        "项目接入工作台已确认开放，接入任务已自动结束",
+                        entity.getOpenedAt());
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (!needsSync) {
+            return;
+        }
+        Map<String, String> policyMap = new LinkedHashMap<>();
+        for (JsonNode policyNode : ensureArray(root, "writePolicies")) {
+            String pk = text(policyNode.get("pageKey"));
+            String ak = text(policyNode.get("actionKey"));
+            String pol = text(policyNode.get("policy"));
+            if (!pk.isEmpty() && !ak.isEmpty() && !pol.isEmpty()) {
+                policyMap.put(pk + "#" + ak, pol);
+            }
+        }
+        String businessPageUrl = StringUtils.hasText(knownBusinessPageUrl)
+                ? knownBusinessPageUrl
+                : resolveBusinessPageUrlSafe(entity.getProjectCode());
+        ProjectMeta meta = new ProjectMeta(
+                entity.getProjectId(),
+                entity.getProjectCode(),
+                entity.getProjectCode(),
+                true,
+                null,
+                false,
+                null,
+                businessPageUrl);
+        syncModulePagesToCatalog(meta, root, policyMap, LocalDateTime.now(), includeOnboardedSelected);
+    }
+
+    /**
+     * Reverse-syncs a page created, scanned, or verified from Page Access Center / Embed SDK
+     * back into the project's onboarding checkpoint if one exists, keeping modules and pages 1:1.
+     */
+    public synchronized void recordCatalogPageUpsert(String projectCode, CatalogPageSyncItem item) {
+        if (!StringUtils.hasText(projectCode) || item == null || !StringUtils.hasText(item.pageKey())) {
+            return;
+        }
+        ProjectOnboardingCheckpointEntity entity = findByProjectCodeSafe(projectCode.trim());
+        if (entity == null || entity.getProjectId() == null) {
+            return;
+        }
+        ObjectNode root = parseRoot(entity.getCheckpointJson());
+        ArrayNode modules = ensureArray(root, "modules");
+        String pageKey = item.pageKey().trim();
+        String title = StringUtils.hasText(item.title()) ? item.title().trim() : pageKey;
+        String stage = StringUtils.hasText(entity.getStage()) ? entity.getStage().trim().toUpperCase(Locale.ROOT) : STAGE_NOT_STARTED;
+        String targetOnboardedStatus = STAGE_OPENED.equals(stage) ? "OPENED" : "DONE";
+
+        ObjectNode matchedModule = null;
+        ObjectNode matchedPage = null;
+        for (JsonNode mNode : modules) {
+            if (!(mNode instanceof ObjectNode mod)) continue;
+            for (JsonNode pNode : ensureArray(mod, "pages")) {
+                if (pNode instanceof ObjectNode page && pageKey.equals(text(page.get("pageKey")))) {
+                    matchedModule = mod;
+                    matchedPage = page;
+                    break;
+                }
+            }
+            if (matchedPage != null) break;
+        }
+
+        boolean changed = false;
+        if (matchedPage != null) {
+            if (!title.equals(text(matchedPage.get("title")))) {
+                matchedPage.put("title", title);
+                changed = true;
+            }
+            if (StringUtils.hasText(item.routePattern()) && !item.routePattern().trim().equals(text(matchedPage.get("routePattern")))) {
+                matchedPage.put("routePattern", item.routePattern().trim());
+                changed = true;
+            }
+            if (StringUtils.hasText(item.componentPath()) && !item.componentPath().trim().equals(text(matchedPage.get("componentPath")))) {
+                matchedPage.put("componentPath", item.componentPath().trim());
+                changed = true;
+            }
+            if (item.actions() != null && !item.actions().isEmpty()) {
+                ArrayNode nextActions = buildActionsArray(item.actions());
+                if (!nextActions.equals(matchedPage.get("actions"))) {
+                    matchedPage.set("actions", nextActions);
+                    changed = true;
+                }
+            }
+            if (item.onboarded()) {
+                String currentStatus = text(matchedPage.get("status")).toUpperCase(Locale.ROOT);
+                if (!"OPENED".equals(currentStatus) && !targetOnboardedStatus.equals(currentStatus)) {
+                    matchedPage.put("status", targetOnboardedStatus);
+                    changed = true;
+                }
+            }
+        } else {
+            String targetModKey = StringUtils.hasText(item.moduleKey()) ? item.moduleKey().trim() : "page-workbench";
+            String targetModName = StringUtils.hasText(item.moduleName())
+                    ? item.moduleName().trim()
+                    : ("page-workbench".equals(targetModKey) ? "未分组页面" : targetModKey);
+            for (JsonNode mNode : modules) {
+                if (!(mNode instanceof ObjectNode mod)) continue;
+                if (targetModKey.equals(text(mod.get("moduleKey")))
+                        || (!targetModName.isEmpty() && targetModName.equals(text(mod.get("moduleName"))))) {
+                    matchedModule = mod;
+                    break;
+                }
+            }
+            if (matchedModule == null) {
+                matchedModule = objectMapper.createObjectNode();
+                matchedModule.put("moduleKey", targetModKey);
+                matchedModule.put("moduleName", targetModName);
+                matchedModule.put("selected", item.onboarded());
+                matchedModule.put("status", item.onboarded() ? targetOnboardedStatus : "DISCOVERED");
+                matchedModule.set("pages", objectMapper.createArrayNode());
+                matchedModule.set("capabilities", objectMapper.createArrayNode());
+                modules.add(matchedModule);
+            }
+            ObjectNode newPage = objectMapper.createObjectNode();
+            newPage.put("pageKey", pageKey);
+            newPage.put("title", title);
+            if (StringUtils.hasText(item.routePattern())) {
+                newPage.put("routePattern", item.routePattern().trim());
+            }
+            if (StringUtils.hasText(item.componentPath())) {
+                newPage.put("componentPath", item.componentPath().trim());
+            }
+            newPage.put("status", item.onboarded() ? targetOnboardedStatus : "IDLE");
+            if (item.actions() != null && !item.actions().isEmpty()) {
+                newPage.set("actions", buildActionsArray(item.actions()));
+                boolean hasWrite = item.actions().stream()
+                        .anyMatch(a -> a != null && ("WRITE".equalsIgnoreCase(a.riskLevel()) || "HIGH".equalsIgnoreCase(a.riskLevel()) || a.confirmRequired()));
+                newPage.put("writeOperation", hasWrite);
+            }
+            ensureArray(matchedModule, "pages").add(newPage);
+            changed = true;
+        }
+
+        if (matchedModule != null && item.onboarded()) {
+            if (maybePromoteModuleIfAllPagesOnboarded(matchedModule, targetOnboardedStatus)) {
+                changed = true;
+            }
+        }
+        if (changed) {
+            LocalDateTime now = LocalDateTime.now();
+            persistEntity(entity, root, "page-workbench-sync", now);
+        }
+    }
+
+    /**
+     * Reverse-syncs a completed single-page onboarding workflow in Page Access Center
+     * back into the onboarding checkpoint so both surfaces show the page as onboarded.
+     */
+    public synchronized void recordSinglePageCompleted(String projectCode, String pageKey) {
+        if (!StringUtils.hasText(projectCode) || !StringUtils.hasText(pageKey)) {
+            return;
+        }
+        ProjectOnboardingCheckpointEntity entity = findByProjectCodeSafe(projectCode.trim());
+        if (entity == null || entity.getProjectId() == null) {
+            return;
+        }
+        ObjectNode root = parseRoot(entity.getCheckpointJson());
+        String key = pageKey.trim();
+        boolean changed = false;
+        for (JsonNode mNode : ensureArray(root, "modules")) {
+            if (!(mNode instanceof ObjectNode mod)) continue;
+            for (JsonNode pNode : ensureArray(mod, "pages")) {
+                if (pNode instanceof ObjectNode page && key.equals(text(page.get("pageKey")))) {
+                    if (!"OPENED".equalsIgnoreCase(text(page.get("status")))) {
+                        page.put("status", "OPENED");
+                        changed = true;
+                    }
+                    if (maybePromoteModuleIfAllPagesOnboarded(mod, "OPENED")) {
+                        changed = true;
+                    }
+                    break;
+                }
+            }
+        }
+        if (changed) {
+            LocalDateTime now = LocalDateTime.now();
+            appendWorkLog(root, "pw-done-" + key + "-" + (entity.getRevision() == null ? 1 : entity.getRevision() + 1),
+                    now, "页面接入中心已完成单页接入：" + key);
+            persistEntity(entity, root, "page-workbench-sync", now);
+        }
+    }
+
+    /**
+     * Reverse-syncs page deletion from Page Catalog / Embed Management back into the
+     * onboarding checkpoint so removed pages do not linger as ghost entries.
+     */
+    public synchronized void recordCatalogPageDeleted(String projectCode, String pageKey) {
+        if (!StringUtils.hasText(projectCode) || !StringUtils.hasText(pageKey)) {
+            return;
+        }
+        ProjectOnboardingCheckpointEntity entity = findByProjectCodeSafe(projectCode.trim());
+        if (entity == null || entity.getProjectId() == null) {
+            return;
+        }
+        ObjectNode root = parseRoot(entity.getCheckpointJson());
+        ArrayNode modules = ensureArray(root, "modules");
+        String key = pageKey.trim();
+        boolean changed = false;
+        for (int mi = modules.size() - 1; mi >= 0; mi--) {
+            JsonNode mNode = modules.get(mi);
+            if (!(mNode instanceof ObjectNode mod)) continue;
+            ArrayNode pages = ensureArray(mod, "pages");
+            for (int pi = pages.size() - 1; pi >= 0; pi--) {
+                if (key.equals(text(pages.get(pi).get("pageKey")))) {
+                    pages.remove(pi);
+                    changed = true;
+                }
+            }
+            if (changed && pages.isEmpty() && ensureArray(mod, "capabilities").isEmpty()
+                    && !"OPENED".equalsIgnoreCase(text(mod.get("status")))) {
+                modules.remove(mi);
+            }
+        }
+        if (changed) {
+            persistEntity(entity, root, "page-workbench-sync", LocalDateTime.now());
+        }
+    }
+
+    private ArrayNode buildActionsArray(List<ActionSyncSpec> actions) {
+        ArrayNode arr = objectMapper.createArrayNode();
+        for (ActionSyncSpec spec : actions) {
+            if (spec == null || !StringUtils.hasText(spec.actionKey())) continue;
+            ObjectNode aNode = objectMapper.createObjectNode();
+            aNode.put("actionKey", spec.actionKey().trim());
+            aNode.put("title", StringUtils.hasText(spec.title()) ? spec.title().trim() : spec.actionKey().trim());
+            aNode.put("riskLevel", StringUtils.hasText(spec.riskLevel()) ? spec.riskLevel().trim().toUpperCase(Locale.ROOT) : "READ");
+            aNode.put("confirmRequired", spec.confirmRequired());
+            if (StringUtils.hasText(spec.submitPolicy())) {
+                aNode.put("submitPolicy", spec.submitPolicy().trim().toUpperCase(Locale.ROOT));
+            }
+            arr.add(aNode);
+        }
+        return arr;
+    }
+
+    private static boolean maybePromoteModuleIfAllPagesOnboarded(ObjectNode mod, String targetStatus) {
+        if ("OPENED".equalsIgnoreCase(text(mod.get("status")))) {
+            return false;
+        }
+        JsonNode pagesNode = mod.get("pages");
+        if (pagesNode == null || !pagesNode.isArray() || pagesNode.isEmpty()) {
+            return false;
+        }
+        JsonNode capsNode = mod.get("capabilities");
+        if (capsNode != null && capsNode.isArray() && !capsNode.isEmpty()) {
+            // Module also has backend capabilities; leave module-level OPENED confirmation to Project Onboarding Workbench
+            return false;
+        }
+        for (JsonNode p : pagesNode) {
+            String ps = text(p.get("status")).toUpperCase(Locale.ROOT);
+            if (!"OPENED".equals(ps) && !"DONE".equals(ps)) {
+                return false;
+            }
+        }
+        mod.put("selected", true);
+        mod.put("status", targetStatus);
+        return true;
     }
 
     public synchronized Map<String, Object> updateModuleSelection(PlatformAuthenticatedSession actor,
@@ -174,18 +618,46 @@ public class ProjectOnboardingCheckpointService {
         ObjectNode root = parseRoot(entity.getCheckpointJson());
         ArrayNode modules = ensureArray(root, "modules");
         if (modules.isEmpty()) {
-            throw new IllegalStateException("WorkBuddy 尚未汇报业务模块，暂时无法选择");
+            throw new IllegalStateException("AI 编码工具尚未汇报业务模块，暂时无法选择");
         }
+        Set<String> alreadyOpenedKeys = new LinkedHashSet<>();
+        for (JsonNode item : modules) {
+            if (item instanceof ObjectNode mod && "OPENED".equals(text(mod.get("status")))) {
+                String mk = text(mod.get("moduleKey"));
+                if (!mk.isEmpty()) alreadyOpenedKeys.add(mk);
+            }
+        }
+        boolean expandingFromOpened = STAGE_OPENED.equals(entity.getStage());
+        if (expandingFromOpened && Boolean.TRUE.equals(command.confirmStart())) {
+            boolean hasNewModule = selectedSet.stream().anyMatch(k -> !alreadyOpenedKeys.contains(k));
+            if (!hasNewModule) {
+                throw new IllegalArgumentException("请至少勾选 1 个尚未接入的业务模块");
+            }
+        }
+
         List<String> selectedNames = new ArrayList<>();
+        List<String> newlyQueuedNames = new ArrayList<>();
         for (JsonNode item : modules) {
             if (item instanceof ObjectNode mod) {
                 String modKey = text(mod.get("moduleKey"));
+                String modName = textOrDefault(mod.get("moduleName"), modKey);
+                if (alreadyOpenedKeys.contains(modKey)) {
+                    // Already opened modules stay locked as OPENED during incremental expansion
+                    mod.put("selected", true);
+                    mod.put("status", "OPENED");
+                    selectedNames.add(modName);
+                    continue;
+                }
                 boolean picked = selectedSet.contains(modKey);
                 mod.put("selected", picked);
                 if (picked) {
-                    selectedNames.add(textOrDefault(mod.get("moduleName"), modKey));
-                    if ("DISCOVERED".equals(text(mod.get("status"))) || "SKIPPED".equals(text(mod.get("status")))) {
+                    selectedNames.add(modName);
+                    String currentStatus = text(mod.get("status"));
+                    if ("DISCOVERED".equals(currentStatus) || "SKIPPED".equals(currentStatus) || currentStatus.isEmpty()) {
                         mod.put("status", Boolean.TRUE.equals(command.confirmStart()) ? "QUEUED" : "DISCOVERED");
+                    }
+                    if (expandingFromOpened && Boolean.TRUE.equals(command.confirmStart())) {
+                        newlyQueuedNames.add(modName);
                     }
                 } else if ("DISCOVERED".equals(text(mod.get("status"))) || "QUEUED".equals(text(mod.get("status")))) {
                     mod.put("status", "SKIPPED");
@@ -201,9 +673,19 @@ public class ProjectOnboardingCheckpointService {
             root.put("selectionConfirmedAt", formatTime(now));
             if (STAGE_SELECTING_MODULES.equals(entity.getStage())) {
                 entity.setStage(STAGE_RETROFITTING);
+                appendWorkLog(root, "web-sel-" + now.toEpochSecond(java.time.ZoneOffset.UTC) + "-" + entity.getRevision(), now,
+                        "在页面确认接入模块（共 " + selectedNames.size() + " 个）：" + String.join("、", selectedNames));
+            } else if (expandingFromOpened) {
+                int round = root.path("incrementalRound").asInt(0) + 1;
+                root.put("incrementalRound", round);
+                entity.setStage(STAGE_RETROFITTING);
+                appendWorkLog(root, "web-inc-" + round + "-" + entity.getRevision(), now,
+                        "发起第 " + round + " 批增量接入，新增 " + newlyQueuedNames.size() + " 个模块："
+                                + String.join("、", newlyQueuedNames)
+                                + "（已开放的 " + alreadyOpenedKeys.size() + " 个模块保持运行）");
             }
-            appendWorkLog(root, "web-sel-" + now.toEpochSecond(java.time.ZoneOffset.UTC), now,
-                    "在页面确认接入模块（共 " + selectedNames.size() + " 个）：" + String.join("、", selectedNames));
+            // Keep scanned-only unselected modules synced as AI_SCAN (un-onboarded) in Page Workbench
+            syncModulePagesToCatalog(project, root, Map.of(), now, false);
         } else {
             root.put("selectionConfirmed", false);
         }
@@ -313,8 +795,8 @@ public class ProjectOnboardingCheckpointService {
             root.set("writePolicies", policyNodes);
         }
 
-        // 2. Sync selected modules' pages & Page Bridge actions into control_project_page / control_page_action
-        syncSelectedModulePagesToCatalog(project, root, policyMap, now);
+        // 2. Sync selected modules (onboarded) and remaining scanned modules (AI_SCAN, un-onboarded)
+        syncModulePagesToCatalog(project, root, policyMap, now, true);
 
         // 3. Mark selected modules as OPENED
         ArrayNode modules = ensureArray(root, "modules");
@@ -328,7 +810,7 @@ public class ProjectOnboardingCheckpointService {
 
         // 4. Provision / enable Employee MCP publication & access if MCP services are wired
         Map<String, Object> mcpOutcome = ensureEmployeeMcpEnabled(
-                project, command != null ? command.writeApprovalRequired() : null);
+                project, root, command != null ? command.writeApprovalRequired() : null);
         if (!mcpOutcome.isEmpty()) {
             root.set("employeeMcp", objectMapper.valueToTree(mcpOutcome));
         }
@@ -340,6 +822,16 @@ public class ProjectOnboardingCheckpointService {
                 "已确认开放 " + openedModules + " 个业务模块，员工 MCP 服务与页面操作正式生效");
 
         persistEntity(entity, root, username, now);
+        if (aiCodingTaskEventService != null) {
+            try {
+                aiCodingTaskEventService.completeProjectOnboardingByWorkbench(
+                        project.projectCode(),
+                        username,
+                        "已在项目接入工作台确认开放 " + openedModules + " 个业务模块，接入任务已完成",
+                        null);
+            } catch (RuntimeException ignored) {
+            }
+        }
         return buildView(project, entity, now);
     }
 
@@ -406,7 +898,7 @@ public class ProjectOnboardingCheckpointService {
             copyCleanField(repoMap, repoNode, "breakpointNote", 400);
         }
 
-        // Merge reported modules while preserving existing human selection when not explicitly set
+        // Merge reported modules while preserving existing human selection and already OPENED modules
         if (command.get("modules") instanceof List<?> rawModules) {
             if (rawModules.size() > MAX_MODULES) {
                 throw new IllegalArgumentException("单项目业务模块数量上限为 " + MAX_MODULES);
@@ -418,12 +910,33 @@ public class ProjectOnboardingCheckpointService {
             }
             boolean selectionAlreadyConfirmed = root.path("selectionConfirmed").asBoolean(false);
             ArrayNode nextModules = objectMapper.createArrayNode();
+            Set<String> seenKeys = new LinkedHashSet<>();
+            boolean anyExplicitTrue = false;
+            boolean anyExplicitFalse = false;
             for (Object item : rawModules) {
                 if (!(item instanceof Map<?, ?> modMap)) {
                     throw new IllegalArgumentException("modules[] 必须是对象");
                 }
-                nextModules.add(normalizeModuleNode(modMap, previousByKey, selectionAlreadyConfirmed));
+                if (modMap.get("selected") instanceof Boolean explicitSel) {
+                    if (explicitSel) anyExplicitTrue = true;
+                    else anyExplicitFalse = true;
+                }
+                ObjectNode normalized = normalizeModuleNode(modMap, previousByKey, selectionAlreadyConfirmed);
+                seenKeys.add(text(normalized.get("moduleKey")));
+                nextModules.add(normalized);
             }
+            // Preserve previously OPENED modules even if an incremental batch report omitted them
+            for (Map.Entry<String, JsonNode> prevEntry : previousByKey.entrySet()) {
+                if (!seenKeys.contains(prevEntry.getKey())
+                        && "OPENED".equals(text(prevEntry.getValue().get("status")))
+                        && prevEntry.getValue() instanceof ObjectNode prevObj) {
+                    ObjectNode preserved = prevObj.deepCopy();
+                    preserved.put("selected", true);
+                    preserved.put("status", "OPENED");
+                    nextModules.add(preserved);
+                }
+            }
+            applyScaleRecommendations(nextModules, selectionAlreadyConfirmed, anyExplicitTrue && anyExplicitFalse);
             root.set("modules", nextModules);
         }
 
@@ -504,9 +1017,12 @@ public class ProjectOnboardingCheckpointService {
             appendWorkLog(root, eventId != null ? eventId : "ai-" + System.nanoTime(), now, logMessage);
         }
 
-        // Sync completed pages to Page Workbench catalog when requested or when ready to open
+        // Sync completed pages to Page Workbench catalog when requested or ready to open;
+        // on initial module scan also sync scanned-only pages (AI_SCAN, 0 actions) so un-onboarded pages show clearly
         if (Boolean.TRUE.equals(command.get("syncPagesToCatalog")) || STAGE_READY_TO_OPEN.equals(entity.getStage())) {
-            syncSelectedModulePagesToCatalog(project, root, Map.of(), now);
+            syncModulePagesToCatalog(project, root, Map.of(), now, true);
+        } else if (STAGE_SELECTING_MODULES.equals(entity.getStage()) && command.get("modules") instanceof List<?>) {
+            syncModulePagesToCatalog(project, root, Map.of(), now, false);
         }
 
         entity.setToolKind(connMeta.toolKind());
@@ -604,8 +1120,11 @@ public class ProjectOnboardingCheckpointService {
         String description = ProjectRetrofitRecordContract.optionalCleanText("modules.description", stringOrNull(modMap.get("description")), 300);
 
         JsonNode prev = previousByKey.get(moduleKey);
+        boolean wasOpened = prev != null && "OPENED".equals(text(prev.get("status")));
         boolean selected;
-        if (selectionAlreadyConfirmed && prev != null && prev.has("selected")) {
+        if (wasOpened) {
+            selected = true;
+        } else if (selectionAlreadyConfirmed && prev != null && prev.has("selected")) {
             selected = prev.get("selected").asBoolean(true);
         } else if (modMap.get("selected") instanceof Boolean explicitSel) {
             selected = explicitSel;
@@ -616,9 +1135,11 @@ public class ProjectOnboardingCheckpointService {
         }
 
         String status = stringOrNull(modMap.get("status"));
-        String normalizedStatus = status == null
-                ? (prev != null ? textOrDefault(prev.get("status"), "DISCOVERED") : "DISCOVERED")
-                : status.toUpperCase(Locale.ROOT);
+        String normalizedStatus = wasOpened
+                ? "OPENED"
+                : (status == null
+                        ? (prev != null ? textOrDefault(prev.get("status"), "DISCOVERED") : "DISCOVERED")
+                        : status.toUpperCase(Locale.ROOT));
 
         ObjectNode modNode = objectMapper.createObjectNode();
         modNode.put("moduleKey", moduleKey);
@@ -626,6 +1147,11 @@ public class ProjectOnboardingCheckpointService {
         if (description != null) modNode.put("description", description);
         modNode.put("selected", selected);
         modNode.put("status", normalizedStatus);
+        if (modMap.get("recommended") instanceof Boolean explicitRec) {
+            modNode.put("recommended", explicitRec);
+        } else if (prev != null && prev.has("recommended")) {
+            modNode.put("recommended", prev.get("recommended").asBoolean(false));
+        }
 
         // Pages inside module
         ArrayNode pagesArr = objectMapper.createArrayNode();
@@ -692,37 +1218,44 @@ public class ProjectOnboardingCheckpointService {
         return modNode;
     }
 
-    private void syncSelectedModulePagesToCatalog(ProjectMeta project,
-                                                  ObjectNode root,
-                                                  Map<String, String> policyOverrides,
-                                                  LocalDateTime now) {
+    private void syncModulePagesToCatalog(ProjectMeta project,
+                                          ObjectNode root,
+                                          Map<String, String> policyOverrides,
+                                          LocalDateTime now,
+                                          boolean includeOnboardedSelected) {
         if (pageCatalogPort == null) {
             return;
         }
         List<PageSyncSpec> specs = new ArrayList<>();
         ArrayNode modules = ensureArray(root, "modules");
         for (JsonNode mNode : modules) {
-            if (!mNode.path("selected").asBoolean(false)) continue;
+            boolean selected = mNode.path("selected").asBoolean(false);
+            String modStatus = text(mNode.get("status")).toUpperCase(Locale.ROOT);
+            boolean moduleOnboarded = "OPENED".equals(modStatus)
+                    || (selected && (includeOnboardedSelected || "DONE".equals(modStatus)));
             String moduleKey = text(mNode.get("moduleKey"));
             String moduleName = text(mNode.get("moduleName"));
             for (JsonNode pNode : mNode.path("pages")) {
                 String pageKey = text(pNode.get("pageKey"));
                 String title = text(pNode.get("title"));
                 if (pageKey.isEmpty() || title.isEmpty()) continue;
+                boolean onboarded = moduleOnboarded || "OPENED".equalsIgnoreCase(text(pNode.get("status")));
 
                 List<ActionSyncSpec> actionSpecs = new ArrayList<>();
-                for (ActionSeed seed : extractPageActions(pNode)) {
-                    String overridePolicy = policyOverrides.get(pageKey + "#" + seed.actionKey());
-                    String effectivePolicy = overridePolicy != null ? overridePolicy : seed.submitPolicy();
-                    boolean confirmRequired = effectivePolicy != null
-                            ? !"AUTO".equalsIgnoreCase(effectivePolicy)
-                            : seed.confirmRequired();
-                    actionSpecs.add(new ActionSyncSpec(
-                            seed.actionKey(),
-                            seed.title(),
-                            seed.riskLevel(),
-                            confirmRequired,
-                            effectivePolicy));
+                if (onboarded) {
+                    for (ActionSeed seed : extractPageActions(pNode)) {
+                        String overridePolicy = policyOverrides.get(pageKey + "#" + seed.actionKey());
+                        String effectivePolicy = overridePolicy != null ? overridePolicy : seed.submitPolicy();
+                        boolean confirmRequired = effectivePolicy != null
+                                ? !"AUTO".equalsIgnoreCase(effectivePolicy)
+                                : seed.confirmRequired();
+                        actionSpecs.add(new ActionSyncSpec(
+                                seed.actionKey(),
+                                seed.title(),
+                                seed.riskLevel(),
+                                confirmRequired,
+                                effectivePolicy));
+                    }
                 }
                 specs.add(new PageSyncSpec(
                         moduleKey,
@@ -731,7 +1264,8 @@ public class ProjectOnboardingCheckpointService {
                         title,
                         pNode.hasNonNull("routePattern") ? pNode.get("routePattern").asText() : null,
                         pNode.hasNonNull("componentPath") ? pNode.get("componentPath").asText() : null,
-                        actionSpecs));
+                        actionSpecs,
+                        onboarded));
             }
         }
         if (!specs.isEmpty()) {
@@ -742,6 +1276,125 @@ public class ProjectOnboardingCheckpointService {
                     specs,
                     now);
         }
+    }
+
+    private void applyScaleRecommendations(ArrayNode modules,
+                                           boolean selectionAlreadyConfirmed,
+                                           boolean callerExplicitSubset) {
+        if (modules == null || modules.isEmpty()) {
+            return;
+        }
+        int totalModules = modules.size();
+        int totalPages = 0;
+        int totalCaps = 0;
+        for (JsonNode mod : modules) {
+            totalPages += mod.path("pages").size();
+            totalCaps += mod.path("capabilities").size();
+        }
+        boolean large = isLargeProject(totalModules, totalPages, totalCaps);
+        Set<String> recommendedKeys = large
+                ? computeRecommendedPilotKeys(modules, callerExplicitSubset)
+                : collectAllModuleKeys(modules);
+
+        for (JsonNode node : modules) {
+            if (!(node instanceof ObjectNode mod)) continue;
+            String key = text(mod.get("moduleKey"));
+            boolean rec = recommendedKeys.contains(key);
+            mod.put("recommended", rec);
+            if (!selectionAlreadyConfirmed && large && !callerExplicitSubset && !"OPENED".equals(text(mod.get("status")))) {
+                mod.put("selected", rec);
+            }
+        }
+    }
+
+    private static boolean isLargeProject(int totalModules, int totalPages, int totalCapabilities) {
+        return totalModules > SMALL_PROJECT_MAX_MODULES
+                || totalPages > SMALL_PROJECT_MAX_PAGES
+                || totalCapabilities > SMALL_PROJECT_MAX_CAPABILITIES;
+    }
+
+    private static Set<String> collectAllModuleKeys(ArrayNode modules) {
+        Set<String> keys = new LinkedHashSet<>();
+        for (JsonNode mod : modules) {
+            String k = text(mod.get("moduleKey"));
+            if (!k.isEmpty()) keys.add(k);
+        }
+        return keys;
+    }
+
+    private Set<String> computeRecommendedPilotKeys(ArrayNode modules, boolean honorExplicitSelection) {
+        Set<String> picked = new LinkedHashSet<>();
+        if (honorExplicitSelection) {
+            for (JsonNode mod : modules) {
+                if (mod.path("selected").asBoolean(false)) {
+                    String k = text(mod.get("moduleKey"));
+                    if (!k.isEmpty()) picked.add(k);
+                }
+            }
+            if (!picked.isEmpty()) return picked;
+        }
+        for (JsonNode mod : modules) {
+            if (mod.path("recommended").asBoolean(false)) {
+                String k = text(mod.get("moduleKey"));
+                if (!k.isEmpty()) picked.add(k);
+            }
+        }
+        if (!picked.isEmpty()) return picked;
+
+        // Deterministically pick 2–3 core modules prioritizing non-empty read-friendly modules within pilot budget
+        List<ObjectNode> ranked = new ArrayList<>();
+        for (JsonNode mod : modules) {
+            if (mod instanceof ObjectNode obj) ranked.add(obj);
+        }
+        ranked.sort((a, b) -> {
+            int scoreA = pilotScore(a);
+            int scoreB = pilotScore(b);
+            return Integer.compare(scoreB, scoreA);
+        });
+        int usedPages = 0;
+        int usedCaps = 0;
+        for (ObjectNode mod : ranked) {
+            if (picked.size() >= LARGE_PROJECT_PILOT_TARGET_MODULES) break;
+            int p = mod.path("pages").size();
+            int c = mod.path("capabilities").size();
+            if (!picked.isEmpty()
+                    && (usedPages + p > LARGE_PROJECT_PILOT_MAX_PAGES || usedCaps + c > LARGE_PROJECT_PILOT_MAX_CAPABILITIES)) {
+                continue;
+            }
+            String k = text(mod.get("moduleKey"));
+            if (!k.isEmpty()) {
+                picked.add(k);
+                usedPages += p;
+                usedCaps += c;
+            }
+        }
+        if (picked.isEmpty() && !ranked.isEmpty()) {
+            String firstKey = text(ranked.get(0).get("moduleKey"));
+            if (!firstKey.isEmpty()) picked.add(firstKey);
+        }
+        return picked;
+    }
+
+    private static int pilotScore(ObjectNode mod) {
+        int pages = mod.path("pages").size();
+        int caps = mod.path("capabilities").size();
+        int readCaps = 0;
+        int writeCaps = 0;
+        for (JsonNode cap : mod.path("capabilities")) {
+            String se = text(cap.get("sideEffect"));
+            if ("WRITE".equalsIgnoreCase(se) || "IRREVERSIBLE".equalsIgnoreCase(se)) {
+                writeCaps++;
+            } else {
+                readCaps++;
+            }
+        }
+        int score = 0;
+        if (pages > 0 && caps > 0) score += 30;
+        else if (pages > 0 || caps > 0) score += 10;
+        score += Math.min(readCaps, 6) * 4;
+        score -= Math.min(writeCaps, 6);
+        if (pages > LARGE_PROJECT_PILOT_MAX_PAGES || caps > LARGE_PROJECT_PILOT_MAX_CAPABILITIES) score -= 25;
+        return score;
     }
 
     private record ActionSeed(String actionKey, String title, String riskLevel, boolean confirmRequired, String submitPolicy) {
@@ -775,7 +1428,7 @@ public class ProjectOnboardingCheckpointService {
         return seeds;
     }
 
-    private Map<String, Object> ensureEmployeeMcpEnabled(ProjectMeta project, Boolean writeApprovalRequired) {
+    private Map<String, Object> ensureEmployeeMcpEnabled(ProjectMeta project, ObjectNode root, Boolean writeApprovalRequired) {
         if (employeeAccessService == null || publicationService == null || publicationRepository == null) {
             return Map.of();
         }
@@ -783,44 +1436,71 @@ public class ProjectOnboardingCheckpointService {
             Optional<McpEmployeeAccess> existingAccess = employeeAccessService.findByProjectCode(project.projectCode());
             McpPublication publication = null;
             if (existingAccess.isPresent()) {
-                publication = publicationRepository.findById(existingAccess.get().publicationId()).orElse(null);
+                McpPublication bound = publicationRepository.findById(existingAccess.get().publicationId()).orElse(null);
+                if (bound != null && bound.currentRevisionId() != null) {
+                    publication = bound;
+                }
             }
             if (publication == null) {
-                String candidateName = project.projectCode() + "-employee";
-                McpPublicationRepository.Page found = publicationRepository.findPage(candidateName, null, 20, 0);
+                McpPublicationRepository.Page found = publicationRepository.findPage(project.projectCode(), null, 50, 0);
+                // Prefer an already-published publication for this project (e.g. created from Retrofit Records)
                 publication = found.items().stream()
-                        .filter(p -> candidateName.equalsIgnoreCase(p.name()))
+                        .filter(p -> p.currentRevisionId() != null
+                                && p.name() != null
+                                && p.name().toLowerCase(Locale.ROOT).startsWith(project.projectCode().toLowerCase(Locale.ROOT)))
                         .findFirst()
                         .orElse(null);
                 if (publication == null) {
-                    publication = publicationService.create(candidateName, project.projectName() + " 员工 AI 工具服务");
+                    String candidateName = project.projectCode() + "-employee";
+                    publication = found.items().stream()
+                            .filter(p -> candidateName.equalsIgnoreCase(p.name()))
+                            .findFirst()
+                            .orElse(null);
+                    if (publication == null) {
+                        publication = publicationService.create(candidateName, project.projectName() + " 员工 AI 工具服务");
+                    }
                 }
             }
 
-            // Attach accepted project capabilities if not already present
+            // Attach accepted project HTTP tools and SDK business methods if not already present
             Set<String> existingRefs = new LinkedHashSet<>();
             for (McpPublicationItem item : publicationRepository.findItems(publication.id())) {
                 existingRefs.add(item.sourceRef());
             }
-            List<Map<String, Object>> tools = loadProjectAcceptedTools(project.projectId());
-            for (Map<String, Object> tool : tools) {
-                String toolName = firstNonBlank(tool.get("toolName"), tool.get("name"));
+            boolean addedAny = false;
+            List<Map<String, Object>> httpTools = loadProjectAcceptedTools(project.projectId());
+            for (Map<String, Object> tool : httpTools) {
+                String toolName = firstNonBlank(tool.get("keySlug"), tool.get("toolName"), tool.get("name"));
                 String risk = firstNonBlank(tool.get("riskLevel"), tool.get("sideEffect"), "READ");
                 if (toolName != null && !existingRefs.contains(toolName) && !"IRREVERSIBLE".equalsIgnoreCase(risk)) {
                     try {
                         publicationService.addItem(publication.id(), McpPublicationItemKind.CAPABILITY, toolName, null, null, null);
                         existingRefs.add(toolName);
+                        addedAny = true;
                     } catch (RuntimeException ignored) {
                     }
                 }
             }
-            if (!existingRefs.isEmpty()) {
+            for (Map<String, Object> method : loadProjectAcceptedBusinessMethods(project.projectId(), root)) {
+                if (!"ACCEPTED".equalsIgnoreCase(firstNonBlank(method.get("state")))) continue;
+                String invocationName = firstNonBlank(method.get("invocationName"));
+                String risk = firstNonBlank(method.get("sideEffect"), "READ");
+                if (invocationName != null && !existingRefs.contains(invocationName) && !"IRREVERSIBLE".equalsIgnoreCase(risk)) {
+                    try {
+                        publicationService.addItem(publication.id(), McpPublicationItemKind.CAPABILITY, invocationName, null, null, null);
+                        existingRefs.add(invocationName);
+                        addedAny = true;
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            }
+            if (!existingRefs.isEmpty() && (publication.currentRevisionId() == null || addedAny)) {
                 try {
                     publicationService.publish(publication.id(), false);
                 } catch (RuntimeException ignored) {
                 }
             }
-            McpEmployeeAccess saved = employeeAccessService.save(
+            McpEmployeeAccess saved = employeeAccessService.bindProjectPublication(
                     publication.id(),
                     project.projectId(),
                     project.projectCode(),
@@ -836,6 +1516,34 @@ public class ProjectOnboardingCheckpointService {
         } catch (RuntimeException ignored) {
             return Map.of();
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> loadProjectAcceptedBusinessMethods(long projectId, ObjectNode root) {
+        if (root == null) return List.of();
+        List<String> names = new ArrayList<>();
+        for (JsonNode mod : ensureArray(root, "modules")) {
+            if (!mod.path("selected").asBoolean(false)) continue;
+            for (JsonNode cap : mod.path("capabilities")) {
+                String name = text(cap.get("name"));
+                if (!name.isEmpty()) names.add(name);
+            }
+        }
+        if (names.isEmpty()) return List.of();
+        try {
+            Map<String, Object> resp = capabilityClient.getBusinessMethodStates(projectId, names);
+            if (resp != null && resp.get("items") instanceof List<?> rawItems) {
+                List<Map<String, Object>> result = new ArrayList<>();
+                for (Object item : rawItems) {
+                    if (item instanceof Map<?, ?> m) {
+                        result.add((Map<String, Object>) m);
+                    }
+                }
+                return result;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return List.of();
     }
 
     private List<Map<String, Object>> loadProjectAcceptedTools(long projectId) {
@@ -871,7 +1579,8 @@ public class ProjectOnboardingCheckpointService {
         List<Map<String, Object>> writeOperations = buildWriteOperationsSummary(modules, toMapList(root.get("writePolicies")));
 
         int progressPercent = computeProgressPercent(stage, modules);
-        String resumePrompt = buildResumePrompt(project.projectCode(), stage);
+        Map<String, Object> scopeGuidance = buildScopeGuidance(root, modules);
+        String resumePrompt = buildResumePrompt(project.projectCode(), stage, modules);
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("project", project.toMap());
@@ -885,6 +1594,7 @@ public class ProjectOnboardingCheckpointService {
         out.put("disconnectTimeoutMinutes", DISCONNECT_TIMEOUT.toMinutes());
         out.put("progressPercent", progressPercent);
         out.put("selectionConfirmed", root.path("selectionConfirmed").asBoolean(false));
+        out.put("scopeGuidance", scopeGuidance);
         out.put("repoContext", root.has("repoContext") ? objectMapper.convertValue(root.get("repoContext"), Map.class) : Map.of());
         out.put("modules", modules);
         out.put("excludedItems", excludedItems);
@@ -949,7 +1659,7 @@ public class ProjectOnboardingCheckpointService {
                 queue.add(queueRow("DONE", mn, STAGE_OPENED.equals(stage) ? "已开放" : pCount + "页 · " + cCount + "接口"));
             } else if (pendingRiskModules.contains(mk)) {
                 queue.add(queueRow("WARN", mn + "（含敏感接口待确认）", "待确认"));
-            } else if ("IN_PROGRESS".equals(mst)) {
+            } else if ("IN_PROGRESS".equals(mst) || "RUNNING".equals(mst)) {
                 queue.add(queueRow(disconnected ? "WARN" : "DOING", mn, disconnected ? "断点已保存" : "接入中"));
             } else {
                 queue.add(queueRow("TODO", mn, "剩余"));
@@ -981,9 +1691,39 @@ public class ProjectOnboardingCheckpointService {
             String modName = String.valueOf(mod.getOrDefault("moduleName", modKey));
             if (mod.get("pages") instanceof List<?> pages) {
                 for (Object po : pages) {
-                    if (po instanceof Map<?, ?> pm && Boolean.TRUE.equals(pm.get("writeOperation"))) {
-                        String pk = String.valueOf(pm.get("pageKey"));
-                        String pt = String.valueOf(pm.get("title"));
+                    if (!(po instanceof Map<?, ?> pm)) continue;
+                    String pk = String.valueOf(pm.get("pageKey"));
+                    String pt = String.valueOf(pm.get("title"));
+                    boolean addedExplicit = false;
+                    if (pm.get("actions") instanceof List<?> actions && !actions.isEmpty()) {
+                        for (Object ao : actions) {
+                            if (!(ao instanceof Map<?, ?> am)) continue;
+                            Object riskObj = am.get("riskLevel");
+                            String risk = riskObj == null ? "READ" : String.valueOf(riskObj);
+                            boolean writeLike = "WRITE".equalsIgnoreCase(risk)
+                                    || "HIGH".equalsIgnoreCase(risk)
+                                    || Boolean.TRUE.equals(am.get("confirmRequired"));
+                            if (!writeLike) continue;
+                            String ak = String.valueOf(am.get("actionKey"));
+                            Object titleObj = am.get("title");
+                            String at = titleObj == null ? ak : String.valueOf(titleObj);
+                            String defaultPolicy = am.get("submitPolicy") != null
+                                    ? String.valueOf(am.get("submitPolicy")) : "PAGE_CONFIRM";
+                            String targetKey = pk + "#" + ak;
+                            Map<String, Object> row = new LinkedHashMap<>();
+                            row.put("targetKey", targetKey);
+                            row.put("targetKind", "PAGE_ACTION");
+                            row.put("moduleKey", modKey);
+                            row.put("moduleName", modName);
+                            row.put("pageKey", pk);
+                            row.put("actionKey", ak);
+                            row.put("title", pt + " · " + at);
+                            row.put("policy", policyByTarget.getOrDefault(targetKey, defaultPolicy));
+                            items.add(row);
+                            addedExplicit = true;
+                        }
+                    }
+                    if (!addedExplicit && Boolean.TRUE.equals(pm.get("writeOperation"))) {
                         String targetKey = pk + "#submitForm";
                         Map<String, Object> row = new LinkedHashMap<>();
                         row.put("targetKey", targetKey);
@@ -1000,7 +1740,9 @@ public class ProjectOnboardingCheckpointService {
             }
             if (mod.get("capabilities") instanceof List<?> caps) {
                 for (Object co : caps) {
-                    if (co instanceof Map<?, ?> cm && "WRITE".equalsIgnoreCase(String.valueOf(cm.get("sideEffect")))) {
+                    if (!(co instanceof Map<?, ?> cm)) continue;
+                    String se = String.valueOf(cm.get("sideEffect"));
+                    if ("WRITE".equalsIgnoreCase(se) || "IRREVERSIBLE".equalsIgnoreCase(se)) {
                         String cn = String.valueOf(cm.get("name"));
                         String ct = String.valueOf(cm.get("title"));
                         String targetKey = "cap:" + cn;
@@ -1009,6 +1751,7 @@ public class ProjectOnboardingCheckpointService {
                         row.put("targetKind", "CAPABILITY");
                         row.put("moduleKey", modKey);
                         row.put("moduleName", modName);
+                        row.put("sideEffect", se.toUpperCase(Locale.ROOT));
                         row.put("title", ct);
                         row.put("policy", policyByTarget.getOrDefault(targetKey, "WRITE_APPROVAL"));
                         items.add(row);
@@ -1038,17 +1781,115 @@ public class ProjectOnboardingCheckpointService {
         };
     }
 
-    private static String buildStartPrompt(String projectCode) {
-        return "帮我把当前仓库接入 ReachAI 项目 " + projectCode
-                + "：先完成 SDK 与前端页面桥底座连接，再扫描业务模块并汇报到平台检查点（reachai_onboarding_checkpoint_report），按确认的模块分批接入页面操作与后端接口。";
+    private Map<String, Object> buildScopeGuidance(ObjectNode root, List<Map<String, Object>> modules) {
+        int totalModules = modules.size();
+        int totalPages = 0;
+        int totalCaps = 0;
+        int selectedModules = 0;
+        int openedModules = 0;
+        int queuedModules = 0;
+        int remainingModules = 0;
+        int remainingPages = 0;
+        int remainingCaps = 0;
+        List<String> recommendedKeys = new ArrayList<>();
+
+        for (Map<String, Object> mod : modules) {
+            int pCount = mod.get("pages") instanceof List<?> l ? l.size() : 0;
+            int cCount = mod.get("capabilities") instanceof List<?> l ? l.size() : 0;
+            totalPages += pCount;
+            totalCaps += cCount;
+            boolean sel = Boolean.TRUE.equals(mod.get("selected"));
+            String st = String.valueOf(mod.getOrDefault("status", "DISCOVERED"));
+            if (Boolean.TRUE.equals(mod.get("recommended"))) {
+                Object mk = mod.get("moduleKey");
+                if (mk != null) recommendedKeys.add(String.valueOf(mk));
+            }
+            if (sel) {
+                selectedModules++;
+                if ("OPENED".equals(st)) {
+                    openedModules++;
+                } else if (!"DONE".equals(st)) {
+                    queuedModules++;
+                }
+            } else {
+                remainingModules++;
+                remainingPages += pCount;
+                remainingCaps += cCount;
+            }
+        }
+        boolean large = isLargeProject(totalModules, totalPages, totalCaps);
+        if (recommendedKeys.isEmpty() && !modules.isEmpty()) {
+            ArrayNode modArr = ensureArray(root, "modules");
+            recommendedKeys.addAll(large ? computeRecommendedPilotKeys(modArr, false) : collectAllModuleKeys(modArr));
+        }
+
+        String summary;
+        if (totalModules == 0) {
+            summary = "等待扫描识别系统业务模块。";
+        } else if (!large) {
+            summary = String.format("小项目（共 %d 个核心模块 · %d 张页面 · %d 个接口，在 %d 模块 / %d 页面 / %d 接口阈值内）：建议本次一次完成全量接入。",
+                    totalModules, totalPages, totalCaps,
+                    SMALL_PROJECT_MAX_MODULES, SMALL_PROJECT_MAX_PAGES, SMALL_PROJECT_MAX_CAPABILITIES);
+        } else {
+            summary = String.format("大项目（共 %d 个核心模块 · %d 张页面 · %d 个接口）：已先完成全量模块、页面与接口清单扫描；建议首批接入 %d 个核心模块跑通闭环，其余模块暂不生成代码（页面展示为「未接入」），后续可随时分批继续接入。",
+                    totalModules, totalPages, totalCaps, recommendedKeys.size());
+        }
+
+        Map<String, Object> thresholds = new LinkedHashMap<>();
+        thresholds.put("maxModules", SMALL_PROJECT_MAX_MODULES);
+        thresholds.put("maxPages", SMALL_PROJECT_MAX_PAGES);
+        thresholds.put("maxCapabilities", SMALL_PROJECT_MAX_CAPABILITIES);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("projectScale", large ? "LARGE" : "SMALL");
+        out.put("recommendedMode", large ? "PILOT_INCREMENTAL" : "FULL");
+        out.put("backendCapabilityMode", BACKEND_CAPABILITY_MODE_ANNOTATION);
+        out.put("thresholds", thresholds);
+        out.put("totalModules", totalModules);
+        out.put("totalPages", totalPages);
+        out.put("totalCapabilities", totalCaps);
+        out.put("selectedModulesCount", selectedModules);
+        out.put("openedModulesCount", openedModules);
+        out.put("queuedModulesCount", queuedModules);
+        out.put("remainingModulesCount", remainingModules);
+        out.put("remainingPagesCount", remainingPages);
+        out.put("remainingCapabilitiesCount", remainingCaps);
+        out.put("recommendedModuleKeys", recommendedKeys);
+        out.put("incrementalRound", root.path("incrementalRound").asInt(0));
+        out.put("summary", summary);
+        return out;
     }
 
-    private static String buildResumePrompt(String projectCode, String stage) {
+    private static String buildStartPrompt(String projectCode) {
+        return "帮我把当前仓库接入 ReachAI 项目 " + projectCode
+                + "：先完成 SDK 与前端页面桥底座连接，再扫描全部业务模块、页面路由与后端接口清单并汇报到平台检查点（reachai_onboarding_checkpoint_report）。"
+                + "若项目在 6 模块 / 15 页面 / 30 接口以内则建议全量接入；超过阈值则仅默认预选 2~3 个核心试点模块，其余模块只保留扫描清单不生成注解与页面桥代码。后端暂统一采用 @ReachCapability 外观类。";
+    }
+
+    private static String buildResumePrompt(String projectCode, String stage, List<Map<String, Object>> modules) {
         if (STAGE_NOT_STARTED.equals(stage)) {
             return buildStartPrompt(projectCode);
         }
+        List<String> queuedNames = new ArrayList<>();
+        int openedCount = 0;
+        for (Map<String, Object> mod : modules) {
+            if (!Boolean.TRUE.equals(mod.get("selected"))) continue;
+            String st = String.valueOf(mod.getOrDefault("status", ""));
+            if ("OPENED".equals(st)) {
+                openedCount++;
+            } else if ("QUEUED".equals(st) || "IN_PROGRESS".equals(st) || "RUNNING".equals(st)) {
+                queuedNames.add(String.valueOf(mod.getOrDefault("moduleName", mod.getOrDefault("moduleKey", ""))));
+            }
+        }
+        if (openedCount > 0 && !queuedNames.isEmpty()) {
+            return "继续增量接入 ReachAI 项目 " + projectCode
+                    + "：请先调用 reachai_onboarding_checkpoint 读取平台最新检查点，仅针对本次新增勾选的待接入模块（"
+                    + String.join("、", queuedNames)
+                    + "，status=QUEUED）补齐后端 @ReachCapability 注解与前端 Page Bridge，不要改动已开放（OPENED）的 "
+                    + openedCount + " 个模块，也不要为未勾选的仅扫描模块生成代码；全部编译与 SDK 同步通过后汇报 stage=\"READY_TO_OPEN\"。";
+        }
         return "继续接入 ReachAI 项目 " + projectCode
-                + "：请先调用 reachai_onboarding_checkpoint 读取平台已保存的进度与模块选择，从断点处继续完成剩余模块，不要重复扫描已完成的模块。";
+                + "：请先调用 reachai_onboarding_checkpoint 读取平台已保存的进度与模块选择，仅针对已选中的模块从断点继续完成接入，未勾选的仅扫描模块不要生成代码，也不要重复扫描已完成的模块。";
     }
 
     private void appendWorkLog(ObjectNode root, String eventId, LocalDateTime now, String message) {
@@ -1099,6 +1940,35 @@ public class ProjectOnboardingCheckpointService {
                 return null;
             }
             throw dbErr;
+        }
+    }
+
+    private ProjectOnboardingCheckpointEntity findByProjectCodeSafe(String projectCode) {
+        if (!StringUtils.hasText(projectCode)) {
+            return null;
+        }
+        try {
+            return checkpointMapper.selectOne(Wrappers.<ProjectOnboardingCheckpointEntity>lambdaQuery()
+                    .eq(ProjectOnboardingCheckpointEntity::getProjectCode, projectCode.trim())
+                    .last("LIMIT 1"));
+        } catch (DataAccessException dbErr) {
+            String msg = dbErr.getMessage() == null ? "" : dbErr.getMessage();
+            if (msg.contains("control_project_onboarding_checkpoint") && (msg.contains("doesn't exist") || msg.contains("no such table"))) {
+                return null;
+            }
+            throw dbErr;
+        }
+    }
+
+    private String resolveBusinessPageUrlSafe(String projectCode) {
+        if (!StringUtils.hasText(projectCode) || capabilityClient == null) {
+            return null;
+        }
+        try {
+            Map<String, Object> raw = capabilityClient.getProjectByCode(projectCode.trim());
+            return raw == null ? null : firstNonBlank(raw.get("businessPageUrl"));
+        } catch (RuntimeException ignored) {
+            return null;
         }
     }
 
@@ -1163,7 +2033,7 @@ public class ProjectOnboardingCheckpointService {
         } catch (FeignException.NotFound notFound) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有找到项目：" + trimmed);
         }
-        Object idObj = raw == null ? null : raw.get("id");
+        Object idObj = raw == null ? null : raw.getOrDefault("projectId", raw.get("id"));
         if (!(idObj instanceof Number projectId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有找到项目：" + trimmed);
         }

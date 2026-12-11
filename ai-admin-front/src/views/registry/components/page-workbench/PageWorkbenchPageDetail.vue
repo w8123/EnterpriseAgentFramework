@@ -84,6 +84,7 @@ const emit = defineEmits<{
   history: [page: ProjectPage]
   refresh: []
   online: [workflow: PublishedPageWorkflow]
+  openWorkbench: [moduleKey?: string]
   taskRefresh: [taskId: string]
   taskAnswer: [taskId: string, questionId: string, answer: string]
   taskReissue: [taskId: string]
@@ -319,6 +320,7 @@ const flowNavNodes = computed<FlowNavNode[]>(() => {
   const readiness = props.readiness
 
   const foundationDone = props.page.resources.length > 0
+    || props.page.actions.length > 0
     || (!unavailable && (
       completedSteps >= 1
       || Boolean(stage && stage !== 'GOAL_SELECTION')
@@ -862,6 +864,24 @@ function openDiagnostics() {
       </div>
 
         <template v-else-if="activeCapabilityWorkspace === 'goals'">
+        <aside
+          v-if="!goalsLocked && journey.statusLabel === '该页面未接入'"
+          class="page-detail-unonboarded-banner"
+          role="status"
+        >
+          <div>
+            <strong>该页面未接入（仅扫描建档）</strong>
+            <p>当前页面尚未生成页面操作桥与后端能力代码；推荐前往「项目接入工作台」勾选所属业务模块统一接入，也可直接在下方描述目标发起单页接入。</p>
+          </div>
+          <el-button
+            type="primary"
+            plain
+            @click="emit('openWorkbench', page.moduleKey)"
+          >
+            前往项目接入工作台接入所属模块
+            <el-icon><ArrowRight /></el-icon>
+          </el-button>
+        </aside>
         <header
           class="page-detail-stage-heading"
           :class="{ 'is-retarget': retargetMode, 'is-locked': goalsLocked }"
@@ -1276,7 +1296,7 @@ function openDiagnostics() {
 
         <template v-else>
         <header class="page-detail-stage-heading">
-          <h2>页面能力已上线</h2>
+          <h2>{{ workflow ? '页面能力已上线' : '页面已通过项目接入工作台接入' }}</h2>
         </header>
         <section class="journey-stage-workspace is-complete">
           <div class="journey-stage-introduction">
@@ -1284,21 +1304,26 @@ function openDiagnostics() {
               ><el-icon><CircleCheck /></el-icon
             ></span>
             <div>
-              <small>页面能力已上线</small>
+              <small>{{ workflow ? '页面能力已上线' : '项目接入工作台 · 已开放' }}</small>
               <h2>{{ journey.title }}</h2>
               <p>{{ journey.message }}</p>
             </div>
           </div>
           <article class="completed-evidence-card">
             <el-icon><CircleCheck /></el-icon
-            ><span
+            ><span v-if="workflow"
               ><strong>真实业务验收已经通过</strong
               ><small
-                >{{ workflow ? `${workflow.workflowName} ${workflow.workflowVersion} · 页面操作与浏览器证据已归档` : '已完成精确版本验收' }}</small
+                >{{ `${workflow.workflowName} ${workflow.workflowVersion} · 页面操作与浏览器证据已归档` }}</small
+              ></span
+            ><span v-else
+              ><strong>所属业务模块已在项目接入工作台开放</strong
+              ><small
+                >已登记 {{ page.actions.length }} 个可执行页面操作，可直接服务嵌入式页面助手与员工 AI 工具协同；如需专属编排，可切换至「接入目标」补充页面工作流。</small
               ></span
             >
           </article>
-          <dl class="completed-capability-metrics">
+          <dl v-if="workflow" class="completed-capability-metrics">
             <div>
               <dt>在线页面操作</dt>
               <dd>{{ page.actions.length }} 个</dd>
@@ -1309,7 +1334,21 @@ function openDiagnostics() {
             </div>
             <div>
               <dt>RunOps Trace</dt>
-              <dd>{{ workflow?.latestTraceId ? '可回放' : '尚无线上调用' }}</dd>
+              <dd>{{ workflow.latestTraceId ? '可回放' : '尚无线上调用' }}</dd>
+            </div>
+          </dl>
+          <dl v-else class="completed-capability-metrics">
+            <div>
+              <dt>在线页面操作</dt>
+              <dd>{{ page.actions.length }} 个</dd>
+            </div>
+            <div>
+              <dt>接入方式</dt>
+              <dd>项目接入工作台</dd>
+            </div>
+            <div>
+              <dt>专属页面工作流</dt>
+              <dd>未配置（按需扩展）</dd>
             </div>
           </dl>
           <footer>
@@ -1319,6 +1358,13 @@ function openDiagnostics() {
               @click="emit('online', workflow)"
               >查看在线能力<el-icon><ArrowRight /></el-icon
             ></el-button>
+            <template v-else>
+              <el-button type="primary" @click="openActionWorkspace"
+                >查看页面操作 ({{ page.actions.length }})<el-icon><ArrowRight /></el-icon
+              ></el-button>
+              <el-button plain @click="openDebugWorkspace">在线调试操作</el-button>
+              <el-button plain @click="emit('openWorkbench', page.moduleKey)">前往项目接入工作台</el-button>
+            </template>
           </footer>
         </section>
         </template>

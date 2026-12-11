@@ -202,6 +202,194 @@ class ProjectOnboardingCheckpointServiceTest {
                 "logMessage", "使用了令牌 rpi_0123456789abcdef0123456789abcdef")));
     }
 
+    @Test
+    void writeOperationsPreserveExplicitPageActionsAndIrreversibleCapabilities() {
+        ConnectionIdentity wb = identity(10L, "alice", 55L, "CODEX");
+        Map<String, Object> view = service.reportFromMcp(wb, Map.of(
+                "projectCode", "yudao-erp",
+                "stage", "SELECTING_MODULES",
+                "modules", List.of(Map.of(
+                        "moduleKey", "order",
+                        "moduleName", "订单管理",
+                        "selected", true,
+                        "pages", List.of(Map.of(
+                                "pageKey", "mall.orderDetail",
+                                "title", "订单详情",
+                                "writeOperation", true,
+                                "actions", List.of(
+                                        Map.of("actionKey", "viewOrder", "title", "查看订单", "riskLevel", "READ"),
+                                        Map.of("actionKey", "cancelOrder", "title", "取消订单", "riskLevel", "HIGH", "confirmRequired", true)))),
+                        "capabilities", List.of(
+                                Map.of("name", "order.list", "title", "订单列表", "sideEffect", "READ"),
+                                Map.of("name", "order.create", "title", "创建订单", "sideEffect", "WRITE"),
+                                Map.of("name", "order.cancel", "title", "取消订单", "sideEffect", "IRREVERSIBLE"))))));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> writeOps = (List<Map<String, Object>>) view.get("writeOperations");
+        List<String> keys = writeOps.stream().map(item -> String.valueOf(item.get("targetKey"))).toList();
+        assertTrue(keys.contains("mall.orderDetail#cancelOrder"));
+        assertFalse(keys.contains("mall.orderDetail#submitForm"));
+        assertTrue(keys.contains("cap:order.create"));
+        assertTrue(keys.contains("cap:order.cancel"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void autoSelectsPilotSubsetForLargeProjectSyncsUnonboardedPagesAndSupportsIncrementalExpansion() {
+        ConnectionIdentity wb = identity(10L, "alice", 55L, "CODEX");
+        PlatformAuthenticatedSession dev = wb.session();
+
+        // Build a LARGE project with 8 modules (> 6 threshold), each with 2 pages + 2 capabilities
+        List<Map<String, Object>> largeModules = new ArrayList<>();
+        for (int i = 1; i <= 8; i++) {
+            largeModules.add(Map.of(
+                    "moduleKey", "mod-" + i,
+                    "moduleName", "业务模块" + i,
+                    "selected", true,
+                    "pages", List.of(
+                            Map.of("pageKey", "mod" + i + ".list", "title", "模块" + i + "列表页", "routePattern", "/mod-" + i + "/list", "writeOperation", false),
+                            Map.of("pageKey", "mod" + i + ".detail", "title", "模块" + i + "详情页", "routePattern", "/mod-" + i + "/detail", "writeOperation", i > 4)),
+                    "capabilities", List.of(
+                            Map.of("name", "mod" + i + ".list", "title", "查询模块" + i, "sideEffect", "READ"),
+                            Map.of("name", "mod" + i + ".save", "title", "保存模块" + i, "sideEffect", i > 4 ? "WRITE" : "READ"))));
+        }
+
+        Map<String, Object> reported = service.reportFromMcp(wb, Map.of(
+                "projectCode", "yudao-erp",
+                "stage", "SELECTING_MODULES",
+                "modules", largeModules));
+
+        Map<String, Object> guidance = (Map<String, Object>) reported.get("scopeGuidance");
+        assertEquals("LARGE", guidance.get("projectScale"));
+        assertEquals("PILOT_INCREMENTAL", guidance.get("recommendedMode"));
+        assertEquals("ANNOTATION", guidance.get("backendCapabilityMode"));
+        assertEquals(8, guidance.get("totalModules"));
+        assertEquals(16, guidance.get("totalPages"));
+        assertEquals(16, guidance.get("totalCapabilities"));
+
+        List<String> recommendedKeys = (List<String>) guidance.get("recommendedModuleKeys");
+        assertTrue(recommendedKeys.size() >= 1 && recommendedKeys.size() <= 3,
+                "Large project should recommend 1-3 pilot modules, got: " + recommendedKeys);
+        assertEquals(recommendedKeys.size(), guidance.get("selectedModulesCount"));
+        assertEquals(8 - recommendedKeys.size(), guidance.get("remainingModulesCount"));
+
+        // All 16 scanned pages are synced as AI_SCAN with 0 actions so Page Workbench shows 「该页面未接入」
+        assertEquals(16, pagesStore.size());
+        assertTrue(pagesStore.stream().allMatch(p -> "AI_SCAN".equals(p.getSourceType())));
+        assertEquals(0, actionsStore.size());
+
+        // Batch 1: confirm pilot modules (mod-1, mod-2) -> retrofit -> OPENED
+        service.updateModuleSelection(dev, "yudao-erp", new ModuleSelectionCommand(List.of("mod-1", "mod-2"), true, 1));
+        service.reportFromMcp(wb, Map.of("projectCode", "yudao-erp", "stage", "READY_TO_OPEN"));
+        Map<String, Object> openedBatch1 = service.confirmAndOpen(dev, "yudao-erp", new OpenConfirmationCommand(List.of(), true, null));
+        assertEquals("OPENED", openedBatch1.get("stage"));
+
+        long onboardedPagesAfterBatch1 = pagesStore.stream().filter(p -> "AI_ONBOARDING".equals(p.getSourceType())).count();
+        long scannedOnlyPagesAfterBatch1 = pagesStore.stream().filter(p -> "AI_SCAN".equals(p.getSourceType())).count();
+        assertEquals(4, onboardedPagesAfterBatch1);
+        assertEquals(12, scannedOnlyPagesAfterBatch1);
+        Map<String, Object> gAfterBatch1 = (Map<String, Object>) openedBatch1.get("scopeGuidance");
+        assertEquals(2, gAfterBatch1.get("openedModulesCount"));
+        assertEquals(6, gAfterBatch1.get("remainingModulesCount"));
+        assertEquals(12, gAfterBatch1.get("remainingPagesCount"));
+
+        // Incremental Batch 2 from OPENED: must reject if no new module selected
+        assertThrows(IllegalArgumentException.class, () -> service.updateModuleSelection(
+                dev, "yudao-erp", new ModuleSelectionCommand(List.of("mod-1", "mod-2"), true, null)));
+
+        // Pick mod-3 as incremental batch -> transitions to RETROFITTING while keeping mod-1 & mod-2 OPENED
+        Map<String, Object> batch2 = service.updateModuleSelection(
+                dev, "yudao-erp", new ModuleSelectionCommand(List.of("mod-3"), true, null));
+        assertEquals("RETROFITTING", batch2.get("stage"));
+        String incPrompt = String.valueOf(batch2.get("resumePrompt"));
+        assertTrue(incPrompt.contains("业务模块3"));
+        assertTrue(incPrompt.contains("不要改动已开放"));
+
+        List<Map<String, Object>> batch2Modules = (List<Map<String, Object>>) batch2.get("modules");
+        assertEquals("OPENED", batch2Modules.stream().filter(m -> "mod-1".equals(m.get("moduleKey"))).findFirst().orElseThrow().get("status"));
+        assertEquals("OPENED", batch2Modules.stream().filter(m -> "mod-2".equals(m.get("moduleKey"))).findFirst().orElseThrow().get("status"));
+        assertEquals("QUEUED", batch2Modules.stream().filter(m -> "mod-3".equals(m.get("moduleKey"))).findFirst().orElseThrow().get("status"));
+
+        // Even if AI reports only mod-3 during batch 2, mod-1 & mod-2 stay OPENED
+        service.reportFromMcp(wb, Map.of(
+                "projectCode", "yudao-erp",
+                "stage", "READY_TO_OPEN",
+                "modules", List.of(Map.of(
+                        "moduleKey", "mod-3",
+                        "moduleName", "业务模块3",
+                        "status", "DONE",
+                        "pages", List.of(
+                                Map.of("pageKey", "mod3.list", "title", "模块3列表页", "routePattern", "/mod-3/list", "writeOperation", false, "status", "DONE"),
+                                Map.of("pageKey", "mod3.detail", "title", "模块3详情页", "routePattern", "/mod-3/detail", "writeOperation", false, "status", "DONE")),
+                        "capabilities", List.of(
+                                Map.of("name", "mod3.list", "title", "查询模块3", "sideEffect", "READ", "status", "DONE"))))));
+        Map<String, Object> openedBatch2 = service.confirmAndOpen(dev, "yudao-erp", new OpenConfirmationCommand(List.of(), true, null));
+        assertEquals("OPENED", openedBatch2.get("stage"));
+        long onboardedPagesAfterBatch2 = pagesStore.stream().filter(p -> "AI_ONBOARDING".equals(p.getSourceType())).count();
+        assertEquals(6, onboardedPagesAfterBatch2);
+        Map<String, Object> gAfterBatch2 = (Map<String, Object>) openedBatch2.get("scopeGuidance");
+        assertEquals(3, gAfterBatch2.get("openedModulesCount"));
+        assertEquals(1, gAfterBatch2.get("incrementalRound"));
+    }
+
+    @Test
+    void ensureCatalogSyncedBackfillsMissingUnonboardedPagesAndReverseSyncsSinglePageChanges() {
+        ConnectionIdentity wb = identity(1L, "alice", 10L, "WORKBUDDY");
+        PlatformAuthenticatedSession dev = wb.session();
+
+        service.reportFromMcp(wb, Map.of(
+                "projectCode", "yudao-erp",
+                "stage", "SELECTING_MODULES",
+                "modules", List.of(
+                        Map.of(
+                                "moduleKey", "order",
+                                "moduleName", "订单管理",
+                                "selected", true,
+                                "pages", List.of(Map.of("pageKey", "order.list", "title", "订单列表", "routePattern", "/orders", "writeOperation", false)),
+                                "capabilities", List.of(Map.of("name", "orderList", "title", "查询订单", "sideEffect", "READ"))),
+                        Map.of(
+                                "moduleKey", "user-profile",
+                                "moduleName", "个人中心",
+                                "selected", false,
+                                "pages", List.of(
+                                        Map.of("pageKey", "user.profile", "title", "个人中心", "routePattern", "/user", "writeOperation", false),
+                                        Map.of("pageKey", "user.setting", "title", "账号设置", "routePattern", "/setting", "writeOperation", true)),
+                                "capabilities", List.of()))));
+        service.updateModuleSelection(dev, "yudao-erp", new ModuleSelectionCommand(List.of("order"), true, 1));
+        service.reportFromMcp(wb, Map.of("projectCode", "yudao-erp", "stage", "READY_TO_OPEN"));
+        service.confirmAndOpen(dev, "yudao-erp", new OpenConfirmationCommand(List.of(), false, null));
+
+        // Simulate legacy project where unselected module pages were never written to control_project_page
+        pagesStore.removeIf(p -> p.getPageKey().startsWith("user."));
+        assertEquals(1, pagesStore.size());
+
+        service.ensureCatalogSynced("yudao-erp");
+        assertEquals(3, pagesStore.size());
+        assertEquals("AI_SCAN", pagesStore.stream().filter(p -> "user.profile".equals(p.getPageKey())).findFirst().orElseThrow().getSourceType());
+        assertEquals("AI_SCAN", pagesStore.stream().filter(p -> "user.setting".equals(p.getPageKey())).findFirst().orElseThrow().getSourceType());
+
+        var snap = service.readProjectSnapshot("yudao-erp").orElseThrow();
+        assertTrue(snap.pagesByKey().get("order.list").opened());
+        assertTrue(snap.pagesByKey().get("user.profile").scannedOnly());
+
+        // Reverse sync: completing both pages of user-profile (which has 0 backend caps) promotes them in checkpoint
+        service.recordSinglePageCompleted("yudao-erp", "user.profile");
+        var snapMid = service.readProjectSnapshot("yudao-erp").orElseThrow();
+        assertTrue(snapMid.pagesByKey().get("user.profile").opened());
+        assertTrue(snapMid.pagesByKey().get("user.setting").scannedOnly());
+
+        service.recordSinglePageCompleted("yudao-erp", "user.setting");
+        var snapAfter = service.readProjectSnapshot("yudao-erp").orElseThrow();
+        assertTrue(snapAfter.pagesByKey().get("user.setting").opened());
+
+        // Reverse sync: adding a manual page and then deleting it stays in sync with checkpoint
+        service.recordCatalogPageUpsert("yudao-erp", new ProjectOnboardingCheckpointService.CatalogPageSyncItem(
+                "extra.help", "help", "帮助中心", "帮助首页", "/help", "src/views/Help.vue", false, List.of()));
+        assertTrue(service.readProjectSnapshot("yudao-erp").orElseThrow().pagesByKey().containsKey("extra.help"));
+
+        service.recordCatalogPageDeleted("yudao-erp", "extra.help");
+        assertFalse(service.readProjectSnapshot("yudao-erp").orElseThrow().pagesByKey().containsKey("extra.help"));
+    }
+
     private ConnectionIdentity identity(long userId, String username, long connectionId, String toolKind) {
         PlatformUserEntity user = new PlatformUserEntity();
         user.setId(userId);

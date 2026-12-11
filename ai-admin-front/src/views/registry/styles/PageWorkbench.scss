@@ -8922,3 +8922,81 @@
     text-align: left;
   }
 }
+
+.page-access-card.is-unonboarded {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--status-warning) 30%, var(--border-subtle));
+  background: color-mix(in srgb, var(--surface-glass-control) 86%, var(--status-warning) 4%);
+}
+
+.page-access-card.is-unonboarded .page-access-card__state em {
+  color: var(--status-warning);
+  background: color-mix(in srgb, var(--status-warning) 12%, transparent);
+}
+
+.page-map-card.is-unonboarded {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--status-warning) 30%, var(--border-subtle));
+}
+
+.page-map-card.is-unonboarded .page-map-card__heading small {
+  color: var(--status-warning);
+  background: color-mix(in srgb, var(--status-warning) 12%, transparent);
+}
+
+.page-map-card.is-complete .page-map-card__heading small {
+  color: var(--status-success);
+  background: color-mix(in srgb, var(--status-success) 12%, transparent);
+}
+
+.page-access-scope__list.is-modules button.is-module-complete > span::before,
+.page-access-scope__list.is-modules button.is-module-active > span::before,
+.page-access-scope__list.is-modules button.is-module-unonboarded > span::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 7px;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+
+.page-access-scope__list.is-modules button.is-module-complete > span::before {
+  background: var(--status-success);
+}
+
+.page-access-scope__list.is-modules button.is-module-active > span::before {
+  background: var(--brand-primary);
+}
+
+.page-access-scope__list.is-modules button.is-module-unonboarded > span::before {
+  background: var(--status-warning);
+}
+
+.page-detail-unonboarded-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 14px;
+  padding: 12px 16px;
+  border: 1px dashed color-mix(in srgb, var(--status-warning) 38%, var(--border-subtle));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--status-warning) 7%, var(--surface-glass-control));
+}
+
+.page-detail-unonboarded-banner strong {
+  display: block;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.page-detail-unonboarded-banner p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.published-list--pages {
+  margin-bottom: 16px;
+}

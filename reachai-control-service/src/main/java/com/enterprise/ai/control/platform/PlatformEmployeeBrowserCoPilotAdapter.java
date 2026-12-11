@@ -251,6 +251,10 @@ public class PlatformEmployeeBrowserCoPilotAdapter implements McpEmployeeBrowser
                     av.put("confirmRequired", !"AUTO".equalsIgnoreCase(policy) && act.confirmRequired());
                     avList.add(av);
                 }
+                if (avList.isEmpty() && "AI_SCAN".equalsIgnoreCase(page.sourceType())) {
+                    // Scanned-only un-onboarded pages stay visible in admin workbench, not in employee AI tools
+                    continue;
+                }
                 Map<String, Object> pv = new LinkedHashMap<>();
                 pv.put("pageKey", page.pageKey());
                 pv.put("title", page.name());
@@ -656,7 +660,8 @@ public class PlatformEmployeeBrowserCoPilotAdapter implements McpEmployeeBrowser
         try {
             Map<String, Object> raw = capabilityClient.getProjectByCode(projectCode);
             if (raw != null) {
-                Long pid = raw.get("id") instanceof Number n ? n.longValue() : defaultId;
+                Object idVal = raw.getOrDefault("projectId", raw.get("id"));
+                Long pid = idVal instanceof Number n ? n.longValue() : defaultId;
                 String name = firstNonBlank(str(raw.get("name")), defaultName);
                 String url = str(raw.get("businessPageUrl"));
                 return new ProjectLookupMeta(pid, name, url);

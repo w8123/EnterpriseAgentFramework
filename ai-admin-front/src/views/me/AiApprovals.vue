@@ -10,7 +10,7 @@
       description="指派给你的工作流人工确认，以及 AI 申请的业务写入、配置修改和发布，核对后再批准。"
     />
 
-    <LiquidGlassTabs v-model="tab" source="wallpaper">
+    <LiquidGlassTabs v-model="tab" source="wallpaper" @tab-change="onTabChange">
       <el-tab-pane name="workflows">
         <template #label>
           工作流审批<span v-if="workflowPending" class="ai-approvals__count">{{ workflowPending }}</span>
@@ -25,7 +25,7 @@
         <template #label>
           员工提交的<span v-if="employeePending" class="ai-approvals__count">{{ employeePending }}</span>
         </template>
-        <McpWriteApprovalList v-if="tab === 'employees'" @pending-count="employeePending = $event ?? 0" />
+        <McpWriteApprovalList v-if="tab === 'employees'" @pending-count="onEmployeePendingCount" />
       </el-tab-pane>
 
       <el-tab-pane name="mine">
@@ -57,7 +57,7 @@
                   <strong>{{ approvalSubject(approval) }}</strong>
                   <el-tag size="small" :type="approvalStatusType(approval.status)" effect="plain">{{ approvalStatusLabel(approval.status) }}</el-tag>
                 </div>
-                <p>{{ connectionName(approval.connectionId) }} · 调用编号 {{ approval.invocationId }}</p>
+                <p>申请编号 #{{ approval.id }} · {{ connectionName(approval.connectionId) }} · 调用编号 {{ approval.invocationId }}</p>
                 <small>申请于 {{ formatTime(approval.createdAt) }} · 审核有效期至 {{ formatTime(approval.expiresAt) }}</small>
               </div>
               <LiquidGlassButton v-if="approval.status === 'PENDING'" type="primary" @click="openReview(approval)">审核</LiquidGlassButton>
@@ -122,7 +122,13 @@
           <dd>{{ isRegistryEnrollment ? reviewed.arguments.projectCode : isKnowledgeChunk ? `第 ${Number(chunkBefore?.chunkIndex ?? 0) + 1} 段（切片 #${reviewed.arguments.chunkId}，文件 ${reviewed.arguments.fileId}）` : isBusinessSystem ? (systemBefore ? `${systemBefore.name ?? ''}（${systemBefore.projectCode ?? ''}，#${reviewed.arguments.projectId}）` : '新业务系统') : isIdentityMapping ? identityTargetText : isAgentWorkflowPublish ? `${reviewed.arguments.agentName ?? reviewed.arguments.agentId}（线上配置 #${reviewed.arguments.activeConfigVersionId}${reviewed.arguments.projectCode ? `，${reviewed.arguments.projectCode}` : ''}）` : isPageDelivery ? `${reviewed.arguments.taskId}（${reviewed.arguments.projectCode}）` : isMemoryErasure ? `${reviewed.arguments.runtimeUserId}（租户 ${reviewed.arguments.tenantId}）` : isCredentialChange ? `${credentialBefore?.name ?? ''}（${credentialBefore?.credentialRef ?? ''}，#${reviewed.arguments.credentialId}）` : isApiGraphChange ? (reviewed.arguments.operation === 'REGENERATE' ? `#${reviewed.arguments.projectId}` : `#${reviewed.arguments.edgeId}（项目 #${reviewed.arguments.projectId}）`) : isEmbedChange ? `${embedBefore?.name ?? embedBefore?.appKey ?? ''}（#${reviewed.arguments.targetId}，${embedBefore?.projectCode ?? ''}）` : isCapabilityReview ? `${capabilityChange?.qualifiedName ?? ''}（变更 #${reviewed.arguments.diffItemId}，${reviewed.arguments.projectCode}）` : isKnowledgeDelete ? `${deleteBase?.name ?? ''}（${reviewed.arguments.kbCode}，${deleteBase?.projectCode ?? deleteBase?.scope ?? ''}）` : isHttpConnection ? `${httpConnectionBefore?.qualifiedName ?? ''}（#${reviewed.arguments.apiId}，${httpConnectionBefore?.projectCode ?? ''}）` : isAgentLifecycle ? `${lifecycleAgent?.name ?? ''}（${reviewed.arguments.agentId}，当前${lifecycleAgent?.enabled === false ? '已停用' : '已启用'}）` : isBusinessIndex ? `${indexBefore?.indexName ?? ''}（${reviewed.arguments.indexCode}）` : isAccountChange ? accountTargetText : isRunReplay ? `${replaySource?.agentName ?? replaySource?.agentId ?? ''}（运行 ${reviewed.arguments.traceId}，版本 ${replaySource?.agentConfigVersionId ?? ''}）` : isAutomation ? (automationBefore ? `${automationBefore.name ?? ''}（${reviewed.arguments.automationKey}，修订 ${automationBefore.revision}，当前${automationBefore.status}）` : `新自动化 ${automationAfter?.name ?? ''}`) : isMcpPublication ? `${mcpPublication?.name ?? ''}（#${reviewed.arguments.publicationId}，当前${mcpPublication?.state ?? ''}）` : isProviderAccount ? (accountBefore ? `${accountBefore.name ?? ''}（${accountBefore.provider ?? ''}，引用模型 ${accountBefore.instanceCount ?? 0} 个）` : `新账号 ${accountAfter?.name ?? ''}（${accountAfter?.provider ?? ''}）`) : isModelInstance ? (modelBefore ? `${modelBefore.name ?? ''}（${reviewed.arguments.modelId}）` : `新模型 ${modelAfter?.name ?? ''}`) : isToolAcl ? (reviewed.arguments.aclId ? `规则 #${reviewed.arguments.aclId}` : '新规则') : isSkillGovernance ? `${reviewed.arguments.displayName ?? ''}（${reviewed.arguments.publisher}/${reviewed.arguments.name}）` : isKnowledgeImport ? `${reviewed.arguments.fileName ?? ''}（知识库 ${reviewed.arguments.knowledgeBaseCode}）` : isKnowledgeSettings ? `${knowledgeReview?.name ?? ''}（${reviewed.arguments.kbCode}）` : isWorkflowPublication ? `${workflowDefinition?.name ?? ''}（${reviewed.arguments.workflowId}）` : isAgentPublication ? `${publicationIdentity?.name ?? ''}（${reviewed.arguments.agentId}）`
             : isPageAssistantSync || isWorkflowRollback ? `${reviewed.arguments.workflowName ?? ''}（${reviewed.arguments.workflowId}）`
             : reviewed.action === 'HTTP_API_WRITE' ? reviewed.arguments.qualifiedName : reviewed.subject }}</dd>
-          <template v-if="isRegistryEnrollment"><dt>接收令牌的 AI 连接</dt><dd>{{ connectionName(reviewed.connectionId) }}</dd></template>
+          <template v-if="isRegistryEnrollment">
+            <dt>申请编号</dt><dd>#{{ reviewed.id }}</dd>
+            <dt>接收令牌的 AI 连接</dt><dd>{{ connectionName(reviewed.connectionId) }}</dd>
+            <template v-if="reviewed.arguments.name"><dt>项目名称</dt><dd>{{ reviewed.arguments.name }}</dd></template>
+            <template v-if="reviewed.arguments.baseUrl"><dt>业务后端地址</dt><dd>{{ reviewed.arguments.baseUrl }}</dd></template>
+            <template v-if="reviewed.arguments.sdkLanguage"><dt>SDK 技术栈</dt><dd>{{ reviewed.arguments.sdkLanguage }}</dd></template>
+          </template>
           <template v-if="isKnowledgeSettings">
             <dt>管理范围</dt><dd>{{ knowledgeReview?.resource.scope === 'PROJECT' ? '项目' : knowledgeReview?.resource.scope === 'WORKSPACE' ? '工作空间' : knowledgeReview ? '共享' : '无法读取' }}</dd>
             <dt>工作空间</dt><dd>{{ knowledgeReview?.resource.workspaceId ?? '无法读取' }}</dd>
@@ -428,8 +434,26 @@ function resolveInitialTab(): 'workflows' | 'employees' | 'mine' {
 }
 
 // 有深链参数或有指派给自己的工作流审批时优先打开对应标签；否则沿用默认页。
+const hasExplicitInitialTab = Boolean(focusedInteractionId.value || readQueryValue('tab'))
+const userPickedTab = ref(false)
 const tab = ref<'workflows' | 'employees' | 'mine'>(resolveInitialTab())
 const employeePending = ref(0)
+const employeePendingLoaded = ref(false)
+function onTabChange() {
+  userPickedTab.value = true
+}
+function onEmployeePendingCount(count: number | null) {
+  employeePending.value = count ?? 0
+  employeePendingLoaded.value = true
+  maybeFocusPendingMineTab()
+}
+function maybeFocusPendingMineTab() {
+  if (hasExplicitInitialTab || userPickedTab.value) return
+  if (tab.value === 'employees' && employeePendingLoaded.value && employeePending.value === 0
+      && workflowPending.value === 0 && minePending.value > 0) {
+    tab.value = 'mine'
+  }
+}
 const mineFilter = ref<'pending' | 'all'>('pending')
 const connections = ref<PlatformAiConnection[]>([])
 const approvals = ref<PlatformAiApproval[]>([])
@@ -1025,7 +1049,10 @@ async function loadApprovals() {
   approvalsError.value = ''
   try {
     const { data } = await listPlatformAiApprovals()
-    if (generation === approvalGeneration && owner === ownerId.value) approvals.value = data
+    if (generation === approvalGeneration && owner === ownerId.value) {
+      approvals.value = data
+      maybeFocusPendingMineTab()
+    }
   } catch {
     if (generation === approvalGeneration && owner === ownerId.value) approvalsError.value = '审核列表加载失败，请刷新重试。'
   } finally {
@@ -1180,7 +1207,7 @@ function formatTime(value?: string | null) {
   border: 1px solid var(--border-divider);
   border-radius: var(--radius-sm);
 
-  button { padding: 6px 12px; border: 0; color: var(--text-secondary); font-size: 13px; background: transparent; cursor: pointer; }
+  button { padding: 6px 12px; border: 0; color: var(--text-secondary); font-size: 13px; white-space: nowrap; background: transparent; cursor: pointer; }
   button + button { border-left: 1px solid var(--border-divider); }
   button.active { color: var(--brand-primary); font-weight: 600; background: var(--surface-glass-inset); }
 }

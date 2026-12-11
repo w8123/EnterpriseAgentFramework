@@ -12,6 +12,7 @@
         <MetricStrip presentation="inline" source="wallpaper" :items="metricItems" aria-label="页面接入指标" />
       </template>
       <template #actions>
+        <LiquidGlassButton source="wallpaper" :icon="Monitor" @click="goPageAccessCenter">页面接入中心</LiquidGlassButton>
         <LiquidGlassButton source="wallpaper" :icon="ChatDotRound" @click="goSessionAudit">嵌入式会话审计</LiquidGlassButton>
         <LiquidGlassButton source="wallpaper" :icon="Lock" @click="openCredentialDrawer">嵌入授权</LiquidGlassButton>
       </template>
@@ -58,7 +59,10 @@
           v-for="page in filteredPages"
           :key="page.pageKey"
           class="project-list-card"
-          :class="{ 'is-active': page.pageKey === selectedPageKey && actionDrawerVisible }"
+          :class="{
+            'is-active': page.pageKey === selectedPageKey && actionDrawerVisible,
+            'is-unonboarded-page': isUnonboardedPage(page),
+          }"
           @click="selectPage(page.pageKey)"
         >
           <div class="project-list-card__header">
@@ -69,7 +73,8 @@
               <h3>{{ page.name || page.pageKey }}</h3>
               <code>{{ page.pageKey }}</code>
             </div>
-            <CommonStatusTag :status="page.status" />
+            <el-tag v-if="isUnonboardedPage(page)" type="warning" effect="plain" size="small">该页面未接入</el-tag>
+            <CommonStatusTag v-else :status="page.status" />
           </div>
 
           <p class="project-list-card__description">
@@ -82,14 +87,20 @@
               <small>动作</small>
             </span>
             <span>
-              <strong class="embed-ops-card-time">{{ formatRelativeTime(page.lastSeenAt) }}</strong>
-              <small>最近上报</small>
+              <strong class="embed-ops-card-time">{{ isUnonboardedPage(page) ? '仅扫描建档' : formatRelativeTime(page.lastSeenAt) }}</strong>
+              <small>{{ isUnonboardedPage(page) ? '接入状态' : '最近上报' }}</small>
             </span>
           </div>
 
           <div class="project-list-card__footer">
-            <el-button link type="primary" size="small" @click.stop="selectPage(page.pageKey)">动作详情</el-button>
-            <el-button link type="primary" size="small" @click.stop="previewPage(page)">预览</el-button>
+            <template v-if="isUnonboardedPage(page)">
+              <el-button link type="primary" size="small" @click.stop="goOnboardingForPage(page)">去工作台接入</el-button>
+              <el-button link type="primary" size="small" @click.stop="goPageAccessCenterForPage(page)">页面接入中心</el-button>
+            </template>
+            <template v-else>
+              <el-button link type="primary" size="small" @click.stop="selectPage(page.pageKey)">动作详情</el-button>
+              <el-button link type="primary" size="small" @click.stop="previewPage(page)">预览</el-button>
+            </template>
             <el-button
               v-if="canWriteProject"
               link
@@ -397,6 +408,30 @@ const activeActionCount = computed(() => {
   return pageActionCatalog.value.filter((action) => action.status === 'ACTIVE').length
 })
 
+function parsePageMeta(page: PageRegistryView): Record<string, unknown> {
+  if (!page.metadataJson) return {}
+  try {
+    const parsed = JSON.parse(page.metadataJson)
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function isUnonboardedPage(page: PageRegistryView): boolean {
+  const meta = parsePageMeta(page)
+  if (meta.onboarded === false) return true
+  return meta.sourceType === 'AI_SCAN' && actionCount(page.pageKey) === 0
+}
+
+const onboardedPageCount = computed(() => {
+  return pageRegistry.value.filter((page) => !isUnonboardedPage(page)).length
+})
+
+const unonboardedPageCount = computed(() => {
+  return pageRegistry.value.filter((page) => isUnonboardedPage(page)).length
+})
+
 const lastSeenAt = computed(() => {
   const values = [
     ...pageRegistry.value.map((page) => page.lastSeenAt),
@@ -411,10 +446,19 @@ const metricItems = computed<MetricStripItem[]>(() => [
   {
     key: 'pages',
     label: '已接入页面',
-    value: pageRegistry.value.length,
+    value: onboardedPageCount.value,
     iconKey: 'agent-page',
     tone: 'brand',
   },
+  ...(unonboardedPageCount.value > 0
+    ? [{
+        key: 'unonboarded-pages',
+        label: '未接入（仅扫描）',
+        value: unonboardedPageCount.value,
+        iconKey: 'agent-page' as const,
+        tone: 'warning' as const,
+      }]
+    : []),
   {
     key: 'actions',
     label: '页面动作',
@@ -542,6 +586,34 @@ function goSessionAudit() {
   })
 }
 
+function goPageAccessCenter() {
+  if (!currentProjectCode.value) return
+  router.push({
+    name: 'PageAssistantWizard',
+    params: { projectCode: currentProjectCode.value },
+  })
+}
+
+function goPageAccessCenterForPage(page: PageRegistryView) {
+  if (!currentProjectCode.value) return
+  router.push({
+    name: 'PageAssistantWizard',
+    params: { projectCode: currentProjectCode.value },
+    query: page.id ? { pageId: String(page.id) } : undefined,
+  })
+}
+
+function goOnboardingForPage(page: PageRegistryView) {
+  if (!currentProjectCode.value) return
+  const meta = parsePageMeta(page)
+  const moduleKey = typeof meta.moduleKey === 'string' && meta.moduleKey.trim() ? meta.moduleKey.trim() : undefined
+  router.push({
+    name: 'SdkAccessWizard',
+    params: { projectCode: currentProjectCode.value },
+    query: moduleKey ? { expandModule: moduleKey } : undefined,
+  })
+}
+
 function selectPage(pageKey: string) {
   selectedPageKey.value = pageKey
   actionDrawerVisible.value = true
@@ -632,6 +704,12 @@ onMounted(loadCatalog)
 .embed-ops-shell :deep(.project-list-card.is-active) {
   border-color: var(--border-focus);
   box-shadow: var(--glass-rim-double), inset 3px 0 0 var(--brand-on-surface);
+}
+
+.embed-ops-shell :deep(.project-list-card.is-unonboarded-page) {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--status-warning) 35%, var(--border-glass-edge));
+  background: color-mix(in srgb, var(--surface-glass-inset) 88%, var(--status-warning) 4%);
 }
 
 .embed-ops-card-time {

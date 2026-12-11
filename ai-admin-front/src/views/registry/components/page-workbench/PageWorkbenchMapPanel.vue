@@ -31,6 +31,7 @@ const props = defineProps<{
   journeys: PageAccessJourney[]
   summary: PageAccessCenterSummary
   modules: PageModuleView[]
+  initialModule?: string
   loading?: boolean
 }>()
 
@@ -41,10 +42,19 @@ const emit = defineEmits<{
   refresh: []
 }>()
 
-const activeModule = ref('__all__')
+const activeModule = ref(props.initialModule || '__all__')
 const activeStatus = ref<StatusFilter>('ALL')
 const keyword = ref('')
 const viewMode = ref<ViewMode>('list')
+
+watch(
+  () => props.initialModule,
+  (nextModule) => {
+    if (nextModule && props.modules.some((m) => m.key === nextModule)) {
+      activeModule.value = nextModule
+    }
+  },
+)
 
 const journeyMap = computed(() => new Map(props.journeys.map((item) => [item.pageKey, item])))
 const journeyOrder = computed(() => new Map(props.journeys.map((item, index) => [item.pageKey, index])))
@@ -128,7 +138,22 @@ function statusMatched(journey?: PageAccessJourney) {
 }
 
 function statusClass(journey?: PageAccessJourney) {
-  return journey ? `is-${journey.status.toLowerCase().replace('_', '-')}` : 'is-unavailable'
+  if (!journey) return 'is-unavailable'
+  const base = `is-${journey.status.toLowerCase().replace('_', '-')}`
+  return journey.statusLabel === '该页面未接入' ? `${base} is-unonboarded` : base
+}
+
+function moduleToneClass(moduleKey: string) {
+  const modulePages = props.pages.filter((page) => (page.moduleKey || '__ungrouped__') === moduleKey)
+  if (!modulePages.length) return ''
+  const moduleJourneys = modulePages
+    .map((page) => journeyMap.value.get(page.pageKey))
+    .filter(Boolean) as PageAccessJourney[]
+  if (!moduleJourneys.length) return ''
+  if (moduleJourneys.every((item) => item.status === 'COMPLETE')) return 'is-module-complete'
+  if (moduleJourneys.some((item) => item.status === 'ACTIVE' || item.status === 'ACTION_REQUIRED')) return 'is-module-active'
+  if (moduleJourneys.every((item) => item.statusLabel === '该页面未接入')) return 'is-module-unonboarded'
+  return ''
 }
 
 function completedSteps(journey?: PageAccessJourney) {
@@ -189,7 +214,7 @@ function actionMetaLabel(page: ProjectPage) {
           <button
             v-for="module in modules"
             :key="module.key"
-            :class="{ 'is-active': activeModule === module.key }"
+            :class="[moduleToneClass(module.key), { 'is-active': activeModule === module.key }]"
             type="button"
             @click="activeModule = module.key"
           >
@@ -311,7 +336,7 @@ function actionMetaLabel(page: ProjectPage) {
           <button
             v-for="page in filteredPages"
             :key="page.id"
-            class="page-map-card"
+            :class="['page-map-card', statusClass(journeyMap.get(page.pageKey))]"
             type="button"
             @click="emit('detail', page)"
           >
@@ -322,15 +347,15 @@ function actionMetaLabel(page: ProjectPage) {
             <span class="page-map-card__body">
               <span class="page-map-card__heading">
                 <strong>{{ pageWorkbenchPageName(page) }}</strong>
-                <small>{{ pageWorkbenchSourceLabel(page.sourceType) }}</small>
+                <small>{{ journeyMap.get(page.pageKey)?.statusLabel || pageWorkbenchSourceLabel(page.sourceType) }}</small>
               </span>
               <span class="page-map-card__route">{{ page.routePattern || page.pageKey }}</span>
               <span class="page-map-card__meta">
-                <span>{{ relatedContentLabel(page) }}</span>
+                <span>{{ pageWorkbenchModuleName(page.moduleName, page.moduleKey) }} · {{ relatedContentLabel(page) }}</span>
                 <span>{{ actionMetaLabel(page) }}</span>
               </span>
               <span class="page-map-card__more">
-                查看详情
+                {{ journeyMap.get(page.pageKey)?.statusLabel === '该页面未接入' ? '查看或接入' : '查看详情' }}
                 <el-icon><ArrowRight /></el-icon>
               </span>
             </span>

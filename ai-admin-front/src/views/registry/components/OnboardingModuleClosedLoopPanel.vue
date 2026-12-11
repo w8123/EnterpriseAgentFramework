@@ -15,7 +15,9 @@
         <div class="onboarding-action-bar__summary">
           <span class="onboarding-opened-tag">✓ 已开放</span>
           <span>
-            已开放 <strong>{{ selectedModulesCount }}</strong> 个业务模块（{{ openedPagesCount }} 张页面 · {{ openedCapabilitiesCount }} 个接口）
+            已开放 <strong>{{ openedModulesCount }}</strong>
+            <template v-if="modules.length > openedModulesCount"> / {{ modules.length }}</template>
+            个业务模块（已接入 {{ openedPagesCount }} 张页面 · {{ openedCapabilitiesCount }} 个接口<template v-if="remainingPagesCount > 0">，另有 <strong>{{ remainingPagesCount }}</strong> 张页面未接入</template>）
             <template v-if="checkpoint?.openedBy"> · 确认人 {{ checkpoint.openedBy }}</template>
           </span>
         </div>
@@ -25,10 +27,17 @@
             size="small"
             link
             data-testid="toggle-opened-modules-btn"
-            :aria-expanded="openedModulesExpanded"
-            @click="openedModulesExpanded = !openedModulesExpanded"
+            :aria-expanded="openedModulesExpanded || incrementalExpanding"
+            @click="toggleOpenedModules"
           >
-            {{ openedModulesExpanded ? '收起模块' : '查看模块' }}
+            {{ openedModulesExpanded || incrementalExpanding ? '收起模块' : '查看模块' }}
+            <span
+              v-if="!(openedModulesExpanded || incrementalExpanding) && remainingModules.length > 0"
+              class="onboarding-remaining-pill"
+              data-testid="remaining-modules-pill"
+            >
+              {{ remainingModules.length }} 个未接入
+            </span>
           </LiquidGlassButton>
           <LiquidGlassButton
             v-if="allWorkLogs.length > 0"
@@ -45,34 +54,73 @@
         </div>
       </div>
 
-      <div v-if="openedModulesExpanded && modules.length > 0" class="onboarding-opened-card__body">
-        <div v-if="excludedItems.length > 0" class="onboarding-opened-card__meta">
+      <div v-if="(openedModulesExpanded || incrementalExpanding) && modules.length > 0" class="onboarding-opened-card__body">
+        <div
+          v-if="(remainingModules.length > 0 && canWrite) || excludedItems.length > 0"
+          class="onboarding-opened-card__meta"
+        >
+          <div class="onboarding-opened-card__meta-left">
+            <span v-if="remainingModules.length > 0 && !incrementalExpanding" class="onboarding-opened-card__hint">
+              另有 {{ remainingModules.length }} 个业务模块仅完成扫描建档，可按需批量接入（同步前端页面与后端能力）
+            </span>
+            <LiquidGlassButton
+              v-if="excludedItems.length > 0"
+              size="small"
+              link
+              aria-haspopup="dialog"
+              data-testid="open-excluded-btn"
+              @click="excludedDialogVisible = true"
+            >
+              已跳过 {{ excludedItems.length }} 项底层/敏感接口
+            </LiquidGlassButton>
+          </div>
           <LiquidGlassButton
+            v-if="remainingModules.length > 0 && canWrite"
             size="small"
-            link
-            aria-haspopup="dialog"
-            data-testid="open-excluded-btn"
-            @click="excludedDialogVisible = true"
+            :type="incrementalExpanding ? 'default' : 'primary'"
+            data-testid="start-incremental-expand-btn"
+            @click="toggleIncrementalExpand"
           >
-            已跳过 {{ excludedItems.length }} 项底层/敏感接口
+            {{ incrementalExpanding ? '取消增量选择' : `继续接入剩余 ${remainingModules.length} 个模块` }}
           </LiquidGlassButton>
         </div>
-        <div class="onboarding-module-grid" role="list" aria-label="已开放业务模块">
+        <div v-if="incrementalExpanding" class="onboarding-scale-bar" data-testid="incremental-guide-bar">
+          <span class="onboarding-scale-bar__pill" data-scale="LARGE">增量接入</span>
+          <p>请勾选要继续接入的剩余业务模块（已开放的 {{ openedModulesCount }} 个模块保持运行不受影响）；未勾选的模块仍保持「仅扫描·未接入」，不生成注解与页面代码。</p>
+        </div>
+        <div class="onboarding-module-grid" role="list" aria-label="已开放与未接入业务模块">
           <article
             v-for="mod in modules"
             :key="mod.moduleKey"
             role="listitem"
             class="module-card"
-            :class="{ 'is-muted': !mod.selected }"
+            :class="{
+              'is-selectable': incrementalExpanding && canSelectIncremental(mod),
+              'is-selected': incrementalExpanding && incrementalSelectedKeys.includes(mod.moduleKey),
+              'is-muted': !mod.selected && !(incrementalExpanding && incrementalSelectedKeys.includes(mod.moduleKey)),
+            }"
+            :tabindex="incrementalExpanding && canSelectIncremental(mod) ? 0 : undefined"
+            :aria-pressed="incrementalExpanding && canSelectIncremental(mod) ? incrementalSelectedKeys.includes(mod.moduleKey) : undefined"
             :data-testid="`module-card-${mod.moduleKey}`"
+            @click="onIncrementalModuleCardClick(mod)"
+            @keydown.enter.prevent="onIncrementalModuleCardClick(mod)"
+            @keydown.space.prevent="onIncrementalModuleCardClick(mod)"
           >
             <div class="module-card__top">
               <div class="module-card__title-row">
+                <span
+                  v-if="incrementalExpanding && canSelectIncremental(mod)"
+                  class="module-card__check"
+                  :class="{ 'is-checked': incrementalSelectedKeys.includes(mod.moduleKey) }"
+                  aria-hidden="true"
+                >
+                  {{ incrementalSelectedKeys.includes(mod.moduleKey) ? '✓' : '' }}
+                </span>
                 <h4>{{ mod.moduleName }}</h4>
               </div>
               <div class="module-card__actions">
-                <span class="module-card__badge" :data-tone="moduleBadge(mod).tone">
-                  {{ moduleBadge(mod).label }}
+                <span class="module-card__badge" :data-tone="openedCardBadge(mod).tone">
+                  {{ openedCardBadge(mod).label }}
                 </span>
                 <button
                   type="button"
@@ -96,8 +144,11 @@
                 :key="page.pageKey"
                 class="module-chip"
                 :data-ready="isPageLit(mod, page)"
+                :data-unonboarded="isPageChipUnonboarded(mod, page)"
+                :title="isPageChipUnonboarded(mod, page) ? '该页面未接入（仅扫描建档）' : undefined"
               >
                 <i v-if="isPageLit(mod, page)" aria-hidden="true">✓</i>
+                <em v-else-if="isPageChipUnonboarded(mod, page)" class="module-chip__unonboarded">未接入</em>
                 {{ page.title }}
               </span>
               <span v-if="mod.pages.length > 4" class="module-chip">
@@ -106,6 +157,28 @@
             </div>
           </article>
         </div>
+        <footer
+          v-if="incrementalExpanding"
+          class="onboarding-action-bar onboarding-action-bar--incremental"
+          data-testid="incremental-action-bar"
+        >
+          <div class="onboarding-action-bar__summary">
+            已新增选择 <strong>{{ incrementalSelectedKeys.length }}</strong> 个模块（含 {{ incrementalPagesCount }} 张页面、{{ incrementalCapabilitiesCount }} 个接口），已开放模块不受影响
+          </div>
+          <div class="onboarding-action-bar__links">
+            <LiquidGlassButton size="small" @click="cancelIncrementalExpand">取消</LiquidGlassButton>
+            <LiquidGlassButton
+              type="primary"
+              size="small"
+              :disabled="incrementalSelectedKeys.length === 0"
+              :loading="submittingSelection"
+              data-testid="confirm-incremental-selection-btn"
+              @click="handleConfirmIncrementalSelection"
+            >
+              确认增量接入所选模块
+            </LiquidGlassButton>
+          </div>
+        </footer>
       </div>
     </LiquidGlassCard>
 
@@ -166,6 +239,15 @@
             查看断点上下文
           </LiquidGlassButton>
         </template>
+        <LiquidGlassButton
+          v-else-if="isIncrementalRetrofitting && checkpoint?.resumePrompt"
+          size="small"
+          type="primary"
+          data-testid="copy-incremental-prompt-btn"
+          @click="copyPrompt(checkpoint.resumePrompt, '已复制增量接入提示词，可直接粘贴给 AI 编码工具执行本批模块')"
+        >
+          复制增量接入提示词
+        </LiquidGlassButton>
         <LiquidGlassButton
           v-else-if="!showProgressColumn && allWorkLogs.length > 0"
           size="small"
@@ -303,6 +385,15 @@
               已跳过 {{ excludedItems.length }} 项底层/敏感接口
             </LiquidGlassButton>
             <LiquidGlassButton
+              v-if="isSelectingStage && isLargeProjectScale && recommendedModuleKeys.length > 0 && canWrite"
+              size="small"
+              link
+              data-testid="apply-recommended-pilot-btn"
+              @click="applyRecommendedPilotSelection"
+            >
+              恢复推荐首批 ({{ recommendedModuleKeys.length }})
+            </LiquidGlassButton>
+            <LiquidGlassButton
               v-if="isSelectingStage && modules.length > 0 && canWrite"
               size="small"
               link
@@ -348,6 +439,16 @@
 
         <!-- 状态 C / D / E / F：真实业务模块卡片网格 -->
         <template v-else-if="modules.length > 0">
+          <div
+            v-if="isSelectingStage && scopeGuidance"
+            class="onboarding-scale-bar"
+            data-testid="scope-guidance-bar"
+          >
+            <span class="onboarding-scale-bar__pill" :data-scale="scopeGuidance.projectScale">
+              {{ isLargeProjectScale ? '大项目 · 分批试点' : '小项目 · 全量推荐' }}
+            </span>
+            <p>{{ scopeGuidance.summary }}</p>
+          </div>
           <div class="onboarding-module-grid" role="list" aria-label="候选与已接入业务模块">
             <article
               v-for="mod in modules"
@@ -378,6 +479,12 @@
                     {{ isModuleSelected(mod.moduleKey) ? '✓' : '' }}
                   </span>
                   <h4>{{ mod.moduleName }}</h4>
+                  <span
+                    v-if="isSelectingStage && isLargeProjectScale && mod.recommended"
+                    class="module-card__recommend-tag"
+                  >
+                    推荐首批
+                  </span>
                 </div>
                 <div class="module-card__actions">
                   <span class="module-card__badge" :data-tone="moduleBadge(mod).tone">
@@ -407,8 +514,11 @@
                   :key="page.pageKey"
                   class="module-chip"
                   :data-ready="isPageLit(mod, page)"
+                  :data-unonboarded="isPageChipUnonboarded(mod, page)"
+                  :title="isPageChipUnonboarded(mod, page) ? '该页面未接入（仅扫描建档）' : undefined"
                 >
                   <i v-if="isPageLit(mod, page)" aria-hidden="true">✓</i>
+                  <em v-else-if="isPageChipUnonboarded(mod, page)" class="module-chip__unonboarded">未接入</em>
                   {{ page.title }}
                 </span>
                 <span v-if="mod.pages.length > 4" class="module-chip">
@@ -432,6 +542,7 @@
                   <LiquidGlassButton
                     size="small"
                     :loading="resolvingRiskKey === risk.itemKey"
+                    :disabled="Boolean(resolvingRiskKey) && resolvingRiskKey !== risk.itemKey"
                     :data-testid="`skip-risk-${risk.itemKey}`"
                     @click="handleResolveRisk(risk.itemKey, 'SKIP')"
                   >
@@ -441,6 +552,7 @@
                     size="small"
                     type="primary"
                     :loading="resolvingRiskKey === risk.itemKey"
+                    :disabled="Boolean(resolvingRiskKey) && resolvingRiskKey !== risk.itemKey"
                     :data-testid="`keep-risk-${risk.itemKey}`"
                     @click="handleResolveRisk(risk.itemKey, 'KEEP_WITH_APPROVAL')"
                   >
@@ -513,7 +625,7 @@
 
             <div class="onboarding-action-bar">
               <div class="onboarding-action-bar__summary">
-                确认后将同步页面目录并向已授权员工开放页面对话助手与个人 AI 工具协同
+                确认后将同步页面目录并向已授权员工开放页面对话助手与个人 AI 工具协同（请在「调用权限」中确保对应业务角色已放行）
               </div>
               <LiquidGlassButton
                 type="primary"
@@ -538,15 +650,39 @@
       width="min(640px, 94vw)"
     >
       <div v-if="activeModule" class="onboarding-dialog-body">
+        <div
+          v-if="isModuleUnonboarded(activeModule)"
+          class="onboarding-scale-bar"
+          data-testid="module-unonboarded-notice"
+        >
+          <span class="onboarding-scale-bar__pill" data-scale="UNONBOARDED">未接入</span>
+          <p>该模块当前仅完成扫描建档（模块 + 页面路由 + 接口清单），尚未生成前端 Page Bridge 代码与后端 @ReachCapability 注解。</p>
+        </div>
         <section class="onboarding-dialog-section">
-          <h4>前端页面操作（{{ activeModule.pages?.length || 0 }}）</h4>
+          <div class="onboarding-subblock__head">
+            <h4>前端页面清单（{{ activeModule.pages?.length || 0 }}）</h4>
+            <LiquidGlassButton
+              size="small"
+              link
+              @click="goToPageAccessCenter(activeModule.moduleKey)"
+            >
+              在页面接入中心查看
+            </LiquidGlassButton>
+          </div>
           <ul v-if="activeModule.pages?.length" class="onboarding-detail-list" role="list">
             <li v-for="p in activeModule.pages" :key="p.pageKey">
               <div>
                 <strong>{{ p.title }}</strong>
                 <code>{{ p.routePattern || p.pageKey }}</code>
               </div>
-              <span class="onboarding-mini-tag" :data-write="Boolean(p.writeOperation)">
+              <span
+                v-if="isPageChipUnonboarded(activeModule, p)"
+                class="onboarding-mini-tag onboarding-mini-tag--unonboarded"
+                data-testid="page-unonboarded-tag"
+              >
+                该页面未接入
+              </span>
+              <span v-else class="onboarding-mini-tag" :data-write="Boolean(p.writeOperation)">
                 {{ p.writeOperation ? '表单草稿与提交' : '列表筛选与读取' }}
               </span>
             </li>
@@ -555,15 +691,21 @@
         </section>
 
         <section class="onboarding-dialog-section">
-          <h4>后端业务接口（{{ activeModule.capabilities?.length || 0 }}）</h4>
+          <h4>后端业务接口清单（{{ activeModule.capabilities?.length || 0 }}）</h4>
           <ul v-if="activeModule.capabilities?.length" class="onboarding-detail-list" role="list">
             <li v-for="c in activeModule.capabilities" :key="c.name">
               <div>
                 <strong>{{ c.title }}</strong>
                 <code>{{ c.name }}</code>
               </div>
-              <span class="onboarding-mini-tag" :data-write="c.sideEffect === 'WRITE'">
-                {{ c.sideEffect === 'WRITE' ? '写操作' : '只读查询' }}
+              <span
+                v-if="isModuleUnonboarded(activeModule)"
+                class="onboarding-mini-tag onboarding-mini-tag--unonboarded"
+              >
+                未接入（仅扫描）
+              </span>
+              <span v-else class="onboarding-mini-tag" :data-write="c.sideEffect === 'WRITE' || c.sideEffect === 'IRREVERSIBLE'">
+                {{ c.sideEffect === 'IRREVERSIBLE' ? '不可撤销' : c.sideEffect === 'WRITE' ? '写操作' : '只读查询' }}
               </span>
             </li>
           </ul>
@@ -668,11 +810,13 @@ const props = withDefaults(
     projectOnline?: boolean
     canWrite?: boolean
     active?: boolean
+    initialExpandModule?: string
   }>(),
   {
     projectOnline: false,
     canWrite: true,
     active: true,
+    initialExpandModule: '',
   },
 )
 
@@ -701,10 +845,30 @@ const logsDialogVisible = ref(false)
 const excludedDialogVisible = ref(false)
 const resumeDialogVisible = ref(false)
 const openedModulesExpanded = ref(false)
+const incrementalExpanding = ref(false)
+const incrementalSelectedKeys = ref<string[]>([])
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const modules = computed(() => checkpoint.value?.modules ?? [])
+const scopeGuidance = computed(() => checkpoint.value?.scopeGuidance ?? null)
+const isLargeProjectScale = computed(() => scopeGuidance.value?.projectScale === 'LARGE')
+const recommendedModuleKeys = computed(() => scopeGuidance.value?.recommendedModuleKeys ?? [])
+const openedModules = computed(() => modules.value.filter((m) => m.status === 'OPENED' || (effectiveStage.value === 'OPENED' && m.selected)))
+const openedModulesCount = computed(() => openedModules.value.length)
+const remainingModules = computed(() => modules.value.filter((m) => !m.selected && m.status !== 'OPENED'))
+const remainingPagesCount = computed(() => remainingModules.value.reduce((sum, m) => sum + (m.pages?.length || 0), 0))
+const isIncrementalRetrofitting = computed(() =>
+  effectiveStage.value === 'RETROFITTING' && modules.value.some((m) => m.status === 'OPENED'),
+)
+const incrementalPagesCount = computed(() => {
+  const set = new Set(incrementalSelectedKeys.value)
+  return modules.value.filter((m) => set.has(m.moduleKey)).reduce((sum, m) => sum + (m.pages?.length || 0), 0)
+})
+const incrementalCapabilitiesCount = computed(() => {
+  const set = new Set(incrementalSelectedKeys.value)
+  return modules.value.filter((m) => set.has(m.moduleKey)).reduce((sum, m) => sum + (m.capabilities?.length || 0), 0)
+})
 const excludedItems = computed(() => checkpoint.value?.excludedItems ?? [])
 const pendingRisks = computed(() =>
   (checkpoint.value?.pendingRiskItems ?? []).filter((r) => r.resolution === 'PENDING'),
@@ -935,6 +1099,28 @@ const moduleHeaderSubtitle = computed(() => {
   }
 })
 
+const consumedExpandModule = ref('')
+
+function maybeApplyInitialExpandModule(view: ProjectOnboardingCheckpointView) {
+  const targetKey = props.initialExpandModule?.trim()
+  if (!targetKey || consumedExpandModule.value === targetKey) return
+  const targetMod = (view.modules ?? []).find((m) => m.moduleKey === targetKey)
+  if (!targetMod) return
+  consumedExpandModule.value = targetKey
+  if (view.stage === 'OPENED' && props.canWrite && !targetMod.selected && targetMod.status !== 'OPENED') {
+    openedModulesExpanded.value = true
+    incrementalExpanding.value = true
+    incrementalSelectedKeys.value = [targetMod.moduleKey]
+  } else if (view.stage === 'SELECTING_MODULES' && props.canWrite) {
+    if (!draftSelectedKeys.value.includes(targetMod.moduleKey)) {
+      selectionDirty.value = true
+      draftSelectedKeys.value = [...draftSelectedKeys.value, targetMod.moduleKey]
+    }
+  } else if (view.stage === 'OPENED') {
+    openedModulesExpanded.value = true
+  }
+}
+
 function syncDraftsFromView(view: ProjectOnboardingCheckpointView) {
   if (!selectionDirty.value || view.stage !== 'SELECTING_MODULES') {
     draftSelectedKeys.value = (view.modules ?? []).filter((m) => m.selected).map((m) => m.moduleKey)
@@ -947,6 +1133,7 @@ function syncDraftsFromView(view: ProjectOnboardingCheckpointView) {
       draftPolicies[op.targetKey] = op.policy
     }
   }
+  maybeApplyInitialExpandModule(view)
 }
 
 async function loadCheckpoint(manual = false) {
@@ -993,22 +1180,84 @@ function toggleSelectAll() {
   }
 }
 
+function applyRecommendedPilotSelection() {
+  if (!isSelectingStage.value || !props.canWrite || !recommendedModuleKeys.value.length) return
+  selectionDirty.value = true
+  draftSelectedKeys.value = [...recommendedModuleKeys.value]
+}
+
+function canSelectIncremental(mod: OnboardingModuleCard): boolean {
+  return Boolean(props.canWrite) && !mod.selected && mod.status !== 'OPENED'
+}
+
+function toggleOpenedModules() {
+  if (openedModulesExpanded.value || incrementalExpanding.value) {
+    openedModulesExpanded.value = false
+    cancelIncrementalExpand()
+  } else {
+    openedModulesExpanded.value = true
+  }
+}
+
+function toggleIncrementalExpand() {
+  if (incrementalExpanding.value) {
+    cancelIncrementalExpand()
+    return
+  }
+  incrementalSelectedKeys.value = []
+  incrementalExpanding.value = true
+  openedModulesExpanded.value = true
+}
+
+function cancelIncrementalExpand() {
+  incrementalExpanding.value = false
+  incrementalSelectedKeys.value = []
+}
+
+function onIncrementalModuleCardClick(mod: OnboardingModuleCard) {
+  if (!incrementalExpanding.value || !canSelectIncremental(mod)) return
+  const idx = incrementalSelectedKeys.value.indexOf(mod.moduleKey)
+  if (idx >= 0) {
+    incrementalSelectedKeys.value.splice(idx, 1)
+  } else {
+    incrementalSelectedKeys.value.push(mod.moduleKey)
+  }
+}
+
+function openedCardBadge(mod: OnboardingModuleCard): { label: string; tone: string } {
+  if (incrementalExpanding.value && incrementalSelectedKeys.value.includes(mod.moduleKey)) {
+    return { label: '✓ 将新增接入', tone: 'brand' }
+  }
+  return moduleBadge(mod)
+}
+
+function isModuleUnonboarded(mod: OnboardingModuleCard): boolean {
+  if (isSelectingStage.value) {
+    return !isModuleSelected(mod.moduleKey)
+  }
+  return !mod.selected || mod.status === 'SKIPPED' || mod.status === 'DISCOVERED'
+}
+
+function isPageChipUnonboarded(mod: OnboardingModuleCard, page: OnboardingPageSummary): boolean {
+  return !isPageLit(mod, page) && isModuleUnonboarded(mod)
+}
+
 function modulePendingRisks(moduleKey: string): OnboardingRiskItem[] {
   return pendingRisks.value.filter((r) => r.moduleKey === moduleKey)
 }
 
 function isPageLit(mod: OnboardingModuleCard, page: OnboardingPageSummary): boolean {
-  return page.status === 'DONE' || mod.status === 'DONE' || mod.status === 'OPENED'
+  return page.status === 'DONE' || page.status === 'OPENED' || mod.status === 'DONE' || mod.status === 'OPENED'
 }
 
 function moduleBadge(mod: OnboardingModuleCard): { label: string; tone: string } {
   if (isSelectingStage.value) {
     return isModuleSelected(mod.moduleKey)
       ? { label: '✓ 已选', tone: 'brand' }
-      : { label: '未选', tone: 'neutral' }
+      : { label: '仅扫描·暂不接入', tone: 'neutral' }
   }
   if (!mod.selected) {
-    return { label: '本次不接入', tone: 'neutral' }
+    return { label: '未接入（仅扫描）', tone: 'neutral' }
   }
   if (modulePendingRisks(mod.moduleKey).length > 0) {
     return { label: '待确认接口', tone: 'warning' }
@@ -1050,8 +1299,44 @@ async function handleConfirmModuleSelection() {
   }
 }
 
+async function handleConfirmIncrementalSelection() {
+  if (!props.projectCode || incrementalSelectedKeys.value.length === 0) return
+  submittingSelection.value = true
+  try {
+    const combinedKeys = [
+      ...openedModules.value.map((m) => m.moduleKey),
+      ...incrementalSelectedKeys.value,
+    ]
+    const addedCount = incrementalSelectedKeys.value.length
+    const updated = await updateOnboardingModuleSelection(props.projectCode, {
+      selectedModuleKeys: combinedKeys,
+      confirmStart: true,
+      expectedRevision: checkpoint.value?.revision,
+    })
+    incrementalExpanding.value = false
+    incrementalSelectedKeys.value = []
+    checkpoint.value = updated
+    syncDraftsFromView(updated)
+    ElMessage.success(`已发起增量接入 ${addedCount} 个模块，请复制增量提示词交给 AI 工具继续`)
+    resumeDialogVisible.value = true
+  } catch (err: unknown) {
+    const status = (err as { response?: { status?: number } })?.response?.status
+    if (status === 409) {
+      ElMessage.warning('接入进度刚刚已更新，正在刷新最新状态，请重试')
+      await loadCheckpoint(false)
+    } else {
+      const msg = (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data?.message
+        || (err as { message?: string })?.message
+        || '发起增量接入失败，请重试'
+      ElMessage.error(msg)
+    }
+  } finally {
+    submittingSelection.value = false
+  }
+}
+
 async function handleResolveRisk(itemKey: string, resolution: 'SKIP' | 'KEEP_WITH_APPROVAL') {
-  if (!props.projectCode) return
+  if (!props.projectCode || resolvingRiskKey.value) return
   resolvingRiskKey.value = itemKey
   try {
     const updated = await resolveOnboardingRiskDecision(props.projectCode, {
@@ -1062,6 +1347,17 @@ async function handleResolveRisk(itemKey: string, resolution: 'SKIP' | 'KEEP_WIT
     checkpoint.value = updated
     syncDraftsFromView(updated)
     ElMessage.success(resolution === 'SKIP' ? '已跳过该敏感接口' : '已保留该接口并设为需审批')
+  } catch (err: unknown) {
+    const status = (err as { response?: { status?: number } })?.response?.status
+    if (status === 409) {
+      ElMessage.warning('接入进度刚刚已更新，正在刷新最新状态，请稍后再试')
+      await loadCheckpoint(false)
+    } else {
+      const msg = (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data?.message
+        || (err as { message?: string })?.message
+        || '提交确认结果失败，请重试'
+      ElMessage.error(msg)
+    }
   } finally {
     resolvingRiskKey.value = ''
   }
@@ -1112,6 +1408,15 @@ function formatShortTime(raw?: string | null): string {
   return match ? match[1] : raw
 }
 
+function goToPageAccessCenter(moduleKey?: string) {
+  detailDialogVisible.value = false
+  router.push({
+    name: 'PageAssistantWizard',
+    params: { projectCode: props.projectCode },
+    query: moduleKey ? { module: moduleKey } : undefined,
+  })
+}
+
 function goToCapabilities() {
   const pid = checkpoint.value?.project?.projectId
   if (pid) {
@@ -1155,6 +1460,8 @@ watch(
     selectionDirty.value = false
     policiesDirty.value = false
     openedModulesExpanded.value = false
+    incrementalExpanding.value = false
+    incrementalSelectedKeys.value = []
     checkpoint.value = null
     loadCheckpoint(true)
     setupPolling()
@@ -1375,7 +1682,35 @@ onBeforeUnmount(() => {
 
 .onboarding-opened-card__meta {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.onboarding-opened-card__meta-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.onboarding-opened-card__hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.onboarding-remaining-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--status-warning-soft);
+  color: var(--status-warning);
 }
 
 .onboarding-progress-card,
@@ -1884,6 +2219,80 @@ onBeforeUnmount(() => {
     background: var(--status-success-soft);
     color: var(--status-success);
   }
+
+  &[data-unonboarded='true'] {
+    background: var(--surface-glass-inset);
+    color: var(--text-muted);
+    border: 1px dashed var(--border-subtle);
+  }
+}
+
+.module-chip__unonboarded {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.module-card__recommend-tag {
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--surface-reading-current);
+  color: var(--brand-on-surface);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.onboarding-scale-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-glass-inset);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+
+  p {
+    margin: 0;
+    line-height: 1.5;
+  }
+}
+
+.onboarding-scale-bar__pill {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--surface-reading-current);
+  color: var(--brand-on-surface);
+
+  &[data-scale='LARGE'] {
+    background: var(--status-warning-soft);
+    color: var(--status-warning);
+  }
+
+  &[data-scale='UNONBOARDED'] {
+    background: var(--status-neutral-soft);
+    color: var(--text-muted);
+  }
+}
+
+.onboarding-mini-tag--unonboarded {
+  background: var(--status-neutral-soft);
+  color: var(--text-muted);
+  border: 1px dashed var(--border-subtle);
+}
+
+.onboarding-action-bar--incremental {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-divider);
 }
 
 .module-risk-box {

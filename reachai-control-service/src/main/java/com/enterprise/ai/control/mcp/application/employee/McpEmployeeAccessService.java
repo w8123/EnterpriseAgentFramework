@@ -47,6 +47,27 @@ public class McpEmployeeAccessService {
                 enabled, approval));
     }
 
+    /**
+     * Updates an existing project's employee-access binding to a new publication when replacing
+     * an unpublished draft binding during onboarding confirmation.
+     */
+    @Transactional
+    public McpEmployeeAccess bindProjectPublication(long publicationId, Long projectId, String projectCode,
+                                                    String displayName, boolean enabled,
+                                                    Boolean writeApprovalRequired) {
+        requirePublication(publicationId);
+        Optional<McpEmployeeAccess> existingByPub = accessRepository.findByPublicationId(publicationId);
+        Optional<McpEmployeeAccess> existingByProject = existingByPub.isPresent()
+                ? existingByPub
+                : findByProjectCode(projectCode);
+        boolean approval = writeApprovalRequired != null ? writeApprovalRequired
+                : existingByProject.map(McpEmployeeAccess::writeApprovalRequired).orElse(true);
+        return accessRepository.save(new McpEmployeeAccess(
+                existingByProject.map(McpEmployeeAccess::id).orElse(null),
+                publicationId, projectId != null && projectId > 0 ? projectId : null, projectCode, displayName,
+                enabled, approval));
+    }
+
     private void requirePublication(long publicationId) {
         if (publicationRepository.findById(publicationId).isEmpty()) {
             throw new McpDomainException("MCP_PUBLICATION_NOT_FOUND", "publication not found");

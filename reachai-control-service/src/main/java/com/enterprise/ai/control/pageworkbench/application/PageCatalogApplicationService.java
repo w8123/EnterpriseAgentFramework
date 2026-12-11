@@ -1,6 +1,9 @@
 package com.enterprise.ai.control.pageworkbench.application;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingCheckpointService;
+import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingCheckpointService.CatalogPageSyncItem;
+import com.enterprise.ai.control.aicoding.onboarding.ProjectOnboardingPageCatalogPort.ActionSyncSpec;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ActionInput;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ActionView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ManualPageCommand;
@@ -42,10 +45,16 @@ import java.util.stream.Collectors;
 public class PageCatalogApplicationService {
 
     private com.enterprise.ai.control.pageworkbench.persistence.PageActionEffectGenerationMapper effectGenerations;
+    private ProjectOnboardingCheckpointService onboardingCheckpointService;
 
     @org.springframework.beans.factory.annotation.Autowired
     void setEffectGenerations(com.enterprise.ai.control.pageworkbench.persistence.PageActionEffectGenerationMapper mapper) {
         this.effectGenerations = mapper;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setOnboardingCheckpointService(ProjectOnboardingCheckpointService onboardingCheckpointService) {
+        this.onboardingCheckpointService = onboardingCheckpointService;
     }
 
     private void invalidatePageEffectReviews(Long pageId) {
@@ -63,6 +72,9 @@ public class PageCatalogApplicationService {
     private final PageWorkbenchProjectPort capabilityClient;
 
     public List<PageView> listPages(String projectCode, boolean includeArchived) {
+        if (StringUtils.hasText(projectCode) && onboardingCheckpointService != null) {
+            onboardingCheckpointService.ensureCatalogSynced(projectCode.trim());
+        }
         var query = Wrappers.<ProjectPageEntity>lambdaQuery()
                 .eq(StringUtils.hasText(projectCode), ProjectPageEntity::getProjectCode,
                         StringUtils.hasText(projectCode) ? projectCode.trim() : null)
@@ -148,7 +160,9 @@ public class PageCatalogApplicationService {
         if (report.actions() != null) {
             synchronizeActions(page, report.actions(), PageSource.MANUAL);
         }
-        return findPage(projectCode, page.getId()).orElseThrow();
+        PageView saved = findPage(projectCode, page.getId()).orElseThrow();
+        reverseSyncPageToOnboarding(saved);
+        return saved;
     }
 
     @Transactional
@@ -180,6 +194,7 @@ public class PageCatalogApplicationService {
                     discoveryTime);
             replaceResources(page, report.resources());
             synchronizeActions(page, report.actions(), PageSource.AI_SCAN);
+            findPage(normalizedProjectCode, page.getId()).ifPresent(this::reverseSyncPageToOnboarding);
         }
 
         if ("FULL".equalsIgnoreCase(scanMode)) {
@@ -304,7 +319,9 @@ public class PageCatalogApplicationService {
                 upsertAction(page, action, source);
             }
         }
-        return findPage(projectCode, page.getId()).orElseThrow();
+        PageView saved = findPage(projectCode, page.getId()).orElseThrow();
+        reverseSyncPageToOnboarding(saved);
+        return saved;
     }
 
     @Transactional
@@ -321,7 +338,14 @@ public class PageCatalogApplicationService {
                 .eq(PageResourceEntity::getPageId, pageId));
         actionMapper.delete(Wrappers.<PageActionEntity>lambdaQuery()
                 .eq(PageActionEntity::getPageId, pageId));
-        return pageMapper.deleteById(pageId) > 0;
+        boolean deleted = pageMapper.deleteById(pageId) > 0;
+        if (deleted && onboardingCheckpointService != null && StringUtils.hasText(page.getPageKey())) {
+            try {
+                onboardingCheckpointService.recordCatalogPageDeleted(page.getProjectCode(), page.getPageKey());
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return deleted;
     }
 
     @Transactional
@@ -532,9 +556,40 @@ public class PageCatalogApplicationService {
     private int sourcePriority(PageSource source) {
         return switch (source) {
             case AI_SCAN -> 1;
-            case SDK -> 2;
+            case AI_ONBOARDING, SDK -> 2;
             case MANUAL -> 3;
         };
+    }
+
+    private void reverseSyncPageToOnboarding(PageView saved) {
+        if (onboardingCheckpointService == null || saved == null || !StringUtils.hasText(saved.projectCode())
+                || !StringUtils.hasText(saved.pageKey())) {
+            return;
+        }
+        List<ActionSyncSpec> actionSpecs = saved.actions() == null ? List.of() : saved.actions().stream()
+                .filter(action -> action != null && "ACTIVE".equalsIgnoreCase(action.status()))
+                .map(action -> new ActionSyncSpec(
+                        action.actionKey(),
+                        action.title(),
+                        action.riskLevel(),
+                        action.confirmRequired(),
+                        null))
+                .toList();
+        boolean onboarded = !"AI_SCAN".equalsIgnoreCase(saved.sourceType()) && !actionSpecs.isEmpty();
+        try {
+            onboardingCheckpointService.recordCatalogPageUpsert(
+                    saved.projectCode(),
+                    new CatalogPageSyncItem(
+                            saved.pageKey(),
+                            saved.moduleKey(),
+                            saved.moduleName(),
+                            saved.name(),
+                            saved.routePattern(),
+                            saved.componentPath(),
+                            onboarded,
+                            actionSpecs));
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private int sourcePriority(String source) {

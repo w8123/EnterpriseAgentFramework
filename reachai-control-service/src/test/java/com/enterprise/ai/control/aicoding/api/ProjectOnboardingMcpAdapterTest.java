@@ -89,6 +89,7 @@ class ProjectOnboardingMcpAdapterTest {
 
     @Test
     void createsWithLanguageAndClaimsForCurrentConnection() {
+        when(projects.getProjectByCode("erp")).thenReturn(Map.of("projectId", 12L, "projectCode", "erp"));
         when(console.list(eq(12L), eq("erp"), eq("PROJECT_ONBOARDING"), isNull(), eq(200), isNull()))
                 .thenReturn(ResponseEntity.ok(List.of()));
         TaskView task = task("READY", null, "java");

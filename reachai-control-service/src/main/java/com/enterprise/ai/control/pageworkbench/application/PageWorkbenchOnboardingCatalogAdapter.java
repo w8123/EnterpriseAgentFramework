@@ -27,6 +27,43 @@ public class PageWorkbenchOnboardingCatalogAdapter implements ProjectOnboardingP
     private final PageActionMapper pageActionMapper;
 
     @Override
+    public Map<String, CatalogPageState> listCatalogPageStates(long projectId) {
+        List<ProjectPageEntity> pages = projectPageMapper.selectList(
+                Wrappers.<ProjectPageEntity>lambdaQuery()
+                        .eq(ProjectPageEntity::getProjectId, projectId)
+                        .eq(ProjectPageEntity::getLifecycleStatus, "ACTIVE"));
+        if (pages == null || pages.isEmpty()) {
+            return Map.of();
+        }
+        List<PageActionEntity> actions = pageActionMapper.selectList(
+                Wrappers.<PageActionEntity>lambdaQuery()
+                        .eq(PageActionEntity::getProjectId, projectId)
+                        .eq(PageActionEntity::getStatus, "ACTIVE"));
+        Map<Long, Integer> actionCountsByPageId = new LinkedHashMap<>();
+        if (actions != null) {
+            for (PageActionEntity action : actions) {
+                if (action != null && action.getPageId() != null) {
+                    actionCountsByPageId.merge(action.getPageId(), 1, Integer::sum);
+                }
+            }
+        }
+        Map<String, CatalogPageState> result = new LinkedHashMap<>();
+        for (ProjectPageEntity page : pages) {
+            if (page == null || !StringUtils.hasText(page.getPageKey())) {
+                continue;
+            }
+            String key = page.getPageKey().trim();
+            result.put(key, new CatalogPageState(
+                    key,
+                    page.getModuleKey(),
+                    page.getModuleName(),
+                    page.getSourceType(),
+                    actionCountsByPageId.getOrDefault(page.getId(), 0)));
+        }
+        return result;
+    }
+
+    @Override
     public void syncSelectedModulePages(long projectId,
                                         String projectCode,
                                         String businessPageUrl,
@@ -63,13 +100,37 @@ public class PageWorkbenchOnboardingCatalogAdapter implements ProjectOnboardingP
             }
             String pageKey = spec.pageKey().trim();
             ProjectPageEntity page = existingPagesByKey.get(pageKey);
+            boolean alreadyOnboarded = page != null
+                    && StringUtils.hasText(page.getSourceType())
+                    && !"AI_SCAN".equalsIgnoreCase(page.getSourceType());
+            if (!spec.onboarded() && alreadyOnboarded) {
+                // Never downgrade an already onboarded page back to scanned-only,
+                // but fill missing module metadata so module grouping stays 1:1.
+                boolean metaChanged = false;
+                if (StringUtils.hasText(spec.moduleKey()) && !StringUtils.hasText(page.getModuleKey())) {
+                    page.setModuleKey(spec.moduleKey().trim());
+                    metaChanged = true;
+                }
+                if (StringUtils.hasText(spec.moduleName()) && !StringUtils.hasText(page.getModuleName())) {
+                    page.setModuleName(spec.moduleName().trim());
+                    metaChanged = true;
+                }
+                if (metaChanged) {
+                    page.setUpdatedAt(now);
+                    projectPageMapper.updateById(page);
+                }
+                continue;
+            }
             if (page == null) {
                 page = new ProjectPageEntity();
                 page.setProjectId(projectId);
                 page.setProjectCode(projectCode);
                 page.setPageKey(pageKey);
-                page.setSourceType("AI_ONBOARDING");
+                page.setSourceType(spec.onboarded() ? "AI_ONBOARDING" : "AI_SCAN");
                 page.setCreatedAt(now);
+            } else if (spec.onboarded() && "AI_SCAN".equalsIgnoreCase(page.getSourceType())) {
+                // Promote a previously scanned-only page once its module is incrementally onboarded
+                page.setSourceType("AI_ONBOARDING");
             }
             page.setModuleKey(spec.moduleKey());
             page.setModuleName(spec.moduleName());
@@ -85,7 +146,9 @@ public class PageWorkbenchOnboardingCatalogAdapter implements ProjectOnboardingP
             }
             page.setLifecycleStatus("ACTIVE");
             page.setLastDiscoveredAt(now);
-            page.setLastVerifiedAt(now);
+            if (spec.onboarded()) {
+                page.setLastVerifiedAt(now);
+            }
             page.setUpdatedAt(now);
             if (page.getId() == null) {
                 projectPageMapper.insert(page);
@@ -94,7 +157,7 @@ public class PageWorkbenchOnboardingCatalogAdapter implements ProjectOnboardingP
                 projectPageMapper.updateById(page);
             }
 
-            if (spec.actions() == null) continue;
+            if (!spec.onboarded() || spec.actions() == null) continue;
             for (ActionSyncSpec actionSpec : spec.actions()) {
                 if (actionSpec == null || !StringUtils.hasText(actionSpec.actionKey())) {
                     continue;

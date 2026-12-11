@@ -74,7 +74,7 @@
             class="project-table"
             :max-height="projectTableMaxHeight"
           >
-            <el-table-column label="项目名称" min-width="190">
+            <el-table-column label="项目名称" min-width="175">
               <template #default="{ row }">
                 <button type="button" class="project-name-cell project-name-cell-btn" @click="goDetail(row)">
                   <div class="project-avatar" :class="avatarClass(row.projectKind)">{{ projectInitial(row.name) }}</div>
@@ -86,7 +86,7 @@
                 </button>
               </template>
             </el-table-column>
-            <el-table-column label="项目描述" min-width="190" show-overflow-tooltip>
+            <el-table-column label="项目描述" min-width="160" show-overflow-tooltip>
               <template #default="{ row }">
                 <span class="muted">{{ projectDescription(row) }}</span>
               </template>
@@ -117,11 +117,11 @@
                 <span class="muted">{{ formatDate(row.lastScannedAt) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="负责人" width="110">
+            <el-table-column label="负责人" width="104">
               <template #default="{ row }">
                 <div class="owner-cell">
-                  <el-avatar :size="22">{{ projectInitial(row.owner || row.name) }}</el-avatar>
-                  <span>{{ row.owner || '未分配' }}</span>
+                  <el-avatar v-if="row.owner" :size="22">{{ projectInitial(row.owner) }}</el-avatar>
+                  <span :class="{ muted: !row.owner }">{{ row.owner || '未分配' }}</span>
                 </div>
               </template>
             </el-table-column>

@@ -340,6 +340,9 @@ public class PlatformEmbedCatalogController {
                         .eq(PlatformEmbedSessionEntity::getStatus, "ACTIVE")
                         .orderByDesc(PlatformEmbedSessionEntity::getUpdatedAt)
                         .last("LIMIT 1"));
+        boolean scannedOnlyUnonboarded = PageSource.AI_SCAN.name().equalsIgnoreCase(entity.sourceType())
+                && (entity.actions() == null || entity.actions().stream()
+                .noneMatch(action -> action != null && "ACTIVE".equalsIgnoreCase(action.status())));
         return new PageRegistryView(
                 entity.id(),
                 entity.projectCode(),
@@ -359,7 +362,9 @@ public class PlatformEmbedCatalogController {
                         "moduleKey", nullToEmpty(entity.moduleKey()),
                         "moduleName", nullToEmpty(entity.moduleName()),
                         "businessPageUrl", nullToEmpty(entity.businessPageUrl()),
-                        "componentPath", nullToEmpty(entity.componentPath()))));
+                        "componentPath", nullToEmpty(entity.componentPath()),
+                        "sourceType", nullToEmpty(entity.sourceType()),
+                        "onboarded", !scannedOnlyUnonboarded)));
     }
 
     private PageActionRegistryView toActionView(ActionView entity) {

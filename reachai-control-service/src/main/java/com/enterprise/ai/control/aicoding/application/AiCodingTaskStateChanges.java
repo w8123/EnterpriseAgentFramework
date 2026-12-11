@@ -19,6 +19,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 /** 在调用方事务中应用统一状态机、乐观锁和事件；终态同时关闭未回答问题。 */
 @Component
@@ -150,6 +151,53 @@ class AiCodingTaskStateChanges {
                         .eq(AiCodingTaskEventEntity::getTaskId, taskId)
                         .eq(AiCodingTaskEventEntity::getClientEventId, clientEventId)
                         .last("LIMIT 1"));
+    }
+
+    List<AiCodingTaskEntity> findActiveProjectOnboardingTasks(
+            String projectCode,
+            LocalDateTime createdAtOrBefore) {
+        var query = Wrappers.<AiCodingTaskEntity>lambdaQuery()
+                .eq(AiCodingTaskEntity::getProjectCode, projectCode)
+                .eq(AiCodingTaskEntity::getTaskKind, "PROJECT_ONBOARDING")
+                .notIn(AiCodingTaskEntity::getExecutionStatus,
+                        ExecutionStatus.COMPLETED.name(),
+                        ExecutionStatus.FAILED.name(),
+                        ExecutionStatus.CANCELLED.name());
+        if (createdAtOrBefore != null) {
+            query.le(AiCodingTaskEntity::getCreatedAt, createdAtOrBefore);
+        }
+        return taskMapper.selectList(query);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    void completeProjectOnboardingByWorkbench(
+            AiCodingTaskEntity task,
+            String actorName,
+            String message) {
+        if (!"PROJECT_ONBOARDING".equals(task.getTaskKind())) {
+            throw new IllegalStateException("Only PROJECT_ONBOARDING tasks can be completed via workbench confirmation");
+        }
+        if (status(task).terminal()) {
+            return;
+        }
+        String summary = AiCodingTaskValues.fitText(
+                message,
+                AiCodingTaskValues.EVENT_MESSAGE_MAX_CHARACTERS);
+        LocalDateTime now = LocalDateTime.now();
+        task.setExecutionStatus(ExecutionStatus.COMPLETED.name());
+        task.setLastMessage(summary);
+        task.setCompletedAt(now);
+        task.setUpdatedAt(now);
+        closeOpenQuestions(task.getTaskId(), now);
+        requireUpdated(task);
+        appendEvent(
+                task,
+                null,
+                "COMPLETED",
+                summary,
+                null,
+                ActorType.USER,
+                actorName);
     }
 
     static ExecutionStatus status(AiCodingTaskEntity task) {

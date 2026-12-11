@@ -12,7 +12,7 @@ const scenario: AiPromptScenario = {
   variables: [{ name: 'projectCode', label: '项目编码', required: true }],
   template: `${PLATFORM_PREAMBLE}
 
-请先读取 reachai_integration_guide（topic="doctor-project"，projectCode="{{projectCode}}"）提供的操作指引，再按指引完成本次任务。
+请先读取 reachai_guide（topic="doctor-project"，projectCode="{{projectCode}}"）提供的操作指引，再按指引完成本次任务。
 
 任务：一键体检业务系统接入
 上下文：projectCode="{{projectCode}}"

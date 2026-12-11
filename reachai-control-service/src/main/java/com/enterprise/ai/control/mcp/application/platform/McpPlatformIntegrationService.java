@@ -1,6 +1,7 @@
 package com.enterprise.ai.control.mcp.application.platform;
 
 import com.enterprise.ai.control.identity.PlatformAiConnectionService.ConnectionIdentity;
+import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformEmbedPort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformProjectPagesPort;
@@ -156,13 +157,25 @@ public class McpPlatformIntegrationService {
         check(checks, "MODEL", "可用的对话模型",
                 () -> models.list(actor, projectCode, "LLM", null, false, 0, 50),
                 node -> {
-                    List<JsonNode> rows = rows(node);
-                    long active = rows.stream().filter(row -> {
-                        String status = row.path("status").asText("ACTIVE").toUpperCase(Locale.ROOT);
-                        return ONLINE.contains(status) || "ENABLED".equals(status);
-                    }).count();
-                    if (active == 0) return fail("没有可用的对话模型，智能体无法回答", "在模型中心接入一个对话模型（测试用 DeepSeek 即可）");
-                    return pass(active + " 个对话模型可用");
+                    long active = countActiveModels(rows(node));
+                    if (active > 0) return pass(active + " 个对话模型可用");
+                    if (actor.hasGlobalPermission(PlatformPermissions.MODEL_READ)) {
+                        try {
+                            ResponseEntity<?> globalResp = models.list(actor, null, "LLM", null, false, 0, 50);
+                            if (globalResp != null && globalResp.getStatusCode().is2xxSuccessful()) {
+                                List<JsonNode> globalRows = rows(unwrap(json.valueToTree(globalResp.getBody()))).stream()
+                                        .filter(row -> {
+                                            String scoped = row.path("projectCode").asText("");
+                                            return scoped.isBlank() || projectCode.equals(scoped);
+                                        })
+                                        .toList();
+                                long globalActive = countActiveModels(globalRows);
+                                if (globalActive > 0) return pass(globalActive + " 个全局对话模型可用");
+                            }
+                        } catch (RuntimeException ignored) {
+                        }
+                    }
+                    return fail("没有可用的对话模型，智能体无法回答", "在模型中心接入一个对话模型（测试用 DeepSeek 即可）");
                 }, "确认你有查看模型的权限");
 
         check(checks, "EMPLOYEE_MCP", "开放给员工 AI 工具的能力",
@@ -170,7 +183,7 @@ public class McpPlatformIntegrationService {
                 node -> {
                     List<JsonNode> rows = rows(node);
                     if (rows.isEmpty()) return warn("还没有 MCP 发布，员工的 Codex / Claude Code 还不能办这个系统的业务", "用「把能力开放给员工的 AI 工具」提示词建一个发布");
-                    return pass(rows.size() + " 个 MCP 发布");
+                    return pass("平台已有 " + rows.size() + " 个 MCP 发布（请核对是否包含本项目能力）");
                 }, "需要 MCP 开放的查看权限，没有也不影响业务系统本身的接入");
 
         check(checks, "SERVICES", "ReachAI 各服务",
@@ -202,7 +215,7 @@ public class McpPlatformIntegrationService {
                 Map.of("key", "SDK_DEPENDENCY", "how", "在业务仓库里确认已引入 ReachAI SDK（Java: reachai-spring-boot2-starter；C#: ReachAI.AspNetCore；Python: reachai-fastapi；Node: @reachai/node-sdk；Go: reachai-go；PHP: reachai/php-sdk），版本与接入清单一致"),
                 Map.of("key", "SDK_CONFIG", "how", "确认 SDK 配置里的项目编码是「" + projectCode + "」，平台地址是你连接 MCP 用的 ReachAI 地址，BaseUrl 是 ReachAI 能访问到的业务系统地址"),
                 Map.of("key", "SECRETS", "how", "确认注册凭据、AppSecret 只来自环境变量或密钥管理器（只检查是否存在，不要打印值），没有写进代码、配置文件或前端"),
-                Map.of("key", "EMBED_TOKEN", "how", "确认业务后端提供嵌入换票接口（Java 默认 /api/reachai/embed-token，其他语言 /reachai/embed/token），并处在业务登录保护之下"),
+                Map.of("key", "EMBED_TOKEN", "how", "确认业务后端提供嵌入换票接口（各语言 SDK 统一默认 /reachai/embed/token），并处在业务登录保护之下"),
                 Map.of("key", "EMBED_FRONTEND", "how", "确认前端已安装 @reachai/embed-chat 并在登录后的主框架里挂载一次，tokenProvider 调用上面的换票接口"),
                 Map.of("key", "STATIC_DOCTOR", "how", "如已下载 reachai-onboarding Skill，可运行 node scripts/reachai-doctor.mjs --mode static --business-root <业务仓库> 做一次静态检查"));
     }
@@ -255,6 +268,13 @@ public class McpPlatformIntegrationService {
                 : null;
         if (list != null && list.isArray()) list.forEach(rows::add);
         return rows;
+    }
+
+    private static long countActiveModels(List<JsonNode> rows) {
+        return rows.stream().filter(row -> {
+            String status = row.path("status").asText("ACTIVE").toUpperCase(Locale.ROOT);
+            return ONLINE.contains(status) || "ENABLED".equals(status);
+        }).count();
     }
 
     private static boolean online(JsonNode row) {

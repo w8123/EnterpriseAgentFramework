@@ -14,7 +14,7 @@ const scenario: AiPromptScenario = {
   ],
   template: `${PLATFORM_PREAMBLE}
 
-请先读取 reachai_integration_guide（topic="ai-coding-task"）提供的操作指引，再按指引完成本次任务。
+请先读取 reachai_guide（topic="ai-coding-task"）提供的操作指引，再按指引完成本次任务。
 
 任务：继续 AI 编程任务
 上下文：taskId="{{taskId}}"，claimCode="{{claimCode}}"

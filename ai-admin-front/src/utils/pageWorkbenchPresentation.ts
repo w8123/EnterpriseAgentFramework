@@ -82,6 +82,7 @@ export function pageWorkbenchSourceLabel(sourceType?: string) {
   return (
     {
       AI_SCAN: 'AI 扫描',
+      AI_ONBOARDING: '项目接入工作台',
       MANUAL: '手动添加',
       SDK: 'SDK 同步',
     }[sourceType || ''] || '来源待确认'

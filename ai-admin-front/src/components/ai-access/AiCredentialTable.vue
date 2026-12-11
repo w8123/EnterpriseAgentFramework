@@ -23,10 +23,10 @@
         </thead>
         <tbody>
           <tr v-for="row in rows" :key="row.id" data-testid="credential-row">
-            <td><strong>{{ row.name }}</strong></td>
+            <td class="ai-credentials__name" :title="row.name"><strong>{{ row.name }}</strong></td>
             <td>{{ aiToolLabel(row.toolKind) }}</td>
             <td><code>{{ row.keyHint }}</code></td>
-            <td class="ai-credentials__scope">{{ row.scope }}</td>
+            <td class="ai-credentials__scope" :title="row.scope">{{ row.scope }}</td>
             <td>{{ formatAccessTime(row.expiresAt) }}</td>
             <td>{{ row.lastUsedAt ? formatAccessTime(row.lastUsedAt) : '还未使用' }}</td>
             <td>
@@ -147,17 +147,18 @@ const emit = defineEmits<{
 
 .ai-credentials__table {
   width: 100%;
-  min-width: 760px;
+  min-width: 640px;
   border-collapse: collapse;
   font-size: 13px;
 
-  th, td { padding: 10px 12px; border-bottom: 1px solid var(--border-divider); text-align: left; white-space: nowrap; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--border-divider); text-align: left; white-space: nowrap; }
   th { color: var(--text-secondary); font-weight: 500; background: var(--surface-glass-inset); }
   td { color: var(--text-primary); }
   code { font-size: 12px; }
 }
 
-.ai-credentials__scope { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.ai-credentials__name { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.ai-credentials__scope { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
 .ai-credentials__ops { text-align: right !important; }
 .ai-credentials__ops-actions {
   display: inline-flex;

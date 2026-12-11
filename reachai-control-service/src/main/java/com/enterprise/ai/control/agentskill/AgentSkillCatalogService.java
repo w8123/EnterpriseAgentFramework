@@ -518,7 +518,26 @@ public class AgentSkillCatalogService {
         if (STATUS_APPROVED.equals(version.status())) {
             version = publish(version.skillId(), version.id(), "SYSTEM");
         }
+        if (STATUS_PUBLISHED.equals(version.status())) {
+            promoteBuiltinDefault(version.skillId(), version.id());
+        }
         return version;
+    }
+
+    private void promoteBuiltinDefault(Long skillId, Long versionId) {
+        AgentSkillEntity skill = requireSkill(skillId);
+        Long currentDefaultId = skill.getDefaultVersionId();
+        if (versionId.equals(currentDefaultId)) {
+            return;
+        }
+        AgentSkillVersionEntity currentDefault = currentDefaultId == null
+                ? null
+                : versionMapper.selectById(currentDefaultId);
+        if (currentDefault == null
+                || !STATUS_PUBLISHED.equals(currentDefault.getStatus())
+                || "BUILTIN".equals(currentDefault.getSourceType())) {
+            setDefault(skillId, versionId, "SYSTEM");
+        }
     }
 
     private VersionView terminalTransition(Long skillId,

@@ -66,6 +66,19 @@ public class AiCodingTaskApplicationService {
         return queries.toTaskView(protocolEvents.cancel(taskId, actor));
     }
 
+    @Transactional
+    public int completeProjectOnboardingByWorkbench(
+            String projectCode,
+            String actor,
+            String summary,
+            LocalDateTime createdAtOrBefore) {
+        return protocolEvents.completeProjectOnboardingByWorkbench(
+                projectCode,
+                actor,
+                summary,
+                createdAtOrBefore);
+    }
+
 
     public List<TaskView> list(Long projectId, String projectCode, String taskKind, String executionStatus, int limit) {
         return queries.list(projectId, projectCode, taskKind, executionStatus, limit);

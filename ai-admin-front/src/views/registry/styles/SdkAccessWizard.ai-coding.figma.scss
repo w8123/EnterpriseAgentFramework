@@ -849,13 +849,26 @@
   width: 18px;
   height: 18px;
   color: var(--brand-on-surface);
+  transition: color var(--motion-duration-fast) ease;
+
+  .ai-heartbeat-panel[data-state='online'] & {
+    color: var(--status-success);
+  }
+
+  .ai-heartbeat-panel[data-state='offline'] & {
+    color: var(--status-danger);
+  }
+
+  .ai-heartbeat-panel[data-state='unavailable'] & {
+    color: var(--status-warning);
+  }
 }
 
 .ai-heartbeat-panel__state {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 8px;
+  padding: 3px 10px;
   border-radius: var(--radius-pill);
   background: var(--status-neutral-soft);
   color: var(--text-secondary);
@@ -873,19 +886,46 @@
 
   &[data-state='online'] {
     background: var(--status-success-soft);
+    color: var(--status-success);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--status-success) 24%, transparent);
 
     &::before {
       background: var(--status-success);
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-success) 52%, transparent);
+      animation: ai-heartbeat-online-dot 2.2s ease-out infinite;
+    }
+  }
+
+  &[data-state='offline'] {
+    background: var(--status-danger-soft);
+    color: var(--status-danger);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--status-danger) 24%, transparent);
+
+    &::before {
+      background: var(--status-danger);
     }
   }
 
   &[data-state='unavailable'] {
     background: var(--status-warning-soft);
     color: var(--status-warning);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--status-warning) 24%, transparent);
 
     &::before {
       background: var(--status-warning);
     }
+  }
+}
+
+@keyframes ai-heartbeat-online-dot {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-success) 52%, transparent); }
+  70% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--status-success) 0%, transparent); }
+  100% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--status-success) 0%, transparent); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-heartbeat-panel__state[data-state='online']::before {
+    animation: none;
   }
 }
 

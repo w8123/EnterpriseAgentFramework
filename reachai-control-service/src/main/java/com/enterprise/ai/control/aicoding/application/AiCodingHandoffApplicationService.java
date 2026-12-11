@@ -383,6 +383,24 @@ public class AiCodingHandoffApplicationService {
         revokeExisting(taskId, LocalDateTime.now(), reason);
     }
 
+    /**
+     * Marks the currently active connection lease expired immediately (e.g. when an AI coding
+     * client reports {@code DISCONNECTED} upon ending its session) without revoking the task token,
+     * so the UI reflects disconnected status right away while allowing seamless resumption.
+     */
+    @Transactional
+    public void expireActiveLease(String taskId) {
+        LocalDateTime now = LocalDateTime.now();
+        handoffMapper.update(
+                null,
+                Wrappers.<AiCodingTaskHandoffEntity>lambdaUpdate()
+                        .eq(AiCodingTaskHandoffEntity::getTaskId, requireText(taskId, "taskId"))
+                        .eq(AiCodingTaskHandoffEntity::getActivationStatus, ActivationStatus.ACTIVATED.name())
+                        .isNull(AiCodingTaskHandoffEntity::getClosedAt)
+                        .set(AiCodingTaskHandoffEntity::getLeaseExpiresAt, now.minusSeconds(1))
+                        .set(AiCodingTaskHandoffEntity::getUpdatedAt, now));
+    }
+
     private void revokeExisting(String taskId, LocalDateTime now, String reason) {
         handoffMapper.update(
                 null,

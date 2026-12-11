@@ -14,5 +14,5 @@
 - READY / RUNNING 按 context 的事件规则写 STARTED；WAITING_USER 先读取问题，存在未回答问题时不要写 STARTED 或 RESUMED；全部回答且已读取后才写 RESUMED。RESULT_APPLIED 不要重新写 STARTED，先核对平台验证缺口。
 - 写真实进度，长时间操作前后及执行期间至少每两分钟发送心跳；同一 Artifact 内容重试保持 artifactKey，内容修正按契约使用新的 revision key。
 - 换对话后使用原平台连接继续已领取的任务，不要再次使用已消费的领取码。连接失效时请用户重新生成领取码；不要打印、保存或提交领取码和凭据。
-- 不安装常驻程序或后台进程；保留已有改动。执行任务要求的测试和浏览器自检，只报告真实证据。停止本地会话前写回真实进度，ReachAI 不会自动唤醒它。
+- 不安装常驻程序或后台进程；保留已有改动。执行任务要求的测试和浏览器自检，只报告真实证据。停止或暂离本地会话前，若尚未提交最终结果，应调用 reachai_ai_coding_task_event 写入 DISCONNECTED，让平台立即显示「已断开」；ReachAI 不会自动唤醒本地会话，后续可继续用原连接推进。
 - 仅当返回 ACCEPTANCE_READY 或 COMPLETED 时提示用户回到 ReachAI 验收；RESULT_APPLIED 表示结果已回传但仍待平台验证，其余状态如实说明。

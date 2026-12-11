@@ -1,5 +1,5 @@
 <template>
-  <section ref="panel" class="eaf-aitool" :class="{ 'eaf-aitool--page': page }" :role="page ? 'region' : 'dialog'" :aria-label="t.title" tabindex="-1" @keydown.esc.stop="!page && emit('close')">
+  <section ref="panel" class="eaf-aitool" :class="{ 'eaf-aitool--page': page, 'eaf-aitool--narrow': narrow }" :role="page ? 'region' : 'dialog'" :aria-label="t.title" tabindex="-1" @keydown.esc.stop="!page && emit('close')">
     <header class="eaf-aitool__head">
       <div>
         <span class="eaf-aitool__eyebrow">{{ t.eyebrow }}</span>
@@ -135,7 +135,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useId } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import { connectionToolIcon } from './aiToolIcons'
 
 interface SystemOption { projectCode: string; name: string; toolCount: number; current: boolean }
@@ -275,6 +275,8 @@ const toolKinds = computed(() => ['CLAUDE_CODE', 'CODEX', 'WORKBUDDY', 'OTHER']
   .map((value) => ({ value, label: t.value.tools[value] })))
 const toolGroupName = `eaf-aitool-${useId()}`
 const panel = ref<HTMLElement>()
+const narrow = ref(false)
+let panelResizeObserver: ResizeObserver | null = null
 
 const loading = ref(false)
 const error = ref('')
@@ -448,9 +450,24 @@ async function focusPanel() {
   panel.value?.focus({ preventScroll: true })
 }
 
+function updateNarrowLayout() {
+  const width = panel.value?.getBoundingClientRect().width || panel.value?.clientWidth || 0
+  narrow.value = width > 0 && width <= 320
+}
+
 onMounted(() => {
+  updateNarrowLayout()
+  if (panel.value && typeof ResizeObserver !== 'undefined') {
+    panelResizeObserver = new ResizeObserver(() => updateNarrowLayout())
+    panelResizeObserver.observe(panel.value)
+  }
   void focusPanel()
   void reload()
+})
+
+onBeforeUnmount(() => {
+  panelResizeObserver?.disconnect()
+  panelResizeObserver = null
 })
 
 defineExpose({ reload })
@@ -471,7 +488,6 @@ defineExpose({ reload })
   text-align: left;
   color-scheme: var(--reachai-chat-color-scheme, light);
   outline: none;
-  container-type: inline-size;
 }
 
 .eaf-aitool :is(button, input) { font-family: inherit; font-size: inherit; line-height: inherit; }
@@ -621,13 +637,12 @@ defineExpose({ reload })
 .eaf-aitool--page { position: static; inset: auto; z-index: auto; border-radius: 16px; overflow: hidden; }
 .eaf-aitool--page .eaf-aitool__body { flex: auto; overflow: visible; }
 
-@container (max-width: 320px) {
-  .eaf-aitool__head, .eaf-aitool__footer { padding-inline: 14px; }
-  .eaf-aitool__body { padding-inline: 14px; }
-  .eaf-aitool__check { gap: 7px; padding-inline: 9px; }
-  .eaf-aitool__system-icon { display: none; }
-  .eaf-aitool__head h3 { font-size: 16px; }
-}
+/* Avoid @container: older enterprise CSS optimizers (e.g. Angular 12/Critters) cannot parse it. */
+.eaf-aitool--narrow .eaf-aitool__head, .eaf-aitool--narrow .eaf-aitool__footer { padding-inline: 14px; }
+.eaf-aitool--narrow .eaf-aitool__body { padding-inline: 14px; }
+.eaf-aitool--narrow .eaf-aitool__check { gap: 7px; padding-inline: 9px; }
+.eaf-aitool--narrow .eaf-aitool__system-icon { display: none; }
+.eaf-aitool--narrow .eaf-aitool__head h3 { font-size: 16px; }
 @media (prefers-reduced-motion: reduce) {
   .eaf-aitool * { transition: none; }
 }

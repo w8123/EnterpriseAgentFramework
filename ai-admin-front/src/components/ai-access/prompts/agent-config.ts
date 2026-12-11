@@ -12,7 +12,7 @@ const scenario: AiPromptScenario = {
   variables: [{ name: 'agentId', label: '智能体' }],
   template: `${PLATFORM_PREAMBLE}
 
-请先读取 reachai_integration_guide（topic="agent-config"）提供的操作指引，再按指引完成本次任务。
+请先读取 reachai_guide（topic="agent-config"）提供的操作指引，再按指引完成本次任务。
 
 任务：调整一个智能体的配置
 上下文：agentId="{{agentId}}"

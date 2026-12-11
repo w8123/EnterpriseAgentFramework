@@ -33,7 +33,7 @@ export function useRegistryProjectWorkbench(deps: UseRegistryProjectWorkbenchDep
         ...(deps.isSdkBackedProject.value
           ? [{
               title: '项目接入工作台',
-              desc: '配置 SDK 和网关，声明并同步业务方法，接通登录态与页面对话后查看平台自检。',
+              desc: '按业务模块接入后端能力与前端页面，支持大项目分批增量接入、提交规则确认与一键开放。',
               icon: Star,
               tone: 'green',
               disabled: !deps.project.value?.id,
@@ -41,8 +41,8 @@ export function useRegistryProjectWorkbench(deps: UseRegistryProjectWorkbenchDep
             }]
           : []),
         {
-          title: '业务页面工作台',
-          desc: '从后端接口资产 + 前端页面动作生成 Workflow Studio 提案。',
+          title: '页面接入中心',
+          desc: '按模块查看全部已接入与未接入页面，在线调试页面操作，或按需为单页编排专属工作流。',
           icon: Star,
           tone: 'violet',
           disabled: !deps.project.value?.id,

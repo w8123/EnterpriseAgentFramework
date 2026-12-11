@@ -36,7 +36,7 @@ describe('aiPromptScenarios', () => {
     expect(missingAiPromptVariables(scenario, { projectCode: 'yudao' })).toEqual([])
     const text = renderAiPrompt(scenario, { projectCode: 'yudao' })
     expect(text).toContain('projectCode="yudao"')
-    expect(text).toContain('reachai_integration_guide（topic="project-workbench-onboarding"')
+    expect(text).toContain('reachai_guide（topic="project-workbench-onboarding"')
     expect(text).not.toContain('STARTED')
     expect(text).not.toContain('reachai_ai_coding_task_claim')
     expect(text).not.toContain('claimCode')
@@ -48,7 +48,7 @@ describe('aiPromptScenarios', () => {
     expect(scenario.requiresProjectCode).toBe(true)
     expect(missingAiPromptVariables(scenario, {})).toEqual([])
     const text = renderAiPrompt(scenario, {})
-    expect(text).toContain('reachai_integration_guide（topic="project-onboarding"）')
+    expect(text).toContain('reachai_guide（topic="project-onboarding"）')
   })
 
   it('marks repository-code scenarios as requiring project code while leaving platform-only scenarios free of that step', () => {
@@ -79,7 +79,7 @@ describe('aiPromptScenarios', () => {
   it.each(['page-workbench', 'ai-coding-task'])('hands off actual task context and defers operation rules to the guide for %s', (key) => {
     const scenario = findAiPromptScenario(key)!
     const text = renderAiPrompt(scenario, { projectCode: 'orders', taskId: 'task-1', claimCode: 'fixture-code' })
-    expect(text).toContain(`reachai_integration_guide（topic="${key}"`)
+    expect(text).toContain(`reachai_guide（topic="${key}"`)
     expect(text).toContain('taskId="task-1"，claimCode="fixture-code"')
     expect(text).not.toContain('STARTED')
     expect(text).not.toContain('PowerShell')
@@ -105,7 +105,7 @@ describe('aiPromptScenarios', () => {
       validationIssues: '[score_py] 缺少输出字段',
       requirement: '修复评分节点输出',
     })
-    expect(text).toContain('reachai_integration_guide（topic="workflow-draft"，projectCode="orders"）')
+    expect(text).toContain('reachai_guide（topic="workflow-draft"，projectCode="orders"）')
     expect(text).toContain('workflowKey="wf-order-sync"')
     expect(text).toContain('当前选中节点：score_py（Python 评分，code）')
     expect(text).toContain('当前草稿阻断项：[score_py] 缺少输出字段')

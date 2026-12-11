@@ -11,6 +11,7 @@ public final class PageWorkbenchValues {
 
     public enum PageSource {
         AI_SCAN,
+        AI_ONBOARDING,
         MANUAL,
         SDK
     }
