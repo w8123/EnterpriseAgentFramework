@@ -409,7 +409,6 @@ class DocumentImportJobWorkerTest {
         job.setChunkStrategy("fixed_length");
         job.setChunkSize(500);
         job.setChunkOverlap(50);
-        job.setExtraParamsJson("{}");
         job.setAutoCommit(0);
         job.setAttemptCount(0);
         job.setMaxAttempts(3);

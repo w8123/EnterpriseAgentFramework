@@ -114,8 +114,7 @@ public class ControlAiCodingProjectController {
                     new ControlAiAssistProjectController.PlatformEndpoints(
                             baseUrl + "/api/ai-assist/skills/reachai-onboarding/latest.zip",
                             root + "/onboarding-manifest",
-                            baseUrl + "/api/scan-projects/" + projectId + "/sdk-access-check",
-                            baseUrl + "/api/scan-projects/" + projectId + "/tools/reconcile"),
+                            baseUrl + "/api/scan-projects/" + projectId + "/sdk-access-check"),
                     new ControlAiAssistProjectController.EmbedManifest("/api/reachai/embed-token", null, null, List.of()),
                     provisioning,
                     agentSupervisorManifest(provisioning, baseUrl, root),

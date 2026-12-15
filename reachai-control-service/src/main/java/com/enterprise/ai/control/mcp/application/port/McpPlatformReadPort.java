@@ -53,9 +53,6 @@ public interface McpPlatformReadPort {
     default ResponseEntity<?> listPendingLearnedFlows(PlatformAuthenticatedSession actor, String projectCode, Integer days) {
         throw new UnsupportedOperationException("listPendingLearnedFlows");
     }
-    default ResponseEntity<?> getProjectEvalSummary(PlatformAuthenticatedSession actor, String projectCode) {
-        throw new UnsupportedOperationException("getProjectEvalSummary");
-    }
     default ResponseEntity<?> listEvalEvaluatorSuites(PlatformAuthenticatedSession actor) {
         throw new UnsupportedOperationException("listEvalEvaluatorSuites");
     }

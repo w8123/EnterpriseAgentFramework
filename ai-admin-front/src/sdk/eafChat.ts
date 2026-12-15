@@ -109,6 +109,8 @@ export interface EafChatOptions {
   aiTools?: boolean
   /** Show 快捷操作 a manager recommended for the current page once the chat is opened. Defaults to true. */
   shortcuts?: boolean
+  /** Show the one-turn delegation request control for a configured Agent. Off by default. */
+  showDelegationRequest?: boolean
   theme?: EafChatTheme
   locale?: 'zh-CN' | 'en-US' | string
   position?: EafChatPosition
@@ -675,6 +677,7 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
     aiToolPanel: options.aiTools !== false,
     aiToolHeaderEntry: true,
     shortcutsEnabled: options.shortcuts !== false,
+    showDelegationRequest: options.showDelegationRequest === true,
     onEvent: emitPublicEvent,
     onError: (error: EafChatError) => options.onError?.(error),
     onAuthStateChange: handleAuthState,

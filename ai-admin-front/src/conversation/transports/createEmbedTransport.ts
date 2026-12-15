@@ -12,6 +12,7 @@ export interface EmbedTransportOptions {
   apiBase: string
   tokenProvider: () => string
   getSessionId: () => string | undefined
+  getOfficeFileIds?: () => string[] | undefined
   setSessionId: (sessionId: string | undefined) => void
   getContext?: () => Record<string, unknown> | undefined
   createSessionPayload?: () => Record<string, unknown>
@@ -202,13 +203,15 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
       method: 'POST',
       body: JSON.stringify({
         message: input.message,
+        managedExecutorRequested: input.managedExecutorRequested === true ? true : undefined,
+        officeFileIds: options.getOfficeFileIds?.(),
         context: options.getContext?.(),
         interactionId: input.interactionId,
         uiSubmit: input.uiSubmit,
       }),
     }, signal)
     if (!response) { yield unconfirmed(sessionId); return }
-    if (response.status === 401 && allowSessionRecovery) {
+    if (response.status === 401 && allowSessionRecovery && options.getOfficeFileIds?.() === undefined) {
       const nextSessionId = await recreateSession(signal)
       yield* startTurnJson(nextSessionId, input, signal, false)
       return
@@ -235,6 +238,8 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
       headers: { Accept: 'text/event-stream' },
       body: JSON.stringify({
         message: input.message,
+        managedExecutorRequested: input.managedExecutorRequested === true ? true : undefined,
+        officeFileIds: options.getOfficeFileIds?.(),
         context: options.getContext?.(),
         interactionId: input.interactionId,
         uiSubmit: input.uiSubmit,
@@ -242,7 +247,7 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
     }, signal)
     if (!response) { yield unconfirmed(sessionId); return }
 
-    if (response.status === 401 && allowSessionRecovery) {
+    if (response.status === 401 && allowSessionRecovery && options.getOfficeFileIds?.() === undefined) {
       const nextSessionId = await recreateSession(signal)
       yield* startTurnStream(nextSessionId, input, signal, false)
       return
@@ -275,7 +280,11 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
     const controller = new AbortController()
     abortControllers.add(controller)
     const onParentAbort = () => controller.abort()
-    signal?.addEventListener('abort', onParentAbort)
+    if (signal?.aborted) {
+      controller.abort()
+    } else {
+      signal?.addEventListener('abort', onParentAbort)
+    }
 
     try {
       const sessionId = await ensureSession(controller.signal)
@@ -339,67 +348,98 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
     const sessionId = options.getSessionId()
     if (!sessionId) throw new Error('No embed session')
 
+    const controller = new AbortController()
+    abortControllers.add(controller)
+    const onParentAbort = () => controller.abort()
+    if (signal?.aborted) {
+      controller.abort()
+    } else {
+      signal?.addEventListener('abort', onParentAbort)
+    }
+    const localSignal = controller.signal
+
     // One attempt key per user click; reuse across stream → JSON fallback / network retry.
     const idempotencyKey = createAttemptIdempotencyKey('embed', interactionId)
 
-    if (!preferStream) {
-      yield* resumeInteractionJson(sessionId, interactionId, action, values, idempotencyKey, signal)
-      return
-    }
-
-    const streamPath = options.interactionSubmitStreamPath?.(sessionId, interactionId)
-      || `/chat/sessions/${encodeURIComponent(sessionId)}/interactions/${encodeURIComponent(interactionId)}/submit/stream`
-
-    let eventsConsumed = false
     try {
-      const response = await executionFetch(resolveUrl(streamPath), {
-        method: 'POST',
-        headers: { Accept: 'text/event-stream' },
-        body: JSON.stringify({
-          action,
-          values,
-          idempotencyKey,
-          context: options.getContext?.(),
-        }),
-      }, signal)
-
-      if (!response) { yield unconfirmed(sessionId); return }
-
-      const contentType = response.headers.get('content-type') || ''
-      if (response.ok && response.body && contentType.includes('text/event-stream')) {
-        yield createEvent('turn.started', {}, { sessionId })
-        eventsConsumed = true
-        yield* streamFromResponse(response, sessionId, signal)
+      if (!preferStream) {
+        try {
+          yield* resumeInteractionJson(sessionId, interactionId, action, values, idempotencyKey, localSignal)
+        } catch (error) {
+          if (isAbortError(error) || localSignal.aborted) {
+            yield createEvent('turn.cancelled', {}, { sessionId })
+            return
+          }
+          throw error
+        }
         return
       }
 
-      if (canFallbackFromStreamFailure({
-        status: response.status,
-        bytesOrEventsConsumed: false,
-        aborted: signal?.aborted,
-      })) {
-        yield* resumeInteractionJson(sessionId, interactionId, action, values, idempotencyKey, signal)
-        return
-      }
+      const streamPath = options.interactionSubmitStreamPath?.(sessionId, interactionId)
+        || `/chat/sessions/${encodeURIComponent(sessionId)}/interactions/${encodeURIComponent(interactionId)}/submit/stream`
 
-      if (response.status >= 500 || response.ok) { yield unconfirmed(sessionId); return }
+      let eventsConsumed = false
+      try {
+        const response = await executionFetch(resolveUrl(streamPath), {
+          method: 'POST',
+          headers: { Accept: 'text/event-stream' },
+          body: JSON.stringify({
+            action,
+            values,
+            idempotencyKey,
+            context: options.getContext?.(),
+          }),
+        }, localSignal)
 
-      throw httpError('Embed interaction stream failed', response.status)
-    } catch (error) {
-      if (isAbortError(error) || signal?.aborted) {
-        yield createEvent('turn.cancelled', {}, { sessionId })
-        return
+        if (!response) { yield unconfirmed(sessionId); return }
+
+        const contentType = response.headers.get('content-type') || ''
+        if (response.ok && response.body && contentType.includes('text/event-stream')) {
+          yield createEvent('turn.started', {}, { sessionId })
+          eventsConsumed = true
+          yield* streamFromResponse(response, sessionId, localSignal)
+          return
+        }
+
+        if (canFallbackFromStreamFailure({
+          status: response.status,
+          bytesOrEventsConsumed: false,
+          aborted: localSignal.aborted,
+        })) {
+          yield* resumeInteractionJson(sessionId, interactionId, action, values, idempotencyKey, localSignal)
+          return
+        }
+
+        if (response.status >= 500 || response.ok) { yield unconfirmed(sessionId); return }
+
+        throw httpError('Embed interaction stream failed', response.status)
+      } catch (error) {
+        if (isAbortError(error) || localSignal.aborted) {
+          yield createEvent('turn.cancelled', {}, { sessionId })
+          return
+        }
+        if (canFallbackFromStreamFailure({
+          status: (error as { status?: number })?.status,
+          bytesOrEventsConsumed: eventsConsumed,
+          aborted: localSignal.aborted,
+          error,
+        })) {
+          try {
+            yield* resumeInteractionJson(sessionId, interactionId, action, values, idempotencyKey, localSignal)
+            return
+          } catch (fallbackError) {
+            if (isAbortError(fallbackError) || localSignal.aborted) {
+              yield createEvent('turn.cancelled', {}, { sessionId })
+              return
+            }
+            throw fallbackError
+          }
+        }
+        throw error
       }
-      if (canFallbackFromStreamFailure({
-        status: (error as { status?: number })?.status,
-        bytesOrEventsConsumed: eventsConsumed,
-        aborted: signal?.aborted,
-        error,
-      })) {
-        yield* resumeInteractionJson(sessionId, interactionId, action, values, idempotencyKey, signal)
-        return
-      }
-      throw error
+    } finally {
+      signal?.removeEventListener('abort', onParentAbort)
+      abortControllers.delete(controller)
     }
   }
 

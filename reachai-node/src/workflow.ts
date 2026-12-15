@@ -22,6 +22,41 @@ export interface WorkflowRunOptions {
   callbackUrl?: string;
   callbackSecret?: string;
   webhookFormat?: 'standard' | 'feishu' | 'dingtalk' | 'wecom';
+  conversationId?: string;
+  interruptBefore?: string[];
+  interruptAfter?: string[];
+}
+
+export interface StateUpdateOptions {
+  checkpointId?: string;
+  asNode?: string;
+  resumeNodeId?: string;
+  actorId?: string;
+  values?: Record<string, unknown>;
+  conversationVariables?: Record<string, unknown>;
+  nodeOutputs?: Record<string, unknown>;
+  forkAndRun?: boolean;
+  allowSideEffectReplay?: boolean;
+  interruptBefore?: string[];
+  interruptAfter?: string[];
+}
+
+export interface RecoverOptions {
+  checkpointId?: string;
+  actorId?: string;
+  allowSideEffectReplay?: boolean;
+  interruptBefore?: string[];
+  interruptAfter?: string[];
+}
+
+export interface FeedbackSubmission {
+  key: string;
+  score?: number;
+  value?: string;
+  comment?: string;
+  source?: string;
+  actorId?: string;
+  correction?: Record<string, unknown>;
 }
 
 export interface SignalOptions {
@@ -52,12 +87,16 @@ export interface WorkflowExecutionResult {
   errorMessage?: string;
   idempotencyKey?: string;
   businessKey?: string;
+  conversationId?: string;
+  conversationVariables?: Record<string, unknown>;
 }
 
 export interface WorkflowStreamEvent {
   event: string;
   data: Record<string, unknown>;
   text?: string;
+  reasoning?: string;
+  progress?: Record<string, unknown>;
   result?: WorkflowExecutionResult;
 }
 
@@ -151,6 +190,9 @@ export class ReachWorkflowClient {
     if (options?.callbackUrl?.trim()) body.callbackUrl = options.callbackUrl.trim();
     if (options?.callbackSecret?.trim()) body.callbackSecret = options.callbackSecret.trim();
     if (options?.webhookFormat?.trim()) body.webhookFormat = options.webhookFormat.trim();
+    if (options?.conversationId?.trim()) body.conversationId = options.conversationId.trim();
+    if (options?.interruptBefore?.length) body.interruptBefore = options.interruptBefore.filter(Boolean);
+    if (options?.interruptAfter?.length) body.interruptAfter = options.interruptAfter.filter(Boolean);
     return body;
   }
 
@@ -219,10 +261,13 @@ export class ReachWorkflowClient {
         (name === 'message.delta' || name === 'node.output.delta') && typeof parsed.text === 'string'
           ? parsed.text
           : undefined;
+      const reasoning =
+        name === 'node.reasoning.delta' && typeof parsed.text === 'string' ? parsed.text : undefined;
+      const progress = name === 'node.progress' ? { ...parsed } : undefined;
       const result = ['execution.completed', 'execution.waiting', 'execution.cancelled', 'execution.failed'].includes(name)
         ? (parsed as unknown as WorkflowExecutionResult)
         : undefined;
-      return { event: name, data: parsed, text, result };
+      return { event: name, data: parsed, text, reasoning, progress, result };
     };
 
     while (true) {
@@ -274,6 +319,92 @@ export class ReachWorkflowClient {
   async getTrace(executionId: string): Promise<Record<string, unknown>> {
     if (!EXECUTION_ID_RE.test(executionId)) throw new Error('Invalid executionId');
     return this.requestJson<Record<string, unknown>>('GET', `/executions/${executionId}/trace`);
+  }
+
+  async listCheckpoints(executionId: string): Promise<Array<Record<string, unknown>>> {
+    if (!EXECUTION_ID_RE.test(executionId)) throw new Error('Invalid executionId');
+    const data = await this.requestJson<Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }>(
+      'GET',
+      `/executions/${executionId}/checkpoints`,
+    );
+    if (Array.isArray(data)) return data;
+    return Array.isArray(data?.items) ? data.items : [];
+  }
+
+  async getCheckpoint(executionId: string, checkpointId: string): Promise<Record<string, unknown>> {
+    if (!EXECUTION_ID_RE.test(executionId) || !EXECUTION_ID_RE.test(checkpointId)) {
+      throw new Error('Invalid executionId or checkpointId');
+    }
+    return this.requestJson<Record<string, unknown>>('GET', `/executions/${executionId}/checkpoints/${checkpointId}`);
+  }
+
+  async updateState(
+    executionId: string,
+    options: StateUpdateOptions = {},
+  ): Promise<{ checkpoint?: Record<string, unknown>; forkedExecution?: WorkflowExecutionResult }> {
+    if (!EXECUTION_ID_RE.test(executionId)) throw new Error('Invalid executionId');
+    const body: Record<string, unknown> = {
+      forkAndRun: Boolean(options.forkAndRun),
+      allowSideEffectReplay: Boolean(options.allowSideEffectReplay),
+    };
+    if (options.checkpointId) body.checkpointId = options.checkpointId;
+    if (options.asNode) body.asNode = options.asNode;
+    if (options.resumeNodeId) body.resumeNodeId = options.resumeNodeId;
+    if (options.actorId) body.actorId = options.actorId;
+    if (options.values !== undefined) body.values = { ...options.values };
+    if (options.conversationVariables !== undefined) body.conversationVariables = { ...options.conversationVariables };
+    if (options.nodeOutputs !== undefined) body.nodeOutputs = { ...options.nodeOutputs };
+    if (options.interruptBefore?.length) body.interruptBefore = [...options.interruptBefore];
+    if (options.interruptAfter?.length) body.interruptAfter = [...options.interruptAfter];
+    return this.requestJson<{ checkpoint?: Record<string, unknown>; forkedExecution?: WorkflowExecutionResult }>(
+      'POST',
+      `/executions/${executionId}/state`,
+      body,
+    );
+  }
+
+  async recover(executionId: string, options: RecoverOptions = {}): Promise<WorkflowExecutionResult> {
+    if (!EXECUTION_ID_RE.test(executionId)) throw new Error('Invalid executionId');
+    const body: Record<string, unknown> = { allowSideEffectReplay: Boolean(options.allowSideEffectReplay) };
+    if (options.checkpointId) body.checkpointId = options.checkpointId;
+    if (options.actorId) body.actorId = options.actorId;
+    if (options.interruptBefore?.length) body.interruptBefore = [...options.interruptBefore];
+    if (options.interruptAfter?.length) body.interruptAfter = [...options.interruptAfter];
+    return this.requestJson<WorkflowExecutionResult>('POST', `/executions/${executionId}/recover`, body);
+  }
+
+  async submitFeedback(executionId: string, submission: FeedbackSubmission): Promise<Record<string, unknown>> {
+    if (!EXECUTION_ID_RE.test(executionId)) throw new Error('Invalid executionId');
+    if (!submission?.key || !submission.key.trim()) throw new Error('feedback key is required');
+    const body: Record<string, unknown> = { key: submission.key.trim() };
+    if (submission.score !== undefined) body.score = submission.score;
+    if (submission.value !== undefined) body.value = submission.value;
+    if (submission.comment !== undefined) body.comment = submission.comment;
+    if (submission.source !== undefined) body.source = submission.source;
+    if (submission.actorId !== undefined) body.actorId = submission.actorId;
+    if (submission.correction !== undefined) body.correction = { ...submission.correction };
+    return this.requestJson<Record<string, unknown>>('POST', `/executions/${executionId}/feedback`, body);
+  }
+
+  async listFeedback(executionId: string): Promise<Array<Record<string, unknown>>> {
+    if (!EXECUTION_ID_RE.test(executionId)) throw new Error('Invalid executionId');
+    const data = await this.requestJson<Array<Record<string, unknown>> | { items?: Array<Record<string, unknown>> }>(
+      'GET',
+      `/executions/${executionId}/feedback`,
+    );
+    if (Array.isArray(data)) return data;
+    return Array.isArray(data?.items) ? data.items : [];
+  }
+
+  async appendClientSpans(
+    executionId: string,
+    spans: Array<Record<string, unknown>>,
+  ): Promise<Record<string, unknown>> {
+    if (!EXECUTION_ID_RE.test(executionId)) throw new Error('Invalid executionId');
+    if (!Array.isArray(spans) || !spans.length || spans.length > 64) {
+      throw new Error('spans must contain 1..64 items');
+    }
+    return this.requestJson<Record<string, unknown>>('POST', `/executions/${executionId}/spans`, { spans });
   }
 
   async signal(executionId: string, options: SignalOptions = {}): Promise<WorkflowExecutionResult> {
@@ -356,12 +487,39 @@ export class ReachWorkflowClient {
   }
 }
 
+export interface GraphRetryPolicy {
+  enabled?: boolean;
+  maxAttempts?: number;
+  backoffMs?: number;
+}
+
+export interface GraphErrorPolicy {
+  strategy?: 'TERMINATE' | 'CONTINUE' | 'FALLBACK' | string;
+  fallbackNodeId?: string;
+  defaultOutput?: Record<string, unknown>;
+  timeoutMs?: number;
+}
+
 export interface GraphCommonNodeOptions {
   outputAlias?: string;
   name?: string;
+  description?: string;
+  retry?: GraphRetryPolicy;
+  errorPolicy?: GraphErrorPolicy;
 }
 
 export interface GraphUserInputOptions extends GraphCommonNodeOptions {}
+
+export interface GraphFileInputOptions extends GraphCommonNodeOptions {
+  sourceExpression?: string;
+  [key: string]: unknown;
+}
+
+export interface GraphFileOutputOptions extends GraphCommonNodeOptions {
+  fileName?: string;
+  sourceExpression?: string;
+  [key: string]: unknown;
+}
 
 export interface GraphLlmOptions extends GraphCommonNodeOptions {
   systemPrompt?: string;
@@ -370,6 +528,12 @@ export interface GraphLlmOptions extends GraphCommonNodeOptions {
   outputSchema?: Array<Record<string, unknown>>;
   structuredOutput?: boolean;
   strictJsonSchema?: boolean;
+  schemaRepairRetries?: number;
+  streamReasoning?: boolean;
+  memoryEnabled?: boolean;
+  memoryWindowSize?: number;
+  promptTemplateMode?: 'simple' | 'messages' | string;
+  messages?: Array<Record<string, unknown>>;
   contextVariables?: string[];
   agentTools?: Array<string | Record<string, unknown>>;
   maxToolIterations?: number;
@@ -385,6 +549,10 @@ export interface GraphRetrieveOptions extends GraphCommonNodeOptions {
   evidencePolicy?: string;
   metadataFilters?: Array<Record<string, unknown>>;
   metadataFilterLogic?: string;
+  contextWindowChunks?: number;
+  queryRewriteEnabled?: boolean;
+  maxRewriteQueries?: number;
+  queryRewriteModelInstanceId?: string;
 }
 
 export interface GraphKnowledgeWriteOptions extends GraphCommonNodeOptions {
@@ -426,6 +594,7 @@ export interface GraphParameterExtractOptions extends GraphCommonNodeOptions {
   modelInstanceId?: string;
   systemPrompt?: string;
   userPrompt?: string;
+  modelParams?: Record<string, unknown>;
 }
 
 export interface GraphIntentClassifierOptions extends GraphCommonNodeOptions {
@@ -471,8 +640,18 @@ export interface GraphParallelOptions extends GraphCommonNodeOptions {
   failureMode?: string;
 }
 
+export interface GraphDynamicParallelOptions extends GraphCommonNodeOptions {
+  itemAlias?: string;
+  indexAlias?: string;
+  maxItems?: number;
+  maxConcurrency?: number;
+  failureMode?: string;
+  joinNodeId?: string;
+}
+
 export interface GraphSubWorkflowOptions extends GraphCommonNodeOptions {
   versionId?: number;
+  allowPause?: boolean;
 }
 
 export interface GraphHumanApprovalOptions extends GraphCommonNodeOptions {
@@ -482,8 +661,10 @@ export interface GraphHumanApprovalOptions extends GraphCommonNodeOptions {
   allowRunnerApprove?: boolean;
   timeoutSeconds?: number;
   onTimeout?: string;
+  defaultRoute?: string;
   notifyWebhookFormat?: string;
   notifyWebhookUrl?: string;
+  notifyWebhookSecret?: string;
 }
 
 export interface GraphInteractionOptions extends GraphCommonNodeOptions {
@@ -494,6 +675,8 @@ export interface GraphInteractionOptions extends GraphCommonNodeOptions {
   actions?: unknown[];
   protectedAction?: string;
   dataExpression?: string;
+  binding?: Record<string, unknown>;
+  dataSources?: Record<string, unknown>;
   renderSchema?: Record<string, unknown>;
   blocking?: boolean;
   presentationMode?: string;
@@ -523,6 +706,17 @@ const HTTP_OPTION_KEYS = new Set([
   'retryAllowNonIdempotent',
   'outputAlias',
   'name',
+  'description',
+  'retry',
+  'errorPolicy',
+]);
+
+const COMMON_NODE_OPTION_KEYS = new Set([
+  'outputAlias',
+  'name',
+  'description',
+  'retry',
+  'errorPolicy',
 ]);
 
 function normalizeCommonOptions(optionsOrName?: GraphCommonNodeOptions | string): GraphCommonNodeOptions {
@@ -581,6 +775,7 @@ export class ReachGraph {
   private explicitInputSchema?: Record<string, unknown>;
   private readonly envMap: Record<string, unknown> = {};
   private readonly conversationVariables: Array<Record<string, unknown>> = [];
+  private readonly stateReducers: Record<string, string> = {};
   private readonly nodes: Array<Record<string, unknown>> = [];
   private readonly edges: Array<Record<string, unknown>> = [];
 
@@ -648,10 +843,11 @@ export class ReachGraph {
     id: string,
     type: string,
     config: Record<string, unknown> = {},
-    name?: string,
+    nameOrOptions?: string | GraphCommonNodeOptions,
     ref?: Record<string, unknown>,
   ): this {
-    return this.addNode(id, type, { ...config }, name, ref);
+    const common = normalizeCommonOptions(nameOrOptions);
+    return this.addNode(id, type.trim().toUpperCase(), { ...config }, common.name, ref, common);
   }
 
   private addNode(
@@ -660,12 +856,143 @@ export class ReachGraph {
     config: Record<string, unknown>,
     name?: string,
     ref?: Record<string, unknown>,
+    common?: GraphCommonNodeOptions,
   ): this {
     if (!this.entryNodeId) this.entryNodeId = id;
-    const node: Record<string, unknown> = { id, type, name: name || id, config };
+    const node: Record<string, unknown> = { id, type, name: name || common?.name || id, config };
+    if (common?.description && common.description.trim()) {
+      node.description = common.description.trim();
+    }
     if (ref) node.ref = ref;
+    if (common?.retry) {
+      node.retry = {
+        enabled: common.retry.enabled ?? true,
+        maxAttempts: Math.trunc(common.retry.maxAttempts ?? 2),
+        backoffMs: Math.trunc(common.retry.backoffMs ?? 500),
+      };
+    }
+    if (common?.errorPolicy) {
+      const ep: Record<string, unknown> = {};
+      if (common.errorPolicy.strategy) ep.strategy = String(common.errorPolicy.strategy).trim().toUpperCase();
+      if (common.errorPolicy.fallbackNodeId) ep.fallbackNodeId = common.errorPolicy.fallbackNodeId.trim();
+      if (common.errorPolicy.defaultOutput !== undefined) ep.defaultOutput = { ...common.errorPolicy.defaultOutput };
+      if (common.errorPolicy.timeoutMs !== undefined) ep.timeoutMs = Math.trunc(common.errorPolicy.timeoutMs);
+      if (Object.keys(ep).length) node.errorPolicy = ep;
+    }
     this.nodes.push(node);
     return this;
+  }
+
+  private requireCurrentNode(): Record<string, unknown> {
+    if (!this.nodes.length) {
+      throw new Error('No current node. Call a node builder method first.');
+    }
+    return this.nodes[this.nodes.length - 1];
+  }
+
+  nodeName(name: string): this {
+    const node = this.requireCurrentNode();
+    if (name && name.trim()) node.name = name.trim();
+    return this;
+  }
+
+  nodeDescription(description: string): this {
+    const node = this.requireCurrentNode();
+    if (description && description.trim()) node.description = description.trim();
+    return this;
+  }
+
+  outputAlias(alias: string): this {
+    const node = this.requireCurrentNode();
+    if (alias && alias.trim()) {
+      const cfg = (node.config as Record<string, unknown>) || {};
+      cfg.outputAlias = alias.trim();
+      node.config = cfg;
+    }
+    return this;
+  }
+
+  config(key: string, value: unknown): this {
+    if (!key || !key.trim()) throw new Error('config key is required');
+    const node = this.requireCurrentNode();
+    const cfg = (node.config as Record<string, unknown>) || {};
+    cfg[key.trim()] = value;
+    node.config = cfg;
+    return this;
+  }
+
+  retry(maxAttempts = 2, backoffMs = 500): this {
+    const node = this.requireCurrentNode();
+    node.retry = {
+      enabled: true,
+      maxAttempts: Math.trunc(maxAttempts),
+      backoffMs: Math.trunc(backoffMs),
+    };
+    return this;
+  }
+
+  timeoutMs(timeoutMs: number): this {
+    const node = this.requireCurrentNode();
+    const policy: Record<string, unknown> = { ...((node.errorPolicy as Record<string, unknown>) || {}) };
+    policy.timeoutMs = Math.trunc(timeoutMs);
+    node.errorPolicy = policy;
+    return this;
+  }
+
+  errorPolicy(strategy: string, fallbackNodeId?: string, defaultOutput?: Record<string, unknown>): this {
+    if (!strategy || !strategy.trim()) throw new Error('errorPolicy strategy is required');
+    const node = this.requireCurrentNode();
+    const policy: Record<string, unknown> = { ...((node.errorPolicy as Record<string, unknown>) || {}) };
+    policy.strategy = strategy.trim().toUpperCase();
+    if (fallbackNodeId && fallbackNodeId.trim()) policy.fallbackNodeId = fallbackNodeId.trim();
+    if (defaultOutput !== undefined) policy.defaultOutput = { ...defaultOutput };
+    node.errorPolicy = policy;
+    return this;
+  }
+
+  errorContinue(defaultOutput: Record<string, unknown> = {}): this {
+    return this.errorPolicy('CONTINUE', undefined, defaultOutput);
+  }
+
+  errorFallback(fallbackNodeId: string): this {
+    if (!fallbackNodeId || !fallbackNodeId.trim()) throw new Error('fallbackNodeId is required');
+    return this.errorPolicy('FALLBACK', fallbackNodeId.trim());
+  }
+
+  fileInput(
+    id: string,
+    sourceExpression = 'params.file',
+    options: GraphFileInputOptions = {},
+  ): this {
+    const cfg: Record<string, unknown> = {
+      sourceExpression: options.sourceExpression || sourceExpression || 'params.file',
+    };
+    for (const [k, v] of Object.entries(options)) {
+      if (!COMMON_NODE_OPTION_KEYS.has(k) && k !== 'sourceExpression' && v !== undefined) {
+        cfg[k] = v;
+      }
+    }
+    if (options.outputAlias) cfg.outputAlias = options.outputAlias;
+    return this.addNode(id, 'FILE_INPUT', cfg, options.name, undefined, options);
+  }
+
+  fileOutput(
+    id: string,
+    fileName = 'report.txt',
+    sourceExpression = 'lastOutput',
+    options: GraphFileOutputOptions = {},
+  ): this {
+    const cfg: Record<string, unknown> = {
+      fileName: options.fileName || fileName || 'report.txt',
+      sourceExpression: options.sourceExpression || sourceExpression || 'lastOutput',
+    };
+    for (const [k, v] of Object.entries(options)) {
+      if (!COMMON_NODE_OPTION_KEYS.has(k) && k !== 'fileName' && k !== 'sourceExpression' && v !== undefined) {
+        cfg[k] = v;
+      }
+    }
+    if (options.outputAlias) cfg.outputAlias = options.outputAlias;
+    return this.addNode(id, 'FILE_OUTPUT', cfg, options.name, undefined, options);
   }
 
   userInput(
@@ -677,10 +1004,10 @@ export class ReachGraph {
       outputAlias: options.outputAlias || 'params',
       fields: [...fields],
     };
-    return this.addNode(id, 'USER_INPUT', cfg, options.name);
+    return this.addNode(id, 'USER_INPUT', cfg, options.name, undefined, options);
   }
 
-  llm(id: string, userPrompt: string, options: GraphLlmOptions = {}): this {
+  llm(id: string, userPrompt = '{{ input }}', options: GraphLlmOptions = {}): this {
     const cfg: Record<string, unknown> = { userPrompt };
     if (options.systemPrompt) cfg.systemPrompt = options.systemPrompt;
     if (options.modelInstanceId) cfg.modelInstanceId = options.modelInstanceId;
@@ -698,6 +1025,27 @@ export class ReachGraph {
       if (options.structuredOutput) cfg.outputFormat = 'json';
       if (options.strictJsonSchema !== undefined) cfg.strictJsonSchema = options.strictJsonSchema;
     }
+    if (options.schemaRepairRetries !== undefined) {
+      cfg.schemaRepairRetries = Math.max(0, Math.min(2, Math.trunc(options.schemaRepairRetries)));
+    }
+    if (options.streamReasoning !== undefined) {
+      cfg.streamReasoning = Boolean(options.streamReasoning);
+    }
+    if (options.memoryEnabled !== undefined) {
+      cfg.memoryEnabled = Boolean(options.memoryEnabled);
+      if (options.memoryEnabled && options.memoryWindowSize !== undefined) {
+        cfg.memoryWindowSize = Math.max(1, Math.min(20, Math.round(options.memoryWindowSize)));
+      }
+    } else if (options.memoryWindowSize !== undefined) {
+      cfg.memoryWindowSize = Math.max(1, Math.min(20, Math.round(options.memoryWindowSize)));
+    }
+    if (options.promptTemplateMode) {
+      cfg.promptTemplateMode = options.promptTemplateMode.trim().toLowerCase() === 'simple' ? 'simple' : 'messages';
+    }
+    if (options.messages?.length) {
+      cfg.messages = options.messages.map((m) => ({ ...m }));
+      if (!cfg.promptTemplateMode) cfg.promptTemplateMode = 'messages';
+    }
     if (options.outputAlias) cfg.outputAlias = options.outputAlias;
     if (options.contextVariables?.length) cfg.contextVariables = [...options.contextVariables];
     if (options.agentTools?.length) {
@@ -707,7 +1055,7 @@ export class ReachGraph {
     if (options.modelParams && Object.keys(options.modelParams).length) {
       cfg.modelParams = { ...options.modelParams };
     }
-    return this.addNode(id, 'LLM', cfg, options.name);
+    return this.addNode(id, 'LLM', cfg, options.name, undefined, options);
   }
 
   retrieve(
@@ -736,8 +1084,26 @@ export class ReachGraph {
     } else if (opts.metadataFilterLogic) {
       cfg.metadataFilterLogic = opts.metadataFilterLogic.toUpperCase();
     }
+    if (opts.contextWindowChunks !== undefined) {
+      if (opts.contextWindowChunks < 0 || opts.contextWindowChunks > 3) {
+        throw new Error('contextWindowChunks must be between 0 and 3');
+      }
+      cfg.contextWindowChunks = Math.round(opts.contextWindowChunks);
+    }
+    if (opts.queryRewriteEnabled !== undefined) {
+      cfg.queryRewriteEnabled = Boolean(opts.queryRewriteEnabled);
+    }
+    if (opts.maxRewriteQueries !== undefined) {
+      if (opts.maxRewriteQueries < 1 || opts.maxRewriteQueries > 4) {
+        throw new Error('maxRewriteQueries must be between 1 and 4');
+      }
+      cfg.maxRewriteQueries = Math.round(opts.maxRewriteQueries);
+    }
+    if (opts.queryRewriteModelInstanceId?.trim()) {
+      cfg.queryRewriteModelInstanceId = opts.queryRewriteModelInstanceId.trim();
+    }
     if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
-    return this.addNode(id, 'KNOWLEDGE_RETRIEVAL', cfg, opts.name ?? name);
+    return this.addNode(id, 'KNOWLEDGE_RETRIEVAL', cfg, opts.name ?? name, undefined, opts);
   }
 
   knowledgeWrite(
@@ -755,7 +1121,7 @@ export class ReachGraph {
     };
     if (options.tags?.length) cfg.tags = [...options.tags];
     if (options.outputAlias) cfg.outputAlias = options.outputAlias;
-    return this.addNode(id, 'KNOWLEDGE_WRITE', cfg, options.name);
+    return this.addNode(id, 'KNOWLEDGE_WRITE', cfg, options.name, undefined, options);
   }
 
   tool(
@@ -778,7 +1144,7 @@ export class ReachGraph {
     }
     if (opts.credentialRef) cfg.credentialRef = opts.credentialRef;
     if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
-    return this.addNode(id, 'TOOL', cfg, opts.name, ref);
+    return this.addNode(id, 'TOOL', cfg, opts.name, ref, opts);
   }
 
   httpRequest(id: string, method: string, url: string, options?: GraphHttpRequestOptions): this;
@@ -816,7 +1182,7 @@ export class ReachGraph {
       if (opts.credentialRef) cfg.credentialRef = opts.credentialRef;
       if (opts.retryAllowNonIdempotent !== undefined) cfg.retryAllowNonIdempotent = opts.retryAllowNonIdempotent;
       if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
-      return this.addNode(id, 'HTTP_REQUEST', cfg, opts.name);
+      return this.addNode(id, 'HTTP_REQUEST', cfg, opts.name, undefined, opts);
     }
 
     const legacyHeaders = optionsOrHeaders as Record<string, string> | undefined;
@@ -847,7 +1213,7 @@ export class ReachGraph {
     if (options.credentialRef) cfg.credentialRef = options.credentialRef;
     if (options.retryAllowNonIdempotent !== undefined) cfg.retryAllowNonIdempotent = options.retryAllowNonIdempotent;
     if (options.outputAlias) cfg.outputAlias = options.outputAlias;
-    return this.addNode(id, 'MCP_CALL', cfg, options.name);
+    return this.addNode(id, 'MCP_CALL', cfg, options.name, undefined, options);
   }
 
   documentExtract(
@@ -863,7 +1229,7 @@ export class ReachGraph {
     if (fields?.length) cfg.fields = [...fields];
     if (opts.maxChars !== undefined) cfg.maxChars = opts.maxChars;
     if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
-    return this.addNode(id, 'DOCUMENT_EXTRACT', cfg, opts.name);
+    return this.addNode(id, 'DOCUMENT_EXTRACT', cfg, opts.name, undefined, opts);
   }
 
   parameterExtract(
@@ -879,8 +1245,11 @@ export class ReachGraph {
     if (options.modelInstanceId) cfg.modelInstanceId = options.modelInstanceId;
     if (options.systemPrompt) cfg.systemPrompt = options.systemPrompt;
     if (options.userPrompt) cfg.userPrompt = options.userPrompt;
+    if (options.modelParams && Object.keys(options.modelParams).length) {
+      cfg.modelParams = { ...options.modelParams };
+    }
     if (options.outputAlias) cfg.outputAlias = options.outputAlias;
-    return this.addNode(id, 'PARAMETER_EXTRACT', cfg, options.name);
+    return this.addNode(id, 'PARAMETER_EXTRACT', cfg, options.name, undefined, options);
   }
 
   intentClassifier(
@@ -898,7 +1267,7 @@ export class ReachGraph {
     if (options.confidenceThreshold !== undefined) cfg.confidenceThreshold = options.confidenceThreshold;
     if (options.llmPrompt) cfg.llmPrompt = options.llmPrompt;
     if (options.outputAlias) cfg.outputAlias = options.outputAlias;
-    return this.addNode(id, 'INTENT_CLASSIFIER', cfg, options.name);
+    return this.addNode(id, 'INTENT_CLASSIFIER', cfg, options.name, undefined, options);
   }
 
   ifElse(
@@ -913,7 +1282,7 @@ export class ReachGraph {
       defaultRoute,
     };
     if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
-    return this.addNode(id, 'IF_ELSE', cfg, opts.name);
+    return this.addNode(id, 'IF_ELSE', cfg, opts.name, undefined, opts);
   }
 
   variableAssign(
@@ -927,7 +1296,7 @@ export class ReachGraph {
     if (assignments && Object.keys(assignments).length) cfg.assignments = { ...assignments };
     if (operations?.length) cfg.operations = [...operations];
     if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
-    return this.addNode(id, 'VARIABLE_ASSIGN', cfg, opts.name);
+    return this.addNode(id, 'VARIABLE_ASSIGN', cfg, opts.name, undefined, opts);
   }
 
   variableAggregator(
@@ -942,14 +1311,14 @@ export class ReachGraph {
     };
     if (options.template) cfg.template = options.template;
     if (options.outputAlias) cfg.outputAlias = options.outputAlias;
-    return this.addNode(id, 'VARIABLE_AGGREGATOR', cfg, options.name);
+    return this.addNode(id, 'VARIABLE_AGGREGATOR', cfg, options.name, undefined, options);
   }
 
   template(id: string, template: string, optionsOrName?: GraphCommonNodeOptions | string): this {
     const opts = normalizeCommonOptions(optionsOrName);
     const cfg: Record<string, unknown> = { template };
     if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
-    return this.addNode(id, 'TEMPLATE', cfg, opts.name);
+    return this.addNode(id, 'TEMPLATE', cfg, opts.name, undefined, opts);
   }
 
   code(
@@ -980,7 +1349,7 @@ export class ReachGraph {
     if (opts.outputs && Object.keys(opts.outputs).length) cfg.outputs = { ...opts.outputs };
     if (opts.timeoutMs !== undefined) cfg.timeoutMs = opts.timeoutMs;
     if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
-    return this.addNode(id, 'CODE', cfg, opts.name ?? name);
+    return this.addNode(id, 'CODE', cfg, opts.name ?? name, undefined, opts);
   }
 
   listOperator(
@@ -995,7 +1364,7 @@ export class ReachGraph {
       operations: [...operations],
     };
     if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
-    return this.addNode(id, 'LIST_OPERATOR', cfg, opts.name);
+    return this.addNode(id, 'LIST_OPERATOR', cfg, opts.name, undefined, opts);
   }
 
   loop(id: string, options: GraphLoopOptions): this {
@@ -1032,7 +1401,7 @@ export class ReachGraph {
         }
       }
     }
-    return this.addNode(id, 'LOOP', cfg, options.name);
+    return this.addNode(id, 'LOOP', cfg, options.name, undefined, options);
   }
 
   loopForeach(
@@ -1075,7 +1444,29 @@ export class ReachGraph {
       failureMode: (options.failureMode || 'FAIL_FAST').toUpperCase(),
     };
     if (options.outputAlias) cfg.outputAlias = options.outputAlias;
-    return this.addNode(id, 'PARALLEL', cfg, options.name);
+    return this.addNode(id, 'PARALLEL', cfg, options.name, undefined, options);
+  }
+
+  dynamicParallel(id: string, itemsExpression: string, options: GraphDynamicParallelOptions = {}): this {
+    const cfg: Record<string, unknown> = {
+      mode: 'DYNAMIC_MAP',
+      itemsExpression,
+      itemAlias: options.itemAlias || 'item',
+      indexAlias: options.indexAlias || 'index',
+      maxItems: Math.max(1, Math.min(64, Math.trunc(options.maxItems ?? 32))),
+      maxConcurrency: Math.max(1, Math.min(8, Math.trunc(options.maxConcurrency ?? 4))),
+      failureMode: (options.failureMode || 'FAIL_FAST').toUpperCase(),
+    };
+    if (options.joinNodeId) cfg.joinNodeId = options.joinNodeId;
+    if (options.outputAlias) cfg.outputAlias = options.outputAlias;
+    return this.addNode(id, 'PARALLEL', cfg, options.name, undefined, options);
+  }
+
+  stateReducer(fieldName: string, reducer: string): this {
+    if (!fieldName || !fieldName.trim()) throw new Error('fieldName is required');
+    if (!reducer || !reducer.trim()) throw new Error('reducer is required');
+    this.stateReducers[fieldName.trim()] = reducer.trim().toLowerCase();
+    return this;
   }
 
   subWorkflow(
@@ -1088,8 +1479,9 @@ export class ReachGraph {
       typeof optionsOrName === 'string' ? { name: optionsOrName } : optionsOrName || {};
     const cfg: Record<string, unknown> = { workflowId: targetWorkflowId, inputs: { ...inputs } };
     if (opts.versionId !== undefined) cfg.versionId = opts.versionId;
+    if (opts.allowPause) cfg.allowPause = true;
     if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
-    return this.addNode(id, 'SUB_WORKFLOW', cfg, opts.name);
+    return this.addNode(id, 'SUB_WORKFLOW', cfg, opts.name, undefined, opts);
   }
 
   humanApproval(
@@ -1116,10 +1508,12 @@ export class ReachGraph {
     if (opts.allowRunnerApprove !== undefined) cfg.allowRunnerApprove = opts.allowRunnerApprove;
     if (opts.timeoutSeconds !== undefined) cfg.timeoutSeconds = opts.timeoutSeconds;
     if (opts.onTimeout) cfg.onTimeout = opts.onTimeout;
+    if (opts.defaultRoute && opts.defaultRoute.trim()) cfg.defaultRoute = opts.defaultRoute.trim();
     if (opts.notifyWebhookFormat) cfg.notifyWebhookFormat = opts.notifyWebhookFormat.toLowerCase();
     if (opts.notifyWebhookUrl) cfg.notifyWebhookUrl = opts.notifyWebhookUrl;
+    if (opts.notifyWebhookSecret) cfg.notifyWebhookSecret = opts.notifyWebhookSecret;
     if (opts.outputAlias) cfg.outputAlias = opts.outputAlias;
-    return this.addNode(id, 'HUMAN_APPROVAL', cfg, opts.name ?? name);
+    return this.addNode(id, 'HUMAN_APPROVAL', cfg, opts.name ?? name, undefined, opts);
   }
 
   interaction(
@@ -1137,13 +1531,31 @@ export class ReachGraph {
     if (options.actions?.length) cfg.actions = [...options.actions];
     if (options.protectedAction) cfg.protectedAction = options.protectedAction;
     if (options.dataExpression) cfg.dataExpression = options.dataExpression;
+    if (options.binding && Object.keys(options.binding).length) {
+      cfg.binding = { ...options.binding };
+    }
+    if (options.dataSources && Object.keys(options.dataSources).length) {
+      cfg.dataSources = { ...options.dataSources };
+    }
     if (options.renderSchema && Object.keys(options.renderSchema).length) {
       cfg.renderSchema = { ...options.renderSchema };
     }
     if (options.blocking !== undefined) cfg.behavior = { blocking: options.blocking };
     if (options.presentationMode) cfg.presentation = { mode: options.presentationMode };
     if (options.outputAlias) cfg.outputAlias = options.outputAlias;
-    return this.addNode(id, 'INTERACTION', cfg, options.name);
+    return this.addNode(id, 'INTERACTION', cfg, options.name, undefined, options);
+  }
+
+  reviewEdit(
+    id: string,
+    title: string,
+    dataExpression?: string,
+    options: GraphInteractionOptions = {},
+  ): this {
+    return this.interaction(id, 'REVIEW_EDIT', title, {
+      ...options,
+      ...(dataExpression ? { dataExpression } : {}),
+    });
   }
 
   pageAction(id: string, actionKey: string, options: GraphPageActionOptions = {}): this {
@@ -1155,7 +1567,7 @@ export class ReachGraph {
     if (options.confirm !== undefined) cfg.confirm = options.confirm;
     if (options.args && Object.keys(options.args).length) cfg.args = { ...options.args };
     if (options.outputAlias) cfg.outputAlias = options.outputAlias;
-    return this.addNode(id, 'PAGE_ACTION', cfg, options.name);
+    return this.addNode(id, 'PAGE_ACTION', cfg, options.name, undefined, options);
   }
 
   answer(
@@ -1170,7 +1582,7 @@ export class ReachGraph {
       if (continueAfterAnswerOrOptions.continueAfterAnswer) cfg.continueAfterAnswer = true;
       if (continueAfterAnswerOrOptions.directAnswer) cfg.directAnswer = true;
       if (continueAfterAnswerOrOptions.outputAlias) cfg.outputAlias = continueAfterAnswerOrOptions.outputAlias;
-      return this.addNode(id, 'ANSWER', cfg, continueAfterAnswerOrOptions.name);
+      return this.addNode(id, 'ANSWER', cfg, continueAfterAnswerOrOptions.name, undefined, continueAfterAnswerOrOptions);
     }
     if (continueAfterAnswerOrOptions) cfg.continueAfterAnswer = true;
     if (typeof directAnswerOrName === 'boolean' && directAnswerOrName) {
@@ -1180,14 +1592,34 @@ export class ReachGraph {
     return this.addNode(id, 'ANSWER', cfg, resolvedName);
   }
 
-  edge(from: string, to: string, condition = 'always', priority?: number): this {
+  edge(
+    from: string,
+    to: string,
+    condition = 'always',
+    priority?: number,
+    options?: { allowLoop?: boolean; maxTraversals?: number },
+  ): this {
     const item: Record<string, unknown> = { from, to, condition };
     if (priority !== undefined) item.priority = priority;
     if (condition.startsWith('route:')) {
       item.sourceHandle = condition.slice(6);
     }
+    if (options?.allowLoop) {
+      item.allowLoop = true;
+      if (options.maxTraversals !== undefined) {
+        item.maxTraversals = Math.max(1, Math.min(32, Math.trunc(options.maxTraversals)));
+      }
+    }
     this.edges.push(item);
     return this;
+  }
+
+  cyclicEdge(from: string, to: string, condition = 'always', maxTraversals = 5): this {
+    return this.edge(from, to, condition, undefined, { allowLoop: true, maxTraversals });
+  }
+
+  loopEdge(from: string, to: string, condition = 'always', maxTraversals = 5): this {
+    return this.cyclicEdge(from, to, condition, maxTraversals);
   }
 
   onRoute(from: string, route: string, to: string): this {
@@ -1247,10 +1679,35 @@ export class ReachGraph {
     if (this.conversationVariables.length) {
       spec.conversationVariables = this.conversationVariables.map((v) => ({ ...v }));
     }
+    if (Object.keys(this.stateReducers).length) {
+      spec.stateSchema = { reducers: { ...this.stateReducers } };
+    }
     return spec;
   }
 
   toString(): string {
     return JSON.stringify(this.toJSON(), null, 2);
+  }
+
+  toDefinition(
+    options: {
+      visibility?: string;
+      modelInstanceId?: string;
+      systemPrompt?: string;
+      metadata?: Record<string, unknown>;
+    } = {},
+  ): Record<string, unknown> {
+    const def: Record<string, unknown> = {
+      code: this.workflowCode,
+      name: this.name || this.workflowCode,
+      description: this.description || null,
+      executionEngine: 'GRAPH_SPEC',
+      visibility: (options.visibility || 'PROJECT').trim().toUpperCase(),
+      graphSpec: this.toJSON(),
+    };
+    if (options.modelInstanceId) def.modelInstanceId = options.modelInstanceId;
+    if (options.systemPrompt) def.systemPrompt = options.systemPrompt;
+    if (options.metadata) def.metadata = { ...options.metadata };
+    return def;
   }
 }

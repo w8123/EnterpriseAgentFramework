@@ -29,7 +29,7 @@ describe('published Workflow risk', () => {
     expect(publishedWorkflowRisk([version(readSnapshot, [
       'USER_INPUT', 'TOOL', 'IF_ELSE', 'INTENT_CLASSIFIER', 'PARAMETER_EXTRACT',
       'LLM', 'VARIABLE_ASSIGN', 'TEMPLATE', 'VARIABLE_AGGREGATOR', 'CODE',
-      'LIST_OPERATOR', 'DOCUMENT_EXTRACT', 'KNOWLEDGE_RETRIEVAL', 'LOOP', 'PARALLEL', 'ANSWER',
+      'LIST_OPERATOR', 'FILE_INPUT', 'DOCUMENT_EXTRACT', 'KNOWLEDGE_RETRIEVAL', 'LOOP', 'PARALLEL', 'ANSWER',
     ])])).toBe('READ')
 
     // Pure RAG workflow without TOOL nodes
@@ -64,7 +64,7 @@ describe('published Workflow risk', () => {
     }
     expect(publishedWorkflowRisk([confirmInteractionVersion])).toBeUndefined()
 
-    for (const nonReadType of ['HTTP_REQUEST', 'MCP_CALL', 'KNOWLEDGE_WRITE', 'HUMAN_APPROVAL', 'PAGE_ACTION', 'SUB_WORKFLOW']) {
+    for (const nonReadType of ['FILE_OUTPUT', 'HTTP_REQUEST', 'MCP_CALL', 'KNOWLEDGE_WRITE', 'HUMAN_APPROVAL', 'PAGE_ACTION', 'SUB_WORKFLOW']) {
       expect(publishedWorkflowRisk([version(readSnapshot, ['USER_INPUT', nonReadType, 'ANSWER'])])).toBeUndefined()
     }
   })

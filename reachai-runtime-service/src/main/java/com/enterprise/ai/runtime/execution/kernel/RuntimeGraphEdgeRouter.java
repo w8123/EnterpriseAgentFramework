@@ -13,13 +13,17 @@ final class RuntimeGraphEdgeRouter {
     private RuntimeGraphEdgeRouter() {
     }
 
-    record NextNodeResolution(boolean matched, String nodeId) {
+    record NextNodeResolution(boolean matched, String nodeId, GraphSpec.Edge edge) {
         static NextNodeResolution unmatched() {
-            return new NextNodeResolution(false, null);
+            return new NextNodeResolution(false, null, null);
         }
 
         static NextNodeResolution node(String nodeId) {
-            return new NextNodeResolution(true, nodeId);
+            return new NextNodeResolution(true, nodeId, null);
+        }
+
+        static NextNodeResolution edge(GraphSpec.Edge edge) {
+            return new NextNodeResolution(true, text(edge.getTo()), edge);
         }
     }
 
@@ -31,17 +35,16 @@ final class RuntimeGraphEdgeRouter {
         }
         String route = resultRoute(nodeResult);
         boolean outputEmpty = RuntimeOutputEmptiness.isEmpty(nodeResult);
-        String target = graph.getEdges().stream()
+        GraphSpec.Edge matchedEdge = graph.getEdges().stream()
                 .filter(edge -> edge != null && nodeId.equals(text(edge.getFrom())))
+                .filter(edge -> StringUtils.hasText(edge.getTo()))
                 .filter(edge -> edgeMatchRank(edge, route, outputEmpty) < Integer.MAX_VALUE)
                 .sorted(Comparator
                         .comparingInt((GraphSpec.Edge edge) -> edgeMatchRank(edge, route, outputEmpty))
                         .thenComparing(edge -> edge.getPriority() == null ? Integer.MAX_VALUE : edge.getPriority()))
-                .map(GraphSpec.Edge::getTo)
-                .filter(StringUtils::hasText)
                 .findFirst()
                 .orElse(null);
-        return StringUtils.hasText(target) ? NextNodeResolution.node(target) : NextNodeResolution.unmatched();
+        return matchedEdge != null ? NextNodeResolution.edge(matchedEdge) : NextNodeResolution.unmatched();
     }
 
     static String resultRoute(RuntimeGraphSpecExecutionResult nodeResult) {

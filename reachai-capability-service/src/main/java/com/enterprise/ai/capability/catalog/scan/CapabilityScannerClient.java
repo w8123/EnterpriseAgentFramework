@@ -3,17 +3,15 @@ package com.enterprise.ai.capability.catalog.scan;
 import com.enterprise.ai.common.dto.ApiResult;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
-import org.springframework.cloud.openfeign.FeignClient;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 
 import java.util.List;
 
-@FeignClient(name = "reachai-knowledge-scanner", url = "${services.knowledge-service.url:http://localhost:18602}")
+/**
+ * Capability 服务进程内 OpenAPI 扫描器端口。
+ */
 public interface CapabilityScannerClient {
 
-    @PostMapping("/ai/scanner/openapi")
-    ApiResult<ManifestData> scanOpenApi(@RequestBody ScanRequest request);
+    ApiResult<ManifestData> scanOpenApi(ScanRequest request);
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record ScanRequest(String projectName,

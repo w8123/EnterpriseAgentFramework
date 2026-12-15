@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   chunkStrategyForSplitType,
-  endUserVisibilityHint,
+  knowledgeScopeHint,
   resolveKnowledgeDetailTab,
+  scopeLabel,
   usageFor,
   usageSummary,
 } from './knowledgeDetailModel'
@@ -39,8 +40,11 @@ describe('knowledge detail model', () => {
     })).toBe('2 个 Workflow，未接入 Agent')
   })
 
-  it('tells operators whether end users see the same retrieval results', () => {
-    expect(endUserVisibilityHint('ALL_CALLERS')).toContain('查到的就是下面这些段落')
-    expect(endUserVisibilityHint('FILE_GRANTS')).toContain('仅授权文件')
+  it('formats knowledge base scope labels and retrieval hints consistently', () => {
+    expect(scopeLabel('WORKSPACE', null)).toBe('工作区共享')
+    expect(scopeLabel('PROJECT', 'orders')).toBe('项目 · orders')
+    expect(scopeLabel('SHARED', null)).toBe('全局共享')
+    expect(knowledgeScopeHint('WORKSPACE', null)).toContain('查到的就是下面这些段落')
+    expect(knowledgeScopeHint('PROJECT', 'orders')).toContain('orders')
   })
 })

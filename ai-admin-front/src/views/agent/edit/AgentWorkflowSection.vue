@@ -1,103 +1,102 @@
 <template>
-  <WorkbenchPanel
-    v-show="isNew || activeConfigSection === 'workflows'"
-    id="agent-config-workflows"
-    class="capabilities-panel"
-    title="可调用 Workflow"
-    density="compact"
-  >
-    <template #actions>
-      <el-button type="primary" :icon="Plus" @click="openWorkflowPicker">
-        添加 Workflow
-      </el-button>
-    </template>
-    <section class="project-capability-switch" :class="{ 'is-on': useProjectCapabilities }">
-      <div class="project-capability-switch__copy">
-        <strong>可使用本项目全部已接入能力</strong>
-        <p>
-          打开后，助手会按员工的需求查找并调用这个业务系统已向员工开放的能力，不用逐个配置 Workflow。
-          查询直接执行，写入先走「写操作审批」，权限与员工本人一致。下面配置的 Workflow 仍然优先使用。
-        </p>
-      </div>
-      <el-switch v-model="useProjectCapabilities" aria-label="可使用本项目全部已接入能力" />
-    </section>
-    <AgentLearnedFlowPanel v-if="!isNew && useProjectCapabilities" :agent-id="agentId" @enabled="reloadAfterLearnedFlow" />
-    <div v-if="!generalWorkflowEntries.length" class="capability-empty-state" :class="{ 'is-compact': useProjectCapabilities }">
-      <span class="capability-empty-state__icon"><el-icon><Document /></el-icon></span>
-      <strong>暂未添加 Workflow</strong>
-      <small v-if="useProjectCapabilities">不添加也可以：助手会直接使用项目已接入的能力。常用的固定做法再做成 Workflow。</small>
-    </div>
-    <div v-else class="config-asset-list">
-      <article v-for="({ row }, position) in generalWorkflowEntries" :key="row.workflowId" class="config-asset-card">
-        <header class="config-asset-card__header">
-          <span class="config-asset-card__drag" aria-hidden="true"><el-icon><Rank /></el-icon></span>
-          <span class="config-asset-card__icon is-workflow"><el-icon><Document /></el-icon></span>
-          <div class="config-asset-card__copy">
-            <div class="config-asset-card__title">
-              <strong>{{ row.workflowName || workflowById(row.workflowId)?.name || row.workflowId }}</strong>
-              <span class="asset-pill" :class="riskToneClass(row.riskLevel)">{{ riskLabel(row.riskLevel) }}</span>
-            </div>
-            <p>{{ workflowSummary(row) }}</p>
+  <div v-show="activeConfigSection === 'workflows'" class="binding-page" :class="{ split: options.length > 1 }">
+    <AgentBindingLayout label="Workflow" :items="options">
+      <template #add>
+        <el-button type="primary" :icon="Plus" @click="openWorkflowPicker">
+          添加 Workflow
+        </el-button>
+      </template>
+      <template #default="{ selected }">
+        <WorkbenchPanel
+          id="agent-config-workflows"
+          class="capabilities-panel"
+          title="可调用 Workflow"
+          density="compact"
+        >
+          <template v-if="!selected" #actions>
+            <el-button type="primary" :icon="Plus" @click="openWorkflowPicker">
+              添加 Workflow
+            </el-button>
+          </template>
+          <div v-if="!generalWorkflowEntries.length" class="capability-empty-state">
+            <span class="capability-empty-state__icon"><el-icon><Document /></el-icon></span>
+            <strong>暂未添加 Workflow</strong>
+            <small>添加已发布的 Workflow，让助手按固定步骤处理常用任务。</small>
           </div>
-          <div class="config-asset-card__actions">
-            <span>{{ row.enabled !== false ? '已启用' : '已停用' }}</span>
-            <el-switch v-model="row.enabled" size="small" :aria-label="`启用 ${row.workflowName || row.workflowId}`" />
-            <el-dropdown trigger="click">
-              <el-button link :icon="MoreFilled" aria-label="更多操作" />
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item :disabled="position === 0" @click="moveGeneralWorkflowTool(position, -1)">上移</el-dropdown-item>
-                  <el-dropdown-item :disabled="position === generalWorkflowEntries.length - 1" @click="moveGeneralWorkflowTool(position, 1)">下移</el-dropdown-item>
-                  <el-dropdown-item divided @click="removeWorkflowToolById(row.workflowId)">移除</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
-          </div>
-        </header>
+          <div v-else class="config-asset-list">
+            <article v-show="!selected || selected === String(row.workflowId)" v-for="({ row }, position) in generalWorkflowEntries" :key="row.workflowId" class="config-asset-card">
+              <header class="config-asset-card__header">
+                <span class="config-asset-card__drag" aria-hidden="true"><el-icon><Rank /></el-icon></span>
+                <span class="config-asset-card__icon is-workflow"><el-icon><Document /></el-icon></span>
+                <div class="config-asset-card__copy">
+                  <div class="config-asset-card__title">
+                    <strong>{{ row.workflowName || workflowById(row.workflowId)?.name || row.workflowId }}</strong>
+                    <span class="asset-pill" :class="riskToneClass(row.riskLevel)">{{ riskLabel(row.riskLevel) }}</span>
+                  </div>
+                  <p>{{ workflowSummary(row) }}</p>
+                </div>
+                <div class="config-asset-card__actions">
+                  <span>{{ row.enabled !== false ? '已启用' : '已停用' }}</span>
+                  <el-switch v-model="row.enabled" size="small" :aria-label="`启用 ${row.workflowName || row.workflowId}`" />
+                  <el-dropdown trigger="click">
+                    <el-button link :icon="MoreFilled" aria-label="更多操作" />
+                    <template #dropdown>
+                      <el-dropdown-menu>
+                        <el-dropdown-item :disabled="position === 0" @click="moveGeneralWorkflowTool(position, -1)">上移</el-dropdown-item>
+                        <el-dropdown-item :disabled="position === generalWorkflowEntries.length - 1" @click="moveGeneralWorkflowTool(position, 1)">下移</el-dropdown-item>
+                        <el-dropdown-item divided @click="removeWorkflowToolById(row.workflowId)">移除</el-dropdown-item>
+                      </el-dropdown-menu>
+                    </template>
+                  </el-dropdown>
+                </div>
+              </header>
 
-        <div class="config-asset-card__meta">
-          <div>
-            <small>版本</small>
-            <strong v-if="newerWorkflowVersion(row)" class="is-stale" title="发布 Agent 后才会用到新版本">
-              当前 {{ formatWorkflowVersionLabel(row.workflowVersion) }} · 最新 {{ formatWorkflowVersionLabel(newerWorkflowVersion(row)?.latestWorkflowVersion) }}
-            </strong>
-            <strong v-else>{{ row.workflowVersion || '已发布' }}</strong>
-          </div>
-          <div><small>操作范围</small><strong>{{ riskLabel(row.riskLevel) }}</strong></div>
-          <div><small>调用权限</small><strong :class="{ 'is-ready': row.permissionKey }">{{ row.permissionKey ? '已配置' : '待配置' }}</strong></div>
-        </div>
+              <div class="config-asset-card__meta">
+                <div>
+                  <small>版本</small>
+                  <strong v-if="newerWorkflowVersion(row)" class="is-stale" title="发布 Agent 后才会用到新版本">
+                    当前 {{ formatWorkflowVersionLabel(row.workflowVersion) }} · 最新 {{ formatWorkflowVersionLabel(newerWorkflowVersion(row)?.latestWorkflowVersion) }}
+                  </strong>
+                  <strong v-else>{{ row.workflowVersion || '已发布' }}</strong>
+                </div>
+                <div><small>操作范围</small><strong>{{ riskLabel(row.riskLevel) }}</strong></div>
+                <div><small>调用权限</small><strong :class="{ 'is-ready': row.permissionKey }">{{ row.permissionKey ? '已配置' : '待配置' }}</strong></div>
+              </div>
 
-        <details class="config-asset-card__settings" :open="!row.riskLevel || undefined">
-          <summary>高级</summary>
-          <div class="tool-override-grid config-card-settings-grid">
-            <el-form-item label="调用标识">
-              <el-input v-model="row.toolName" placeholder="通常无需修改" />
-            </el-form-item>
-            <el-form-item label="操作类型">
-              <el-select v-model="row.riskLevel" placeholder="请选择操作类型" @change="syncReadOnly(row)">
-                <el-option label="只查询" value="READ" />
-                <el-option label="会修改数据" value="WRITE" />
-                <el-option label="会操作页面" value="PAGE_ACTION" />
-                <el-option label="可能无法撤销" value="IRREVERSIBLE" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="所需权限" class="wide">
-              <el-input v-model="row.permissionKey" placeholder="通常无需修改" />
-            </el-form-item>
-            <el-form-item label="自定义说明" class="wide">
-              <el-input v-model="row.descriptionOverride" type="textarea" :rows="2" placeholder="留空沿用 Workflow 描述" />
-            </el-form-item>
-            <el-form-item label="自定义输入格式（Schema）">
-              <el-input v-model="row.inputSchemaOverrideJson" type="textarea" :rows="3" placeholder="留空使用默认设置" />
-            </el-form-item>
-            <el-form-item label="自定义输出格式（Schema）">
-              <el-input v-model="row.outputSchemaOverrideJson" type="textarea" :rows="3" placeholder="留空使用默认设置" />
-            </el-form-item>
+              <details class="config-asset-card__settings" :open="true">
+                <summary>调用设置</summary>
+                <div class="tool-override-grid config-card-settings-grid">
+                  <el-form-item label="调用标识">
+                    <el-input v-model="row.toolName" placeholder="通常无需修改" />
+                  </el-form-item>
+                  <el-form-item label="操作类型">
+                    <el-select v-model="row.riskLevel" placeholder="请选择操作类型" @change="syncReadOnly(row)">
+                      <el-option label="只查询" value="READ" />
+                      <el-option label="会修改数据" value="WRITE" />
+                      <el-option label="会操作页面" value="PAGE_ACTION" />
+                      <el-option label="可能无法撤销" value="IRREVERSIBLE" />
+                    </el-select>
+                  </el-form-item>
+                  <el-form-item label="所需权限" class="wide">
+                    <el-input v-model="row.permissionKey" placeholder="通常无需修改" />
+                  </el-form-item>
+                  <el-form-item label="自定义说明" class="wide">
+                    <el-input v-model="row.descriptionOverride" type="textarea" :rows="2" placeholder="留空沿用 Workflow 描述" />
+                  </el-form-item>
+                  <el-form-item label="自定义输入格式（Schema）">
+                    <el-input v-model="row.inputSchemaOverrideJson" type="textarea" :rows="3" placeholder="留空使用默认设置" />
+                  </el-form-item>
+                  <el-form-item label="自定义输出格式（Schema）">
+                    <el-input v-model="row.outputSchemaOverrideJson" type="textarea" :rows="3" placeholder="留空使用默认设置" />
+                  </el-form-item>
+                </div>
+              </details>
+            </article>
           </div>
-        </details>
-      </article>
-    </div>
-  </WorkbenchPanel>
+        </WorkbenchPanel>
+      </template>
+    </AgentBindingLayout>
+  </div>
 
   <AppDialog
     v-model="workflowPickerVisible"
@@ -201,21 +200,14 @@
 </template>
 
 <script setup lang="ts">
+import AgentBindingLayout from './AgentBindingLayout.vue'
 import { computed } from 'vue'
 import { LiquidGlassButton } from '@/components/common/liquid-glass'
 import { Check, Document, MoreFilled, Plus, Rank, Search } from '@element-plus/icons-vue'
 import AppDialog from '@/components/common/AppDialog.vue'
 import WorkbenchPanel from '@/components/common/WorkbenchPanel.vue'
 import { useAgentEditorContext } from './useAgentEditor'
-import AgentLearnedFlowPanel from './AgentLearnedFlowPanel.vue'
-import { useRoute } from 'vue-router'
-
-const route = useRoute()
-const agentId = computed(() => String(route.params.id || ''))
-
 const {
-  loadAgentConfig,
-  refreshConfigVersions,
   workflowPickerVisible,
   workflowPickerApplying,
   workflowPickerKeyword,
@@ -225,10 +217,8 @@ const {
   workflowPickerRows,
   workflowPickerTotal,
   workflowPickerLoading,
-  isNew,
   activeConfigSection,
   generalWorkflowEntries,
-  useProjectCapabilities,
   newerWorkflowVersion,
   riskLabel,
   riskToneClass,
@@ -249,11 +239,11 @@ const {
   formatWorkflowKindLabel,
 } = useAgentEditorContext()
 
-/** 启用直达流程后局部刷新版本与配置，不整页重载丢失未保存编辑。 */
-async function reloadAfterLearnedFlow() {
-  if (!agentId.value) return
-  await Promise.all([loadAgentConfig(), refreshConfigVersions()])
-}
+const options = computed(() => generalWorkflowEntries.value.map(({ row }) => ({
+  id: String(row.workflowId),
+  title: row.workflowName || workflowById(row.workflowId)?.name || String(row.workflowId),
+  description: [row.workflowVersion, row.enabled === false ? '已停用' : riskLabel(row.riskLevel)].filter(Boolean).join(' · '),
+})))
 </script>
 
 <style scoped lang="scss">
@@ -261,45 +251,9 @@ async function reloadAfterLearnedFlow() {
   grid-column: span 2;
 }
 
-.project-capability-switch {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-  margin-bottom: 16px;
-  padding: 14px 16px;
-  border: 1px solid var(--border-divider);
-  border-radius: 12px;
-
-  &.is-on {
-    border-color: var(--el-color-primary-light-5);
-  }
-
-  &__copy {
-    display: grid;
-    gap: 4px;
-    min-width: 0;
-
-    strong {
-      color: var(--text-primary);
-      font-size: 14px;
-    }
-
-    p {
-      margin: 0;
-      color: var(--text-secondary);
-      font-size: 12px;
-      line-height: 1.6;
-    }
-  }
-}
-
-.capability-empty-state.is-compact {
-  min-height: 140px;
-
-  small {
-    color: var(--text-secondary);
-  }
+.capability-empty-state small {
+  color: var(--text-secondary);
+  text-align: center;
 }
 
 .capability-empty-state {
@@ -838,4 +792,7 @@ async function reloadAfterLearnedFlow() {
       grid-column: auto;
     }
 }
+.binding-page.split { height:100%; }
+.binding-page:not(.split) { min-height:100%; display:flex; flex-direction:column; }
+.binding-page:not(.split) > .workbench-panel { flex:1; }
 </style>

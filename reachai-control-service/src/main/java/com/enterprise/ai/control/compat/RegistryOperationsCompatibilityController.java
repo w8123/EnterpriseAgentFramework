@@ -45,6 +45,17 @@ public class RegistryOperationsCompatibilityController {
         return capabilityProxyClient.heartbeat(projectCode, appKey, timestamp, nonce, signature, body);
     }
 
+    @PostMapping("/projects/{projectCode}/instances/offline")
+    public ResponseEntity<Object> offline(@PathVariable String projectCode,
+                                          @RequestHeader(value = "X-ReachAI-App-Key", required = false) String appKey,
+                                          @RequestHeader(value = "X-ReachAI-Timestamp", required = false) String timestamp,
+                                          @RequestHeader(value = "X-ReachAI-Nonce", required = false) String nonce,
+                                          @RequestHeader(value = "X-ReachAI-Signature", required = false) String signature,
+                                          @RequestBody(required = false) Map<String, Object> body) {
+        return capabilityProxyClient.offline(projectCode, appKey, timestamp, nonce, signature,
+                body == null ? Map.of() : body);
+    }
+
     @PostMapping("/projects/{projectCode}/capabilities/sync")
     public ResponseEntity<Object> syncCapabilities(@PathVariable String projectCode,
                                                    @RequestHeader(value = "X-ReachAI-App-Key", required = false) String appKey,

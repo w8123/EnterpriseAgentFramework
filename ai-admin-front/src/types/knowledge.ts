@@ -1,4 +1,4 @@
-export type KnowledgeAccessMode = 'ALL_CALLERS' | 'FILE_GRANTS'
+export type KnowledgeScope = 'WORKSPACE' | 'PROJECT' | 'SHARED'
 
 /** 知识库实体 */
 export interface KnowledgeBase {
@@ -7,13 +7,10 @@ export interface KnowledgeBase {
   code: string
   description: string
   embeddingModelInstanceId: string
-  rerankModelInstanceId?: string
-  llmModelInstanceId: string
+  rerankModelInstanceId?: string | null
   workspaceId: string
-  projectCode: string
+  projectCode?: string | null
   scope: string
-  /** ALL_CALLERS：调用方都能检索；FILE_GRANTS：仅逐文件授权的用户。 */
-  accessMode: KnowledgeAccessMode
   dimension: number
   chunkSize: number
   chunkOverlap: number
@@ -80,11 +77,9 @@ export interface KnowledgeBaseForm {
   description: string
   embeddingModelInstanceId: string
   rerankModelInstanceId?: string
-  llmModelInstanceId: string
   workspaceId?: string
-  projectCode?: string
+  projectCode?: string | null
   scope?: string
-  accessMode?: KnowledgeAccessMode
   searchMode?: string
   topK?: number
   similarityThreshold?: number
@@ -128,12 +123,13 @@ export interface ChunkDetail {
   createTime: string
 }
 
-/** chunk 策略配置 */
+/** chunk 与检索策略配置 */
 export interface KbConfig {
+  scope?: string
+  projectCode?: string | null
   chunkSize: number
   chunkOverlap: number
   splitType: string
-  accessMode?: KnowledgeAccessMode
   searchMode?: string
   topK?: number
   similarityThreshold?: number

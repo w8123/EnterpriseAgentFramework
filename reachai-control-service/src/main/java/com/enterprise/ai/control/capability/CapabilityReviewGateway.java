@@ -130,7 +130,7 @@ public class CapabilityReviewGateway {
                 + positiveId(projectId, "projectId"), null, actorId);
     }
 
-    public ResponseEntity<Object> catalogResources(String method, Long projectId, boolean graph,
+    public ResponseEntity<Object> catalogResources(String method, Long projectId,
                                                     String relativePath, Map<String, String> parameters,
                                                     Object body, String actorId) {
         if (relativePath == null || !relativePath.startsWith("/") || relativePath.contains("..")
@@ -139,7 +139,7 @@ public class CapabilityReviewGateway {
         }
         StringJoiner query = new StringJoiner("&");
         if (parameters != null) parameters.forEach((key, value) -> addQueryParam(query, key, value));
-        String path = (graph ? "/internal/capability/api-graph/projects/" : "/internal/capability/business-capabilities/projects/")
+        String path = "/internal/capability/business-capabilities/projects/"
                 + positiveId(projectId, "projectId") + relativePath;
         return exchange(method, path, body, actorId, query.length() == 0 ? null : query.toString());
     }

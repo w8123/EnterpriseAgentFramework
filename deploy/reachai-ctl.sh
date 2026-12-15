@@ -3,7 +3,7 @@
 #
 #   reachai status                 各服务是否正常
 #   reachai doctor                 体检：Docker、端口、磁盘、内存、各服务、数据库，给出怎么修
-#   reachai logs [服务] [-f]        看日志；服务：model knowledge capability runtime control web mysql milvus
+#   reachai logs [服务] [-f]        看日志；服务：model knowledge capability runtime control web sandbox mysql milvus redis
 #   reachai restart [服务]          重启全部或某个服务（改了 reachai.env 后用它生效）
 #   reachai stop / start           停止 / 启动
 #   reachai backup                 备份数据库、密钥和配置到 backups/
@@ -47,9 +47,9 @@ compose() { (cd "$DIR" && docker compose --env-file reachai.env "$@"); }
 service_name() {
   case "${1:-}" in
     "") echo "" ;;
-    model|knowledge|capability|runtime|control|web) echo "reachai-$1" ;;
+    model|knowledge|capability|runtime|control|web|sandbox) echo "reachai-$1" ;;
     mysql|milvus|redis|reachai-*) echo "$1" ;;
-    *) fail "不认识的服务：$1（可选：model knowledge capability runtime control web mysql milvus）" ;;
+    *) fail "不认识的服务：$1（可选：model knowledge capability runtime control web sandbox mysql milvus redis）" ;;
   esac
 }
 
@@ -78,9 +78,10 @@ cmd_doctor() {
   say ""
   say "服务"
   local service state health
-  for service in mysql "${SERVICES[@]/#/reachai-}" reachai-web milvus; do
+  for service in mysql "${SERVICES[@]/#/reachai-}" reachai-web milvus reachai-sandbox; do
     if [ "$service" = mysql ] && ! uses_bundled_mysql; then continue; fi
     if [ "$service" = milvus ] && ! case ",$(get_env COMPOSE_PROFILES)," in *,milvus,*) true ;; *) false ;; esac; then continue; fi
+    if [ "$service" = reachai-sandbox ] && ! case ",$(get_env COMPOSE_PROFILES)," in *,sandbox,*) true ;; *) false ;; esac; then continue; fi
     state="$(compose ps -a --format '{{.State}} {{.Health}}' "$service" 2>/dev/null | head -n1)"
     health="${state#* }"; state="${state%% *}"
     if [ -z "$state" ]; then bad "$service 没有创建：运行 reachai start"
@@ -254,7 +255,7 @@ remove_command_links() {
 
 remove_images() {
   local purge="$1" ids image
-  ids="$(docker image ls -q "$(image_registry)/reachai-server"; docker image ls -q "$(image_registry)/reachai-web")"
+  ids="$(docker image ls -q "$(image_registry)/reachai-server"; docker image ls -q "$(image_registry)/reachai-web"; docker image ls -q "$(image_registry)/reachai-sandbox"; docker image ls -q "$(image_registry)/reachai-sandbox-office"; docker image ls -q "$(image_registry)/reachai-sandbox-full")"
   if [ -n "$ids" ]; then
     # shellcheck disable=SC2086
     docker image rm -f $(echo "$ids" | sort -u) >/dev/null 2>&1 && ok "已删除 ReachAI 镜像" || note "有 ReachAI 镜像没删掉，可以稍后运行 docker image prune"
@@ -276,8 +277,8 @@ remove_images() {
 stop_and_remove_containers() {
   local project; project="$(project_name)"
   if [ -f "$ENV_FILE" ] && [ -f "$DIR/docker-compose.yml" ]; then
-    # 打开所有可选组件，确保 Milvus / Redis 也一起停掉
-    (cd "$DIR" && COMPOSE_PROFILES=mysql,milvus,redis docker compose --env-file reachai.env down --remove-orphans --volumes --timeout 30) >/dev/null 2>&1 || true
+    # 打开所有可选组件，确保 Milvus / Redis / Sandbox 也一起停掉
+    (cd "$DIR" && COMPOSE_PROFILES=mysql,milvus,redis,sandbox docker compose --env-file reachai.env down --remove-orphans --volumes --timeout 30) >/dev/null 2>&1 || true
   fi
   # 兜底：按项目标签清理，配置文件丢了或 compose 失败时也能删干净
   local ids

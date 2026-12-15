@@ -67,7 +67,7 @@
       </el-tab-pane>
     </LiquidGlassTabs>
 
-    <AppDialog v-model="reviewOpen" :title="isRegistryEnrollment ? '审核首次注册授权' : isKnowledgeSettings ? '审核知识库设置' : isWorkflowPublication ? '审核 Workflow 发布' : isAgentPublication ? '审核 Agent 发布' : isPageAssistantSync ? '审核同步到页面副驾驶' : isWorkflowRollback ? '审核 Workflow 回滚' : isKnowledgeImportCommit ? '审核知识库文件入库' : isKnowledgeImportCancel ? '审核取消知识库导入' : isSkillGovernance ? `审核 Skill 版本${skillOperationLabel}` : isToolAcl ? `审核调用权限规则${aclOperationLabel}` : isBusinessSystem ? `审核业务系统${systemOperationLabel}` : isModelInstance ? `审核模型实例${modelOperationLabel}` : isProviderAccount ? `审核提供商账号${accountOperationLabel}` : isMcpPublication ? `审核 MCP 发布变更（${mcpOperationLabel}）` : isAutomation ? `审核自动化${automationOperationLabel}` : isRunReplay ? '审核运行重放' : isHttpConnection ? `审核 API 连接${httpConnectionLabel}` : isIdentityMapping ? `审核${identityMappingLabel}` : isKnowledgeDelete ? (reviewed?.arguments?.operation === 'DELETE_BASE' ? '审核删除知识库' : '审核删除知识库文件') : isCapabilityReview ? `审核能力变更${capabilityActionLabel}` : isEmbedChange ? (reviewed?.arguments?.operation === 'DELETE_PAGE' ? '审核删除嵌入页面' : '审核修改嵌入接入策略') : isApiGraphChange ? (reviewed?.arguments?.operation === 'REGENERATE' ? '审核重新生成 API 关系图' : '审核删除 API 关系') : isCredentialChange ? (reviewed?.arguments?.operation === 'DISABLE' ? '审核停用 Workflow 凭据' : '审核修改 Workflow 凭据') : isMemoryErasure ? '审核跨域记忆删除' : isAgentWorkflowPublish ? (reviewed?.arguments?.operation === 'KNOWLEDGE_QA' ? '审核给 Agent 挂知识问答并发布' : '审核 Agent 更新到最新 Workflow 版本') : isPageDelivery ? '审核页面 Workflow 交付' : isAgentLifecycle ? `审核${agentLifecycleLabel} Agent` : isBusinessIndex ? (reviewed?.arguments?.operation === 'DELETE' ? '审核删除业务索引' : '审核业务索引修改') : isAccountChange ? `审核${accountChangeLabel}` : isKnowledgeChunk ? (reviewed?.arguments?.operation === 'TOGGLE' ? '审核知识切片启停' : '审核知识切片改写') : '审核 AI 业务写入'" width="min(700px, 94vw)"
+    <AppDialog v-model="reviewOpen" :title="isRegistryEnrollment ? '审核首次注册授权' : isKnowledgeSettings ? '审核知识库设置' : isWorkflowPublication ? '审核 Workflow 发布' : isAgentPublication ? '审核 Agent 发布' : isPageAssistantSync ? '审核同步到页面副驾驶' : isWorkflowRollback ? '审核 Workflow 回滚' : isKnowledgeImportCommit ? '审核知识库文件入库' : isKnowledgeImportCancel ? '审核取消知识库导入' : isSkillGovernance ? `审核 Skill 版本${skillOperationLabel}` : isToolAcl ? `审核调用权限规则${aclOperationLabel}` : isBusinessSystem ? `审核业务系统${systemOperationLabel}` : isModelInstance ? `审核模型实例${modelOperationLabel}` : isProviderAccount ? `审核提供商账号${accountOperationLabel}` : isMcpPublication ? `审核 MCP 发布变更（${mcpOperationLabel}）` : isAutomation ? `审核自动化${automationOperationLabel}` : isRunReplay ? '审核运行重放' : isHttpConnection ? `审核 API 连接${httpConnectionLabel}` : isIdentityMapping ? `审核${identityMappingLabel}` : isKnowledgeDelete ? (reviewed?.arguments?.operation === 'DELETE_BASE' ? '审核删除知识库' : '审核删除知识库文件') : isCapabilityReview ? `审核能力变更${capabilityActionLabel}` : isEmbedChange ? (reviewed?.arguments?.operation === 'DELETE_PAGE' ? '审核删除嵌入页面' : '审核修改嵌入接入策略') : isCredentialChange ? (reviewed?.arguments?.operation === 'DISABLE' ? '审核停用 Workflow 凭据' : '审核修改 Workflow 凭据') : isMemoryErasure ? '审核跨域记忆删除' : isAgentWorkflowPublish ? (reviewed?.arguments?.operation === 'KNOWLEDGE_QA' ? '审核给 Agent 挂知识问答并发布' : '审核 Agent 更新到最新 Workflow 版本') : isPageDelivery ? '审核页面 Workflow 交付' : isAgentLifecycle ? `审核${agentLifecycleLabel} Agent` : isBusinessIndex ? (reviewed?.arguments?.operation === 'DELETE' ? '审核删除业务索引' : '审核业务索引修改') : isAccountChange ? `审核${accountChangeLabel}` : isKnowledgeChunk ? (reviewed?.arguments?.operation === 'TOGGLE' ? '审核知识切片启停' : '审核知识切片改写') : '审核 AI 业务写入'" width="min(700px, 94vw)"
       :show-close="!deciding" :close-on-click-modal="!deciding" :close-on-press-escape="!deciding">
       <p v-if="reviewLoading" role="status">正在读取完整操作内容…</p>
       <p v-if="reviewError" class="error-message" role="alert">{{ reviewError }}</p>
@@ -81,12 +81,11 @@
             : isKnowledgeImportCommit ? '入库使用你的平台权限，会把下方已解析的文件按预览切片写入知识库，之后的检索可以命中这些内容。任务或切片预览变化后须重新申请审核。'
             : isKnowledgeImportCancel ? '取消使用你的平台权限，会停止这个导入任务并丢弃已上传的原件，需要重新上传才能再次导入。任务已进入索引或已结束时不会执行。'
             : isToolAcl ? '修改使用你的平台权限，会改变哪些角色的 Agent 可以调用哪些工具。规则在审核前被他人改动时不会执行，须重新申请。'
-            : isKnowledgeChunk ? '修改使用你的平台权限，之后检索到这个切片的 Agent 会看到新内容（停用后不再检索到）。切片在审核前被改动时不会执行；改写后需重新向量化才会更新语义检索。'
+            : isKnowledgeChunk ? '修改使用你的平台权限，之后检索到这个切片的 Agent 会看到新内容（停用后不再检索到）。切片在审核前被改动时不会执行；改写正文后会自动重新向量化并更新语义检索。'
             : isAgentWorkflowPublish ? (reviewed.arguments.operation === 'KNOWLEDGE_QA' ? '批准后会以你的权限创建知识问答 Workflow 并发布新的 Agent 线上配置，Agent 立即用新配置回答。Agent 线上配置或 Workflow 版本在审核前变化时不会执行。' : '批准后会以你的权限发布新的 Agent 线上配置，把下列 Workflow 换成最新发布版本，Agent 立即生效。Agent 线上配置或 Workflow 版本在审核前变化时不会执行。')
             : isPageDelivery ? '批准后会以你的权限发布这个页面 Workflow，填了 Agent 时还会发布新的 Agent 线上配置。任务有了更新的工程结果时不会执行。'
             : isMemoryErasure ? '批准后会以你的合规管理权限创建删除请求，永久删除这个运行时用户在所有数据域的记忆，不可恢复。各数据域的人工证据仍需你在控制台提交。'
             : isCredentialChange ? (reviewed.arguments.operation === 'DISABLE' ? '停用使用你的平台权限，所有引用这个凭据的连接和 Workflow 调用会立即失败。凭据在审核前变化时不会执行。' : '修改使用你的平台权限，之后引用这个凭据的调用按新设置认证；审核单只保存新密钥的指纹，执行时 AI 必须提供同一密钥。凭据在审核前变化时不会执行。')
-            : isApiGraphChange ? (reviewed.arguments.operation === 'REGENERATE' ? '重新生成使用你的平台权限，先清空这个项目的全部关系、节点和布局再按当前能力重新推断，下面列出的人工确认关系会丢失，无法撤销。关系图在审核前变化时不会执行。' : '删除使用你的平台权限，这条关系会被永久删除，无法撤销。关系在审核前变化时不会执行。')
             : isEmbedChange ? (reviewed.arguments.operation === 'DELETE_PAGE' ? '删除使用你的平台权限，页面连同它的页面动作、会话和对话记录一起删除，无法撤销。页面或动作在审核前变化时不会执行。' : '修改使用你的平台权限，之后只有下面列出的来源域名和 Agent 能打开嵌入式对话，请确认域名可信。策略在审核前被改动时不会执行。')
             : isCapabilityReview ? '评审使用你的平台权限。采纳或回滚会改变 Agent 和 Workflow 调用这个能力时的契约，请先看下面的引用影响面。变更状态或影响面在审核前变化时不会执行。'
             : isKnowledgeDelete ? (reviewed.arguments.operation === 'DELETE_BASE' ? '删除使用你的平台权限，知识库连同下面所有文件、切片和向量一起删除，无法撤销；用到它的 Workflow 将检索不到内容。文件清单在审核前变化时不会执行。' : '删除使用你的平台权限，文件连同它的切片和向量一起删除，无法撤销。文件在审核前变化时不会执行。')
@@ -96,7 +95,7 @@
               : reviewed.arguments.operation === 'DISABLE' ? '停用使用你的平台权限，用户将不能再使用这个 Agent，可以再次启用。Agent 在审核前被改动时不会执行。'
               : '启用使用你的平台权限，可见范围内的用户将可以使用这个 Agent 的线上配置。Agent 在审核前被改动时不会执行。')
             : isBusinessIndex ? (reviewed.arguments.operation === 'DELETE' ? '删除使用你的平台权限，会移除业务索引及业务系统推送的全部记录，不能恢复。索引定义在审核前被改动时不会执行。'
-              : '修改使用你的平台权限，会改变检索这个业务索引的 Agent 看到的内容；修改切分或向量设置后需要重建索引才会生效。索引定义在审核前被改动时不会执行。')
+              : '修改使用你的平台权限，会改变检索这个业务索引的 Agent 看到的内容；修改文本模板后需要重建索引才会对已有记录生效。索引定义在审核前被改动时不会执行。')
             : isAccountChange ? '变更使用你的平台管理员权限，会改变别人能登录什么、能做什么。AI 不能借此修改你自己的账号、授权或你持有的角色；账号、授权或角色在审核前被改动时不会执行。'
             : isRunReplay ? '重放会用下面的输入再次执行这次运行的已发布 Agent 版本，并以你的身份运行；Agent 的工具可能产生真实的业务副作用。'
             : isAutomation ? (reviewed.arguments.operation === 'ARCHIVE' ? '归档使用你的平台权限，自动化将不再运行，且不能恢复。'
@@ -118,8 +117,8 @@
             : isPageAssistantSync ? '同步使用你的平台权限，会为项目页面副驾驶生成新的线上配置并接入此页面助手；草稿保持不变。页面副驾驶或页面助手线上版本变化后须重新申请审核。'
             : reviewed.action === 'HTTP_API_WRITE' ? '调用使用 API 配置的连接身份，不会携带你的业务用户身份。' : '调用使用项目测试身份，不会携带你的业务用户身份。' }}</p>
         <dl class="review-facts">
-          <dt>{{ isRegistryEnrollment ? '项目编码' : isKnowledgeChunk ? '知识切片' : isBusinessSystem ? '业务系统' : isModelInstance ? '模型实例' : isProviderAccount ? '提供商账号' : isMcpPublication ? 'MCP 发布' : isAutomation ? '自动化' : isRunReplay ? '运行' : isHttpConnection ? 'HTTP API' : isIdentityMapping ? (reviewed.arguments.operation === 'BUSINESS_IDENTITY_SAVE' ? '业务用户' : '平台账号') : isKnowledgeDelete ? '知识库' : isCapabilityReview ? '能力' : isEmbedChange ? (reviewed.arguments.operation === 'DELETE_PAGE' ? '嵌入页面' : '接入策略') : isApiGraphChange ? (reviewed.arguments.operation === 'REGENERATE' ? '项目' : '关系') : isCredentialChange ? '凭据' : isMemoryErasure ? '运行时用户' : isAgentWorkflowPublish ? 'Agent' : isPageDelivery ? '任务' : isAgentLifecycle ? 'Agent' : isBusinessIndex ? '业务索引' : isAccountChange ? (reviewed.arguments.operation === 'CREATE_ROLE' || reviewed.arguments.operation === 'UPDATE_ROLE' ? '角色' : '账号') : isToolAcl ? '调用权限规则' : isSkillGovernance ? 'Skill' : isKnowledgeImport ? '知识库文件' : isKnowledgeSettings ? '知识库' : isWorkflowPublication || isPageAssistantSync || isWorkflowRollback ? 'Workflow' : isAgentPublication ? 'Agent' : reviewed.action === 'HTTP_API_WRITE' ? 'HTTP API' : '业务方法' }}</dt>
-          <dd>{{ isRegistryEnrollment ? reviewed.arguments.projectCode : isKnowledgeChunk ? `第 ${Number(chunkBefore?.chunkIndex ?? 0) + 1} 段（切片 #${reviewed.arguments.chunkId}，文件 ${reviewed.arguments.fileId}）` : isBusinessSystem ? (systemBefore ? `${systemBefore.name ?? ''}（${systemBefore.projectCode ?? ''}，#${reviewed.arguments.projectId}）` : '新业务系统') : isIdentityMapping ? identityTargetText : isAgentWorkflowPublish ? `${reviewed.arguments.agentName ?? reviewed.arguments.agentId}（线上配置 #${reviewed.arguments.activeConfigVersionId}${reviewed.arguments.projectCode ? `，${reviewed.arguments.projectCode}` : ''}）` : isPageDelivery ? `${reviewed.arguments.taskId}（${reviewed.arguments.projectCode}）` : isMemoryErasure ? `${reviewed.arguments.runtimeUserId}（租户 ${reviewed.arguments.tenantId}）` : isCredentialChange ? `${credentialBefore?.name ?? ''}（${credentialBefore?.credentialRef ?? ''}，#${reviewed.arguments.credentialId}）` : isApiGraphChange ? (reviewed.arguments.operation === 'REGENERATE' ? `#${reviewed.arguments.projectId}` : `#${reviewed.arguments.edgeId}（项目 #${reviewed.arguments.projectId}）`) : isEmbedChange ? `${embedBefore?.name ?? embedBefore?.appKey ?? ''}（#${reviewed.arguments.targetId}，${embedBefore?.projectCode ?? ''}）` : isCapabilityReview ? `${capabilityChange?.qualifiedName ?? ''}（变更 #${reviewed.arguments.diffItemId}，${reviewed.arguments.projectCode}）` : isKnowledgeDelete ? `${deleteBase?.name ?? ''}（${reviewed.arguments.kbCode}，${deleteBase?.projectCode ?? deleteBase?.scope ?? ''}）` : isHttpConnection ? `${httpConnectionBefore?.qualifiedName ?? ''}（#${reviewed.arguments.apiId}，${httpConnectionBefore?.projectCode ?? ''}）` : isAgentLifecycle ? `${lifecycleAgent?.name ?? ''}（${reviewed.arguments.agentId}，当前${lifecycleAgent?.enabled === false ? '已停用' : '已启用'}）` : isBusinessIndex ? `${indexBefore?.indexName ?? ''}（${reviewed.arguments.indexCode}）` : isAccountChange ? accountTargetText : isRunReplay ? `${replaySource?.agentName ?? replaySource?.agentId ?? ''}（运行 ${reviewed.arguments.traceId}，版本 ${replaySource?.agentConfigVersionId ?? ''}）` : isAutomation ? (automationBefore ? `${automationBefore.name ?? ''}（${reviewed.arguments.automationKey}，修订 ${automationBefore.revision}，当前${automationBefore.status}）` : `新自动化 ${automationAfter?.name ?? ''}`) : isMcpPublication ? `${mcpPublication?.name ?? ''}（#${reviewed.arguments.publicationId}，当前${mcpPublication?.state ?? ''}）` : isProviderAccount ? (accountBefore ? `${accountBefore.name ?? ''}（${accountBefore.provider ?? ''}，引用模型 ${accountBefore.instanceCount ?? 0} 个）` : `新账号 ${accountAfter?.name ?? ''}（${accountAfter?.provider ?? ''}）`) : isModelInstance ? (modelBefore ? `${modelBefore.name ?? ''}（${reviewed.arguments.modelId}）` : `新模型 ${modelAfter?.name ?? ''}`) : isToolAcl ? (reviewed.arguments.aclId ? `规则 #${reviewed.arguments.aclId}` : '新规则') : isSkillGovernance ? `${reviewed.arguments.displayName ?? ''}（${reviewed.arguments.publisher}/${reviewed.arguments.name}）` : isKnowledgeImport ? `${reviewed.arguments.fileName ?? ''}（知识库 ${reviewed.arguments.knowledgeBaseCode}）` : isKnowledgeSettings ? `${knowledgeReview?.name ?? ''}（${reviewed.arguments.kbCode}）` : isWorkflowPublication ? `${workflowDefinition?.name ?? ''}（${reviewed.arguments.workflowId}）` : isAgentPublication ? `${publicationIdentity?.name ?? ''}（${reviewed.arguments.agentId}）`
+          <dt>{{ isRegistryEnrollment ? '项目编码' : isKnowledgeChunk ? '知识切片' : isBusinessSystem ? '业务系统' : isModelInstance ? '模型实例' : isProviderAccount ? '提供商账号' : isMcpPublication ? 'MCP 发布' : isAutomation ? '自动化' : isRunReplay ? '运行' : isHttpConnection ? 'HTTP API' : isIdentityMapping ? (reviewed.arguments.operation === 'BUSINESS_IDENTITY_SAVE' ? '业务用户' : '平台账号') : isKnowledgeDelete ? '知识库' : isCapabilityReview ? '能力' : isEmbedChange ? (reviewed.arguments.operation === 'DELETE_PAGE' ? '嵌入页面' : '接入策略') : isCredentialChange ? '凭据' : isMemoryErasure ? '运行时用户' : isAgentWorkflowPublish ? 'Agent' : isPageDelivery ? '任务' : isAgentLifecycle ? 'Agent' : isBusinessIndex ? '业务索引' : isAccountChange ? (reviewed.arguments.operation === 'CREATE_ROLE' || reviewed.arguments.operation === 'UPDATE_ROLE' ? '角色' : '账号') : isToolAcl ? '调用权限规则' : isSkillGovernance ? 'Skill' : isKnowledgeImport ? '知识库文件' : isKnowledgeSettings ? '知识库' : isWorkflowPublication || isPageAssistantSync || isWorkflowRollback ? 'Workflow' : isAgentPublication ? 'Agent' : reviewed.action === 'HTTP_API_WRITE' ? 'HTTP API' : '业务方法' }}</dt>
+          <dd>{{ isRegistryEnrollment ? reviewed.arguments.projectCode : isKnowledgeChunk ? `第 ${Number(chunkBefore?.chunkIndex ?? 0) + 1} 段（切片 #${reviewed.arguments.chunkId}，文件 ${reviewed.arguments.fileId}）` : isBusinessSystem ? (systemBefore ? `${systemBefore.name ?? ''}（${systemBefore.projectCode ?? ''}，#${reviewed.arguments.projectId}）` : '新业务系统') : isIdentityMapping ? identityTargetText : isAgentWorkflowPublish ? `${reviewed.arguments.agentName ?? reviewed.arguments.agentId}（线上配置 #${reviewed.arguments.activeConfigVersionId}${reviewed.arguments.projectCode ? `，${reviewed.arguments.projectCode}` : ''}）` : isPageDelivery ? `${reviewed.arguments.taskId}（${reviewed.arguments.projectCode}）` : isMemoryErasure ? `${reviewed.arguments.runtimeUserId}（租户 ${reviewed.arguments.tenantId}）` : isCredentialChange ? `${credentialBefore?.name ?? ''}（${credentialBefore?.credentialRef ?? ''}，#${reviewed.arguments.credentialId}）` : isEmbedChange ? `${embedBefore?.name ?? embedBefore?.appKey ?? ''}（#${reviewed.arguments.targetId}，${embedBefore?.projectCode ?? ''}）` : isCapabilityReview ? `${capabilityChange?.qualifiedName ?? ''}（变更 #${reviewed.arguments.diffItemId}，${reviewed.arguments.projectCode}）` : isKnowledgeDelete ? `${deleteBase?.name ?? ''}（${reviewed.arguments.kbCode}，${deleteBase?.projectCode ?? deleteBase?.scope ?? ''}）` : isHttpConnection ? `${httpConnectionBefore?.qualifiedName ?? ''}（#${reviewed.arguments.apiId}，${httpConnectionBefore?.projectCode ?? ''}）` : isAgentLifecycle ? `${lifecycleAgent?.name ?? ''}（${reviewed.arguments.agentId}，当前${lifecycleAgent?.enabled === false ? '已停用' : '已启用'}）` : isBusinessIndex ? `${indexBefore?.indexName ?? ''}（${reviewed.arguments.indexCode}）` : isAccountChange ? accountTargetText : isRunReplay ? `${replaySource?.agentName ?? replaySource?.agentId ?? ''}（运行 ${reviewed.arguments.traceId}，版本 ${replaySource?.agentConfigVersionId ?? ''}）` : isAutomation ? (automationBefore ? `${automationBefore.name ?? ''}（${reviewed.arguments.automationKey}，修订 ${automationBefore.revision}，当前${automationBefore.status}）` : `新自动化 ${automationAfter?.name ?? ''}`) : isMcpPublication ? `${mcpPublication?.name ?? ''}（#${reviewed.arguments.publicationId}，当前${mcpPublication?.state ?? ''}）` : isProviderAccount ? (accountBefore ? `${accountBefore.name ?? ''}（${accountBefore.provider ?? ''}，引用模型 ${accountBefore.instanceCount ?? 0} 个）` : `新账号 ${accountAfter?.name ?? ''}（${accountAfter?.provider ?? ''}）`) : isModelInstance ? (modelBefore ? `${modelBefore.name ?? ''}（${reviewed.arguments.modelId}）` : `新模型 ${modelAfter?.name ?? ''}`) : isToolAcl ? (reviewed.arguments.aclId ? `规则 #${reviewed.arguments.aclId}` : '新规则') : isSkillGovernance ? `${reviewed.arguments.displayName ?? ''}（${reviewed.arguments.publisher}/${reviewed.arguments.name}）` : isKnowledgeImport ? `${reviewed.arguments.fileName ?? ''}（知识库 ${reviewed.arguments.knowledgeBaseCode}）` : isKnowledgeSettings ? `${knowledgeReview?.name ?? ''}（${reviewed.arguments.kbCode}）` : isWorkflowPublication ? `${workflowDefinition?.name ?? ''}（${reviewed.arguments.workflowId}）` : isAgentPublication ? `${publicationIdentity?.name ?? ''}（${reviewed.arguments.agentId}）`
             : isPageAssistantSync || isWorkflowRollback ? `${reviewed.arguments.workflowName ?? ''}（${reviewed.arguments.workflowId}）`
             : reviewed.action === 'HTTP_API_WRITE' ? reviewed.arguments.qualifiedName : reviewed.subject }}</dd>
           <template v-if="isRegistryEnrollment">
@@ -134,7 +133,7 @@
             <dt>工作空间</dt><dd>{{ knowledgeReview?.resource.workspaceId ?? '无法读取' }}</dd>
             <dt>项目</dt><dd>{{ knowledgeReview?.resource.projectCode ?? '不限定项目' }}</dd>
           </template>
-          <template v-else-if="!isRegistryEnrollment && !isKnowledgeImport && !isToolAcl && !isBusinessSystem && !isKnowledgeChunk && !isModelInstance && !isProviderAccount && !isMcpPublication && !isAutomation && !isRunReplay && !isAccountChange && !isBusinessIndex && !isAgentLifecycle && !isHttpConnection && !isIdentityMapping && !isKnowledgeDelete && !isCapabilityReview && !isEmbedChange && !isApiGraphChange && !isCredentialChange && !isMemoryErasure && !isAgentWorkflowPublish && !isPageDelivery"><dt>项目</dt><dd>{{ reviewed.arguments.projectCode ?? '平台级' }}<template v-if="reviewed.arguments.projectId">（{{ reviewed.arguments.projectId }}）</template></dd></template>
+          <template v-else-if="!isRegistryEnrollment && !isKnowledgeImport && !isToolAcl && !isBusinessSystem && !isKnowledgeChunk && !isModelInstance && !isProviderAccount && !isMcpPublication && !isAutomation && !isRunReplay && !isAccountChange && !isBusinessIndex && !isAgentLifecycle && !isHttpConnection && !isIdentityMapping && !isKnowledgeDelete && !isCapabilityReview && !isEmbedChange && !isCredentialChange && !isMemoryErasure && !isAgentWorkflowPublish && !isPageDelivery"><dt>项目</dt><dd>{{ reviewed.arguments.projectCode ?? '平台级' }}<template v-if="reviewed.arguments.projectId">（{{ reviewed.arguments.projectId }}）</template></dd></template>
           <template v-if="isAgentPublication">
             <dt>可见范围</dt><dd>{{ publicationVisibility }}</dd>
             <dt>角色范围</dt><dd>{{ publicationRoles === null ? '无法读取' : publicationRoles.length ? publicationRoles.join('、') : '未配置' }}</dd>
@@ -169,7 +168,7 @@
           </template>
           <template v-if="isBusinessSystem">
             <dt>操作</dt><dd>{{ systemOperationLabel }}</dd>
-            <template v-if="systemAfter && reviewed.arguments.operation !== 'SCAN_SETTINGS' && reviewed.arguments.operation !== 'REGISTRY_CREDENTIAL'">
+            <template v-if="systemAfter && reviewed.arguments.operation !== 'REGISTRY_CREDENTIAL'">
               <template v-for="field in systemChangedFields" :key="field.key"><dt>{{ field.label }}</dt><dd>{{ field.before }} → {{ field.after }}</dd></template>
             </template>
             <template v-if="reviewed.arguments.operation === 'REGISTRY_CREDENTIAL' && systemAfter">
@@ -209,17 +208,6 @@
             <template v-if="reviewed.arguments.operation === 'UPDATE'">
               <dt>修改后</dt><dd>{{ credentialAfter?.name }} · {{ credentialAfter?.type }} · {{ credentialAfter?.scope }}{{ credentialAfter?.projectCode ? ` · ${credentialAfter.projectCode}` : '' }}</dd>
               <dt>密钥</dt><dd>{{ reviewed.arguments.secretChanged ? '更换为新密钥（只保存指纹）' : '不变' }}</dd>
-            </template>
-          </template>
-          <template v-if="isApiGraphChange">
-            <template v-if="reviewed.arguments.operation === 'REGENERATE'">
-              <dt>当前规模</dt><dd>{{ reviewed.arguments.nodeCount }} 个节点、{{ reviewed.arguments.edgeCount }} 条关系、{{ reviewed.arguments.layoutCount }} 个布局位置</dd>
-              <dt>关系状态</dt><dd>{{ graphStatusText }}</dd>
-              <dt>会丢失的人工关系</dt><dd>{{ graphCurated.length ? graphCurated.map(edgeText).join('；') : '没有' }}</dd>
-            </template>
-            <template v-else>
-              <dt>关系</dt><dd>{{ edgeText(reviewed.arguments.edge as Record<string, unknown>) }}</dd>
-              <dt>说明</dt><dd>{{ (reviewed.arguments.edge as Record<string, unknown>)?.note || '无' }}</dd>
             </template>
           </template>
           <template v-if="isEmbedChange">
@@ -350,7 +338,7 @@
             <dt>发布说明</dt><dd>{{ reviewed.arguments.note || '未填写' }}</dd>
           </template>
           <dt v-if="reviewed.arguments.environment">环境</dt><dd v-if="reviewed.arguments.environment">{{ reviewed.arguments.environment }}</dd>
-          <template v-if="!isRegistryEnrollment && !isKnowledgeSettings && !isAgentPublication && !isWorkflowPublication && !isPageAssistantSync && !isWorkflowRollback && !isKnowledgeImport && !isSkillGovernance && !isToolAcl && !isBusinessSystem && !isKnowledgeChunk && !isModelInstance && !isProviderAccount && !isMcpPublication && !isAutomation && !isRunReplay && !isAccountChange && !isBusinessIndex && !isAgentLifecycle && !isHttpConnection && !isIdentityMapping && !isKnowledgeDelete && !isCapabilityReview && !isEmbedChange && !isApiGraphChange && !isCredentialChange && !isMemoryErasure && !isAgentWorkflowPublish && !isPageDelivery"><dt>声明的副作用</dt><dd>{{ reviewed.arguments.declaredSideEffect ?? reviewed.arguments.sideEffect }}</dd></template>
+          <template v-if="!isRegistryEnrollment && !isKnowledgeSettings && !isAgentPublication && !isWorkflowPublication && !isPageAssistantSync && !isWorkflowRollback && !isKnowledgeImport && !isSkillGovernance && !isToolAcl && !isBusinessSystem && !isKnowledgeChunk && !isModelInstance && !isProviderAccount && !isMcpPublication && !isAutomation && !isRunReplay && !isAccountChange && !isBusinessIndex && !isAgentLifecycle && !isHttpConnection && !isIdentityMapping && !isKnowledgeDelete && !isCapabilityReview && !isEmbedChange && !isCredentialChange && !isMemoryErasure && !isAgentWorkflowPublish && !isPageDelivery"><dt>声明的副作用</dt><dd>{{ reviewed.arguments.declaredSideEffect ?? reviewed.arguments.sideEffect }}</dd></template>
           <template v-if="reviewed.arguments.targetDescription">
             <dt>调用目标</dt><dd>{{ reviewed.arguments.targetDescription }}</dd>
           </template>
@@ -358,7 +346,7 @@
           <dt>有效期至</dt><dd>{{ formatTime(reviewed.expiresAt) }}</dd>
         </dl>
         <template v-if="isKnowledgeSettings && knowledgeReview">
-          <p v-if="knowledgeReview.expandsAccess" class="error-message" role="alert">检索范围将从“仅授权文件”扩大到“所有调用方”，调用使用此知识库的 Agent 的用户将无需逐文件授权。</p>
+          <p v-if="knowledgeReview.expandsAccess" class="error-message" role="alert">可见范围将扩大，其他项目或工作区的调用方也可能检索到此知识库内容。</p>
           <h3 class="review-input-title">本次修改</h3>
           <dl class="review-facts" data-testid="knowledge-settings-changes">
             <template v-for="change in knowledgeReview.changes" :key="change.field"><dt>{{ change.label }}</dt><dd>{{ change.before }} → {{ change.after }}</dd></template>
@@ -494,7 +482,7 @@ const chunkAfter = computed(() => isKnowledgeChunk.value ? reviewed.value?.argum
 const chunkResource = computed(() => isKnowledgeChunk.value ? reviewed.value?.arguments?.resource as Record<string, unknown> | undefined : undefined)
 const isRegistryEnrollment = computed(() => reviewed.value?.action === 'REGISTRY_ENROLLMENT')
 const isBusinessSystem = computed(() => reviewed.value?.action === 'BUSINESS_SYSTEM_CHANGE')
-const systemOperationLabel = computed(() => ({ CREATE: '新建', UPDATE: '修改', SCAN_SETTINGS: '扫描设置修改', REGISTRY_CREDENTIAL: '注册凭据替换', DELETE: '删除' } as Record<string, string>)[String(reviewed.value?.arguments?.operation)] ?? '')
+const systemOperationLabel = computed(() => ({ CREATE: '新建', UPDATE: '修改', REGISTRY_CREDENTIAL: '注册凭据替换', DELETE: '删除' } as Record<string, string>)[String(reviewed.value?.arguments?.operation)] ?? '')
 const systemBefore = computed(() => isBusinessSystem.value ? reviewed.value?.arguments?.before as Record<string, unknown> | null : null)
 const systemAfter = computed(() => isBusinessSystem.value ? reviewed.value?.arguments?.after as Record<string, unknown> | null : null)
 const systemFieldLabels: Record<string, string> = { name: '名称', projectCode: '项目编码', projectKind: '类型', environment: '环境', owner: '负责人', visibility: '可见范围', baseUrl: '业务系统后端地址', contextPath: '上下文路径' }
@@ -519,7 +507,6 @@ const isIdentityMapping = computed(() => reviewed.value?.action === 'IDENTITY_MA
 const isKnowledgeDelete = computed(() => reviewed.value?.action === 'KNOWLEDGE_DELETE')
 const isCapabilityReview = computed(() => reviewed.value?.action === 'CAPABILITY_CHANGE_REVIEW')
 const isEmbedChange = computed(() => reviewed.value?.action === 'EMBED_CHANGE')
-const isApiGraphChange = computed(() => reviewed.value?.action === 'API_GRAPH_CHANGE')
 const isCredentialChange = computed(() => reviewed.value?.action === 'WORKFLOW_CREDENTIAL_CHANGE')
 const isMemoryErasure = computed(() => reviewed.value?.action === 'MEMORY_ERASURE_REQUEST')
 const isAgentWorkflowPublish = computed(() => reviewed.value?.action === 'AGENT_WORKFLOW_PUBLISH')
@@ -530,12 +517,6 @@ const pageDeliveryPlan = computed(() => isPageDelivery.value ? reviewed.value?.a
 const pageDeliveryRequest = computed(() => pageDeliveryPlan.value?.request as Record<string, unknown> | undefined)
 const credentialBefore = computed(() => isCredentialChange.value ? reviewed.value?.arguments?.before as Record<string, unknown> | undefined : undefined)
 const credentialAfter = computed(() => isCredentialChange.value ? reviewed.value?.arguments?.after as Record<string, unknown> | null : null)
-const graphCurated = computed(() => (isApiGraphChange.value && Array.isArray(reviewed.value?.arguments?.curatedEdges)
-  ? reviewed.value?.arguments?.curatedEdges : []) as Record<string, unknown>[])
-const graphStatusText = computed(() => Object.entries((reviewed.value?.arguments?.edgesByStatus ?? {}) as Record<string, unknown>)
-  .map(([status, count]) => `${status} ${count}`).join('、') || '没有关系')
-const edgeText = (edge?: Record<string, unknown>) => edge
-  ? `#${edge.id} 节点 ${edge.sourceNodeId} → ${edge.targetNodeId}（${edge.kind}，${edge.status}${edge.confirmedBy ? `，${edge.confirmedBy} 确认` : ''}）` : ''
 const embedBefore = computed(() => isEmbedChange.value ? reviewed.value?.arguments?.before as Record<string, unknown> | undefined : undefined)
 const embedAfter = computed(() => isEmbedChange.value ? reviewed.value?.arguments?.after as Record<string, unknown> | null : null)
 const embedActions = computed(() => (Array.isArray(embedBefore.value?.actions) ? embedBefore.value?.actions : []) as Record<string, unknown>[])
@@ -587,7 +568,7 @@ const lifecycleAgent = computed(() => isAgentLifecycle.value ? reviewed.value?.a
 const isBusinessIndex = computed(() => reviewed.value?.action === 'BUSINESS_INDEX_CHANGE')
 const indexBefore = computed(() => isBusinessIndex.value ? reviewed.value?.arguments?.before as Record<string, unknown> | null : null)
 const indexAfter = computed(() => isBusinessIndex.value ? reviewed.value?.arguments?.after as Record<string, unknown> | null : null)
-const indexFieldLabels: Record<string, string> = { indexName: '名称', sourceSystem: '来源系统', textTemplate: '文本模板', fieldSchema: '字段定义', embeddingModelInstanceId: '向量模型', dimension: '向量维度', chunkSize: '切分长度', chunkOverlap: '切分重叠', splitType: '切分方式', remark: '备注' }
+const indexFieldLabels: Record<string, string> = { indexName: '名称', projectCode: '所属项目', sourceSystem: '来源系统', textTemplate: '文本模板', fieldSchema: '字段定义', embeddingModelInstanceId: '向量模型', dimension: '向量维度', remark: '备注' }
 const indexChangedFields = computed(() => Object.entries(indexFieldLabels)
   .filter(([key]) => modelShow(indexBefore.value?.[key]) !== modelShow(indexAfter.value?.[key]))
   .map(([key, label]) => ({ key, label, before: modelShow(indexBefore.value?.[key]), after: modelShow(indexAfter.value?.[key]) })))
@@ -707,7 +688,6 @@ const reviewReady = computed(() => {
     if (operation === 'CREATE') return before == null && typeof after?.name === 'string'
     if (!before || typeof before.name !== 'string') return false
     if (operation === 'UPDATE') return typeof after?.name === 'string'
-    if (operation === 'SCAN_SETTINGS') return !!after && typeof after.scanSettings === 'object'
     if (operation === 'REGISTRY_CREDENTIAL') return typeof after?.appKey === 'string' && /^[0-9a-f]{64}$/.test(String(after.appSecretSha256)) && !('appSecret' in after)
     return operation === 'DELETE' && after == null
   }
@@ -747,14 +727,6 @@ const reviewReady = computed(() => {
     if (args.contractVersion !== 1 || !Number.isSafeInteger(args.credentialId) || !before || before.id !== args.credentialId
       || approval.subject !== `WORKFLOW_CREDENTIAL:${args.credentialId}`) return false
     return args.operation === 'DISABLE' ? args.after == null : args.operation === 'UPDATE' && !!args.after && typeof args.secretChanged === 'boolean'
-  }
-  if (approval.action === 'API_GRAPH_CHANGE') {
-    if (args.contractVersion !== 1 || !Number.isSafeInteger(args.projectId)) return false
-    if (args.operation === 'REGENERATE') return args.edgeId == null && Array.isArray(args.curatedEdges) && typeof args.edgeDigest === 'string'
-      && approval.subject === `API_GRAPH:${args.projectId}`
-    const edge = args.edge as Record<string, unknown> | undefined
-    return args.operation === 'DELETE_EDGE' && Number.isSafeInteger(args.edgeId) && !!edge && edge.id === args.edgeId
-      && approval.subject === `API_GRAPH_EDGE:${args.projectId}:${args.edgeId}`
   }
   if (approval.action === 'EMBED_CHANGE') {
     const before = args.before as Record<string, unknown> | undefined
@@ -946,9 +918,6 @@ const reviewInput = computed(() => {
     ? { tenantId: args.tenantId, runtimeUserId: args.runtimeUserId, clientRequestId: args.clientRequestId, reasonCode: args.reasonCode, referenceId: args.referenceId }
     : approval.action === 'WORKFLOW_CREDENTIAL_CHANGE'
     ? { operation: args.operation, credentialId: args.credentialId, before: args.before, after: args.after, secretChanged: args.secretChanged }
-    : approval.action === 'API_GRAPH_CHANGE'
-    ? { operation: args.operation, projectId: args.projectId, edgeId: args.edgeId, edge: args.edge, nodeCount: args.nodeCount,
-        edgeCount: args.edgeCount, edgesByStatus: args.edgesByStatus, curatedEdges: args.curatedEdges, edgeDigest: args.edgeDigest }
     : approval.action === 'EMBED_CHANGE'
     ? { operation: args.operation, targetId: args.targetId, before: args.before, after: args.after }
     : approval.action === 'CAPABILITY_CHANGE_REVIEW'
@@ -1118,8 +1087,6 @@ function approvalSubject(approval: PlatformAiApproval) {
   if (approval.action === 'PAGE_WORKFLOW_DELIVERY') return `页面 Workflow 交付 ${approval.subject.replace(/^PAGE_WORKFLOW_TASK:/, '')}`
   if (approval.action === 'MEMORY_ERASURE_REQUEST') return `跨域记忆删除 ${approval.subject.replace(/^MEMORY_ERASURE:/, '')}`
   if (approval.action === 'WORKFLOW_CREDENTIAL_CHANGE') return `Workflow 凭据 #${approval.subject.replace(/^WORKFLOW_CREDENTIAL:/, '')}`
-  if (approval.action === 'API_GRAPH_CHANGE') return approval.subject.startsWith('API_GRAPH_EDGE:')
-    ? `删除 API 关系 #${approval.subject.split(':')[2]}` : `重新生成项目 #${approval.subject.replace(/^API_GRAPH:/, '')} 的 API 关系图`
   if (approval.action === 'EMBED_CHANGE') return approval.subject.startsWith('EMBED_PAGE:')
     ? `删除嵌入页面 #${approval.subject.replace(/^EMBED_PAGE:/, '')}` : `嵌入接入策略 #${approval.subject.replace(/^EMBED_POLICY:/, '')}`
   if (approval.action === 'CAPABILITY_CHANGE_REVIEW') return `能力变更 ${approval.subject.replace(/^CAPABILITY_CHANGE:/, '').replace(/:(\d+)$/, ' #$1')}`

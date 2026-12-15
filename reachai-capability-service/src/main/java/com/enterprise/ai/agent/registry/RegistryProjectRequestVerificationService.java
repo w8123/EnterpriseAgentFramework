@@ -16,11 +16,26 @@ import java.util.Locale;
 public class RegistryProjectRequestVerificationService {
 
     private static final String INGRESS_PREFIX = "/api/knowledge-ingress/projects/";
+    private static final String PROJECT_RESOURCES_PREFIX = "/api/project-resources/";
     private static final String PROJECT_WORKFLOWS_PREFIX = "/api/project-workflows/";
+    private static final java.util.Set<String> PROJECT_RESOURCE_POST_SUBPATHS = java.util.Set.of(
+            "/model/generate",
+            "/model/chat",
+            "/model/chat/stream",
+            "/model/embed",
+            "/model/rerank",
+            "/knowledge/search",
+            "/prompts/get",
+            "/prompts/render",
+            "/store/put",
+            "/store/get",
+            "/store/delete",
+            "/store/search",
+            "/store/namespaces");
     private static final java.util.regex.Pattern PROJECT_WORKFLOW_POST_EXEC_SUBPATH =
-            java.util.regex.Pattern.compile("^/executions/[A-Za-z0-9_-]{4,96}/(signal|cancel)$");
+            java.util.regex.Pattern.compile("^/executions/[A-Za-z0-9_-]{4,96}/(?:signal|cancel|state|recover|feedback|spans)$");
     private static final java.util.regex.Pattern PROJECT_WORKFLOW_GET_EXEC_SUBPATH =
-            java.util.regex.Pattern.compile("^/executions/[A-Za-z0-9_-]{4,96}(/trace)?$");
+            java.util.regex.Pattern.compile("^/executions/[A-Za-z0-9_-]{4,96}(?:/trace|/checkpoints(?:/[A-Za-z0-9_-]{4,96})?|/feedback)?$");
 
     private final RegistryCredentialMapper credentialMapper;
     private final RegistryProjectRequestNonceStore nonceStore;
@@ -128,9 +143,12 @@ public class RegistryProjectRequestVerificationService {
             }
             return false;
         }
+        String resourceBase = PROJECT_RESOURCES_PREFIX + project;
+        if (path.startsWith(resourceBase + "/")) {
+            return "POST".equals(method)
+                    && PROJECT_RESOURCE_POST_SUBPATHS.contains(path.substring(resourceBase.length()));
+        }
         return "POST".equals(method) && ("/api/embed/token/exchange".equals(path)
-                || ("/api/project-resources/" + project + "/model/generate").equals(path)
-                || ("/api/project-resources/" + project + "/knowledge/search").equals(path)
                 || ("/api/registry/projects/" + project + "/agents/sync").equals(path)
                 || ("/api/registry/projects/" + project + "/agent-graphs/sync").equals(path)
                 || ("/api/registry/projects/" + project + "/workflow-run-events").equals(path)

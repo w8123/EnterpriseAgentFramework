@@ -10,12 +10,14 @@ export interface PolyglotCodegenResult {
   fileName: string
   definitionSource: string
   clientSnippet: string
+  warnings: string[]
 }
 
 interface RawGraphSpec {
   entryNodeId?: string
   exitNodeIds?: string[]
   inputSchema?: unknown
+  stateSchema?: Record<string, unknown>
   env?: Record<string, unknown>
   conversationVariables?: Array<Record<string, unknown>>
   nodes?: Array<Record<string, unknown>>
@@ -162,6 +164,35 @@ function resolveConditionGroups(cfg: Record<string, unknown>): unknown[] {
   return []
 }
 
+const INTERNAL_FILE_NODE_KEYS = new Set([
+  'configVersion',
+  'inputMapping',
+  'outputAlias',
+  'needsConfiguration',
+  'placeholderReason',
+  'marketRef',
+  'description',
+  'fileConfig',
+  'sourceExpression',
+  'source',
+  'fileRef',
+  'fileName',
+  'fileNameExpression',
+  'contentExpression',
+])
+
+function hasMeaningfulInteractionBinding(raw: unknown): boolean {
+  const binding = asRecord(raw)
+  const keys = Object.keys(binding)
+  if (!keys.length) return false
+  if (str(binding.sourceKind).trim().toUpperCase() !== 'NONE') return true
+  return keys.some((k) => {
+    if (k === 'sourceKind') return false
+    const v = binding[k]
+    return v !== undefined && v !== null && v !== '' && v !== false
+  })
+}
+
 function resolveApprovalOptions(cfg: Record<string, unknown>) {
   const approverUsers = asList(cfg.approverUsers).length
     ? asList(cfg.approverUsers)
@@ -177,18 +208,22 @@ function resolveApprovalOptions(cfg: Record<string, unknown>) {
     : 'RUNNER'
   const timeoutSeconds = num(cfg.timeoutSeconds)
   const onTimeout = str(cfg.onTimeout).trim()
+  const defaultRoute = str(cfg.defaultRoute).trim()
   const allowRunnerApprove = cfg.allowRunnerApprove === true
   const notifyWebhookFormat = str(cfg.notifyWebhookFormat).trim()
   const notifyWebhookUrl = str(cfg.notifyWebhookUrl).trim()
+  const hasNotifyWebhookSecret = Boolean(str(cfg.notifyWebhookSecret).trim())
   return {
     approverMode,
     approverUsers,
     approverRoles,
     timeoutSeconds: timeoutSeconds !== undefined ? Math.round(timeoutSeconds) : undefined,
     onTimeout: onTimeout || undefined,
+    defaultRoute: defaultRoute || undefined,
     allowRunnerApprove,
     notifyWebhookFormat: notifyWebhookFormat || undefined,
     notifyWebhookUrl: notifyWebhookUrl || undefined,
+    hasNotifyWebhookSecret,
   }
 }
 
@@ -221,6 +256,8 @@ function tsLit(value: unknown): string {
 }
 
 export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): PolyglotCodegenResult {
+  const warnings: string[] = []
+  let needsOsImport = false
   const spec = parseGraphSpec(options.graphSpec)
   const slug = toSlug(options.code)
   const fnName = `build_${slug.replace(/-/g, '_')}`
@@ -261,6 +298,13 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
     lines.push(`        .conversation_var(${args.join(', ')})`)
   }
 
+  for (const [field, strategy] of Object.entries(asRecord(asRecord(spec.stateSchema).reducers))) {
+    const cleanField = str(field).trim()
+    const cleanStrategy = str(strategy).trim().toLowerCase()
+    if (!cleanField || !cleanStrategy) continue
+    lines.push(`        .state_reducer(${pyLit(cleanField)}, ${pyLit(cleanStrategy)})`)
+  }
+
   for (const rawNode of asList(spec.nodes).map(asRecord)) {
     const id = str(rawNode.id).trim()
     if (!id) continue
@@ -287,9 +331,34 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         if (cfg.visionEnabled && Array.isArray(cfg.visionInputs) && cfg.visionInputs.length) {
           args.push(`vision_inputs=${pyLit(cfg.visionInputs)}`)
         }
-        if (Array.isArray(cfg.outputSchema) && cfg.outputSchema.length) {
+        const hasOutputSchema = Array.isArray(cfg.outputSchema) && cfg.outputSchema.length > 0
+        const isStructured = hasOutputSchema || cfg.structuredOutput === true || str(cfg.outputFormat).trim().toLowerCase() === 'json'
+        if (hasOutputSchema) {
           args.push(`output_schema=${pyLit(cfg.outputSchema)}`)
-          if (cfg.strictJsonSchema) args.push('strict_json_schema=True')
+        } else if (isStructured) {
+          args.push('structured_output=True')
+        }
+        if (isStructured) {
+          args.push(`strict_json_schema=${cfg.strictJsonSchema !== false ? 'True' : 'False'}`)
+        }
+        if (cfg.schemaRepairRetries !== undefined && cfg.schemaRepairRetries !== null) {
+          const repairRetries = num(cfg.schemaRepairRetries)
+          if (repairRetries !== undefined) {
+            args.push(`schema_repair_retries=${Math.max(0, Math.min(2, Math.round(repairRetries)))}`)
+          }
+        }
+        if (cfg.memoryEnabled === true) {
+          args.push('memory_enabled=True')
+          const memWin = num(cfg.memoryWindowSize)
+          if (memWin !== undefined) {
+            args.push(`memory_window_size=${Math.max(1, Math.min(20, Math.round(memWin)))}`)
+          }
+        }
+        if (str(cfg.promptTemplateMode).trim()) {
+          args.push(`prompt_template_mode=${pyLit(str(cfg.promptTemplateMode).trim())}`)
+        }
+        if (Array.isArray(cfg.messages) && cfg.messages.length) {
+          args.push(`messages=${pyLit(cfg.messages)}`)
         }
         if (Array.isArray(cfg.contextVariables) && cfg.contextVariables.length) {
           args.push(`context_variables=${pyLit(cfg.contextVariables)}`)
@@ -298,6 +367,9 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         if (Array.isArray(cfg.agentTools) && cfg.agentTools.length) {
           args.push(`agent_tools=${pyLit(cfg.agentTools)}`)
           if (typeof cfg.maxToolIterations === 'number') args.push(`max_tool_iterations=${cfg.maxToolIterations}`)
+        }
+        if (hasEntries(cfg.modelParams)) {
+          args.push(`model_params=${pyLit(cfg.modelParams)}`)
         }
         lines.push(`        .llm(${args.join(', ')})`)
         break
@@ -321,6 +393,20 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
           args.push(`metadata_filters=${pyLit(cfg.metadataFilters)}`)
           if (str(cfg.metadataFilterLogic).trim()) {
             args.push(`metadata_filter_logic=${pyLit(str(cfg.metadataFilterLogic).trim().toUpperCase())}`)
+          }
+        }
+        const pyCtxWindow = num(cfg.contextWindowChunks)
+        if (pyCtxWindow !== undefined && pyCtxWindow > 0) {
+          args.push(`context_window_chunks=${Math.min(3, Math.round(pyCtxWindow))}`)
+        }
+        if (cfg.queryRewriteEnabled === true) {
+          args.push('query_rewrite_enabled=True')
+          const pyMaxRewrite = num(cfg.maxRewriteQueries)
+          if (pyMaxRewrite !== undefined) {
+            args.push(`max_rewrite_queries=${Math.max(1, Math.min(4, Math.round(pyMaxRewrite)))}`)
+          }
+          if (str(cfg.queryRewriteModelInstanceId).trim()) {
+            args.push(`query_rewrite_model_instance_id=${pyLit(str(cfg.queryRewriteModelInstanceId).trim())}`)
           }
         }
         if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
@@ -366,6 +452,7 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         const timeoutMs = num(cfg.timeoutMs)
         if (timeoutMs !== undefined) args.push(`timeout_ms=${Math.round(timeoutMs)}`)
         if (str(cfg.credentialRef).trim()) args.push(`credential_ref=${pyLit(str(cfg.credentialRef).trim())}`)
+        if (cfg.retryAllowNonIdempotent === true) args.push('retry_allow_non_idempotent=True')
         if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
         lines.push(`        .http_request(${args.join(', ')})`)
         break
@@ -373,13 +460,16 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
       case 'MCP_CALL': {
         const cfg = mergedNodeConfig(rawCfg, 'mcpConfig')
         const serverUrl = str(cfg.serverUrl || cfg.serverRef).trim()
+        const serverRef = str(cfg.serverRef).trim()
         const toolName = str(cfg.toolName).trim()
         const inputMap = hasEntries(cfg.inputMapping) ? asRecord(cfg.inputMapping) : asRecord(cfg.arguments)
         const args = [pyLit(id), pyLit(serverUrl), pyLit(toolName), `input_mapping=${pyLit(inputMap)}`]
+        if (serverRef) args.push(`server_ref=${pyLit(serverRef)}`)
         if (hasEntries(cfg.headers)) args.push(`headers=${pyLit(cfg.headers)}`)
         const timeoutMs = num(cfg.timeoutMs)
         if (timeoutMs !== undefined) args.push(`timeout_ms=${Math.round(timeoutMs)}`)
         if (str(cfg.credentialRef).trim()) args.push(`credential_ref=${pyLit(str(cfg.credentialRef).trim())}`)
+        if (cfg.retryAllowNonIdempotent === true) args.push('retry_allow_non_idempotent=True')
         if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
         lines.push(`        .mcp_call(${args.join(', ')})`)
         break
@@ -413,6 +503,7 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         if (model) args.push(`model_instance_id=${pyLit(model)}`)
         if (str(cfg.systemPrompt).trim()) args.push(`system_prompt=${pyLit(cfg.systemPrompt)}`)
         if (str(cfg.userPrompt).trim()) args.push(`user_prompt=${pyLit(cfg.userPrompt)}`)
+        if (hasEntries(cfg.modelParams)) args.push(`model_params=${pyLit(cfg.modelParams)}`)
         if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
         lines.push(`        .parameter_extract(${args.join(', ')})`)
         break
@@ -530,9 +621,25 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         const cfg = mergedNodeConfig(rawCfg, 'parallelConfig')
         const maxConcurrency = Math.round(num(cfg.maxConcurrency) ?? 4)
         const failureMode = str(cfg.failureMode).trim() || 'FAIL_FAST'
-        const args = [pyLit(id), `max_concurrency=${maxConcurrency}`, `failure_mode=${pyLit(failureMode)}`]
-        if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
-        lines.push(`        .parallel(${args.join(', ')})`)
+        if (str(cfg.mode).trim().toUpperCase() === 'DYNAMIC_MAP') {
+          const itemsExpr = str(cfg.itemsExpression).trim() || 'params.items'
+          const args = [
+            pyLit(id),
+            pyLit(itemsExpr),
+            `item_alias=${pyLit(str(cfg.itemAlias).trim() || 'item')}`,
+            `index_alias=${pyLit(str(cfg.indexAlias).trim() || 'index')}`,
+            `max_items=${Math.round(num(cfg.maxItems) ?? 32)}`,
+            `max_concurrency=${maxConcurrency}`,
+            `failure_mode=${pyLit(failureMode)}`,
+          ]
+          if (str(cfg.joinNodeId).trim()) args.push(`join_node_id=${pyLit(str(cfg.joinNodeId).trim())}`)
+          if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
+          lines.push(`        .dynamic_parallel(${args.join(', ')})`)
+        } else {
+          const args = [pyLit(id), `max_concurrency=${maxConcurrency}`, `failure_mode=${pyLit(failureMode)}`]
+          if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
+          lines.push(`        .parallel(${args.join(', ')})`)
+        }
         break
       }
       case 'SUB_WORKFLOW': {
@@ -541,6 +648,7 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         const args = [pyLit(id), pyLit(str(cfg.workflowId))]
         if (versionId !== undefined && versionId > 0) args.push(`version_id=${Math.round(versionId)}`)
         args.push(`inputs=${pyLit(asRecord(cfg.inputs))}`)
+        if (cfg.allowPause === true) args.push('allow_pause=True')
         if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
         lines.push(`        .sub_workflow(${args.join(', ')})`)
         break
@@ -559,8 +667,14 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         if (approval.allowRunnerApprove) args.push('allow_runner_approve=True')
         if (approval.timeoutSeconds !== undefined) args.push(`timeout_seconds=${approval.timeoutSeconds}`)
         if (approval.onTimeout) args.push(`on_timeout=${pyLit(approval.onTimeout)}`)
+        if (approval.defaultRoute) args.push(`default_route=${pyLit(approval.defaultRoute)}`)
         if (approval.notifyWebhookFormat) args.push(`notify_webhook_format=${pyLit(approval.notifyWebhookFormat)}`)
         if (approval.notifyWebhookUrl) args.push(`notify_webhook_url=${pyLit(approval.notifyWebhookUrl)}`)
+        if (approval.hasNotifyWebhookSecret) {
+          needsOsImport = true
+          args.push('notify_webhook_secret=os.environ.get("REACHAI_APPROVAL_WEBHOOK_SECRET", "")')
+          warnings.push(`节点 ${id}（HUMAN_APPROVAL）的 notifyWebhookSecret 已脱敏替换为环境变量 REACHAI_APPROVAL_WEBHOOK_SECRET，请在运行环境中配置该密钥。`)
+        }
         if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
         lines.push(`        .human_approval(${args.join(', ')})`)
         break
@@ -579,7 +693,18 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         if (Array.isArray(cfg.actions) && cfg.actions.length) args.push(`actions=${pyLit(cfg.actions)}`)
         if (str(cfg.protectedAction).trim()) args.push(`protected_action=${pyLit(str(cfg.protectedAction).trim())}`)
         if (str(cfg.dataExpression).trim()) args.push(`data_expression=${pyLit(str(cfg.dataExpression).trim())}`)
+        if (hasMeaningfulInteractionBinding(cfg.binding)) args.push(`binding=${pyLit(asRecord(cfg.binding))}`)
+        if (hasEntries(cfg.dataSources)) args.push(`data_sources=${pyLit(cfg.dataSources)}`)
         if (hasEntries(cfg.renderSchema)) args.push(`render_schema=${pyLit(cfg.renderSchema)}`)
+        const behavior = asRecord(cfg.behavior)
+        if (typeof behavior.blocking === 'boolean') {
+          args.push(`blocking=${pyLit(behavior.blocking)}`)
+        } else if (typeof cfg.blocking === 'boolean') {
+          args.push(`blocking=${pyLit(cfg.blocking)}`)
+        }
+        const presentation = asRecord(cfg.presentation)
+        const presentationMode = str(presentation.mode || cfg.presentationMode).trim()
+        if (presentationMode) args.push(`presentation_mode=${pyLit(presentationMode)}`)
         if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(cfg.outputAlias)}`)
         lines.push(`        .interaction(${args.join(', ')})`)
         break
@@ -601,17 +726,79 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
         lines.push(`        .page_action(${args.join(', ')})`)
         break
       }
+      case 'FILE_INPUT': {
+        const cfg = mergedNodeConfig(rawCfg, 'fileConfig')
+        const sourceExpr = str(cfg.sourceExpression || cfg.source || cfg.fileRef).trim() || 'params.file'
+        const args = [pyLit(id), pyLit(sourceExpr)]
+        if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(str(cfg.outputAlias).trim())}`)
+        for (const [ek, ev] of Object.entries(cfg)) {
+          if (INTERNAL_FILE_NODE_KEYS.has(ek) || ev === undefined || ev === null) continue
+          if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(ek)) {
+            args.push(`${ek}=${pyLit(ev)}`)
+          }
+        }
+        lines.push(`        .file_input(${args.join(', ')})`)
+        break
+      }
+      case 'FILE_OUTPUT': {
+        const cfg = mergedNodeConfig(rawCfg, 'fileConfig')
+        const fileName = str(cfg.fileName || cfg.fileNameExpression).trim() || 'report.txt'
+        const sourceExpr = str(cfg.sourceExpression || cfg.contentExpression || cfg.source).trim() || 'lastOutput'
+        const args = [pyLit(id), pyLit(fileName), pyLit(sourceExpr)]
+        if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(str(cfg.outputAlias).trim())}`)
+        for (const [ek, ev] of Object.entries(cfg)) {
+          if (INTERNAL_FILE_NODE_KEYS.has(ek) || ev === undefined || ev === null) continue
+          if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(ek)) {
+            args.push(`${ek}=${pyLit(ev)}`)
+          }
+        }
+        lines.push(`        .file_output(${args.join(', ')})`)
+        break
+      }
       case 'ANSWER': {
         const cfg = mergedNodeConfig(rawCfg, 'answerConfig')
         const tpl = str(cfg.template || cfg.answer || cfg.content) || '{{ lastOutput }}'
         const args = [pyLit(id), pyLit(tpl)]
         if (cfg.continueAfterAnswer) args.push('continue_after_answer=True')
         if (cfg.directAnswer) args.push('direct_answer=True')
+        if (str(cfg.outputAlias).trim()) args.push(`output_alias=${pyLit(str(cfg.outputAlias).trim())}`)
         lines.push(`        .answer(${args.join(', ')})`)
         break
       }
-      default:
-        lines.push(`        ._add_node(${pyLit(id)}, ${pyLit(type)}, ${pyLit(rawCfg)})`)
+      default: {
+        warnings.push(`节点 ${id}（${type}）暂无专用 Python DSL 方法，已通过公开 .node(...) 保留节点语义。`)
+        lines.push(`        .node(${pyLit(id)}, ${pyLit(type)}, ${pyLit(rawCfg)})`)
+        break
+      }
+    }
+
+    const pyNodeName = str(rawNode.name).trim()
+    const pyNodeDesc = str(rawNode.description).trim()
+    const pyRetry = asRecord(rawNode.retry)
+    const pyErrorPolicy = asRecord(rawNode.errorPolicy)
+    if (pyNodeName && pyNodeName !== id) {
+      lines.push(`        .node_name(${pyLit(pyNodeName)})`)
+    }
+    if (pyNodeDesc) {
+      lines.push(`        .node_description(${pyLit(pyNodeDesc)})`)
+    }
+    if (pyRetry.enabled === true) {
+      lines.push(
+        `        .retry(${Math.round(num(pyRetry.maxAttempts) ?? 2)}, ${Math.round(num(pyRetry.backoffMs) ?? 500)})`,
+      )
+    }
+    if (Object.keys(pyErrorPolicy).length) {
+      const epTimeout = num(pyErrorPolicy.timeoutMs)
+      if (epTimeout !== undefined && epTimeout > 0) {
+        lines.push(`        .timeout_ms(${Math.round(epTimeout)})`)
+      }
+      const strategy = str(pyErrorPolicy.strategy).trim().toUpperCase()
+      if (strategy === 'CONTINUE') {
+        const defOut = hasEntries(pyErrorPolicy.defaultOutput) ? asRecord(pyErrorPolicy.defaultOutput) : {}
+        lines.push(`        .error_continue(${pyLit(defOut)})`)
+      } else if (strategy === 'FALLBACK' && str(pyErrorPolicy.fallbackNodeId).trim()) {
+        lines.push(`        .error_fallback(${pyLit(str(pyErrorPolicy.fallbackNodeId).trim())})`)
+      }
     }
   }
 
@@ -620,7 +807,10 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
     const to = str(edge.to).trim()
     if (!from || !to) continue
     const cond = str(edge.condition || 'always').trim()
-    if (cond.startsWith('route:')) {
+    if (edge.allowLoop === true) {
+      const maxTrav = Math.max(1, Math.min(32, Math.round(num(edge.maxTraversals) ?? 5)))
+      lines.push(`        .cyclic_edge(${pyLit(from)}, ${pyLit(to)}, ${pyLit(cond || 'always')}, max_traversals=${maxTrav})`)
+    } else if (cond.startsWith('route:')) {
       lines.push(`        .on_route(${pyLit(from)}, ${pyLit(cond.slice(6))}, ${pyLit(to)})`)
     } else if (cond && cond !== 'always') {
       lines.push(`        .edge(${pyLit(from)}, ${pyLit(to)}, condition=${pyLit(cond)})`)
@@ -667,14 +857,23 @@ export function generatePythonReachGraphCode(options: PolyglotCodegenOptions): P
     'asyncio.run(run_workflow())',
   ].join('\n')
 
+  if (needsOsImport) {
+    lines.unshift('import os')
+  }
+  const pyWarningHeader = warnings.length
+    ? `# 导出提示：\n${warnings.map((w) => `# - ${w}`).join('\n')}\n\n`
+    : ''
+
   return {
     fileName: `${slug.replace(/-/g, '_')}_workflow.py`,
-    definitionSource: lines.join('\n'),
+    definitionSource: `${pyWarningHeader}${lines.join('\n')}`,
     clientSnippet,
+    warnings,
   }
 }
 
 export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions): PolyglotCodegenResult {
+  const warnings: string[] = []
   const spec = parseGraphSpec(options.graphSpec)
   const slug = toSlug(options.code)
   const camel = slug.replace(/[-_]+([a-z0-9])/g, (_, ch: string) => ch.toUpperCase())
@@ -713,6 +912,13 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
     lines.push(`    .conversationVar(${args.join(', ')})`)
   }
 
+  for (const [field, strategy] of Object.entries(asRecord(asRecord(spec.stateSchema).reducers))) {
+    const cleanField = str(field).trim()
+    const cleanStrategy = str(strategy).trim().toLowerCase()
+    if (!cleanField || !cleanStrategy) continue
+    lines.push(`    .stateReducer(${tsLit(cleanField)}, ${tsLit(cleanStrategy)})`)
+  }
+
   for (const rawNode of asList(spec.nodes).map(asRecord)) {
     const id = str(rawNode.id).trim()
     if (!id) continue
@@ -739,9 +945,34 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         if (cfg.visionEnabled && Array.isArray(cfg.visionInputs) && cfg.visionInputs.length) {
           opts.visionInputs = cfg.visionInputs
         }
-        if (Array.isArray(cfg.outputSchema) && cfg.outputSchema.length) {
+        const hasOutputSchema = Array.isArray(cfg.outputSchema) && cfg.outputSchema.length > 0
+        const isStructured = hasOutputSchema || cfg.structuredOutput === true || str(cfg.outputFormat).trim().toLowerCase() === 'json'
+        if (hasOutputSchema) {
           opts.outputSchema = cfg.outputSchema
-          if (cfg.strictJsonSchema) opts.strictJsonSchema = true
+        } else if (isStructured) {
+          opts.structuredOutput = true
+        }
+        if (isStructured) {
+          opts.strictJsonSchema = cfg.strictJsonSchema !== false
+        }
+        if (cfg.schemaRepairRetries !== undefined && cfg.schemaRepairRetries !== null) {
+          const repairRetries = num(cfg.schemaRepairRetries)
+          if (repairRetries !== undefined) {
+            opts.schemaRepairRetries = Math.max(0, Math.min(2, Math.round(repairRetries)))
+          }
+        }
+        if (cfg.memoryEnabled === true) {
+          opts.memoryEnabled = true
+          const memWin = num(cfg.memoryWindowSize)
+          if (memWin !== undefined) {
+            opts.memoryWindowSize = Math.max(1, Math.min(20, Math.round(memWin)))
+          }
+        }
+        if (str(cfg.promptTemplateMode).trim()) {
+          opts.promptTemplateMode = str(cfg.promptTemplateMode).trim()
+        }
+        if (Array.isArray(cfg.messages) && cfg.messages.length) {
+          opts.messages = cfg.messages
         }
         if (Array.isArray(cfg.contextVariables) && cfg.contextVariables.length) {
           opts.contextVariables = cfg.contextVariables
@@ -750,6 +981,9 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         if (Array.isArray(cfg.agentTools) && cfg.agentTools.length) {
           opts.agentTools = cfg.agentTools
           if (typeof cfg.maxToolIterations === 'number') opts.maxToolIterations = cfg.maxToolIterations
+        }
+        if (hasEntries(cfg.modelParams)) {
+          opts.modelParams = cfg.modelParams
         }
         lines.push(`    .llm(${tsLit(id)}, ${tsLit(str(cfg.userPrompt) || '{{ input }}')}, ${tsLit(opts)})`)
         break
@@ -772,6 +1006,20 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
           opts.metadataFilters = cfg.metadataFilters
           if (str(cfg.metadataFilterLogic).trim()) {
             opts.metadataFilterLogic = str(cfg.metadataFilterLogic).trim().toUpperCase()
+          }
+        }
+        const tsCtxWindow = num(cfg.contextWindowChunks)
+        if (tsCtxWindow !== undefined && tsCtxWindow > 0) {
+          opts.contextWindowChunks = Math.min(3, Math.round(tsCtxWindow))
+        }
+        if (cfg.queryRewriteEnabled === true) {
+          opts.queryRewriteEnabled = true
+          const tsMaxRewrite = num(cfg.maxRewriteQueries)
+          if (tsMaxRewrite !== undefined) {
+            opts.maxRewriteQueries = Math.max(1, Math.min(4, Math.round(tsMaxRewrite)))
+          }
+          if (str(cfg.queryRewriteModelInstanceId).trim()) {
+            opts.queryRewriteModelInstanceId = str(cfg.queryRewriteModelInstanceId).trim()
           }
         }
         if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
@@ -814,6 +1062,7 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         const timeoutMs = num(cfg.timeoutMs)
         if (timeoutMs !== undefined) opts.timeoutMs = Math.round(timeoutMs)
         if (str(cfg.credentialRef).trim()) opts.credentialRef = str(cfg.credentialRef).trim()
+        if (cfg.retryAllowNonIdempotent === true) opts.retryAllowNonIdempotent = true
         if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
         lines.push(
           `    .httpRequest(${tsLit(id)}, ${tsLit(str(cfg.method).trim().toUpperCase() || 'GET')}, ${tsLit(str(cfg.url))}${Object.keys(opts).length ? `, ${tsLit(opts)}` : ''})`,
@@ -823,13 +1072,16 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
       case 'MCP_CALL': {
         const cfg = mergedNodeConfig(rawCfg, 'mcpConfig')
         const serverUrl = str(cfg.serverUrl || cfg.serverRef).trim()
+        const serverRef = str(cfg.serverRef).trim()
         const toolName = str(cfg.toolName).trim()
         const inputMap = hasEntries(cfg.inputMapping) ? asRecord(cfg.inputMapping) : asRecord(cfg.arguments)
         const opts: Record<string, unknown> = {}
+        if (serverRef) opts.serverRef = serverRef
         if (hasEntries(cfg.headers)) opts.headers = cfg.headers
         const timeoutMs = num(cfg.timeoutMs)
         if (timeoutMs !== undefined) opts.timeoutMs = Math.round(timeoutMs)
         if (str(cfg.credentialRef).trim()) opts.credentialRef = str(cfg.credentialRef).trim()
+        if (cfg.retryAllowNonIdempotent === true) opts.retryAllowNonIdempotent = true
         if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
         lines.push(
           `    .mcpCall(${tsLit(id)}, ${tsLit(serverUrl)}, ${tsLit(toolName)}, ${tsLit(inputMap)}${Object.keys(opts).length ? `, ${tsLit(opts)}` : ''})`,
@@ -864,6 +1116,7 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         if (str(cfg.modelInstanceId).trim()) opts.modelInstanceId = str(cfg.modelInstanceId).trim()
         if (str(cfg.systemPrompt).trim()) opts.systemPrompt = cfg.systemPrompt
         if (str(cfg.userPrompt).trim()) opts.userPrompt = cfg.userPrompt
+        if (hasEntries(cfg.modelParams)) opts.modelParams = cfg.modelParams
         if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
         lines.push(`    .parameterExtract(${tsLit(id)}, ${tsLit(fields)}, ${tsLit(opts)})`)
         break
@@ -964,12 +1217,26 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
       }
       case 'PARALLEL': {
         const cfg = mergedNodeConfig(rawCfg, 'parallelConfig')
-        const opts: Record<string, unknown> = {
-          maxConcurrency: Math.round(num(cfg.maxConcurrency) ?? 4),
-          failureMode: str(cfg.failureMode).trim() || 'FAIL_FAST',
+        if (str(cfg.mode).trim().toUpperCase() === 'DYNAMIC_MAP') {
+          const itemsExpr = str(cfg.itemsExpression).trim() || 'params.items'
+          const opts: Record<string, unknown> = {
+            itemAlias: str(cfg.itemAlias).trim() || 'item',
+            indexAlias: str(cfg.indexAlias).trim() || 'index',
+            maxItems: Math.round(num(cfg.maxItems) ?? 32),
+            maxConcurrency: Math.round(num(cfg.maxConcurrency) ?? 4),
+            failureMode: str(cfg.failureMode).trim() || 'FAIL_FAST',
+          }
+          if (str(cfg.joinNodeId).trim()) opts.joinNodeId = str(cfg.joinNodeId).trim()
+          if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
+          lines.push(`    .dynamicParallel(${tsLit(id)}, ${tsLit(itemsExpr)}, ${tsLit(opts)})`)
+        } else {
+          const opts: Record<string, unknown> = {
+            maxConcurrency: Math.round(num(cfg.maxConcurrency) ?? 4),
+            failureMode: str(cfg.failureMode).trim() || 'FAIL_FAST',
+          }
+          if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
+          lines.push(`    .parallel(${tsLit(id)}, ${tsLit(opts)})`)
         }
-        if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
-        lines.push(`    .parallel(${tsLit(id)}, ${tsLit(opts)})`)
         break
       }
       case 'SUB_WORKFLOW': {
@@ -977,6 +1244,7 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         const versionId = num(cfg.versionId)
         const opts: Record<string, unknown> = {}
         if (versionId !== undefined && versionId > 0) opts.versionId = Math.round(versionId)
+        if (cfg.allowPause === true) opts.allowPause = true
         if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
         lines.push(
           `    .subWorkflow(${tsLit(id)}, ${tsLit(str(cfg.workflowId))}, ${tsLit(asRecord(cfg.inputs))}${Object.keys(opts).length ? `, ${tsLit(opts)}` : ''})`,
@@ -994,11 +1262,19 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         if (approval.allowRunnerApprove) opts.allowRunnerApprove = true
         if (approval.timeoutSeconds !== undefined) opts.timeoutSeconds = approval.timeoutSeconds
         if (approval.onTimeout) opts.onTimeout = approval.onTimeout
+        if (approval.defaultRoute) opts.defaultRoute = approval.defaultRoute
         if (approval.notifyWebhookFormat) opts.notifyWebhookFormat = approval.notifyWebhookFormat
         if (approval.notifyWebhookUrl) opts.notifyWebhookUrl = approval.notifyWebhookUrl
         if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
+        let serializedApprovalOpts = tsLit(opts)
+        if (approval.hasNotifyWebhookSecret) {
+          const optEntries = Object.entries(opts).map(([k, v]) => `${JSON.stringify(k)}:${tsLit(v)}`)
+          optEntries.push(`"notifyWebhookSecret":process.env.REACHAI_APPROVAL_WEBHOOK_SECRET ?? ''`)
+          serializedApprovalOpts = `{${optEntries.join(',')}}`
+          warnings.push(`节点 ${id}（HUMAN_APPROVAL）的 notifyWebhookSecret 已脱敏替换为环境变量 REACHAI_APPROVAL_WEBHOOK_SECRET，请在运行环境中配置该密钥。`)
+        }
         lines.push(
-          `    .humanApproval(${tsLit(id)}, ${tsLit(str(cfg.title) || '人工确认')}, ${tsLit(str(cfg.prompt) || '{{ lastOutput }}')}, ${tsLit(opts)})`,
+          `    .humanApproval(${tsLit(id)}, ${tsLit(str(cfg.title) || '人工确认')}, ${tsLit(str(cfg.prompt) || '{{ lastOutput }}')}, ${serializedApprovalOpts})`,
         )
         break
       }
@@ -1012,7 +1288,18 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         if (Array.isArray(cfg.actions) && cfg.actions.length) opts.actions = cfg.actions
         if (str(cfg.protectedAction).trim()) opts.protectedAction = str(cfg.protectedAction).trim()
         if (str(cfg.dataExpression).trim()) opts.dataExpression = str(cfg.dataExpression).trim()
+        if (hasMeaningfulInteractionBinding(cfg.binding)) opts.binding = asRecord(cfg.binding)
+        if (hasEntries(cfg.dataSources)) opts.dataSources = cfg.dataSources
         if (hasEntries(cfg.renderSchema)) opts.renderSchema = cfg.renderSchema
+        const behavior = asRecord(cfg.behavior)
+        if (typeof behavior.blocking === 'boolean') {
+          opts.blocking = behavior.blocking
+        } else if (typeof cfg.blocking === 'boolean') {
+          opts.blocking = cfg.blocking
+        }
+        const presentation = asRecord(cfg.presentation)
+        const presentationMode = str(presentation.mode || cfg.presentationMode).trim()
+        if (presentationMode) opts.presentationMode = presentationMode
         if (str(cfg.outputAlias).trim()) opts.outputAlias = cfg.outputAlias
         lines.push(
           `    .interaction(${tsLit(id)}, ${tsLit(str(cfg.interactionType).trim() || 'PRESENT_OUTPUT')}, ${tsLit(str(cfg.title) || str(rawNode.name) || id)}, ${tsLit(opts)})`,
@@ -1033,16 +1320,80 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
         lines.push(`    .pageAction(${tsLit(id)}, ${tsLit(str(cfg.actionKey).trim())}, ${tsLit(opts)})`)
         break
       }
+      case 'FILE_INPUT': {
+        const cfg = mergedNodeConfig(rawCfg, 'fileConfig')
+        const sourceExpr = str(cfg.sourceExpression || cfg.source || cfg.fileRef).trim() || 'params.file'
+        const opts: Record<string, unknown> = {}
+        if (str(cfg.outputAlias).trim()) opts.outputAlias = str(cfg.outputAlias).trim()
+        for (const [ek, ev] of Object.entries(cfg)) {
+          if (INTERNAL_FILE_NODE_KEYS.has(ek) || ev === undefined || ev === null) continue
+          opts[ek] = ev
+        }
+        lines.push(
+          `    .fileInput(${tsLit(id)}, ${tsLit(sourceExpr)}${Object.keys(opts).length ? `, ${tsLit(opts)}` : ''})`,
+        )
+        break
+      }
+      case 'FILE_OUTPUT': {
+        const cfg = mergedNodeConfig(rawCfg, 'fileConfig')
+        const fileName = str(cfg.fileName || cfg.fileNameExpression).trim() || 'report.txt'
+        const sourceExpr = str(cfg.sourceExpression || cfg.contentExpression || cfg.source).trim() || 'lastOutput'
+        const opts: Record<string, unknown> = {}
+        if (str(cfg.outputAlias).trim()) opts.outputAlias = str(cfg.outputAlias).trim()
+        for (const [ek, ev] of Object.entries(cfg)) {
+          if (INTERNAL_FILE_NODE_KEYS.has(ek) || ev === undefined || ev === null) continue
+          opts[ek] = ev
+        }
+        lines.push(
+          `    .fileOutput(${tsLit(id)}, ${tsLit(fileName)}, ${tsLit(sourceExpr)}${Object.keys(opts).length ? `, ${tsLit(opts)}` : ''})`,
+        )
+        break
+      }
       case 'ANSWER': {
         const cfg = mergedNodeConfig(rawCfg, 'answerConfig')
         const tpl = str(cfg.template || cfg.answer || cfg.content) || '{{ lastOutput }}'
         lines.push(
           `    .answer(${tsLit(id)}, ${tsLit(tpl)}${cfg.continueAfterAnswer ? ', true' : (cfg.directAnswer ? ', false, true' : '')})`,
         )
+        if (str(cfg.outputAlias).trim()) {
+          lines.push(`    .outputAlias(${tsLit(str(cfg.outputAlias).trim())})`)
+        }
         break
       }
-      default:
+      default: {
+        warnings.push(`节点 ${id}（${type}）暂无专用 TypeScript DSL 方法，已通过公开 .node(...) 保留节点语义。`)
         lines.push(`    .node(${tsLit(id)}, ${tsLit(type)}, ${tsLit(rawCfg)})`)
+        break
+      }
+    }
+
+    const tsNodeName = str(rawNode.name).trim()
+    const tsNodeDesc = str(rawNode.description).trim()
+    const tsRetry = asRecord(rawNode.retry)
+    const tsErrorPolicy = asRecord(rawNode.errorPolicy)
+    if (tsNodeName && tsNodeName !== id) {
+      lines.push(`    .nodeName(${tsLit(tsNodeName)})`)
+    }
+    if (tsNodeDesc) {
+      lines.push(`    .nodeDescription(${tsLit(tsNodeDesc)})`)
+    }
+    if (tsRetry.enabled === true) {
+      lines.push(
+        `    .retry(${Math.round(num(tsRetry.maxAttempts) ?? 2)}, ${Math.round(num(tsRetry.backoffMs) ?? 500)})`,
+      )
+    }
+    if (Object.keys(tsErrorPolicy).length) {
+      const epTimeout = num(tsErrorPolicy.timeoutMs)
+      if (epTimeout !== undefined && epTimeout > 0) {
+        lines.push(`    .timeoutMs(${Math.round(epTimeout)})`)
+      }
+      const strategy = str(tsErrorPolicy.strategy).trim().toUpperCase()
+      if (strategy === 'CONTINUE') {
+        const defOut = hasEntries(tsErrorPolicy.defaultOutput) ? asRecord(tsErrorPolicy.defaultOutput) : {}
+        lines.push(`    .errorContinue(${tsLit(defOut)})`)
+      } else if (strategy === 'FALLBACK' && str(tsErrorPolicy.fallbackNodeId).trim()) {
+        lines.push(`    .errorFallback(${tsLit(str(tsErrorPolicy.fallbackNodeId).trim())})`)
+      }
     }
   }
 
@@ -1051,7 +1402,10 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
     const to = str(edge.to).trim()
     if (!from || !to) continue
     const cond = str(edge.condition || 'always').trim()
-    if (cond.startsWith('route:')) {
+    if (edge.allowLoop === true) {
+      const maxTrav = Math.max(1, Math.min(32, Math.round(num(edge.maxTraversals) ?? 5)))
+      lines.push(`    .cyclicEdge(${tsLit(from)}, ${tsLit(to)}, ${tsLit(cond || 'always')}, ${maxTrav})`)
+    } else if (cond.startsWith('route:')) {
       lines.push(`    .onRoute(${tsLit(from)}, ${tsLit(cond.slice(6))}, ${tsLit(to)})`)
     } else if (cond && cond !== 'always') {
       lines.push(`    .edge(${tsLit(from)}, ${tsLit(to)}, ${tsLit(cond)})`)
@@ -1091,9 +1445,14 @@ export function generateTypeScriptReachGraphCode(options: PolyglotCodegenOptions
     'console.log(trace.resourceSpans);',
   ].join('\n')
 
+  const tsWarningHeader = warnings.length
+    ? `// 导出提示：\n${warnings.map((w) => `// - ${w}`).join('\n')}\n\n`
+    : ''
+
   return {
     fileName: `${slug.replace(/_/g, '-')}.workflow.ts`,
-    definitionSource: lines.join('\n'),
+    definitionSource: `${tsWarningHeader}${lines.join('\n')}`,
     clientSnippet,
+    warnings,
   }
 }

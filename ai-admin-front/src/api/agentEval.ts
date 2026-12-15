@@ -57,6 +57,25 @@ export function createEvalOpsDatasetVersionFromTrace(datasetId: number, payload:
   )
 }
 
+export function createEvalOpsDatasetVersionFromFeedback(datasetId: number, payload: {
+  projectCode?: string
+  executionId: string
+  feedbackId?: string
+  feedbackIds?: string[]
+  maxScore?: number
+  itemKey?: string
+  message?: string
+  input?: Record<string, unknown>
+  expected?: Record<string, unknown>
+  tags?: string[]
+  changeNote?: string
+}) {
+  return controlRequest.post<EvalOpsDatasetVersion>(
+    `/api/runtime/evals/v2/datasets/${datasetId}/versions/from-feedback`,
+    payload,
+  )
+}
+
 export function listEvalOpsEvaluatorSuites() {
   return controlRequest.get<EvalOpsEvaluatorSuiteVersion[]>('/api/runtime/evals/v2/evaluator-suites')
 }

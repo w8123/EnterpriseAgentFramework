@@ -2,6 +2,7 @@ package com.enterprise.ai.runtime.workflow;
 
 import com.enterprise.ai.agent.graph.AgentGraphNodeType;
 import com.enterprise.ai.agent.graph.GraphSpec;
+import com.enterprise.ai.runtime.prompt.RuntimePromptReferences;
 import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
 import com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityDescriptor;
 import com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry;
@@ -57,10 +58,18 @@ public class RuntimeWorkflowReleaseValidationService {
     }
 
     private RuntimePublishedWorkflowSnapshotQuery publishedSnapshots;
+    private com.enterprise.ai.runtime.sandbox.SandboxConsumerService sandboxConsumerService;
+    @Autowired(required = false)
+    private com.enterprise.ai.runtime.managed.ManagedExecutionService managedExecutions;
 
     @Autowired(required = false)
     public void setPublishedSnapshots(RuntimePublishedWorkflowSnapshotQuery publishedSnapshots) {
         this.publishedSnapshots = publishedSnapshots;
+    }
+
+    @Autowired(required = false)
+    public void setSandboxConsumerService(com.enterprise.ai.runtime.sandbox.SandboxConsumerService sandboxConsumerService) {
+        this.sandboxConsumerService = sandboxConsumerService;
     }
 
     private static final java.util.Set<String> SUB_WORKFLOW_FORBIDDEN_CHILD_TYPES =
@@ -85,10 +94,21 @@ public class RuntimeWorkflowReleaseValidationService {
                 && !workflow.getProjectCode().equals(snapshot.projectCode())) {
             report.error("GRAPH_SUB_WORKFLOW_PROJECT_MISMATCH", node.getId(), "子流程必须属于同一个项目");
         }
+        Map<String, Object> subConfig = effectiveNodeConfig(node, "subWorkflowConfig");
+        boolean allowPause = Boolean.TRUE.equals(subConfig.get("allowPause"))
+                || "true".equalsIgnoreCase(text(subConfig.get("allowPause")));
         try {
             GraphSpec child = objectMapper.readValue(snapshot.graphSpecJson(), GraphSpec.class);
             for (GraphSpec.Node childNode : child.getNodes() == null ? java.util.List.<GraphSpec.Node>of() : child.getNodes()) {
                 String childType = AgentGraphNodeType.normalize(childNode.getType());
+                if ("PAGE_ACTION".equals(childType)) {
+                    report.error("GRAPH_SUB_WORKFLOW_CHILD_UNSUPPORTED", node.getId(),
+                            "子流程里不能有页面动作节点：" + childNode.getId());
+                    return;
+                }
+                if (allowPause) {
+                    continue;
+                }
                 boolean blockingInteraction = false;
                 if ("INTERACTION".equals(childType)) {
                     Map<String, Object> cfg = effectiveNodeConfig(childNode, "interactionConfig");
@@ -100,7 +120,7 @@ public class RuntimeWorkflowReleaseValidationService {
                 }
                 if (SUB_WORKFLOW_FORBIDDEN_CHILD_TYPES.contains(childType) || blockingInteraction) {
                     report.error("GRAPH_SUB_WORKFLOW_CHILD_UNSUPPORTED", node.getId(),
-                            "子流程里不能有人工审批、页面动作、交互暂停或再嵌套子流程：" + childNode.getId());
+                            "子流程里不能有人工审批、页面动作、交互暂停或再嵌套子流程（如需在子流程暂停恢复请开启 allowPause）：" + childNode.getId());
                     return;
                 }
             }
@@ -300,6 +320,12 @@ public class RuntimeWorkflowReleaseValidationService {
                     nodeConfigValidator.validateConditionRoutes(node, effectiveNodeConfig(node, "conditionConfig"), edges, report);
                 } else if ("LLM".equals(type)) {
                     nodeConfigValidator.validateLlm(node, report);
+                    try {
+                        new RuntimePromptReferences(controlCatalogClient).llm(
+                                workflow.getProjectId(), effectiveNodeConfig(node, "llmConfig"));
+                    } catch (IllegalArgumentException ex) {
+                        report.error("GRAPH_LLM_PROMPT_REFERENCE_INVALID", node.getId(), ex.getMessage());
+                    }
                     resourceValidator.validateModelInstance(workflow, node, report);
                 } else if ("PARAMETER_EXTRACT".equals(type)) {
                     Map<String, Object> config = effectiveNodeConfig(node, "parameterConfig");
@@ -337,8 +363,18 @@ public class RuntimeWorkflowReleaseValidationService {
                     graphValidator.validateParallelNode(node, byId, edges, graph.getExitNodeIds(), report);
                 } else if ("CODE".equals(type)) {
                     nodeConfigValidator.validateCode(node, report);
+                    validateCodeSandboxReadiness(workflow, node, report);
+                } else if ("SKILL".equals(type)) {
+                    nodeConfigValidator.validateSkill(node, report);
+                    Map<String, Object> skillConfig = effectiveNodeConfig(node, "skillConfig");
+                    if ("AI".equalsIgnoreCase(text(skillConfig.get("mode")))) {
+                        resourceValidator.validateModelInstance(workflow, node, skillConfig, report);
+                    }
+                    validateSkillBindingAndSandbox(workflow, node, skillConfig, report);
                 } else if ("LIST_OPERATOR".equals(type)) {
                     nodeConfigValidator.validateListOperator(node, report);
+                } else if ("FILE_INPUT".equals(type) || "FILE_OUTPUT".equals(type)) {
+                    nodeConfigValidator.validateFileNode(node, report);
                 } else if ("DOCUMENT_EXTRACT".equals(type)) {
                     nodeConfigValidator.validateDocumentExtract(node, report);
                 } else if ("MCP_CALL".equals(type)) {
@@ -371,6 +407,187 @@ public class RuntimeWorkflowReleaseValidationService {
         graphValidator.validateImplicitDagFanOut(byId, edges, graph.getExitNodeIds(), report);
 
         graphValidator.validateBoundariesAndEdges(graph, byId, edges, report);
+    }
+
+    private void validateCodeSandboxReadiness(RuntimeWorkflowDefinitionEntity workflow,
+                                              GraphSpec.Node node,
+                                              RuntimeWorkflowReleaseValidationResult.Builder report) {
+        if (com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.isManagedCode(node.getConfig())) {
+            var task = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.effectiveCodeConfig(node.getConfig());
+            if (managedExecutions == null || workflow == null || !StringUtils.hasText(workflow.getProjectCode())) {
+                report.error("GRAPH_MANAGED_DISABLED", node.getId(), "托管任务需要已授权的项目和执行器");
+            } else if (com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.validManagedTask(task)) {
+                try {
+                    managedExecutions.checkWorkflowDelegation(workflow.getProjectCode(), (String) task.get("executorProvider"));
+                } catch (com.enterprise.ai.runtime.managed.ManagedExecutionException refused) {
+                    report.error("GRAPH_MANAGED_DISABLED", node.getId(), refused.getMessage());
+                }
+            }
+            return;
+        }
+        if (!com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.isCodeSandboxMode(node.getConfig())) {
+            return;
+        }
+        if (sandboxConsumerService == null) {
+            return;
+        }
+        Map<String, Object> config = effectiveNodeConfig(node, "codeConfig");
+        String runtime = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                .resolveCodeSandboxRuntime(config.get("language"));
+        if (runtime == null) {
+            return;
+        }
+        String envId = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                .normalizeEnvironmentId(config.get("environmentId"));
+        String wfId = workflow == null ? null : workflow.getId();
+        String source = StringUtils.hasText(wfId)
+                ? "workflow/" + wfId.trim().replaceAll("[^a-zA-Z0-9._-]", "_")
+                : "workflow/code";
+        try {
+            sandboxConsumerService.verifyCode(source, envId, runtime);
+        } catch (com.enterprise.ai.runtime.sandbox.SandboxAdminException ex) {
+            report.error("GRAPH_CODE_SANDBOX_INVALID", node.getId(), ex.getMessage());
+        }
+    }
+
+    private void validateSkillBindingAndSandbox(RuntimeWorkflowDefinitionEntity workflow,
+                                                GraphSpec.Node node,
+                                                Map<String, Object> config,
+                                                RuntimeWorkflowReleaseValidationResult.Builder report) {
+        Long skillId = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.positiveLong(config.get("skillId"));
+        Long skillVersionId = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                .positiveLong(config.get("skillVersionId"));
+        String mode = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                .normalizeSkillMode(config.get("mode"));
+        if (skillId == null || skillVersionId == null || mode == null
+                || !com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.SKILL_MODES.contains(mode)) {
+            return;
+        }
+        var snapshot = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.AttestedSkillSnapshot
+                .fromMap(config.get(com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.ATTESTED_SNAPSHOT_KEY));
+        if (snapshot != null && (!skillId.equals(snapshot.skillId()) || !skillVersionId.equals(snapshot.skillVersionId()))) {
+            report.error("GRAPH_SKILL_SNAPSHOT_MISMATCH", node.getId(),
+                    "Skill 节点配置的版本与已固定快照不一致，请重新保存草稿");
+            return;
+        }
+        if (snapshot == null) {
+            report.error("GRAPH_SKILL_SNAPSHOT_REQUIRED", node.getId(), "请在控制台重新保存并授权 Skill 版本");
+            return;
+        }
+        if ("PROJECT".equalsIgnoreCase(snapshot.visibility())) {
+            String wfProject = workflow == null ? null : workflow.getProjectCode();
+            if (!StringUtils.hasText(wfProject) || !wfProject.trim().equals(snapshot.projectCode())) {
+                report.error("GRAPH_SKILL_PROJECT_MISMATCH", node.getId(),
+                        "项目级 Skill 只能用于同一项目的 Workflow：" + snapshot.identity());
+                return;
+            }
+        }
+        boolean requiresScriptAuth = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.SKILL_MODE_SCRIPT.equals(mode)
+                || snapshot.hasScripts();
+        if (requiresScriptAuth && !snapshot.scriptApproved()) {
+            report.error("GRAPH_SKILL_SCRIPT_APPROVAL_REQUIRED", node.getId(),
+                    "该 Skill 涉及沙箱脚本执行，需由具备 skill:script:approve 权限的人员保存授权");
+        }
+        com.enterprise.ai.runtime.sandbox.SandboxSkillContract contract;
+        try {
+            contract = com.enterprise.ai.runtime.sandbox.SandboxSkillContract.parse(snapshot.packageManifestJson());
+        } catch (com.enterprise.ai.runtime.sandbox.SandboxAdminException badContract) {
+            report.error("GRAPH_SKILL_CONTRACT_INVALID", node.getId(), badContract.getMessage());
+            return;
+        }
+        Set<String> manifestPaths = extractManifestPaths(snapshot.packageManifestJson());
+        String envId = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                .normalizeEnvironmentId(config.get("environmentId"));
+        if (com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.SKILL_MODE_SCRIPT.equals(mode)) {
+            String scriptPath = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                    .normalizeRelativeScriptPath(config.get("scriptPath"));
+            if (scriptPath == null) {
+                return;
+            }
+            if (!manifestPaths.isEmpty() && !manifestPaths.contains(scriptPath)) {
+                report.error("GRAPH_SKILL_SCRIPT_UNLISTED", node.getId(),
+                        "脚本未在 Skill 版本清单中登记：" + scriptPath);
+                return;
+            }
+            com.enterprise.ai.runtime.sandbox.SandboxSkillContract.Entry matched = null;
+            for (var entry : contract.entrypoints()) {
+                if (scriptPath.equals(com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                        .normalizeRelativeScriptPath(entry.path()))) {
+                    matched = entry;
+                    break;
+                }
+            }
+            if (!contract.entrypoints().isEmpty() && matched == null) {
+                report.error("GRAPH_SKILL_ENTRYPOINT_UNDECLARED", node.getId(),
+                        "脚本未在 reachai-sandbox.json entrypoints 中声明：" + scriptPath);
+                return;
+            }
+            if (sandboxConsumerService != null) {
+                List<String> steps = matched != null ? matched.steps() : List.of(scriptPath);
+                for (String step : steps) {
+                    String stepNorm = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                            .normalizeRelativeScriptPath(step);
+                    String rt = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                            .resolveRuntimeForScriptPath(stepNorm);
+                    if (rt == null) continue;
+                    try {
+                        sandboxConsumerService.verify(snapshot.identity(), envId, rt, contract.required());
+                    } catch (com.enterprise.ai.runtime.sandbox.SandboxAdminException ex) {
+                        report.error("GRAPH_SKILL_SANDBOX_INVALID", node.getId(), ex.getMessage());
+                        break;
+                    }
+                }
+            }
+        } else if (sandboxConsumerService != null && snapshot.hasScripts()) {
+            Set<String> runtimes = new java.util.LinkedHashSet<>();
+            if (!contract.entrypoints().isEmpty()) {
+                for (var entry : contract.entrypoints()) {
+                    for (String step : entry.steps()) {
+                        String rt = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                                .resolveRuntimeForScriptPath(step);
+                        if (rt != null) runtimes.add(rt);
+                    }
+                }
+            } else {
+                for (String p : manifestPaths) {
+                    String rt = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                            .resolveRuntimeForScriptPath(p);
+                    if (rt != null) runtimes.add(rt);
+                }
+            }
+            for (String rt : runtimes) {
+                try {
+                    sandboxConsumerService.verify(snapshot.identity(), envId, rt, contract.required());
+                } catch (com.enterprise.ai.runtime.sandbox.SandboxAdminException ex) {
+                    report.error("GRAPH_SKILL_SANDBOX_INVALID", node.getId(), ex.getMessage());
+                    break;
+                }
+            }
+        }
+    }
+
+    private Set<String> extractManifestPaths(String manifestJson) {
+        if (!StringUtils.hasText(manifestJson)) {
+            return Set.of();
+        }
+        try {
+            var root = objectMapper.readTree(manifestJson);
+            var files = root == null ? null : root.path("files");
+            if (files == null || !files.isArray()) {
+                return Set.of();
+            }
+            Set<String> paths = new java.util.LinkedHashSet<>();
+            for (var item : files) {
+                String p = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                        .normalizeRelativeScriptPath(item.path("path").asText(null));
+                if (p != null) {
+                    paths.add(p);
+                }
+            }
+            return Set.copyOf(paths);
+        } catch (Exception ignored) {
+            return Set.of();
+        }
     }
 
 }

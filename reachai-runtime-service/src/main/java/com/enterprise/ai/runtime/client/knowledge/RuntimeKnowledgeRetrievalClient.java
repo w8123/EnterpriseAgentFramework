@@ -17,7 +17,8 @@ import java.util.Map;
  */
 @FeignClient(
         name = "reachai-knowledge-service",
-        url = "${services.knowledge-service.url:http://localhost:18602}"
+        url = "${services.knowledge-service.url:http://localhost:18602}",
+        configuration = RuntimeKnowledgeRetrievalAuthFeignConfig.class
 )
 public interface RuntimeKnowledgeRetrievalClient {
 
@@ -45,6 +46,8 @@ public interface RuntimeKnowledgeRetrievalClient {
         private String traceId;
         private List<MetadataFilter> metadataFilters;
         private String metadataFilterLogic;
+        private List<String> queries;
+        private Integer contextWindowChunks;
     }
 
     @Data

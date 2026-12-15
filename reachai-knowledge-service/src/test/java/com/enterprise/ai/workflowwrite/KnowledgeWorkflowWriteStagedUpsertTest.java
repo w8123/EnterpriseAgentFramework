@@ -15,13 +15,11 @@ import com.enterprise.ai.repository.DocumentIndexExecutionRepository;
 import com.enterprise.ai.repository.FileInfoRepository;
 import com.enterprise.ai.repository.KnowledgeBaseLookup;
 import com.enterprise.ai.repository.KnowledgeBaseRepository;
-import com.enterprise.ai.repository.UserFilePermissionRepository;
 import com.enterprise.ai.retrieval.KnowledgeRetrievalEngine;
 import com.enterprise.ai.service.impl.KnowledgeBaseLifecycleService;
 import com.enterprise.ai.service.impl.KnowledgeChunkEditingService;
 import com.enterprise.ai.service.impl.KnowledgeContentQuery;
 import com.enterprise.ai.service.impl.KnowledgeFileDeletionService;
-import com.enterprise.ai.service.impl.KnowledgeFileReadAccessService;
 import com.enterprise.ai.service.impl.KnowledgeIndexWriteService;
 import com.enterprise.ai.service.impl.KnowledgeOperationsQuery;
 import com.enterprise.ai.service.impl.KnowledgeServiceImpl;
@@ -111,9 +109,9 @@ class KnowledgeWorkflowWriteStagedUpsertTest {
                 jobRepo, execRepo, kbRepo, fileRepo, chunkRepo, txManager);
         var deletion = new KnowledgeFileDeletionService(
                 kbRepo, fileRepo, chunkRepo, jobRepo, execRepo, executionStore,
-                mock(DocumentArtifactStore.class), mock(UserFilePermissionRepository.class), txManager);
+                mock(DocumentArtifactStore.class), txManager);
         var guard = new DocumentImportPublicationGuard(
-                jobRepo, executionStore, deletion, mock(KnowledgeFileReadAccessService.class));
+                jobRepo, executionStore, deletion);
         var metadata = new MetadataPersistStep(kbRepo, fileRepo, chunkRepo, new ObjectMapper(), guard);
         var lookup = new KnowledgeBaseLookup(kbRepo);
         writeService = new KnowledgeIndexWriteService(
@@ -261,8 +259,7 @@ class KnowledgeWorkflowWriteStagedUpsertTest {
                         new DocumentImportPublicationGuard(
                                 db.mapper(DocumentImportJobRepository.class),
                                 executionStore,
-                                mock(KnowledgeFileDeletionService.class),
-                                mock(KnowledgeFileReadAccessService.class))),
+                                mock(KnowledgeFileDeletionService.class))),
                 executionStore,
                 new DataSourceTransactionManager(db.jdbc().getDataSource()));
 

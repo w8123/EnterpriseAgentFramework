@@ -496,7 +496,6 @@ assertIncludes('reachai-knowledge-service/pom.xml', '<name>ReachAI Knowledge Ret
 assertNotIncludes('reachai-knowledge-service/pom.xml', '<name>AI Skills Service</name>')
 assertNotIncludes('reachai-knowledge-service/README.md', '# AI Skills Service')
 assertIncludes('reachai-knowledge-service/README.md', '# ReachAI Knowledge Service')
-assertIncludes('ai-admin-front/src/api/request.ts', 'Knowledge / Retrieval console routes under /ai')
 assertIncludes('ai-admin-front/src/api/request.ts', 'Platform Control public API/BFF')
 assertIncludes('ai-admin-front/src/api/request.ts', '请求失败')
 assertNotIncludes('ai-admin-front/src/api/request.ts', '鈥')
@@ -511,7 +510,7 @@ assertNotIncludes('ai-admin-front/src/views/dashboard/Dashboard.vue', '鏈嶅姟
 assertNotIncludes('ai-admin-front/src/views/dashboard/Dashboard.vue', '鏌ョ湅')
 assertNotIncludes('ai-admin-front/src/views/dashboard/Dashboard.vue', '妯″瀷')
 assertNotIncludes('ai-admin-front/src/views/dashboard/Dashboard.vue', '绯荤粺')
-assertNotIncludes('reachai-knowledge-service/src/main/java/com/enterprise/ai/text/tooling/scanner/ScanOptions.java', 'ai-agent-service')
+assertNotIncludes('reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/scan/openapi/ScanOptions.java', 'ai-agent-service')
 assertIncludes('reachai-knowledge-service/src/main/java/com/enterprise/ai/client/ModelServiceClient.java', 'ReachAI Model Gateway deployment unit')
 assertIncludes('ai-admin-front/src/views/dashboard/Dashboard.vue', "['runtime', 'Runtime']")
 assertIncludes('ai-admin-front/src/views/dashboard/Dashboard.vue', "['capability', 'Capability']")
@@ -564,8 +563,7 @@ for (const [, displayName] of ideaRunConfigurations) {
 assertNotMatches('.run/00-reachai-five-services.run.xml', /(^|[^a-z-])ai-agent-service([^a-z-]|$)/, 'standalone ai-agent-service')
 assertNotMatches('.run/00-reachai-five-services.run.xml', /(^|[^a-z-])ai-skills-service([^a-z-]|$)/, 'standalone ai-skills-service')
 assertNotMatches('.run/00-reachai-five-services.run.xml', /(^|[^a-z-])ai-model-service([^a-z-]|$)/, 'standalone ai-model-service')
-// Knowledge and model console routes are guarded by Control (platform session + permission), never exposed directly.
-assertMatches('ai-admin-front/vite.config.ts', /['"]\/ai['"]:\s*\{[\s\S]*?target:\s*(?:process\.env\.VITE_CONTROL_API_TARGET\s*\|\|\s*)?['"]http:\/\/localhost:18603['"]/, '/ai proxy -> Control 18603')
+// Knowledge (/api/knowledge/**) and model (/model/**) console routes are guarded by Control (platform session + permission), never exposed directly.
 assertMatches('ai-admin-front/vite.config.ts', /['"]\/api['"]:\s*\{[\s\S]*?target:\s*(?:process\.env\.VITE_CONTROL_API_TARGET\s*\|\|\s*)?['"]http:\/\/localhost:18603['"]/, '/api proxy -> 18603')
 assertMatches('ai-admin-front/vite.config.ts', /\^\/model\/\(templates\|instances\|chat\|catalog\)[\s\S]*?target:\s*(?:process\.env\.VITE_CONTROL_API_TARGET\s*\|\|\s*)?['"]http:\/\/localhost:18603['"]/, '/model proxy -> Control 18603')
 assertPackagePrefixUnder('reachai-control-service/src/main/java/com/enterprise/ai/control', 'com.enterprise.ai.control')
@@ -576,16 +574,13 @@ const keyApiPaths = [
   ['reachai-model-service/src/main/java/com/enterprise/ai/model/controller/ModelController.java', '@RequestMapping("/model")'],
   ['reachai-model-service/src/main/java/com/enterprise/ai/model/template/ModelTemplateController.java', '@RequestMapping("/model/templates")'],
   ['reachai-model-service/src/main/java/com/enterprise/ai/model/instance/ModelInstanceController.java', '@RequestMapping("/model/instances")'],
-  ['reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/KnowledgeController.java', '@RequestMapping("/knowledge")'],
-  ['reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/FileController.java', '@RequestMapping("/file")'],
-  ['reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/DocumentImportJobController.java', '@RequestMapping(KnowledgeBizIndexConsoleAuthFilter.DOCUMENT_IMPORT_PREFIX)'],
-  ['reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/RagController.java', '@RequestMapping("/rag")'],
-  ['reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/RetrievalController.java', '@RequestMapping("/retrieval")'],
-  ['reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/ScannerController.java', '@RequestMapping("/scanner")'],
+  ['reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/KnowledgeConsoleCatalogController.java', '@RequestMapping(KnowledgeInternalAuthFilter.CATALOG_PREFIX)'],
+  ['reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/KnowledgeConsoleMutationController.java', '@RequestMapping(KnowledgeInternalAuthFilter.CONSOLE_PREFIX)'],
+  ['reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/KnowledgeSettingsInternalController.java', '@RequestMapping(value = KnowledgeInternalAuthFilter.CATALOG_PREFIX + "/settings"'],
+  ['reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/DocumentImportJobController.java', '@RequestMapping(KnowledgeInternalAuthFilter.DOCUMENT_IMPORT_PREFIX)'],
   ['reachai-knowledge-service/src/main/java/com/enterprise/ai/bizindex/controller/BizIndexController.java', '@RequestMapping("/internal/knowledge/console/biz-index")'],
   ['reachai-capability-service/src/main/java/com/enterprise/ai/capability/registry/CapabilityRegistryOperationsCompatibilityController.java', '@RequestMapping("/api/registry")'],
   ['reachai-capability-service/src/main/java/com/enterprise/ai/capability/registry/CapabilityRegistryCompatibilityController.java', '@RequestMapping("/api/registry/projects")'],
-  ['reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/graph/CapabilityApiGraphSnapshotController.java', '@RequestMapping("/internal/capability/api-graph/projects/{projectId}")'],
   ['reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/enrichment/CapabilityCatalogEnrichmentController.java', '@RequestMapping("/internal/capability/business-capabilities/projects/{projectId}")'],
   ['reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/scan/CapabilityScanProjectCatalogController.java', '@RequestMapping("/api/scan-projects")'],
   ['reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/tool/CapabilityToolCatalogController.java', '@RequestMapping("/api/tools")'],
@@ -610,6 +605,15 @@ for (const [rel, apiPath] of keyApiPaths) {
 
 for (const retiredController of [
   'reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/PipelineController.java',
+  'reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/KnowledgeController.java',
+  'reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/FileController.java',
+  'reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/RagController.java',
+  'reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/RetrievalController.java',
+  'reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/ExternalKnowledgeController.java',
+  'reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/ScannerController.java',
+  'reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/DedupController.java',
+  'reachai-knowledge-service/src/main/java/com/enterprise/ai/controller/EmbeddingController.java',
+  'reachai-knowledge-service/src/main/java/com/enterprise/ai/bizindex/controller/BizIndexDataController.java',
   'reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/mining/CapabilityMiningController.java',
   'reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/composition/CapabilityCompositionCatalogController.java',
   'reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/internal/RuntimeToolCallLogInternalController.java',

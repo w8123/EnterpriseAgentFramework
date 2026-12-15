@@ -1,6 +1,12 @@
 import { computed, type Ref } from 'vue'
 import type { WorkflowConversationVariable } from '@/types/agent'
+import type { SandboxOptions } from '@/types/sandbox'
 import type { CanvasEdge, CanvasNode, FieldType } from '@/types/studio'
+import {
+  evaluateSandboxSelection,
+  inferScriptRuntimeFromPath,
+  parseSkillSandboxContract,
+} from '@/utils/sandboxConsumer'
 import { isMultiSelectUserChoice } from '@/utils/studio'
 import { normalizeVariableType } from '@/views/workflow/studio-panels/variableOptions'
 import { BUSINESS_METHOD_SCALAR_OUTPUT } from '@/views/workflow/businessMethodWorkflow'
@@ -36,6 +42,9 @@ export interface UseWorkflowStudioGraphAnalysisDeps {
   workflowInputSchemaJson?: Ref<string | null | undefined>
   conversationVariables?: Ref<WorkflowConversationVariable[] | null | undefined>
   graphSpecJson?: Ref<string | null | undefined>
+  sandboxOptions?: Ref<SandboxOptions | null>
+  sandboxOptionsLoading?: Ref<boolean>
+  sandboxOptionsError?: Ref<string>
   decorateWorkflowNode: (node: CanvasNode) => CanvasNode
   markCanvasDirty: () => void
   syncJsonFromCanvas: () => void
@@ -46,7 +55,27 @@ export interface UseWorkflowStudioGraphAnalysisDeps {
 function nodeInputMapping(data: CanvasNode['data']) {
   if (data.kind === 'tool') return data.toolConfig?.inputMapping || data.inputMapping || {}
   if (data.kind === 'mcp') return data.mcpConfig?.inputMapping || data.inputMapping || {}
+  if (data.kind === 'skill') return data.skillConfig?.inputs || data.inputMapping || {}
   return data.inputMapping || {}
+}
+
+function normalizeAndValidateSkillScriptPath(rawPath: string | null | undefined): {
+  normalized: string | null
+  runtime: string | null
+} {
+  let trimmed = String(rawPath || '').trim()
+  while (trimmed.startsWith('./')) trimmed = trimmed.slice(2)
+  if (!trimmed || trimmed.length > 512 || trimmed.startsWith('/') || trimmed.includes('\\')) {
+    return { normalized: null, runtime: null }
+  }
+  const segments = trimmed.split('/')
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') {
+      return { normalized: null, runtime: null }
+    }
+  }
+  const normalized = segments.join('/')
+  return { normalized, runtime: inferScriptRuntimeFromPath(normalized) }
 }
 
 function isProbablyVariableReference(source: string) {
@@ -324,6 +353,28 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
           { key: 'succeeded', desc: '成功分支数', valueType: 'integer' },
           { key: 'failed', desc: '失败分支数', valueType: 'integer' },
         ])
+        if (node.data.parallelConfig?.mode === 'DYNAMIC_MAP') {
+          const itemAlias = node.data.parallelConfig.itemAlias?.trim() || 'item'
+          const indexAlias = node.data.parallelConfig.indexAlias?.trim() || 'index'
+          vars.push({
+            name: `var.${itemAlias}`,
+            source: nodeLabel,
+            nodeId: node.id,
+            label: `${nodeLabel} · 扇出当前项 (${itemAlias})`,
+            group: '业务变量',
+            description: `动态集合扇出元素：var.${itemAlias}`,
+            valueType: 'any',
+          })
+          vars.push({
+            name: `var.${indexAlias}`,
+            source: nodeLabel,
+            nodeId: node.id,
+            label: `${nodeLabel} · 扇出索引 (${indexAlias})`,
+            group: '业务变量',
+            description: `动态集合扇出索引：var.${indexAlias}`,
+            valueType: 'integer',
+          })
+        }
       } else if (node.data.kind === 'http') {
         pushStructuredFields([
           { key: 'statusCode', desc: 'HTTP 状态码', valueType: 'integer' },
@@ -355,6 +406,18 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
           { key: 'approverName', desc: '审批人姓名', valueType: 'string' },
           { key: 'decidedAt', desc: '审批决定时间', valueType: 'string' },
         ])
+      } else if (node.data.kind === 'fileInput') {
+        pushStructuredFields([
+          { key: 'text', desc: '文件文本', valueType: 'string' },
+          { key: 'charCount', desc: '文本长度', valueType: 'number' },
+        ])
+      } else if (node.data.kind === 'fileOutput') {
+        pushStructuredFields([
+          { key: 'id', desc: '产物标识', valueType: 'string' },
+          { key: 'name', desc: '文件名', valueType: 'string' },
+          { key: 'version', desc: '文件版本', valueType: 'number' },
+          { key: 'text', desc: '可供知识写入的报表正文', valueType: 'string' },
+        ])
       } else if (node.data.kind === 'documentExtract') {
         const builtinKeys = new Set(['text', 'format', 'charCount', 'data', 'fields'])
         const declaredFields = (node.data.documentExtractConfig?.fields || [])
@@ -381,6 +444,46 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
           { key: 'serverUrl', desc: 'MCP Server 地址摘要', valueType: 'string' },
           { key: 'isError', desc: 'MCP 工具是否返回错误', valueType: 'boolean' },
           { key: 'durationMs', desc: '调用耗时（毫秒）', valueType: 'number' },
+        ])
+      } else if (node.data.kind === 'skill') {
+        const skillCfg = node.data.skillConfig
+        const isAi = skillCfg?.mode === 'AI'
+        const builtinKeys = new Set([
+          'answer', 'stdout', 'scriptPath', 'rounds', 'scriptCalls', 'files', 'artifacts', 'skill', 'version', 'mode',
+        ])
+        const parsedSandbox = node.data.skillMeta
+          ? parseSkillSandboxContract({
+              packageManifest: node.data.skillMeta.packageManifest ?? null,
+              hasScripts: Boolean(node.data.skillMeta.hasScripts),
+            })
+          : null
+        const matchedScript = !isAi && parsedSandbox && skillCfg?.scriptPath
+          ? parsedSandbox.scriptOptions.find((opt) => opt.path === skillCfg.scriptPath.trim())
+          : null
+        const contractFields = Object.entries(matchedScript?.outputs || {})
+          .filter(([key]) => key.trim() && !builtinKeys.has(key.trim()))
+          .map(([key, type]) => ({
+            key: key.trim(),
+            desc: `Skill 契约输出（${type || 'any'}）`,
+            valueType: normalizeVariableType(type),
+          }))
+        pushStructuredFields([
+          ...(isAi
+            ? [
+                { key: 'answer', desc: 'AI 驱动模式最终回复', valueType: 'string' as const },
+                { key: 'rounds', desc: 'AI 实际推理轮数', valueType: 'integer' as const },
+                { key: 'scriptCalls', desc: '已登记脚本调用记录', valueType: 'array' as const },
+              ]
+            : [
+                { key: 'stdout', desc: '脚本标准输出', valueType: 'string' as const },
+                { key: 'scriptPath', desc: '执行的登记脚本路径', valueType: 'string' as const },
+              ]),
+          { key: 'files', desc: '生成的沙箱文件视图列表', valueType: 'array' },
+          { key: 'artifacts', desc: '交付产物列表', valueType: 'array' },
+          { key: 'skill', desc: 'Skill 标识 (publisher/name)', valueType: 'string' },
+          { key: 'version', desc: '锁定的 Skill 版本', valueType: 'string' },
+          { key: 'mode', desc: 'Skill 运行模式 (SCRIPT/AI)', valueType: 'string' },
+          ...contractFields,
         ])
       } else if (node.data.kind === 'llm') {
         const llm = node.data.llmConfig
@@ -508,6 +611,15 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
       const sourceNode = deps.nodes.value.find((node) => node.id === edge.source)
       if (!isSupportedCanvasCondition(edge.condition || edge.label, sourceNode)) {
         items.push({ level: 'warning', edgeId: edge.id, message: `连线条件可能无法命中：${edge.condition || edge.label}` })
+      }
+      if (edge.allowLoop === true) {
+        if (edge.source === 'start' || edge.target === 'end' || edge.source === 'end' || edge.target === 'start') {
+          items.push({ level: 'error', edgeId: edge.id, message: '受控循环回边不能直接连接开始或结束边界' })
+        }
+        const maxTraversals = edge.maxTraversals ?? 5
+        if (!Number.isFinite(maxTraversals) || maxTraversals < 1 || maxTraversals > 32) {
+          items.push({ level: 'error', edgeId: edge.id, message: '受控循环回边的最大回跳次数必须在 1–32 之间' })
+        }
       }
     }
     const startCount = deps.nodes.value.filter((node) => node.data.kind === 'start').length
@@ -736,33 +848,68 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
       }
       if (node.data.kind === 'code') {
         const codeCfg = node.data.codeConfig
-        const rawCode = codeCfg?.code || ''
-        if (rawCode.length > 20000) {
-          items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 代码超过 20000 个字符` })
-        }
-        if (codeCfg?.language === 'javascript' || codeCfg?.language === 'python') {
-          for (const key of Object.keys(codeCfg.inputs || {})) {
-            if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key)) {
-              items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 输入变量名不合法：${key}` })
+        if (codeCfg?.executionMode === 'MANAGED') {
+          if (!['CODEX', 'OPENCODE'].includes(codeCfg.executorProvider || '') || !codeCfg.objective?.trim() || codeCfg.objective.length > 8000) {
+            items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 请选择执行器并填写 1 到 8000 字的任务目标` })
+          }
+        } else {
+          const rawCode = codeCfg?.code || ''
+          const isSandboxCode = codeCfg?.executionMode === 'SANDBOX'
+          const maxCodeLen = isSandboxCode ? 60000 : 20000
+          if (codeCfg?.executionMode && !['LIGHT', 'SANDBOX'].includes(codeCfg.executionMode)) {
+            items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 代码节点运行模式仅支持 LIGHT、SANDBOX 或 MANAGED` })
+          }
+          const codeEnvId = (codeCfg?.environmentId || '').trim()
+          if (codeEnvId && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(codeEnvId)) {
+            items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 沙箱环境 ID 格式不合法：${codeEnvId}` })
+          }
+          if (rawCode.length > maxCodeLen) {
+            items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 代码超过 ${maxCodeLen} 个字符` })
+          }
+          if (codeCfg?.language === 'javascript' || codeCfg?.language === 'python') {
+            for (const key of Object.keys(codeCfg.inputs || {})) {
+              if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key)) {
+                items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 输入变量名不合法：${key}` })
+              }
             }
+            if (isSandboxCode && deps.sandboxOptions !== undefined) {
+              const evalRes = evaluateSandboxSelection({
+                options: deps.sandboxOptions.value,
+                loading: deps.sandboxOptionsLoading?.value,
+                loadError: deps.sandboxOptionsError?.value,
+                environmentId: codeEnvId,
+                executionEnabled: true,
+                requiredLanguages: [codeCfg.language === 'python' ? 'python' : 'node'],
+                requiresDynamicCode: true,
+              })
+              if (evalRes.blocking) {
+                items.push({
+                  level: 'error',
+                  nodeId: node.id,
+                  message: `${node.data.label || node.id} ${evalRes.title}`,
+                })
+              }
+            }
+          } else if (isSandboxCode) {
+            items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 独立沙箱模式仅支持 Python 或 JavaScript 代码` })
           }
-        }
-        if (codeCfg?.language === 'javascript') {
-          const src = rawCode.trim()
-          if (!src) {
-            items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 未填写 JavaScript 代码` })
-          } else if (!/(?:function\s+main\s*\(|(?:const|let|var)\s+main\s*=\s*(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][A-Za-z0-9_$]*\s*=>))/.test(src)) {
-            items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 代码缺少 function main(inputs) 入口` })
+          if (codeCfg?.language === 'javascript') {
+            const src = rawCode.trim()
+            if (!src) {
+              items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 未填写 JavaScript 代码` })
+            } else if (!/(?:function\s+main\s*\(|(?:const|let|var)\s+main\s*=\s*(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][A-Za-z0-9_$]*\s*=>))/.test(src)) {
+              items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 代码缺少 function main(inputs) 入口` })
+            }
+          } else if (codeCfg?.language === 'python') {
+            const src = rawCode.trim()
+            if (!src) {
+              items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 未填写 Python 代码` })
+            } else if (!/\bdef\s+main\s*\(/.test(src)) {
+              items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} Python 代码缺少 def main(inputs): 入口` })
+            }
+          } else if (!Object.keys(codeCfg?.outputs || {}).length) {
+            items.push({ level: 'warning', nodeId: node.id, message: `${node.data.label || node.id} 没有输出字段` })
           }
-        } else if (codeCfg?.language === 'python') {
-          const src = rawCode.trim()
-          if (!src) {
-            items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 未填写 Python 代码` })
-          } else if (!/\bdef\s+main\s*\(/.test(src)) {
-            items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} Python 代码缺少 def main(inputs): 入口` })
-          }
-        } else if (!Object.keys(codeCfg?.outputs || {}).length) {
-          items.push({ level: 'warning', nodeId: node.id, message: `${node.data.label || node.id} 没有输出字段` })
         }
       }
       if (node.data.kind === 'classifier' && (outgoing.get(node.id) || 0) > 1) {
@@ -830,7 +977,16 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
       }
       if (node.data.kind === 'parallel') {
         const branchCount = outgoing.get(node.id) || 0
-        if (branchCount < 2) {
+        if (node.data.parallelConfig?.mode === 'DYNAMIC_MAP') {
+          if (!node.data.parallelConfig.itemsExpression?.trim()) {
+            items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 动态集合扇出未配置集合表达式` })
+          }
+          if (branchCount < 1) {
+            items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 动态集合扇出需要连出 1 条工作分支` })
+          } else if (branchCount > 1) {
+            items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 动态集合扇出只需连出 1 条模板工作分支` })
+          }
+        } else if (branchCount < 2) {
           items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 至少需要连出 2 条并行分支` })
         } else if (branchCount > 8) {
           items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 最多支持 8 条并行分支` })
@@ -855,6 +1011,14 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
       }
       if (node.data.kind === 'knowledgeWrite' && !node.data.knowledgeWriteConfig?.knowledgeBaseCode?.trim()) {
         items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 未选择写入知识库` })
+      }
+      if (node.data.kind === 'fileInput' || node.data.kind === 'fileOutput') {
+        if (!node.data.fileConfig?.sourceExpression?.trim()) {
+          items.push({ level: 'error', nodeId: node.id, message: '文件节点需要配置来源表达式' })
+        }
+        if (node.data.kind === 'fileOutput' && !/^[^.~\\/][^~\\/]*\.(txt|json|csv|xlsx|docx)$/i.test(node.data.fileConfig?.fileName || '')) {
+          items.push({ level: 'error', nodeId: node.id, message: '请填写合法的报表文件名和扩展名' })
+        }
       }
       if (node.data.kind === 'documentExtract') {
         if (!node.data.documentExtractConfig?.sourceExpression?.trim()) {
@@ -883,6 +1047,106 @@ export function useWorkflowStudioGraphAnalysis(deps: UseWorkflowStudioGraphAnaly
         }
         if (!node.data.mcpConfig?.toolName?.trim()) {
           items.push({ level: 'error', nodeId: node.id, message: `${node.data.label || node.id} 未配置 MCP 工具名称` })
+        }
+      }
+      if (node.data.kind === 'skill') {
+        const skillCfg = node.data.skillConfig
+        const nodeLabel = node.data.label || node.id
+        if (!skillCfg?.skillId || skillCfg.skillId <= 0) {
+          items.push({ level: 'error', nodeId: node.id, message: `${nodeLabel} 未选择已发布的 Skill` })
+        } else if (!skillCfg?.skillVersionId || skillCfg.skillVersionId <= 0) {
+          items.push({ level: 'error', nodeId: node.id, message: `${nodeLabel} 需要固定一个已发布的 Skill 版本` })
+        }
+        const mode = skillCfg?.mode
+        if (mode !== 'SCRIPT' && mode !== 'AI') {
+          items.push({ level: 'error', nodeId: node.id, message: `${nodeLabel} Skill 运行模式仅支持 SCRIPT 或 AI` })
+        }
+        const envId = (skillCfg?.environmentId || '').trim()
+        if (envId && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(envId)) {
+          items.push({ level: 'error', nodeId: node.id, message: `${nodeLabel} 沙箱环境 ID 格式不合法：${envId}` })
+        }
+        const parsedSkillSandbox = node.data.skillMeta
+          ? parseSkillSandboxContract({
+              packageManifest: node.data.skillMeta.packageManifest ?? null,
+              hasScripts: Boolean(node.data.skillMeta.hasScripts),
+            })
+          : null
+        if (mode === 'SCRIPT') {
+          const { normalized, runtime } = normalizeAndValidateSkillScriptPath(skillCfg?.scriptPath)
+          if (!normalized || !runtime) {
+            items.push({
+              level: 'error',
+              nodeId: node.id,
+              message: `${nodeLabel} 脚本模式需要选择合法的包内脚本路径（支持 .py/.js/.mjs/.cjs/.sh/.bash）`,
+            })
+          } else if (parsedSkillSandbox && !parsedSkillSandbox.hasExecutableScripts) {
+            items.push({
+              level: 'error',
+              nodeId: node.id,
+              message: `${nodeLabel} 所选 Skill 版本不含已登记的可执行脚本`,
+            })
+          } else if (
+            parsedSkillSandbox
+            && parsedSkillSandbox.scriptOptions.length > 0
+            && !parsedSkillSandbox.scriptOptions.some((opt) => opt.path === normalized)
+          ) {
+            items.push({
+              level: 'error',
+              nodeId: node.id,
+              message: `${nodeLabel} 脚本未在所选 Skill 版本清单中登记：${normalized}`,
+            })
+          }
+        } else if (mode === 'AI') {
+          if (!skillCfg?.prompt?.trim()) {
+            items.push({ level: 'error', nodeId: node.id, message: `${nodeLabel} AI 驱动模式需要填写任务说明 prompt` })
+          }
+          const maxIter = Number(skillCfg?.maxIterations ?? 4)
+          if (!Number.isInteger(maxIter) || maxIter < 1 || maxIter > 6) {
+            items.push({ level: 'error', nodeId: node.id, message: `${nodeLabel} 最大推理轮数必须在 1–6 之间` })
+          }
+        }
+        const needsSandbox = mode === 'SCRIPT' || Boolean(parsedSkillSandbox?.hasExecutableScripts) || Boolean(envId)
+        if (needsSandbox && deps.sandboxOptions !== undefined) {
+          const requiredLangs: string[] = []
+          if (mode === 'SCRIPT') {
+            const { normalized, runtime } = normalizeAndValidateSkillScriptPath(skillCfg?.scriptPath)
+            const matchedOpt = normalized && parsedSkillSandbox
+              ? parsedSkillSandbox.scriptOptions.find((opt) => opt.path === normalized)
+              : null
+            if (matchedOpt) {
+              if (matchedOpt.runtime) requiredLangs.push(matchedOpt.runtime)
+              for (const step of matchedOpt.steps) {
+                const stepRt = inferScriptRuntimeFromPath(step)
+                if (stepRt && !requiredLangs.includes(stepRt)) requiredLangs.push(stepRt)
+              }
+            } else if (runtime) {
+              requiredLangs.push(runtime)
+            }
+          }
+          if (!requiredLangs.length && parsedSkillSandbox?.inferredRuntimes.length) {
+            requiredLangs.push(...parsedSkillSandbox.inferredRuntimes)
+          }
+          const skillIdentities = node.data.skillMeta?.publisher && node.data.skillMeta?.name
+            ? [`${node.data.skillMeta.publisher}/${node.data.skillMeta.name}`]
+            : []
+          const evalRes = evaluateSandboxSelection({
+            options: deps.sandboxOptions.value,
+            loading: deps.sandboxOptionsLoading?.value,
+            loadError: deps.sandboxOptionsError?.value,
+            environmentId: envId,
+            executionEnabled: true,
+            requiredLanguages: requiredLangs,
+            requiredComponents: parsedSkillSandbox?.required || [],
+            skillIdentities,
+            requiresDynamicCode: false,
+          })
+          if (evalRes.blocking) {
+            items.push({
+              level: 'error',
+              nodeId: node.id,
+              message: `${nodeLabel} ${evalRes.title}`,
+            })
+          }
         }
       }
     }

@@ -20,8 +20,8 @@ export function useRegistryProjectDetailNavigation(deps: UseRegistryProjectDetai
   watch([() => route.query.section, () => deps.project.value?.id, projectCode], () => {
     const project = deps.project.value
     if (route.query.section !== 'source-changes' || !project?.id || project.projectCode !== projectCode.value) return
-    void router.replace({ ...projectCapabilityWorkspaceLocation(project), query: { ...route.query,
-      ...projectCapabilityWorkspaceLocation(project).query, section: undefined, sourceSection: 'changes' } })
+    const base = projectCapabilityWorkspaceLocation(project)
+    void router.replace({ ...base, query: { ...route.query, ...base.query, section: undefined, sourceSection: undefined, changes: 'open' } })
   }, { immediate: true })
 
   function goBack() {
@@ -43,9 +43,8 @@ export function useRegistryProjectDetailNavigation(deps: UseRegistryProjectDetai
 
   function goCapabilitySync() {
     if (!deps.project.value?.id) return
-    router.push({ ...projectCapabilityWorkspaceLocation(deps.project.value), query: {
-      ...projectCapabilityWorkspaceLocation(deps.project.value).query, sourceSection: 'changes',
-    } })
+    const base = projectCapabilityWorkspaceLocation(deps.project.value)
+    router.push({ ...base, query: { ...base.query, changes: 'open' } })
   }
 
   function goWorkflowList() {

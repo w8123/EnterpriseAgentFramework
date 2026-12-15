@@ -47,13 +47,14 @@
             placeholder="搜索知识库名称、编码或描述"
             aria-label="关键词"
           />
-          <LiquidGlassSelect v-model="statusFilter" clearable placeholder="知识库状态" aria-label="知识库状态">
-            <el-option label="已启用" value="enabled" />
-            <el-option label="已禁用" value="disabled" />
+          <LiquidGlassSelect v-model="sourceTypeFilter" clearable placeholder="知识来源" aria-label="知识来源">
+            <el-option label="本地知识库" value="LOCAL" />
+            <el-option label="外部知识库" value="EXTERNAL" />
           </LiquidGlassSelect>
-          <LiquidGlassSelect v-model="embeddingFilter" clearable placeholder="向量模型配置" aria-label="向量模型配置">
-            <el-option label="已配置" value="configured" />
-            <el-option label="未配置" value="unconfigured" />
+          <LiquidGlassSelect v-model="scopeFilter" clearable placeholder="可见范围" aria-label="可见范围">
+            <el-option label="工作区共享" value="WORKSPACE" />
+            <el-option label="指定项目" value="PROJECT" />
+            <el-option label="全局共享" value="SHARED" />
           </LiquidGlassSelect>
         </LiquidGlassFilterBar>
       </template>
@@ -92,12 +93,9 @@
               </div>
             </div>
             <div class="kb-liquid-card__status">
-              <span
-                class="kb-status-pill"
-                :class="{ 'is-active': kb.status === 1, 'is-disabled': kb.status !== 1 }"
-              >
+              <span class="kb-status-pill is-active">
                 <span class="kb-status-pill__dot" />
-                <span>{{ kb.status === 1 ? '已启用' : '已禁用' }}</span>
+                <span>{{ scopeLabel(kb.scope, kb.projectCode) }}</span>
               </span>
             </div>
           </div>
@@ -214,24 +212,28 @@
             <el-tag effect="plain" size="small">{{ row.code }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="fileCount" label="文件" width="80" align="center">
+        <el-table-column label="可见范围" min-width="140">
           <template #default="{ row }">
-            <el-tag size="small" effect="plain">{{ row.fileCount ?? 0 }}</el-tag>
+            <el-tag :type="row.scope === 'PROJECT' ? 'primary' : 'success'" effect="plain" size="small">
+              {{ scopeLabel(row.scope, row.projectCode) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="文件 / 远端库" width="110" align="center">
+          <template #default="{ row }">
+            <el-tag v-if="row.sourceType === 'EXTERNAL'" size="small" type="warning" effect="plain">
+              {{ row.external?.datasets?.length ?? 0 }} 远端库
+            </el-tag>
+            <el-tag v-else size="small" effect="plain">{{ row.fileCount ?? 0 }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="chunkCount" label="段落" width="80" align="center">
           <template #default="{ row }">
-            <el-tag size="small" effect="plain">{{ row.chunkCount ?? 0 }}</el-tag>
+            <span v-if="row.sourceType === 'EXTERNAL'">—</span>
+            <el-tag v-else size="small" effect="plain">{{ row.chunkCount ?? 0 }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="description" label="描述" min-width="180" show-overflow-tooltip />
-        <el-table-column prop="status" label="状态" width="100" align="center">
-          <template #default="{ row }">
-            <el-tag :type="row.status === 1 ? 'success' : 'danger'" size="small">
-              {{ row.status === 1 ? '启用' : '禁用' }}
-            </el-tag>
-          </template>
-        </el-table-column>
         <el-table-column prop="createTime" label="创建时间" width="180" :formatter="formatTableDateTime" />
         <el-table-column label="操作" width="160" fixed="right">
           <template #default="{ row }">
@@ -305,8 +307,8 @@
         <section class="glass-dialog-section glass-surface-control">
           <GlassSectionHeader
             title="基础信息"
-            description="定义知识库的名称、唯一编码与用途说明。"
-            meta="3 项"
+            description="定义知识库的名称、唯一编码、可见范围与用途说明。"
+            meta="4 项"
           >
             <template #icon><el-icon><EditPen /></el-icon></template>
           </GlassSectionHeader>
@@ -320,6 +322,29 @@
                 v-model="form.code"
                 placeholder="例如：kb_policy"
               />
+            </el-form-item>
+            <el-form-item label="可见范围" prop="scope">
+              <el-select v-model="form.scope" style="width: 100%" @change="handleScopeChange">
+                <el-option label="工作区共享（当前工作区可检索）" value="WORKSPACE" />
+                <el-option label="指定项目（支持同项目工作流写入与检索）" value="PROJECT" />
+              </el-select>
+            </el-form-item>
+            <el-form-item v-if="form.scope === 'PROJECT'" label="所属项目" prop="projectCode" required>
+              <el-select
+                v-model="form.projectCode"
+                filterable
+                placeholder="请选择所属项目"
+                :loading="projectsLoading"
+                style="width: 100%"
+                @visible-change="handleProjectSelectVisible"
+              >
+                <el-option
+                  v-for="proj in projectOptions"
+                  :key="proj.code"
+                  :label="proj.label"
+                  :value="proj.code"
+                />
+              </el-select>
             </el-form-item>
             <el-form-item class="is-wide" label="知识库描述" prop="description">
               <el-input
@@ -340,14 +365,18 @@
           >
             <template #icon><el-icon><Connection /></el-icon></template>
           </GlassSectionHeader>
-          <ExternalKnowledgeConnectionFields v-model="externalForm" />
+          <ExternalKnowledgeConnectionFields
+            v-model="externalForm"
+            :scope="form.scope"
+            :project-code="form.scope === 'PROJECT' ? form.projectCode : null"
+          />
         </section>
 
         <section v-else class="glass-dialog-section glass-surface-control">
           <GlassSectionHeader
             title="模型配置"
-            description="选择向量化、重排与回答生成所使用的模型实例。"
-            meta="3 项"
+            description="选择向量化与结果重排所使用的模型实例；回答生成模型在 Agent 或 Workflow 上配置。"
+            meta="2 项"
           >
             <template #icon><el-icon><Coin /></el-icon></template>
           </GlassSectionHeader>
@@ -378,32 +407,7 @@
                 </template>
               </el-select>
             </el-form-item>
-            <el-form-item label="回答模型" prop="llmModelInstanceId" required>
-              <el-select
-                v-model="form.llmModelInstanceId"
-                filterable
-                placeholder="请选择回答生成模型实例"
-                :loading="llmInstancesLoading"
-                @visible-change="handleLlmSelectVisible"
-              >
-                <el-option
-                  v-for="item in llmInstances"
-                  :key="item.id"
-                  :label="`${item.name} / ${item.modelName}`"
-                  :value="item.id"
-                />
-                <template #empty>
-                  <ModelSelectEmptyState
-                    model-type="LLM"
-                    :option-count="llmInstances.length"
-                    :loading="llmInstancesLoading"
-                    :load-error="llmInstancesLoadError"
-                    @retry="fetchLlmInstances"
-                  />
-                </template>
-              </el-select>
-            </el-form-item>
-            <el-form-item class="is-wide" label="重排模型（可选）">
+            <el-form-item label="重排模型（可选）">
               <el-select
                 v-model="form.rerankModelInstanceId"
                 clearable
@@ -435,8 +439,8 @@
 
       <template #hint>
         <el-icon><InfoFilled /></el-icon>
-        <template v-if="isExternalForm">外部知识库对所有调用方开放检索，不支持逐文件授权；密钥加密保存，之后不会再显示。</template>
-        <template v-else>向量模型与回答模型为必选项，创建后仍可继续调整；更换向量模型需要重新解析已有文件。</template>
+        <template v-if="isExternalForm">外部知识库按可见范围控制调用方访问；密钥加密保存，之后不会再显示。</template>
+        <template v-else>向量模型决定向量集合维度，创建后不可更换；重排模型与检索参数可在详情「设置」中随时调整。</template>
       </template>
       <template #footer>
         <LiquidGlassButton @click="dialogVisible = false">取消</LiquidGlassButton>
@@ -469,9 +473,12 @@ import { computed, ref, reactive, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { usePlatformCan } from '@/auth/usePlatformCan'
 import {
+  hasPlatformGlobalPermissionGrant,
   PLATFORM_PERMISSION_AGENT_WRITE,
   PLATFORM_PERMISSION_KNOWLEDGE_WRITE,
+  platformProjectPermissionScopes,
 } from '@/auth/platformAccess'
+import { platformSessionUser } from '@/auth/platformSession'
 import { canLoadModelCatalog } from '@/auth/modelCatalogAccess'
 import type { FormInstance, FormRules } from 'element-plus'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -496,8 +503,10 @@ import { LiquidGlassButton, LiquidGlassFilterBar, LiquidGlassInput, LiquidGlassS
 import { useKnowledgeStore } from '@/store/knowledge'
 import { createKnowledge, deleteKnowledge, getKnowledgeUsage } from '@/api/knowledge'
 import { getModelInstances } from '@/api/model'
+import { getScanProjects } from '@/api/scanProject'
 import type { ExternalKnowledgeConnectionForm, KnowledgeBase, KnowledgeBaseForm, KnowledgeUsage } from '@/types/knowledge'
-import { usageFor, usageSummary, agentNames } from './knowledge/knowledgeDetailModel'
+import type { ScanProject } from '@/types/scanProject'
+import { scopeLabel, usageFor, usageSummary, agentNames } from './knowledge/knowledgeDetailModel'
 import { formatRelativeTime } from '@/utils/relativeTime'
 import type { ModelInstance } from '@/types/model'
 import { normalizeActiveModelInstances } from '@/utils/modelSelection'
@@ -604,28 +613,27 @@ async function fetchUsages(codes: string[]) {
 }
 const viewMode = ref<'table' | 'card'>('table')
 const keyword = ref('')
-const statusFilter = ref<'' | 'enabled' | 'disabled'>('')
-const embeddingFilter = ref<'' | 'configured' | 'unconfigured'>('')
+const sourceTypeFilter = ref<'' | 'LOCAL' | 'EXTERNAL'>('')
+const scopeFilter = ref<'' | 'WORKSPACE' | 'PROJECT' | 'SHARED'>('')
 const appliedKeyword = ref('')
-const appliedStatusFilter = ref<'' | 'enabled' | 'disabled'>('')
-const appliedEmbeddingFilter = ref<'' | 'configured' | 'unconfigured'>('')
+const appliedSourceTypeFilter = ref<'' | 'LOCAL' | 'EXTERNAL'>('')
+const appliedScopeFilter = ref<'' | 'WORKSPACE' | 'PROJECT' | 'SHARED'>('')
 const currentPage = ref(1)
 const pageSize = ref(10)
 const hasActiveFilters = computed(() =>
-  Boolean(appliedKeyword.value || appliedStatusFilter.value || appliedEmbeddingFilter.value),
+  Boolean(appliedKeyword.value || appliedSourceTypeFilter.value || appliedScopeFilter.value),
 )
 const filteredKnowledgeList = computed(() => {
   const normalizedKeyword = appliedKeyword.value.trim().toLocaleLowerCase()
   return knowledgeStore.knowledgeList.filter((item) => {
-    const matchesKeyword = !normalizedKeyword || [item.name, item.code, item.description]
+    const matchesKeyword = !normalizedKeyword || [item.name, item.code, item.description, item.projectCode]
       .filter(Boolean)
       .some((value) => String(value).toLocaleLowerCase().includes(normalizedKeyword))
-    const matchesStatus = !appliedStatusFilter.value
-      || (appliedStatusFilter.value === 'enabled' ? item.status === 1 : item.status !== 1)
-    const hasEmbedding = Boolean(item.embeddingModelInstanceId)
-    const matchesEmbedding = !appliedEmbeddingFilter.value
-      || (appliedEmbeddingFilter.value === 'configured' ? hasEmbedding : !hasEmbedding)
-    return matchesKeyword && matchesStatus && matchesEmbedding
+    const actualSource = item.sourceType === 'EXTERNAL' ? 'EXTERNAL' : 'LOCAL'
+    const matchesSource = !appliedSourceTypeFilter.value || actualSource === appliedSourceTypeFilter.value
+    const actualScope = (item.scope || 'WORKSPACE').toUpperCase()
+    const matchesScope = !appliedScopeFilter.value || actualScope === appliedScopeFilter.value
+    return matchesKeyword && matchesSource && matchesScope
   })
 })
 const pagedKnowledgeList = computed(() => {
@@ -643,13 +651,34 @@ const submitLoading = ref(false)
 const formRef = ref<FormInstance>()
 const embeddingInstances = ref<ModelInstance[]>([])
 const rerankInstances = ref<ModelInstance[]>([])
-const llmInstances = ref<ModelInstance[]>([])
 const embeddingInstancesLoading = ref(false)
 const rerankInstancesLoading = ref(false)
-const llmInstancesLoading = ref(false)
 const embeddingInstancesLoadError = ref(false)
 const rerankInstancesLoadError = ref(false)
-const llmInstancesLoadError = ref(false)
+const scanProjects = ref<ScanProject[]>([])
+const projectsLoading = ref(false)
+
+const projectOptions = computed(() => {
+  const seen = new Set<string>()
+  const options: Array<{ code: string; label: string }> = []
+  for (const proj of scanProjects.value) {
+    const code = proj.projectCode?.trim()
+    if (!code || seen.has(code)) continue
+    seen.add(code)
+    options.push({ code, label: proj.name ? `${proj.name}（${code}）` : code })
+  }
+  const writableProjectCodes = platformProjectPermissionScopes(
+    platformSessionUser.value?.permissionGrants,
+    PLATFORM_PERMISSION_KNOWLEDGE_WRITE,
+  )
+  for (const code of writableProjectCodes) {
+    if (!seen.has(code)) {
+      seen.add(code)
+      options.push({ code, label: code })
+    }
+  }
+  return options
+})
 
 const form = reactive<KnowledgeBaseForm>({
   name: '',
@@ -657,7 +686,8 @@ const form = reactive<KnowledgeBaseForm>({
   description: '',
   embeddingModelInstanceId: '',
   rerankModelInstanceId: '',
-  llmModelInstanceId: '',
+  scope: 'WORKSPACE',
+  projectCode: '',
   sourceType: 'LOCAL',
 })
 
@@ -681,46 +711,76 @@ function requiredForLocal(message: string) {
     },
   }
 }
+function requiredForProject(message: string) {
+  return {
+    trigger: 'change',
+    validator: (_rule: unknown, value: unknown, callback: (error?: Error) => void) => {
+      if (form.scope !== 'PROJECT' || (typeof value === 'string' && value.trim())) callback()
+      else callback(new Error(message))
+    },
+  }
+}
 const formRules: FormRules = {
   name: [{ required: true, message: '请输入知识库名称', trigger: 'blur' }],
   code: [
     { required: true, message: '请输入知识库编码', trigger: 'blur' },
     { pattern: /^[a-zA-Z][a-zA-Z0-9_]*$/, message: '编码只能包含字母、数字和下划线，且以字母开头', trigger: 'blur' },
   ],
+  projectCode: [requiredForProject('请选择所属项目')],
   embeddingModelInstanceId: [requiredForLocal('请选择向量模型')],
-  llmModelInstanceId: [requiredForLocal('请选择回答模型')],
+}
+
+function defaultScopeForCurrentUser(): { scope: 'WORKSPACE' | 'PROJECT'; projectCode: string } {
+  const grants = platformSessionUser.value?.permissionGrants
+  const hasGlobal = !grants || grants.length === 0
+    || hasPlatformGlobalPermissionGrant(grants, PLATFORM_PERMISSION_KNOWLEDGE_WRITE)
+  if (hasGlobal) return { scope: 'WORKSPACE', projectCode: '' }
+  const projects = platformProjectPermissionScopes(grants, PLATFORM_PERMISSION_KNOWLEDGE_WRITE)
+  if (projects.length > 0) return { scope: 'PROJECT', projectCode: projects[0] }
+  return { scope: 'WORKSPACE', projectCode: '' }
 }
 
 function resetForm() {
+  const defaults = defaultScopeForCurrentUser()
   form.name = ''
   form.code = ''
   form.description = ''
   form.embeddingModelInstanceId = ''
   form.rerankModelInstanceId = ''
-  form.llmModelInstanceId = ''
+  form.scope = defaults.scope
+  form.projectCode = defaults.projectCode
   form.sourceType = 'LOCAL'
   externalForm.value = emptyExternalForm()
 }
 
+function handleScopeChange(nextScope: string) {
+  if (nextScope !== 'PROJECT') {
+    form.projectCode = ''
+  } else if (!form.projectCode && projectOptions.value.length === 1) {
+    form.projectCode = projectOptions.value[0].code
+  }
+}
+
 function openCreateDialog() {
   resetForm()
+  void fetchProjects()
   dialogVisible.value = true
 }
 
 function handleSearch() {
   appliedKeyword.value = keyword.value.trim()
-  appliedStatusFilter.value = statusFilter.value
-  appliedEmbeddingFilter.value = embeddingFilter.value
+  appliedSourceTypeFilter.value = sourceTypeFilter.value
+  appliedScopeFilter.value = scopeFilter.value
   currentPage.value = 1
 }
 
 function resetFilters() {
   keyword.value = ''
-  statusFilter.value = ''
-  embeddingFilter.value = ''
+  sourceTypeFilter.value = ''
+  scopeFilter.value = ''
   appliedKeyword.value = ''
-  appliedStatusFilter.value = ''
-  appliedEmbeddingFilter.value = ''
+  appliedSourceTypeFilter.value = ''
+  appliedScopeFilter.value = ''
   currentPage.value = 1
 }
 
@@ -761,17 +821,16 @@ async function fetchRerankInstances() {
   }
 }
 
-async function fetchLlmInstances() {
-  llmInstancesLoading.value = true
-  llmInstancesLoadError.value = false
+async function fetchProjects() {
+  if (projectsLoading.value) return
+  projectsLoading.value = true
   try {
-    const { data } = await getModelInstances({ modelType: 'LLM' })
-    llmInstances.value = normalizeActiveModelInstances(data, 'LLM')
+    const { data } = await getScanProjects({}, { errorFeedback: 'local' })
+    scanProjects.value = Array.isArray(data) ? data : []
   } catch {
-    llmInstances.value = []
-    llmInstancesLoadError.value = true
+    scanProjects.value = []
   } finally {
-    llmInstancesLoading.value = false
+    projectsLoading.value = false
   }
 }
 
@@ -783,8 +842,8 @@ function handleRerankSelectVisible(visible: boolean) {
   if (visible) void fetchRerankInstances()
 }
 
-function handleLlmSelectVisible(visible: boolean) {
-  if (visible) void fetchLlmInstances()
+function handleProjectSelectVisible(visible: boolean) {
+  if (visible && scanProjects.value.length === 0) void fetchProjects()
 }
 
 async function handleSubmit() {
@@ -808,11 +867,27 @@ async function handleSubmit() {
     }
   }
 
+  const scope = form.scope || 'WORKSPACE'
+  const projectCode = scope === 'PROJECT' ? form.projectCode?.trim() || undefined : undefined
+
   submitLoading.value = true
   try {
     await createKnowledge(isExternalForm.value
-      ? { name: form.name, code: form.code, description: form.description, sourceType: 'EXTERNAL', external: externalForm.value } as KnowledgeBaseForm
-      : { ...form, sourceType: 'LOCAL' })
+      ? {
+          name: form.name,
+          code: form.code,
+          description: form.description,
+          scope,
+          projectCode,
+          sourceType: 'EXTERNAL',
+          external: externalForm.value,
+        } as KnowledgeBaseForm
+      : {
+          ...form,
+          scope,
+          projectCode,
+          sourceType: 'LOCAL',
+        })
     ElMessage.success('创建成功')
     dialogVisible.value = false
     await knowledgeStore.fetchList()
@@ -853,7 +928,6 @@ onMounted(() => {
   if (!canLoadModelCatalog()) return
   fetchEmbeddingInstances()
   fetchRerankInstances()
-  fetchLlmInstances()
 })
 </script>
 

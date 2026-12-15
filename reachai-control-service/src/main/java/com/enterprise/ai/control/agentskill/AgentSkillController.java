@@ -1,7 +1,6 @@
 package com.enterprise.ai.control.agentskill;
 
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.AuthorSkillCommand;
-import com.enterprise.ai.control.agentskill.AgentSkillContracts.DownloadLinkView;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.EditFileCommand;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.FilePreview;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.ImportCommand;
@@ -18,7 +17,6 @@ import com.enterprise.ai.control.identity.PlatformAuthAuditService;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformConsoleAuthInterceptor;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ContentDisposition;
@@ -58,7 +56,6 @@ public class AgentSkillController {
     private final AgentSkillAccessPolicy accessPolicy;
     private final AgentSkillPackageInspector packageInspector;
     private final PlatformAuthAuditService auditService;
-    private final AgentSkillDownloadLinkService downloadLinkService;
     private final AgentSkillAuthoringService authoringService;
     private final RuntimeProxyClient runtimeClient;
 
@@ -67,14 +64,12 @@ public class AgentSkillController {
                                 AgentSkillAccessPolicy accessPolicy,
                                 AgentSkillPackageInspector packageInspector,
                                 PlatformAuthAuditService auditService,
-                                AgentSkillDownloadLinkService downloadLinkService,
                                 AgentSkillAuthoringService authoringService,
                                 @Autowired(required = false) RuntimeProxyClient runtimeClient) {
         this.catalogService = catalogService;
         this.accessPolicy = accessPolicy;
         this.packageInspector = packageInspector;
         this.auditService = auditService;
-        this.downloadLinkService = downloadLinkService;
         this.authoringService = authoringService;
         this.runtimeClient = runtimeClient;
     }
@@ -84,7 +79,6 @@ public class AgentSkillController {
                          AgentSkillPackageInspector packageInspector,
                          PlatformAuthAuditService auditService) {
         this(catalogService, accessPolicy, packageInspector, auditService,
-                new AgentSkillDownloadLinkService(catalogService, new ObjectMapper(), null, ""),
                 new AgentSkillAuthoringService(catalogService, accessPolicy, packageInspector),
                 null);
     }
@@ -263,26 +257,6 @@ public class AgentSkillController {
         auditService.record(actor, "AGENT_SKILL_METADATA_UPDATED", "AGENT_SKILL",
                 skillId.toString(), auditDetails);
         return updated;
-    }
-
-    @PostMapping("/{skillId}/versions/{versionId}/download-links")
-    public DownloadLinkView createDownloadLink(HttpServletRequest request,
-                                               @PathVariable Long skillId,
-                                               @PathVariable Long versionId,
-                                               @RequestBody(required = false) DownloadLinkRequest body) {
-        PlatformAuthenticatedSession actor = require(request, READ_PERMISSION);
-        SkillDetail detail = catalogService.detail(skillId);
-        accessPolicy.requireAccess(actor, READ_PERMISSION, detail.skill());
-        VersionView version = catalogService.version(skillId, versionId);
-        DownloadLinkView link = downloadLinkService.issue(
-                detail.skill(),
-                version,
-                body == null ? null : body.ttlSeconds(),
-                AgentSkillDownloadLinkService.requestBaseUrl(request));
-        auditService.record(actor, "AGENT_SKILL_DOWNLOAD_LINK_CREATED", "AGENT_SKILL_VERSION",
-                versionId.toString(),
-                Map.of("skillId", skillId, "version", version.version(), "ttlSeconds", link.ttlSeconds()));
-        return link;
     }
 
     @GetMapping("/{skillId}/versions/{versionId}")
@@ -510,9 +484,6 @@ public class AgentSkillController {
     }
 
     public record UpdateMetadataRequest(String displayName, String description) {
-    }
-
-    public record DownloadLinkRequest(Long ttlSeconds) {
     }
 
     public record AuthorSkillRequest(

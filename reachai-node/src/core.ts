@@ -170,7 +170,9 @@ export class ReachAI {
     if (!this.#credentials && store) this.#credentials = (await store.load()) || undefined;
     const enrollment=!this.#credentials;
     if (enrollment) { if (!store || !this.#enrollmentToken) throw new Error('Enrollment requires token and durable credential store'); if (await store.enrollmentUncertain()) throw new Error('Enrollment outcome uncertain'); await store.markEnrollmentStarted(); }
-    const result=await this.post('/api/registry/projects/register',{projectCode:this.options.projectCode,name:this.options.projectName || this.options.projectCode,environment:this.options.environment || 'default',visibility:'PRIVATE',baseUrl:this.options.baseUrl,contextPath:this.options.contextPath || '',appKey:this.#credentials?.appKey || null},enrollment);
+    const registerBody: Record<string,unknown> = {projectCode:this.options.projectCode,name:this.options.projectName || this.options.projectCode,environment:this.options.environment || 'default',visibility:'PRIVATE',baseUrl:this.options.baseUrl,contextPath:this.options.contextPath || '',appKey:this.#credentials?.appKey || null};
+    if (this.allowedOrigins.size > 0) registerBody.allowedOrigins = [...this.allowedOrigins];
+    const result=await this.post('/api/registry/projects/register',registerBody,enrollment);
     const payload=object(result.data) ? result.data : result;
     if (payload.projectCode !== this.options.projectCode) throw new Error('Registration project mismatch');
     if (enrollment) {

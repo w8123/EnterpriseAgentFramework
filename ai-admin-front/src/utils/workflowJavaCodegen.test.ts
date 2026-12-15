@@ -379,7 +379,8 @@ describe('workflowJavaCodegen', () => {
     }
 
     const result = generateJavaReachGraphCode({ code: 'poly-parity', graphSpec })
-    expect(result.warnings).toEqual([])
+    expect(result.warnings).toHaveLength(1)
+    expect(result.warnings[0]).toContain('REACHAI_APPROVAL_WEBHOOK_SECRET')
     expect(result.javaSource).toContain('.conversationVar("turnCount", "integer", Integer.valueOf(0), "轮次计数")')
     expect(result.javaSource).toContain('.language("python")')
     expect(result.javaSource).toContain('.rerankEnabled(true)')
@@ -395,11 +396,91 @@ describe('workflowJavaCodegen', () => {
     expect(result.javaSource).toContain('.onTimeout("route_timeout")')
     expect(result.javaSource).toContain('.notifyWebhookFormat("feishu")')
     expect(result.javaSource).toContain('.notifyWebhookUrl("https://open.feishu.cn/hook/123")')
+    expect(result.javaSource).toContain('.notifyWebhookSecret(System.getenv("REACHAI_APPROVAL_WEBHOOK_SECRET"))')
     expect(result.javaSource).not.toContain('super-secret-do-not-leak')
     expect(result.javaSource).toContain('.interactionMessage("请选择发货渠道")')
     expect(result.javaSource).toContain('.interactionField("channel", "string", true, "渠道")')
     expect(result.javaSource).toContain('.interactionOption("air", "空运", "air_route")')
     expect(result.javaSource).toContain('.renderSchema(mapOf("layout", "compact"))')
     expect(result.javaSource).toContain('.pageAction("pa", "orders.detail", "orders.openDrawer")')
+  })
+
+  it('emits FILE_INPUT, FILE_OUTPUT, nested LLM outputSchema, MCP retryAllowNonIdempotent, PARAMETER_EXTRACT nodeModel, DYNAMIC_MAP CONTINUE, and DOCUMENT_EXTRACT maxChars', () => {
+    const graphSpec = {
+      schemaVersion: 2,
+      entryNodeId: 'f_in',
+      exitNodeIds: ['f_out'],
+      nodes: [
+        { id: 'f_in', type: 'FILE_INPUT', name: '读取附件', config: { sourceExpression: 'params.file', outputAlias: 'raw_doc' } },
+        { id: 'doc_ext', type: 'DOCUMENT_EXTRACT', config: { sourceExpression: 'nodeOutput.f_in', format: 'text', maxChars: 16000, fields: [] } },
+        {
+          id: 'param_ext',
+          type: 'PARAMETER_EXTRACT',
+          config: {
+            extractMode: 'llm',
+            inputExpression: 'nodeOutput.doc_ext',
+            modelInstanceId: 'qwen-turbo',
+            modelParams: { temperature: 0.1 },
+            fields: [{ name: 'dept', type: 'string', required: true }],
+          },
+        },
+        {
+          id: 'llm_nested',
+          type: 'LLM',
+          config: {
+            userPrompt: '{{ nodeOutput.doc_ext }}',
+            structuredOutput: true,
+            schemaRepairRetries: 2,
+            memoryEnabled: true,
+            memoryWindowSize: 6,
+            promptTemplateMode: 'messages',
+            messages: [{ id: 'u1', role: 'user', content: '{{ nodeOutput.doc_ext }}', enabled: true }],
+            outputSchema: [
+              {
+                name: 'items',
+                type: 'array',
+                required: true,
+                itemType: 'object',
+                itemProperties: [{ name: 'sku', type: 'string', required: true }],
+              },
+            ],
+          },
+        },
+        {
+          id: 'mcp_ext',
+          type: 'MCP_CALL',
+          retry: { enabled: true, maxAttempts: 2, backoffMs: 500 },
+          config: { serverRef: 'erp-mcp', toolName: 'stock.sync', retryAllowNonIdempotent: true, inputMapping: {} },
+        },
+        {
+          id: 'dyn_par',
+          type: 'PARALLEL',
+          config: { mode: 'DYNAMIC_MAP', itemsExpression: 'nodeOutput.llm_nested.items', maxConcurrency: 4, failureMode: 'CONTINUE' },
+        },
+        { id: 'f_out', type: 'FILE_OUTPUT', name: '输出报表', config: { fileName: 'out.xlsx', sourceExpression: 'nodeOutput.llm_nested.items' } },
+      ],
+      edges: [
+        { from: 'f_in', to: 'doc_ext', condition: 'always' },
+        { from: 'doc_ext', to: 'param_ext', condition: 'always' },
+        { from: 'param_ext', to: 'llm_nested', condition: 'always' },
+        { from: 'llm_nested', to: 'mcp_ext', condition: 'always' },
+        { from: 'mcp_ext', to: 'dyn_par', condition: 'always' },
+        { from: 'dyn_par', to: 'f_out', condition: 'always' },
+      ],
+    }
+
+    const res = generateJavaReachGraphCode({ code: 's4-java-suite', graphSpec })
+    expect(res.warnings).toEqual([])
+    expect(res.javaSource).toContain('.fileInput("f_in", "params.file")')
+    expect(res.javaSource).toContain('.maxChars(16000)')
+    expect(res.javaSource).toContain('.nodeModel("qwen-turbo")')
+    expect(res.javaSource).toContain('.config("modelParams", mapOf("temperature", Double.valueOf(0.1)))')
+    expect(res.javaSource).toContain('.outputSchema(Arrays.<Object>asList(')
+    expect(res.javaSource).toContain('.schemaRepairRetries(2)')
+    expect(res.javaSource).toContain('.memory(true, 6)')
+    expect(res.javaSource).toContain('.serverRef("erp-mcp")')
+    expect(res.javaSource).toContain('.retryAllowNonIdempotent(true)')
+    expect(res.javaSource).toContain('.config("failureMode", "CONTINUE")')
+    expect(res.javaSource).toContain('.fileOutput("f_out", "out.xlsx", "nodeOutput.llm_nested.items")')
   })
 })

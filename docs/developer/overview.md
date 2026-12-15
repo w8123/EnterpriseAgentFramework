@@ -28,7 +28,7 @@
 | ② 声明业务方法 | Java 用 Starter + `@ReachCapability`（也可[用代码定义 Agent 与 Workflow](java-definitions.md)）；其他语言用对应 SDK；没法改代码就导入接口文档或抓包 | [Java](java-starter.md) / [C#、Python、Node、Go、PHP](other-sdks.md) / [OpenAPI 导入](openapi-import.md) |
 | ③ 接身份桥 | 把平台传来的员工身份还原成业务系统的登录用户 | [业务身份桥](business-identity.md) |
 | ④ 核对业务能力 | 在「业务能力」看平台收到了什么，试调用 | [核对业务能力](capabilities.md) |
-| ⑤ 编排和配置 | 准备模型，把业务方法编成 Workflow，交给 Agent | [接入模型](model-setup.md) / [Workflow](first-workflow.md) / [Agent](agent.md) |
+| ⑤ 编排和配置 | 准备模型，管理提示词模板，把业务方法编成 Workflow，交给 Agent | [接入模型](model-setup.md) / [提示词库](prompts.md) / [Workflow](first-workflow.md) / [Agent](agent.md) |
 | ⑥ 交给员工用 | 业务页面嵌入助手；发布 MCP 服务给员工的 AI 工具 | [嵌入助手](embed-chat.md) / [发布 MCP 服务](publish-mcp.md) |
 
 第 ⑥ 步两条路可以只走一条：只想让员工在自己的 Codex 里用，不嵌入页面也行。
@@ -45,7 +45,7 @@
 
 ## 开始前你需要
 
-- 一个 ReachAI 账号，角色是「开发人员」或「平台管理员」。左下角「切换角色」切到 **开发人员**，左侧会出现「接入与能力」「智能体开发」「开放与互联」三组菜单。
+- 一个 ReachAI 账号，角色是「开发人员」或「平台管理员」。左下角「切换角色」切到 **应用开发**（开发人员）后，左侧会出现「接入与能力」「智能体开发」（含 Agent、Workflow、[提示词库](prompts.md)、Skill、知识库）「开放与互联」与「平台资源」（含模型中心）四组菜单。
 - 业务系统能访问 ReachAI 地址，ReachAI 也能访问业务系统后端（平台要回调业务方法）。
 - 一个可用的大模型（平台管理员可能已经接好）。
 

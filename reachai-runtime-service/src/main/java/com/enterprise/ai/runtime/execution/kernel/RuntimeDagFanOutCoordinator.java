@@ -193,7 +193,8 @@ public final class RuntimeDagFanOutCoordinator {
                 succeeded++;
                 summary.put("status", "SUCCESS");
                 summary.put("output", branchOutput(res, branchContexts.get(i)));
-                RuntimeParallelNodeHandler.merge(context, baseline, branchContexts.get(i));
+                RuntimeStateReducerSupport.mergeBranch(
+                        graph, context, baseline, branchContexts.get(i), RuntimeParallelNodeHandler.PATH_LOCAL_KEYS);
             } else {
                 String code = waiting ? "RUNTIME_GRAPH_DAG_FANOUT_WAITING" : res.code();
                 summary.put("status", "FAILED");
@@ -234,7 +235,8 @@ public final class RuntimeDagFanOutCoordinator {
     private static List<String> unconditionalTargets(GraphSpec graph, String sourceNodeId) {
         List<GraphSpec.Edge> matching = new ArrayList<>();
         for (GraphSpec.Edge edge : graph.getEdges()) {
-            if (edge == null || !sourceNodeId.equals(text(edge.getFrom())) || !StringUtils.hasText(edge.getTo())) {
+            if (edge == null || Boolean.TRUE.equals(edge.getAllowLoop())
+                    || !sourceNodeId.equals(text(edge.getFrom())) || !StringUtils.hasText(edge.getTo())) {
                 continue;
             }
             String condition = text(edge.getCondition());
@@ -256,7 +258,8 @@ public final class RuntimeDagFanOutCoordinator {
     private static Map<String, List<String>> buildAdjacency(GraphSpec graph) {
         Map<String, List<String>> adj = new LinkedHashMap<>();
         for (GraphSpec.Edge edge : graph.getEdges()) {
-            if (edge == null || !StringUtils.hasText(edge.getFrom()) || !StringUtils.hasText(edge.getTo())) continue;
+            if (edge == null || Boolean.TRUE.equals(edge.getAllowLoop())
+                    || !StringUtils.hasText(edge.getFrom()) || !StringUtils.hasText(edge.getTo())) continue;
             adj.computeIfAbsent(edge.getFrom().trim(), k -> new ArrayList<>()).add(edge.getTo().trim());
         }
         return adj;

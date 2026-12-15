@@ -55,6 +55,9 @@ class AssistantCapabilityServiceTest {
         when(sync.activeAccount(eq("default"), eq(7L), eq("yudao-erp")))
                 .thenReturn(Optional.of(new BusinessSystemAccount("yudao-erp", "1", "张三", List.of("erp_user"))));
         when(acl.decide(any(), any(), any(), any(), any())).thenReturn(ControlToolAclDecisionService.DECISION_ALLOW);
+        when(acl.decideAll(any(), any(), any(), any())).thenReturn(Map.of(
+                "yudao-erp.erpStockPage", "ALLOW", "yudao-erp.erpSaleOrderPage", "ALLOW",
+                "yudao-erp.erpCustomerCreate", "ALLOW"));
         access.save(new McpEmployeeAccess(null, 11L, null, "yudao-erp", "芋道 ERP", true, true));
         when(publications.findById(11L)).thenReturn(Optional.of(new McpPublication(
                 11L, "pub11", "", McpPublicationStatus.PUBLISHED, 1100L, null, null)));
@@ -169,6 +172,14 @@ class AssistantCapabilityServiceTest {
     void termsSplitLatinWordsAndChineseRuns() {
         assertEquals(java.util.Set.of("sale", "order", "销售订单", "销售", "售订", "订单"),
                 AssistantCapabilityService.terms("sale order 销售订单"));
+    }
+
+    @Test
+    void discoveryAndEvaluationExcludeDeniedToolsBeforeRanking() {
+        when(acl.decideAll(any(), any(), any(), any())).thenReturn(Map.of("yudao-erp.erpStockPage", "DENY_EXPLICIT"));
+        assertEquals(0, service.search(EMPLOYEE, "库存", 8).total());
+        assertEquals(0, service.readCatalog(EMPLOYEE, 8).total());
+        assertEquals("MCP_TOOL_NOT_VISIBLE", service.call(EMPLOYEE, "reachai_page_action_dispatch", Map.of()).errorCode());
     }
 
     private static McpToolProjection tool(String name, String description, String risk) {

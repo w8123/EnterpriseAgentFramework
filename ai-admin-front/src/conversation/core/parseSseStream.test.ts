@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { parseSseBuffer, parseSseFrame, parseSseStream, isAbortError } from './parseSseStream'
 
 describe('parseSseFrame / parseSseBuffer', () => {
@@ -84,5 +84,52 @@ describe('parseSseStream', () => {
       expect(isAbortError(error)).toBe(true)
     }
     expect(events.length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('cancels the underlying reader and releases lock when consumer breaks early', async () => {
+    const cancelSpy = vi.fn().mockResolvedValue(undefined)
+    const encoder = new TextEncoder()
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('event: message.delta\ndata: {"text":"first"}\n\n'))
+        controller.enqueue(encoder.encode('event: message.delta\ndata: {"text":"second"}\n\n'))
+      },
+      cancel(reason) {
+        return cancelSpy(reason)
+      },
+    })
+
+    const received: unknown[] = []
+    for await (const frame of parseSseStream(stream)) {
+      received.push(frame.data)
+      break
+    }
+
+    expect(received).toEqual([{ text: 'first' }])
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+    expect(stream.locked).toBe(false)
+  })
+
+  it('does not invoke reader.cancel() after stream reaches natural EOF', async () => {
+    const cancelSpy = vi.fn().mockResolvedValue(undefined)
+    const encoder = new TextEncoder()
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('event: message.delta\ndata: {"text":"done"}\n\n'))
+        controller.close()
+      },
+      cancel(reason) {
+        return cancelSpy(reason)
+      },
+    })
+
+    const received: unknown[] = []
+    for await (const frame of parseSseStream(stream)) {
+      received.push(frame.data)
+    }
+
+    expect(received).toEqual([{ text: 'done' }])
+    expect(cancelSpy).not.toHaveBeenCalled()
+    expect(stream.locked).toBe(false)
   })
 })

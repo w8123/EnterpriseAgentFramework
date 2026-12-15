@@ -90,6 +90,14 @@ public class RuntimeWorkflowNodeCapabilityRegistry {
      * variant restriction; INTERACTION currently exposes only display-only PRESENT_OUTPUT.
      */
     public boolean isAiAuthoringEnabled(String rawType, Map<String, Object> config) {
+        if ("CODE".equalsIgnoreCase(rawType)
+                && com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.requiresCodeAdmin(config)) return false;
+        if ("SKILL".equalsIgnoreCase(rawType)) {
+            var effective = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.effectiveSkillConfig(config);
+            if (effective.containsKey("skillSnapshot") || effective.containsKey("scriptApproved")
+                    || com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                    .trimToNull(effective.get("environmentId")) != null) return false;
+        }
         return find(rawType)
                 .map(item -> item.aiAuthoringEnabled() && isEnabledVariant(item, config))
                 .orElse(false);
@@ -166,19 +174,22 @@ public class RuntimeWorkflowNodeCapabilityRegistry {
                 AgentGraphNodeType.PARALLEL,
                 AgentGraphNodeType.CODE,
                 AgentGraphNodeType.LIST_OPERATOR,
+                AgentGraphNodeType.FILE_INPUT,
+                AgentGraphNodeType.FILE_OUTPUT,
                 AgentGraphNodeType.DOCUMENT_EXTRACT,
                 AgentGraphNodeType.MCP_CALL,
                 AgentGraphNodeType.SUB_WORKFLOW,
                 AgentGraphNodeType.KNOWLEDGE_WRITE,
-                AgentGraphNodeType.HUMAN_APPROVAL)) {
+                AgentGraphNodeType.HUMAN_APPROVAL,
+                AgentGraphNodeType.SKILL)) {
             policies.put(type, stable);
         }
         // Variant-gated STABLE node: PRESENT_OUTPUT (display-only) and blocking COLLECT_INPUT /
-        // USER_CHOICE / CONFIRM_ACTION variants are open; Automation, MCP, External API and Eval
-        // fail closed before pausing on blocking variants. CUSTOM and REVIEW_EDIT stay closed.
+        // USER_CHOICE / CONFIRM_ACTION / REVIEW_EDIT variants are open; Automation, MCP, External API
+        // and Eval fail closed before pausing on blocking variants. CUSTOM stays closed.
         policies.put(AgentGraphNodeType.INTERACTION, Policy.stableVariantOpen(
                 WorkflowInteractionType.ENABLED_VARIANT_NAMES,
-                "Only PRESENT_OUTPUT, COLLECT_INPUT, USER_CHOICE and CONFIRM_ACTION interactions are enabled"));
+                "Only PRESENT_OUTPUT, COLLECT_INPUT, USER_CHOICE, CONFIRM_ACTION and REVIEW_EDIT interactions are enabled"));
         for (AgentGraphNodeType type : AgentGraphNodeType.values()) {
             policies.putIfAbsent(type, Policy.planned(PLANNED_REASON));
         }

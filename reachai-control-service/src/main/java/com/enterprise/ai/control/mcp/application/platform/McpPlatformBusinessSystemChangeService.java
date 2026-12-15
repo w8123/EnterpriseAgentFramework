@@ -35,8 +35,7 @@ public class McpPlatformBusinessSystemChangeService {
     private static final TypeReference<LinkedHashMap<String, Object>> MAP = new TypeReference<>() { };
     private static final Map<String, Integer> FIELDS = fields();
     private static final List<String> STORED = List.of("name", "projectCode", "projectKind", "environment", "owner", "visibility",
-            "baseUrl", "contextPath", "specFile", "openapiDocumentUploaded", "authType", "registryCredentialConfigured", "scanSettings");
-    private static final int MAX_SCAN_SETTINGS_BYTES = 16 * 1024;
+            "baseUrl", "contextPath", "specFile", "openapiDocumentUploaded", "authType", "registryCredentialConfigured");
     private static final SecureRandom RANDOM = new SecureRandom();
     private final McpPlatformBusinessSystemReadPort systems;
     private final PlatformAiApprovalService approvals;
@@ -86,7 +85,6 @@ public class McpPlatformBusinessSystemChangeService {
         }
         Object body = switch (change) {
             case CREATE, UPDATE -> after;
-            case SCAN_SETTINGS -> after.get("scanSettings");
             case REGISTRY_CREDENTIAL -> Map.of("appKey", after.get("appKey"), "appSecret", appSecret);
             case DELETE -> null;
         };
@@ -144,14 +142,6 @@ public class McpPlatformBusinessSystemChangeService {
                 for (String field : FIELDS.keySet()) merged.put(field, before.get(field));
                 merged.putAll(input);
                 yield configuration(merged);
-            }
-            case SCAN_SETTINGS -> {
-                if (input == null || input.size() != 1 || !(input.get("scanSettings") instanceof Map<?, ?> settings)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-                try {
-                    if (json.writeValueAsBytes(settings).length > MAX_SCAN_SETTINGS_BYTES) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-                } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST); }
-                if (json.valueToTree(settings).equals(json.valueToTree(before.get("scanSettings")))) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-                yield Map.of("scanSettings", settings);
             }
             case REGISTRY_CREDENTIAL -> {
                 if (input == null || !input.keySet().equals(Set.of("appKey", "appSecretSalt", "appSecretSha256"))

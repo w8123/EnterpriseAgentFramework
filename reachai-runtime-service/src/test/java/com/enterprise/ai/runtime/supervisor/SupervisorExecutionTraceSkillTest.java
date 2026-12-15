@@ -106,6 +106,47 @@ class SupervisorExecutionTraceSkillTest {
         assertTrue(inserted.getValue().getOutputSummary().contains("\"skippedSkillCount\":1"));
     }
 
+    @Test
+    void recordsSkillScriptExecutionWithoutRawStdoutOrStderr() throws Exception {
+        RuntimeTraceSpanMapper spanMapper = mock(RuntimeTraceSpanMapper.class);
+        ObjectMapper objectMapper = new ObjectMapper();
+        SupervisorExecutionTraceService service = new SupervisorExecutionTraceService(
+                new com.enterprise.ai.runtime.trace.RuntimeTraceEvidenceWriter(
+                        spanMapper, mock(RuntimeToolCallLogMapper.class)),
+                mock(RuntimeRunLifecycleService.class),
+                objectMapper,
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService(spanMapper, objectMapper),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceSpanTerminationService(spanMapper));
+        SupervisorExecutionTraceService.TraceHandle trace =
+                new SupervisorExecutionTraceService.TraceHandle("trace-1", "root-span", 7L, LocalDateTime.now());
+        RuntimeAgentConfigSnapshot config = RuntimeAgentConfigSnapshot.builder()
+                .id(41L).agentId("agent-1").versionNo(2).build();
+        RuntimeAgentView agent = new RuntimeAgentView(
+                "agent-1", 1L, "project", "demo-agent", "Demo Agent", "description",
+                "PROJECT", null, true, 41L, 41L, 2, "ACTIVE", "AGENTSCOPE", 0, null, null);
+        com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor.ExecutionResult result =
+                new com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor.ExecutionResult(
+                        true, "SIDECAR", "python", "scripts/run.py", 0, false, 25L,
+                        "secret-stdout-payload", "secret-stderr-payload", false, false, null, null);
+
+        service.skillScriptExecution(
+                trace, agent, config, Map.of("message", "hello"), binding(), "scripts/run.py", 2, result, 25L);
+
+        ArgumentCaptor<RuntimeTraceSpanEntity> inserted = ArgumentCaptor.forClass(RuntimeTraceSpanEntity.class);
+        verify(spanMapper).insert(inserted.capture());
+        RuntimeTraceSpanEntity span = inserted.getValue();
+        assertEquals("SKILL_SCRIPT", span.getSpanType());
+        assertEquals("SUCCESS", span.getStatus());
+        JsonNode metadata = objectMapper.readTree(span.getMetadataJson());
+        assertEquals("scripts/run.py", metadata.path("scriptPath").asText());
+        assertEquals("secret-stdout-payload".length(), metadata.path("stdoutLength").asInt());
+        assertEquals("secret-stderr-payload".length(), metadata.path("stderrLength").asInt());
+        for (String payload : List.of(span.getInputSummary(), span.getOutputSummary(), span.getMetadataJson())) {
+            assertFalse(payload.contains("secret-stdout-payload"));
+            assertFalse(payload.contains("secret-stderr-payload"));
+        }
+    }
+
     private RuntimeAgentSkillBindingSnapshot binding() {
         RuntimeAgentSkillBindingSnapshot binding = RuntimeAgentSkillBindingSnapshot.builder()
                 .skillId(11L)

@@ -20,6 +20,13 @@ func TestConcurrentStartAndHeartbeatShutdownOrder(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/register"):
+			var regBody map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&regBody)
+			origins, _ := regBody["allowedOrigins"].([]any)
+			if len(origins) != 1 || origins[0] != "http://host" {
+				respond(w, 400, map[string]any{"message": "missing allowedOrigins"})
+				return
+			}
 			if registers.Add(1) == 1 {
 				close(registerEntered)
 				<-releaseRegister
@@ -35,13 +42,13 @@ func TestConcurrentStartAndHeartbeatShutdownOrder(t *testing.T) {
 			respond(w, 200, map[string]any{"instance": map[string]any{"instanceId": b["instanceId"]}})
 		case strings.HasSuffix(r.URL.Path, "/offline"):
 			offlines.Add(1)
-			respond(w, 200, map[string]any{"code": 200})
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			respond(w, 404, map[string]any{})
 		}
 	}))
 	defer server.Close()
-	c := mustClient(t, Options{RegistryURL: server.URL, ProjectCode: "demo", BaseURL: "http://host", AppKey: "key", AppSecret: "secret", HeartbeatInterval: 5 * time.Second}, Dependencies{})
+	c := mustClient(t, Options{RegistryURL: server.URL, ProjectCode: "demo", BaseURL: "http://host", AppKey: "key", AppSecret: "secret", HeartbeatInterval: 5 * time.Second, AllowedOrigins: []string{"http://host"}}, Dependencies{})
 	if err := c.MarkEmptyInventoryComplete(); err != nil {
 		t.Fatal(err)
 	}

@@ -8,7 +8,6 @@ import com.enterprise.ai.pipeline.document.artifact.DocumentArtifactStore;
 import com.enterprise.ai.pipeline.document.job.*;
 import com.enterprise.ai.pipeline.step.*;
 import com.enterprise.ai.repository.*;
-import com.enterprise.ai.security.impl.PermissionServiceImpl;
 import com.enterprise.ai.vector.*;
 import com.enterprise.ai.vector.impl.MilvusVectorService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -31,14 +30,11 @@ import static org.mockito.Mockito.*;
 @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="MILVUS_HOST",matches=".+")
 class KnowledgeFileRetirementIT {
     @Test
-    void deletionRecreationAndFailedCleanupPreserveCurrentDataAndRevokeOldPermissions() throws Exception {
+    void deletionRecreationAndFailedCleanupPreserveCurrentData() throws Exception {
         withStores(f -> {
-            f.importFile("file", "原始文件正文"); f.associations();
+            f.importFile("file", "原始文件正文");
             String retired=f.jdbc.queryForObject("SELECT vector_id FROM knowledge_chunk",String.class);
-            var permissions=new PermissionServiceImpl(f.session.getMapper(UserFilePermissionRepository.class),f.manager);
-            assertEquals(List.of("file"),permissions.getAccessibleFileIds("测试用户"));
             f.deletion.deleteFileById("file");
-            assertTrue(permissions.getAccessibleFileIds("测试用户").isEmpty());
             f.importFile("file", "重新创建后的正文");
             String current=f.jdbc.queryForObject("SELECT vector_id FROM knowledge_chunk",String.class);
             assertNotEquals(retired,current);
@@ -46,7 +42,6 @@ class KnowledgeFileRetirementIT {
             doThrow(new IllegalStateException("injected remote failure")).when(unavailable).deleteById(f.collection,retired);
             f.reclaimer(unavailable).reclaimPending(); f.assertVectors(Set.of(retired,current));
             f.makeDue(); f.reclaimer(f.remote).reclaimPending(); f.assertVectors(Set.of(current));
-            assertTrue(permissions.getAccessibleFileIds("测试用户").isEmpty());
             assertEquals("重新创建后的正文",f.jdbc.queryForObject("SELECT content FROM knowledge_chunk",String.class));
             // Exercise Milvus parsing with an actual historical identifier containing quotes and controls.
             String quoted="历史\\向量\" || id != \"\r\n\t",neighbor="neighbor";
@@ -60,20 +55,18 @@ class KnowledgeFileRetirementIT {
     @Test
     void replacementRollbackAndCompetingPublicationsKeepOneCommittedFileGeneration() throws Exception {
         withStores(f -> {
-            f.importFile("file", "替换前原始正文");f.associations();
+            f.importFile("file", "替换前原始正文");
             String old=f.jdbc.queryForObject("SELECT vector_id FROM knowledge_chunk",String.class);
             var first=f.replacement("first");var second=f.replacement("second");
             new VectorStoreStep(f.remote,f.store).process(first);new VectorStoreStep(f.remote,f.store).process(second);
             assertThrows(IllegalStateException.class,()->f.tx.executeWithoutResult(status->{f.metadata.process(first);throw new IllegalStateException("rollback after real SQL");}));
             assertFalse(first.isImportPublished());
             assertEquals("替换前原始正文",f.jdbc.queryForObject("SELECT content FROM knowledge_chunk",String.class));
-            assertEquals(1,f.jdbc.queryForObject("SELECT COUNT(*) FROM knowledge_user_file_permission",Integer.class));
             f.tx.executeWithoutResult(status->f.metadata.process(first));
             assertTrue(first.isImportPublished());
             assertThrows(PipelineException.class,()->f.tx.executeWithoutResult(status->f.metadata.process(second)));
             assertEquals("COMPLETED",f.jdbc.queryForObject("SELECT status FROM knowledge_document_import_job WHERE job_id='first'",String.class));
             assertEquals("CANCELLED",f.jdbc.queryForObject("SELECT status FROM knowledge_document_import_job WHERE job_id='second'",String.class));
-            assertEquals(0,f.jdbc.queryForObject("SELECT COUNT(*) FROM knowledge_user_file_permission",Integer.class));
             assertEquals("新解析正文first",f.jdbc.queryForObject("SELECT content FROM knowledge_chunk",String.class));
             f.reclaimer(f.remote).reclaimPending();f.assertVectors(Set.copyOf(first.getVectorIds()));
             assertNotEquals(old,first.getVectorIds().get(0));
@@ -135,13 +128,12 @@ class KnowledgeFileRetirementIT {
         final DocumentIndexExecutionStore store;final KnowledgeFileDeletionService deletion;final MetadataPersistStep metadata;final KnowledgeIndexWriteService writer;
         Fixture(KnowledgePublicationMysqlDatabase source,String collection,MilvusServiceClient client,MilvusVectorService remote)throws Exception {
             this.collection=collection;this.client=client;this.remote=remote;jdbc=new JdbcTemplate(source);session=KnowledgeWriteLifecycleIT.session(source);
-            session.getConfiguration().addMapper(UserFilePermissionRepository.class);
             manager=new DataSourceTransactionManager(source);tx=new TransactionTemplate(manager);store=KnowledgeIndexTestSupport.executions(session,manager);
             deletion=new KnowledgeFileDeletionService(session.getMapper(KnowledgeBaseRepository.class),session.getMapper(FileInfoRepository.class),session.getMapper(ChunkRepository.class),
                     session.getMapper(DocumentImportJobRepository.class),session.getMapper(DocumentIndexExecutionRepository.class),store,mock(DocumentArtifactStore.class),
-                    session.getMapper(UserFilePermissionRepository.class),manager);
+                    manager);
             metadata=new MetadataPersistStep(session.getMapper(KnowledgeBaseRepository.class),session.getMapper(FileInfoRepository.class),session.getMapper(ChunkRepository.class),
-                    new ObjectMapper(),new DocumentImportPublicationGuard(session.getMapper(DocumentImportJobRepository.class),store,deletion, org.mockito.Mockito.mock(com.enterprise.ai.service.impl.KnowledgeFileReadAccessService.class)));
+                    new ObjectMapper(),new DocumentImportPublicationGuard(session.getMapper(DocumentImportJobRepository.class),store,deletion));
             var embedding=mock(EmbeddingService.class);when(embedding.embedBatch(anyString(),anyList())).thenReturn(List.of(List.of(1f,0f)));
             writer=new KnowledgeIndexWriteService(new KnowledgeBaseLookup(session.getMapper(KnowledgeBaseRepository.class)),session.getMapper(FileInfoRepository.class),session.getMapper(ChunkRepository.class),
                     embedding,new VectorStoreStep(remote,store),metadata,store,manager);
@@ -149,9 +141,6 @@ class KnowledgeFileRetirementIT {
             assertEquals("真实文件退场测试",jdbc.queryForObject("SELECT name FROM knowledge_base",String.class));
         }
         void importFile(String file,String content) {var request=new KnowledgeImportRequest();request.setKnowledgeBaseCode("kb");request.setFileId(file);request.setFileName("文件退场测试.txt");request.setChunks(List.of(content));writer.importChunks(request);}
-        void associations() {
-            jdbc.update("INSERT INTO knowledge_user_file_permission(user_id,file_id) VALUES ('测试用户','file')");
-        }
         PipelineContext replacement(String job) {
             String lease=UUID.randomUUID().toString(),file="new-"+job;Long original=jdbc.queryForObject("SELECT id FROM knowledge_file_info WHERE file_id='file'",Long.class);
             String generation=jdbc.queryForObject("SELECT record_generation FROM knowledge_file_info WHERE file_id='file'",String.class);

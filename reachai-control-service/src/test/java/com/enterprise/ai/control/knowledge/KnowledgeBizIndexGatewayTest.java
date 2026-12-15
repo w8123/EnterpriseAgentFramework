@@ -76,39 +76,6 @@ class KnowledgeBizIndexGatewayTest {
     }
 
     @Test
-    void streamsMultipartToTemporaryFileSignsExactBytesAndCleansUp() throws Exception {
-        AtomicReference<CapturedRequest> captured = new AtomicReference<>();
-        HttpServer server = server(captured);
-        try {
-            KnowledgeBizIndexGateway gateway = gateway(server, 1_048_576);
-            MockMultipartFile attachment = new MockMultipartFile(
-                    "attachments",
-                    "unsafe\r\nname.txt",
-                    "text/plain",
-                    "attachment-body".getBytes(StandardCharsets.UTF_8));
-
-            gateway.exchangeMultipart(
-                    KnowledgeBizIndexGateway.INTERNAL_ROOT + "/contracts/upsert",
-                    "default",
-                    "42",
-                    "{\"bizId\":\"C-1\",\"fields\":{\"name\":\"demo\"}}",
-                    List.of(attachment));
-
-            CapturedRequest request = captured.get();
-            verifySignature(request);
-            String multipart = new String(request.body(), StandardCharsets.UTF_8);
-            assertTrue(multipart.contains("name=\"data\""));
-            assertTrue(multipart.contains("attachment-body"));
-            assertTrue(!multipart.contains("unsafe\r\nname"));
-            try (var files = Files.list(temporaryDirectory)) {
-                assertEquals(0, files.count(), "signed multipart temp file must be removed");
-            }
-        } finally {
-            server.stop(0);
-        }
-    }
-
-    @Test
     void streamsSignedDocumentImportMultipartWithAuthorizationScope() throws Exception {
         AtomicReference<CapturedRequest> captured = new AtomicReference<>();
         HttpServer server = server(captured);

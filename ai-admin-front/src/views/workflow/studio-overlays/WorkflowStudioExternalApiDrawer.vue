@@ -111,8 +111,8 @@
               为不同业务系统或环境签发独立命名的 API Key，支持过期时间、单 Key 每分钟限流配额与单独吊销；所有 Key 共享上方「API 开放状态」总开关。
             </div>
           </div>
-          <el-tag size="small" effect="plain" type="info">
-            有效 {{ activeKeysCount }} / 20
+          <el-tag size="small" effect="plain" :type="keysLoadError ? 'danger' : 'info'">
+            {{ keysLoadError ? '加载失败' : `有效 ${activeKeysCount} / 20` }}
           </el-tag>
         </div>
 
@@ -156,7 +156,20 @@
           </LiquidGlassButton>
         </div>
 
-        <div v-if="apiKeys.length > 0" class="ext-api-key-list">
+        <div v-if="keysLoadError" class="ext-api-keys-error">
+          <LiquidGlassNotice
+            type="error"
+            :title="keysLoadError"
+            source="backdrop"
+          >
+            <template #actions>
+              <LiquidGlassButton size="small" :loading="keysLoading" @click="reloadApiKeys">
+                重试
+              </LiquidGlassButton>
+            </template>
+          </LiquidGlassNotice>
+        </div>
+        <div v-else-if="apiKeys.length > 0" class="ext-api-key-list">
           <div v-for="item in apiKeys" :key="item.keyId" class="ext-api-key-row">
             <div class="ext-api-key-main">
               <div class="ext-api-key-title-line">
@@ -437,6 +450,8 @@ const toggling = ref(false)
 const rotating = ref(false)
 const access = ref<WorkflowExternalApiAccess | null>(null)
 const apiKeys = ref<WorkflowExternalApiKey[]>([])
+const keysLoadError = ref('')
+const keysLoading = ref(false)
 const newKeyName = ref('')
 const newKeyExpiresDays = ref<number | undefined>(undefined)
 const newKeyRateLimit = ref<number | undefined>(undefined)
@@ -449,6 +464,7 @@ const activeExampleTab = ref('run')
 const activeKeysCount = computed(() => apiKeys.value.filter((k) => k.active).length)
 
 let requestGeneration = 0
+let keysRequestGeneration = 0
 
 const displayWorkflowName = computed(
   () => access.value?.workflowName || props.workflowName || props.workflowId || '-',
@@ -542,7 +558,9 @@ watch(
       revealedSecret.value = null
       includeSecretInExamples.value = false
       access.value = null
+      apiKeys.value = []
       loadError.value = ''
+      keysLoadError.value = ''
     }
     if (isOpen && wfId) {
       void loadAccess()
@@ -554,22 +572,59 @@ watch(
 async function loadAccess() {
   if (!props.workflowId) return
   const generation = ++requestGeneration
+  const keysGen = ++keysRequestGeneration
+  const targetWorkflowId = props.workflowId
   loading.value = true
+  keysLoading.value = false
   loadError.value = ''
+  keysLoadError.value = ''
   try {
-    const [accessRes, keysRes] = await Promise.all([
-      getWorkflowExternalApiAccess(props.workflowId),
-      listWorkflowExternalApiKeys(props.workflowId).catch(() => ({ data: [] as WorkflowExternalApiKey[] })),
+    const [accessOutcome, keysOutcome] = await Promise.allSettled([
+      getWorkflowExternalApiAccess(targetWorkflowId),
+      listWorkflowExternalApiKeys(targetWorkflowId),
     ])
-    if (generation !== requestGeneration) return
-    access.value = accessRes.data
-    apiKeys.value = Array.isArray(keysRes.data) ? keysRes.data : []
+    if (generation !== requestGeneration || props.workflowId !== targetWorkflowId) return
+    if (accessOutcome.status === 'rejected') {
+      throw accessOutcome.reason
+    }
+    access.value = accessOutcome.value.data
+    if (keysGen === keysRequestGeneration) {
+      if (keysOutcome.status === 'fulfilled') {
+        apiKeys.value = Array.isArray(keysOutcome.value.data) ? keysOutcome.value.data : []
+        keysLoadError.value = ''
+      } else {
+        apiKeys.value = []
+        keysLoadError.value = extractErrorMessage(keysOutcome.reason, '加载命名 API Key 列表失败')
+      }
+    }
   } catch (err) {
     if (generation !== requestGeneration) return
     loadError.value = extractErrorMessage(err, '加载对外 API 配置失败')
   } finally {
     if (generation === requestGeneration) {
       loading.value = false
+    }
+  }
+}
+
+async function reloadApiKeys() {
+  if (!props.workflowId || keysLoading.value) return
+  const keysGen = ++keysRequestGeneration
+  const targetWorkflowId = props.workflowId
+  keysLoading.value = true
+  keysLoadError.value = ''
+  try {
+    const res = await listWorkflowExternalApiKeys(targetWorkflowId)
+    if (keysGen !== keysRequestGeneration || props.workflowId !== targetWorkflowId) return
+    apiKeys.value = Array.isArray(res.data) ? res.data : []
+    keysLoadError.value = ''
+  } catch (err) {
+    if (keysGen !== keysRequestGeneration || props.workflowId !== targetWorkflowId) return
+    apiKeys.value = []
+    keysLoadError.value = extractErrorMessage(err, '加载命名 API Key 列表失败')
+  } finally {
+    if (keysGen === keysRequestGeneration) {
+      keysLoading.value = false
     }
   }
 }
@@ -650,6 +705,7 @@ async function handleCreateKey() {
       rateLimitPerMinute: newKeyRateLimit.value ?? null,
     })
     apiKeys.value = [res.data.key, ...apiKeys.value]
+    keysLoadError.value = ''
     revealedSecret.value = res.data.secret
     newKeyName.value = ''
     newKeyExpiresDays.value = undefined
@@ -703,6 +759,8 @@ function keyStatusTagType(item: WorkflowExternalApiKey): 'success' | 'danger' | 
 
 function handleClosed() {
   requestGeneration += 1
+  keysRequestGeneration += 1
+  keysLoading.value = false
   dismissRevealedSecret()
 }
 
@@ -861,6 +919,11 @@ function extractErrorMessage(err: unknown, fallback: string) {
 .ext-api-secret-input :deep(input) {
   font-family: 'JetBrains Mono', Consolas, Monaco, 'Courier New', monospace;
   font-size: 12px;
+}
+
+.ext-api-keys-error {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-divider);
 }
 
 .ext-api-empty-secret {

@@ -31,6 +31,9 @@ class WorkflowRunOptions:
     callback_url: str | None = None
     callback_secret: str | None = field(default=None, repr=False)
     webhook_format: str | None = None
+    conversation_id: str | None = None
+    interrupt_before: list[str] | None = None
+    interrupt_after: list[str] | None = None
 
 
 @dataclass
@@ -54,6 +57,8 @@ class WorkflowExecutionResult:
     error_message: str | None = None
     idempotency_key: str | None = None
     business_key: str | None = None
+    conversation_id: str | None = None
+    conversation_variables: dict[str, Any] | None = None
     raw: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -62,6 +67,7 @@ class WorkflowExecutionResult:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> WorkflowExecutionResult:
+        conv_vars = data.get("conversationVariables")
         return cls(
             execution_id=str(data.get("executionId", "")),
             trace_id=data.get("traceId"),
@@ -82,6 +88,8 @@ class WorkflowExecutionResult:
             error_message=data.get("errorMessage"),
             idempotency_key=data.get("idempotencyKey"),
             business_key=data.get("businessKey"),
+            conversation_id=data.get("conversationId"),
+            conversation_variables=dict(conv_vars) if isinstance(conv_vars, dict) else None,
             raw=dict(data),
         )
 
@@ -91,6 +99,8 @@ class WorkflowStreamEvent:
     event: str
     data: dict[str, Any]
     text: str | None = None
+    reasoning: str | None = None
+    progress: dict[str, Any] | None = None
     result: WorkflowExecutionResult | None = None
 
 
@@ -195,6 +205,12 @@ class ReachWorkflowClient:
             body["callbackSecret"] = opts.callback_secret.strip()
         if opts.webhook_format:
             body["webhookFormat"] = opts.webhook_format.strip()
+        if opts.conversation_id:
+            body["conversationId"] = opts.conversation_id.strip()
+        if opts.interrupt_before:
+            body["interruptBefore"] = [str(n).strip() for n in opts.interrupt_before if str(n).strip()]
+        if opts.interrupt_after:
+            body["interruptAfter"] = [str(n).strip() for n in opts.interrupt_after if str(n).strip()]
         return body
 
     async def _request_json(self, method: str, suffix: str, payload: dict[str, Any] | None = None) -> Any:
@@ -266,12 +282,21 @@ class ReachWorkflowClient:
         if not isinstance(parsed, dict):
             parsed = {"raw": parsed}
         text = parsed.get("text") if event_name in ("message.delta", "node.output.delta") else None
+        reasoning = parsed.get("text") if event_name == "node.reasoning.delta" else None
+        progress = dict(parsed) if event_name == "node.progress" else None
         result = (
             WorkflowExecutionResult.from_dict(parsed)
             if event_name in ("execution.completed", "execution.waiting", "execution.cancelled", "execution.failed")
             else None
         )
-        return WorkflowStreamEvent(event=event_name, data=parsed, text=text, result=result)
+        return WorkflowStreamEvent(
+            event=event_name,
+            data=parsed,
+            text=text,
+            reasoning=reasoning,
+            progress=progress,
+            result=result,
+        )
 
     async def get(self, execution_id: str) -> WorkflowExecutionResult:
         if not _EXECUTION_ID_RE.fullmatch(execution_id):
@@ -292,6 +317,140 @@ class ReachWorkflowClient:
         if not _EXECUTION_ID_RE.fullmatch(execution_id):
             raise ValueError("invalid execution_id")
         data = await self._request_json("GET", f"/executions/{execution_id}/trace")
+        return data if isinstance(data, dict) else {}
+
+    async def list_checkpoints(self, execution_id: str) -> list[dict[str, Any]]:
+        if not _EXECUTION_ID_RE.fullmatch(execution_id):
+            raise ValueError("invalid execution_id")
+        data = await self._request_json("GET", f"/executions/{execution_id}/checkpoints")
+        if isinstance(data, list):
+            return [item for item in data if isinstance(item, dict)]
+        items = data.get("items", []) if isinstance(data, dict) else []
+        return [item for item in items if isinstance(item, dict)]
+
+    async def get_checkpoint(self, execution_id: str, checkpoint_id: str) -> dict[str, Any]:
+        if not _EXECUTION_ID_RE.fullmatch(execution_id) or not _EXECUTION_ID_RE.fullmatch(checkpoint_id):
+            raise ValueError("invalid execution_id or checkpoint_id")
+        data = await self._request_json("GET", f"/executions/{execution_id}/checkpoints/{checkpoint_id}")
+        return data if isinstance(data, dict) else {}
+
+    async def update_state(
+        self,
+        execution_id: str,
+        *,
+        checkpoint_id: str | None = None,
+        as_node: str | None = None,
+        resume_node_id: str | None = None,
+        actor_id: str | None = None,
+        values: dict[str, Any] | None = None,
+        conversation_variables: dict[str, Any] | None = None,
+        node_outputs: dict[str, Any] | None = None,
+        fork_and_run: bool = False,
+        allow_side_effect_replay: bool = False,
+        interrupt_before: list[str] | None = None,
+        interrupt_after: list[str] | None = None,
+    ) -> dict[str, Any]:
+        if not _EXECUTION_ID_RE.fullmatch(execution_id):
+            raise ValueError("invalid execution_id")
+        body: dict[str, Any] = {
+            "forkAndRun": bool(fork_and_run),
+            "allowSideEffectReplay": bool(allow_side_effect_replay),
+        }
+        if checkpoint_id:
+            body["checkpointId"] = checkpoint_id
+        if as_node:
+            body["asNode"] = as_node
+        if resume_node_id:
+            body["resumeNodeId"] = resume_node_id
+        if actor_id:
+            body["actorId"] = actor_id
+        if values is not None:
+            body["values"] = dict(values)
+        if conversation_variables is not None:
+            body["conversationVariables"] = dict(conversation_variables)
+        if node_outputs is not None:
+            body["nodeOutputs"] = dict(node_outputs)
+        if interrupt_before:
+            body["interruptBefore"] = list(interrupt_before)
+        if interrupt_after:
+            body["interruptAfter"] = list(interrupt_after)
+        data = await self._request_json("POST", f"/executions/{execution_id}/state", body)
+        result = dict(data) if isinstance(data, dict) else {}
+        if isinstance(result.get("forkedExecution"), dict):
+            result["forked_execution"] = WorkflowExecutionResult.from_dict(result["forkedExecution"])
+        return result
+
+    async def recover(
+        self,
+        execution_id: str,
+        *,
+        checkpoint_id: str | None = None,
+        actor_id: str | None = None,
+        allow_side_effect_replay: bool = False,
+        interrupt_before: list[str] | None = None,
+        interrupt_after: list[str] | None = None,
+    ) -> WorkflowExecutionResult:
+        if not _EXECUTION_ID_RE.fullmatch(execution_id):
+            raise ValueError("invalid execution_id")
+        body: dict[str, Any] = {"allowSideEffectReplay": bool(allow_side_effect_replay)}
+        if checkpoint_id:
+            body["checkpointId"] = checkpoint_id
+        if actor_id:
+            body["actorId"] = actor_id
+        if interrupt_before:
+            body["interruptBefore"] = list(interrupt_before)
+        if interrupt_after:
+            body["interruptAfter"] = list(interrupt_after)
+        data = await self._request_json("POST", f"/executions/{execution_id}/recover", body)
+        return WorkflowExecutionResult.from_dict(data)
+
+    async def submit_feedback(
+        self,
+        execution_id: str,
+        key: str,
+        *,
+        score: float | None = None,
+        value: str | None = None,
+        comment: str | None = None,
+        source: str | None = None,
+        actor_id: str | None = None,
+        correction: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if not _EXECUTION_ID_RE.fullmatch(execution_id):
+            raise ValueError("invalid execution_id")
+        if not key or not key.strip():
+            raise ValueError("feedback key is required")
+        body: dict[str, Any] = {"key": key.strip()}
+        if score is not None:
+            body["score"] = float(score)
+        if value is not None:
+            body["value"] = value
+        if comment is not None:
+            body["comment"] = comment
+        if source is not None:
+            body["source"] = source
+        if actor_id is not None:
+            body["actorId"] = actor_id
+        if correction is not None:
+            body["correction"] = dict(correction)
+        data = await self._request_json("POST", f"/executions/{execution_id}/feedback", body)
+        return data if isinstance(data, dict) else {}
+
+    async def list_feedback(self, execution_id: str) -> list[dict[str, Any]]:
+        if not _EXECUTION_ID_RE.fullmatch(execution_id):
+            raise ValueError("invalid execution_id")
+        data = await self._request_json("GET", f"/executions/{execution_id}/feedback")
+        if isinstance(data, list):
+            return [item for item in data if isinstance(item, dict)]
+        items = data.get("items", []) if isinstance(data, dict) else []
+        return [item for item in items if isinstance(item, dict)]
+
+    async def append_client_spans(self, execution_id: str, spans: list[dict[str, Any]]) -> dict[str, Any]:
+        if not _EXECUTION_ID_RE.fullmatch(execution_id):
+            raise ValueError("invalid execution_id")
+        if not spans or len(spans) > 64:
+            raise ValueError("spans must contain 1..64 items")
+        data = await self._request_json("POST", f"/executions/{execution_id}/spans", {"spans": list(spans)})
         return data if isinstance(data, dict) else {}
 
     async def signal(
@@ -370,6 +529,9 @@ class ReachWorkflowClient:
                 callback_url=base_options.callback_url if base_options else None,
                 callback_secret=base_options.callback_secret if base_options else None,
                 webhook_format=base_options.webhook_format if base_options else None,
+                conversation_id=base_options.conversation_id if base_options else None,
+                interrupt_before=list(base_options.interrupt_before) if base_options and base_options.interrupt_before else None,
+                interrupt_after=list(base_options.interrupt_after) if base_options and base_options.interrupt_after else None,
             )
             async with sem:
                 try:
@@ -428,6 +590,7 @@ class ReachGraph:
         self._exit_node_ids: list[str] = []
         self._input_fields: list[dict[str, Any]] = []
         self._explicit_input_schema: dict[str, Any] | None = None
+        self._state_reducers: dict[str, str] = {}
         self._env: dict[str, Any] = {}
         self._conversation_variables: list[dict[str, Any]] = []
         self._nodes: list[dict[str, Any]] = []
@@ -507,6 +670,127 @@ class ReachGraph:
         self._nodes.append(node)
         return self
 
+    def node(
+        self,
+        node_id: str,
+        node_type: str,
+        config: dict[str, Any] | None = None,
+        *,
+        name: str | None = None,
+        ref: dict[str, Any] | None = None,
+    ) -> ReachGraph:
+        return self._add_node(node_id, node_type.strip().upper(), dict(config) if config else {}, name=name, ref=ref)
+
+    def _require_current_node(self) -> dict[str, Any]:
+        if not self._nodes:
+            raise RuntimeError("No current node. Call a node builder method first.")
+        return self._nodes[-1]
+
+    def node_name(self, name: str) -> ReachGraph:
+        node = self._require_current_node()
+        if name and name.strip():
+            node["name"] = name.strip()
+        return self
+
+    def node_description(self, description: str) -> ReachGraph:
+        node = self._require_current_node()
+        if description and description.strip():
+            node["description"] = description.strip()
+        return self
+
+    def output_alias(self, alias: str) -> ReachGraph:
+        node = self._require_current_node()
+        if alias and alias.strip():
+            node["config"]["outputAlias"] = alias.strip()
+        return self
+
+    def config(self, key: str, value: Any) -> ReachGraph:
+        if not key or not key.strip():
+            raise ValueError("config key is required")
+        node = self._require_current_node()
+        node["config"][key.strip()] = value
+        return self
+
+    def retry(self, max_attempts: int = 2, backoff_ms: int = 500) -> ReachGraph:
+        node = self._require_current_node()
+        node["retry"] = {
+            "enabled": True,
+            "maxAttempts": int(max_attempts),
+            "backoffMs": int(backoff_ms),
+        }
+        return self
+
+    def timeout_ms(self, timeout_ms: int) -> ReachGraph:
+        node = self._require_current_node()
+        policy = dict(node.get("errorPolicy") or {})
+        policy["timeoutMs"] = int(timeout_ms)
+        node["errorPolicy"] = policy
+        return self
+
+    def error_policy(
+        self,
+        strategy: str,
+        fallback_node_id: str | None = None,
+        default_output: dict[str, Any] | None = None,
+    ) -> ReachGraph:
+        if not strategy or not strategy.strip():
+            raise ValueError("error_policy strategy is required")
+        node = self._require_current_node()
+        policy = dict(node.get("errorPolicy") or {})
+        policy["strategy"] = strategy.strip().upper()
+        if fallback_node_id and fallback_node_id.strip():
+            policy["fallbackNodeId"] = fallback_node_id.strip()
+        if default_output is not None:
+            policy["defaultOutput"] = dict(default_output)
+        node["errorPolicy"] = policy
+        return self
+
+    def error_continue(self, default_output: dict[str, Any] | None = None) -> ReachGraph:
+        return self.error_policy("CONTINUE", default_output=default_output if default_output is not None else {})
+
+    def error_fallback(self, fallback_node_id: str) -> ReachGraph:
+        if not fallback_node_id or not fallback_node_id.strip():
+            raise ValueError("fallback_node_id is required")
+        return self.error_policy("FALLBACK", fallback_node_id=fallback_node_id.strip())
+
+    def file_input(
+        self,
+        node_id: str,
+        source_expression: str = "params.file",
+        *,
+        output_alias: str | None = None,
+        name: str | None = None,
+        **extra_config: Any,
+    ) -> ReachGraph:
+        cfg: dict[str, Any] = {"sourceExpression": source_expression or "params.file"}
+        for key, val in extra_config.items():
+            if val is not None:
+                cfg[key] = val
+        if output_alias:
+            cfg["outputAlias"] = output_alias
+        return self._add_node(node_id, "FILE_INPUT", cfg, name=name)
+
+    def file_output(
+        self,
+        node_id: str,
+        file_name: str = "report.txt",
+        source_expression: str = "lastOutput",
+        *,
+        output_alias: str | None = None,
+        name: str | None = None,
+        **extra_config: Any,
+    ) -> ReachGraph:
+        cfg: dict[str, Any] = {
+            "fileName": file_name or "report.txt",
+            "sourceExpression": source_expression or "lastOutput",
+        }
+        for key, val in extra_config.items():
+            if val is not None:
+                cfg[key] = val
+        if output_alias:
+            cfg["outputAlias"] = output_alias
+        return self._add_node(node_id, "FILE_OUTPUT", cfg, name=name)
+
     def user_input(
         self,
         node_id: str,
@@ -524,7 +808,7 @@ class ReachGraph:
     def llm(
         self,
         node_id: str,
-        user_prompt: str,
+        user_prompt: str = "{{ input }}",
         *,
         system_prompt: str | None = None,
         model_instance_id: str | None = None,
@@ -532,6 +816,12 @@ class ReachGraph:
         output_schema: list[dict[str, Any]] | None = None,
         structured_output: bool | None = None,
         strict_json_schema: bool = False,
+        schema_repair_retries: int | None = None,
+        stream_reasoning: bool | None = None,
+        memory_enabled: bool | None = None,
+        memory_window_size: int | None = None,
+        prompt_template_mode: str | None = None,
+        messages: list[dict[str, Any]] | None = None,
         output_alias: str | None = None,
         context_variables: list[str] | None = None,
         agent_tools: list[str | dict[str, Any]] | None = None,
@@ -550,14 +840,31 @@ class ReachGraph:
         if output_schema:
             cfg["outputFormat"] = "json"
             cfg["structuredOutput"] = True
-            cfg["strictJsonSchema"] = strict_json_schema
+            cfg["strictJsonSchema"] = bool(strict_json_schema)
             cfg["outputSchema"] = list(output_schema)
         elif structured_output is not None:
             cfg["structuredOutput"] = structured_output
             if structured_output:
                 cfg["outputFormat"] = "json"
-            if strict_json_schema:
+                cfg["strictJsonSchema"] = bool(strict_json_schema)
+            elif strict_json_schema:
                 cfg["strictJsonSchema"] = True
+        if schema_repair_retries is not None:
+            cfg["schemaRepairRetries"] = max(0, min(2, int(schema_repair_retries)))
+        if stream_reasoning is not None:
+            cfg["streamReasoning"] = bool(stream_reasoning)
+        if memory_enabled is not None:
+            cfg["memoryEnabled"] = bool(memory_enabled)
+            if memory_enabled and memory_window_size is not None:
+                cfg["memoryWindowSize"] = max(1, min(20, int(memory_window_size)))
+        elif memory_window_size is not None:
+            cfg["memoryWindowSize"] = max(1, min(20, int(memory_window_size)))
+        if prompt_template_mode:
+            cfg["promptTemplateMode"] = "simple" if prompt_template_mode.strip().lower() == "simple" else "messages"
+        if messages:
+            cfg["messages"] = [dict(m) for m in messages if isinstance(m, dict)]
+            if "promptTemplateMode" not in cfg:
+                cfg["promptTemplateMode"] = "messages"
         if output_alias:
             cfg["outputAlias"] = output_alias
         if context_variables:
@@ -584,6 +891,10 @@ class ReachGraph:
         evidence_policy: str | None = None,
         metadata_filters: list[dict[str, Any]] | None = None,
         metadata_filter_logic: str | None = None,
+        context_window_chunks: int | None = None,
+        query_rewrite_enabled: bool | None = None,
+        max_rewrite_queries: int | None = None,
+        query_rewrite_model_instance_id: str | None = None,
         output_alias: str | None = None,
         name: str | None = None,
     ) -> ReachGraph:
@@ -611,6 +922,18 @@ class ReachGraph:
                 cfg["metadataFilterLogic"] = metadata_filter_logic.upper()
         elif metadata_filter_logic:
             cfg["metadataFilterLogic"] = metadata_filter_logic.upper()
+        if context_window_chunks is not None:
+            if context_window_chunks < 0 or context_window_chunks > 3:
+                raise ValueError("context_window_chunks must be between 0 and 3")
+            cfg["contextWindowChunks"] = int(context_window_chunks)
+        if query_rewrite_enabled is not None:
+            cfg["queryRewriteEnabled"] = bool(query_rewrite_enabled)
+        if max_rewrite_queries is not None:
+            if max_rewrite_queries < 1 or max_rewrite_queries > 4:
+                raise ValueError("max_rewrite_queries must be between 1 and 4")
+            cfg["maxRewriteQueries"] = int(max_rewrite_queries)
+        if query_rewrite_model_instance_id and query_rewrite_model_instance_id.strip():
+            cfg["queryRewriteModelInstanceId"] = query_rewrite_model_instance_id.strip()
         if output_alias:
             cfg["outputAlias"] = output_alias
         return self._add_node(node_id, "KNOWLEDGE_RETRIEVAL", cfg, name=name)
@@ -770,6 +1093,7 @@ class ReachGraph:
         model_instance_id: str | None = None,
         system_prompt: str | None = None,
         user_prompt: str | None = None,
+        model_params: dict[str, Any] | None = None,
         output_alias: str | None = None,
         name: str | None = None,
     ) -> ReachGraph:
@@ -784,6 +1108,8 @@ class ReachGraph:
             cfg["systemPrompt"] = system_prompt
         if user_prompt:
             cfg["userPrompt"] = user_prompt
+        if model_params:
+            cfg["modelParams"] = dict(model_params)
         if output_alias:
             cfg["outputAlias"] = output_alias
         return self._add_node(node_id, "PARAMETER_EXTRACT", cfg, name=name)
@@ -1053,6 +1379,43 @@ class ReachGraph:
             cfg["outputAlias"] = output_alias
         return self._add_node(node_id, "PARALLEL", cfg, name=name)
 
+    def dynamic_parallel(
+        self,
+        node_id: str,
+        items_expression: str,
+        *,
+        item_alias: str = "item",
+        index_alias: str = "index",
+        max_items: int = 32,
+        max_concurrency: int = 4,
+        failure_mode: str = "FAIL_FAST",
+        join_node_id: str | None = None,
+        output_alias: str | None = None,
+        name: str | None = None,
+    ) -> ReachGraph:
+        cfg: dict[str, Any] = {
+            "mode": "DYNAMIC_MAP",
+            "itemsExpression": items_expression,
+            "itemAlias": item_alias,
+            "indexAlias": index_alias,
+            "maxItems": max(1, min(64, int(max_items))),
+            "maxConcurrency": max(1, min(8, int(max_concurrency))),
+            "failureMode": failure_mode.upper(),
+        }
+        if join_node_id:
+            cfg["joinNodeId"] = join_node_id
+        if output_alias:
+            cfg["outputAlias"] = output_alias
+        return self._add_node(node_id, "PARALLEL", cfg, name=name)
+
+    def state_reducer(self, field_name: str, reducer: str) -> ReachGraph:
+        if not field_name or not field_name.strip():
+            raise ValueError("field_name is required")
+        if not reducer or not reducer.strip():
+            raise ValueError("reducer is required")
+        self._state_reducers[field_name.strip()] = reducer.strip().lower()
+        return self
+
     def sub_workflow(
         self,
         node_id: str,
@@ -1061,11 +1424,14 @@ class ReachGraph:
         name: str | None = None,
         *,
         version_id: int | None = None,
+        allow_pause: bool = False,
         output_alias: str | None = None,
     ) -> ReachGraph:
         cfg: dict[str, Any] = {"workflowId": target_workflow_id, "inputs": dict(inputs) if inputs else {}}
         if version_id is not None:
             cfg["versionId"] = version_id
+        if allow_pause:
+            cfg["allowPause"] = True
         if output_alias:
             cfg["outputAlias"] = output_alias
         return self._add_node(node_id, "SUB_WORKFLOW", cfg, name=name)
@@ -1084,8 +1450,10 @@ class ReachGraph:
         allow_runner_approve: bool | None = None,
         timeout_seconds: int | None = None,
         on_timeout: str | None = None,
+        default_route: str | None = None,
         notify_webhook_format: str | None = None,
         notify_webhook_url: str | None = None,
+        notify_webhook_secret: str | None = None,
         output_alias: str | None = None,
     ) -> ReachGraph:
         users = list(approver_users) if approver_users else (list(assignees) if assignees else [])
@@ -1108,10 +1476,14 @@ class ReachGraph:
             cfg["timeoutSeconds"] = timeout_seconds
         if on_timeout:
             cfg["onTimeout"] = on_timeout
+        if default_route and default_route.strip():
+            cfg["defaultRoute"] = default_route.strip()
         if notify_webhook_format:
             cfg["notifyWebhookFormat"] = notify_webhook_format.lower()
         if notify_webhook_url:
             cfg["notifyWebhookUrl"] = notify_webhook_url
+        if notify_webhook_secret:
+            cfg["notifyWebhookSecret"] = notify_webhook_secret
         if output_alias:
             cfg["outputAlias"] = output_alias
         return self._add_node(node_id, "HUMAN_APPROVAL", cfg, name=name)
@@ -1129,6 +1501,8 @@ class ReachGraph:
         actions: list[Any] | None = None,
         protected_action: str | None = None,
         data_expression: str | None = None,
+        binding: dict[str, Any] | None = None,
+        data_sources: dict[str, Any] | None = None,
         render_schema: dict[str, Any] | None = None,
         blocking: bool | None = None,
         presentation_mode: str | None = None,
@@ -1152,6 +1526,10 @@ class ReachGraph:
             cfg["protectedAction"] = protected_action
         if data_expression:
             cfg["dataExpression"] = data_expression
+        if binding:
+            cfg["binding"] = dict(binding)
+        if data_sources:
+            cfg["dataSources"] = dict(data_sources)
         if render_schema:
             cfg["renderSchema"] = dict(render_schema)
         if blocking is not None:
@@ -1161,6 +1539,33 @@ class ReachGraph:
         if output_alias:
             cfg["outputAlias"] = output_alias
         return self._add_node(node_id, "INTERACTION", cfg, name=name)
+
+    def review_edit(
+        self,
+        node_id: str,
+        title: str,
+        data_expression: str | None = None,
+        fields: list[dict[str, Any]] | None = None,
+        *,
+        message: str | None = None,
+        blocking: bool | None = None,
+        presentation_mode: str | None = None,
+        output_alias: str | None = None,
+        name: str | None = None,
+    ) -> ReachGraph:
+        """Declares an INTERACTION(REVIEW_EDIT) form pre-populated from data_expression."""
+        return self.interaction(
+            node_id,
+            "REVIEW_EDIT",
+            title=title,
+            message=message,
+            fields=fields,
+            data_expression=data_expression,
+            blocking=blocking,
+            presentation_mode=presentation_mode,
+            output_alias=output_alias,
+            name=name,
+        )
 
     def page_action(
         self,
@@ -1212,14 +1617,33 @@ class ReachGraph:
             cfg["outputAlias"] = output_alias
         return self._add_node(node_id, "ANSWER", cfg, name=name)
 
-    def edge(self, src: str, dst: str, condition: str = "always", priority: int | None = None) -> ReachGraph:
+    def edge(
+        self,
+        src: str,
+        dst: str,
+        condition: str = "always",
+        priority: int | None = None,
+        *,
+        allow_loop: bool = False,
+        max_traversals: int | None = None,
+    ) -> ReachGraph:
         item: dict[str, Any] = {"from": src, "to": dst, "condition": condition}
         if priority is not None:
             item["priority"] = priority
         if condition.startswith("route:"):
             item["sourceHandle"] = condition[6:]
+        if allow_loop:
+            item["allowLoop"] = True
+            if max_traversals is not None:
+                item["maxTraversals"] = max(1, min(32, int(max_traversals)))
         self._edges.append(item)
         return self
+
+    def cyclic_edge(self, src: str, dst: str, condition: str = "always", max_traversals: int = 5) -> ReachGraph:
+        return self.edge(src, dst, condition, allow_loop=True, max_traversals=max_traversals)
+
+    def loop_edge(self, src: str, dst: str, condition: str = "always", max_traversals: int = 5) -> ReachGraph:
+        return self.cyclic_edge(src, dst, condition, max_traversals=max_traversals)
 
     def on_route(self, src: str, route: str, dst: str) -> ReachGraph:
         return self.edge(src, dst, f"route:{route}")
@@ -1274,7 +1698,34 @@ class ReachGraph:
             spec["env"] = dict(self._env)
         if self._conversation_variables:
             spec["conversationVariables"] = [dict(v) for v in self._conversation_variables]
+        if self._state_reducers:
+            spec["stateSchema"] = {"reducers": dict(self._state_reducers)}
         return spec
 
     def to_json(self, indent: int = 2) -> str:
         return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent)
+
+    def to_definition_dict(
+        self,
+        *,
+        visibility: str = "PROJECT",
+        model_instance_id: str | None = None,
+        system_prompt: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Builds the ReachAgentGraph registration payload for /api/registry/projects/{projectCode}/agent-graphs/sync."""
+        payload: dict[str, Any] = {
+            "code": self.workflow_code,
+            "name": self.name or self.workflow_code,
+            "description": self.description or None,
+            "executionEngine": "GRAPH_SPEC",
+            "visibility": (visibility or "PROJECT").strip().upper(),
+            "graphSpec": self.to_dict(),
+        }
+        if model_instance_id:
+            payload["modelInstanceId"] = model_instance_id
+        if system_prompt:
+            payload["systemPrompt"] = system_prompt
+        if metadata:
+            payload["metadata"] = dict(metadata)
+        return payload

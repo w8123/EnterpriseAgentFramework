@@ -25,12 +25,12 @@ const servicePackagePrefixes = {
     'com.enterprise.ai.controller',
     'com.enterprise.ai.domain',
     'com.enterprise.ai.embedding',
+    'com.enterprise.ai.external',
+    'com.enterprise.ai.internalauth',
+    'com.enterprise.ai.memory',
     'com.enterprise.ai.pipeline',
-    'com.enterprise.ai.rag',
     'com.enterprise.ai.repository',
-    'com.enterprise.ai.security',
     'com.enterprise.ai.service',
-    'com.enterprise.ai.text',
     'com.enterprise.ai.vector'
   ],
   'reachai-model-service': ['com.enterprise.ai.model']

@@ -31,7 +31,7 @@ public class McpPlatformRunOpsService {
     public static final String STATE_CHANGED = "RUN_REPLAY_SOURCE_CHANGED";
     private static final TypeReference<LinkedHashMap<String, Object>> MAP = new TypeReference<>() { };
     private static final Set<Operation> CREATES = Set.of(Operation.EVAL_DATASET_CREATE, Operation.EVAL_DATASET_VERSION_CREATE,
-            Operation.EVAL_DATASET_VERSION_FROM_TRACE, Operation.EVAL_EXPERIMENT_CREATE);
+            Operation.EVAL_DATASET_VERSION_FROM_TRACE, Operation.EVAL_DATASET_VERSION_FROM_FEEDBACK, Operation.EVAL_EXPERIMENT_CREATE);
     private static final List<String> SOURCE_FIELDS = List.of("traceId", "agentId", "agentName", "agentConfigVersionId", "projectCode", "status");
     private final McpPlatformRunOpsPort runOps;
     private final McpPlatformReadPort reads;

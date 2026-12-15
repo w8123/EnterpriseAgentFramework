@@ -16,8 +16,6 @@ const mocks = vi.hoisted(() => ({
   saveWorkflowWorkingCopy: vi.fn(),
 }))
 
-vi.mock('@/api/apiGraph', () => ({
-}))
 vi.mock('@/api/knowledge', () => ({
   getKnowledgeList: mocks.getKnowledgeList,
 }))

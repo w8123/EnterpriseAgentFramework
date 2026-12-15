@@ -72,9 +72,13 @@ SDK 在发送首次注册前持久化 pending 标记；响应丢失、进程中�
 
 `await reach.index_upsert(index_code, record)`、`index_batch(index_code, records)` 和 `index_delete(index_code, biz_id)` 对实际 UTF-8 正文做签名。回源业务方法使用 `business_index_resolver=True`、`business_identity_required=True`，声明唯一参数 `request: BusinessIndexRequest` 和返回值 `BusinessIndexResolution`。宿主查询真实业务记录后，通过 `BusinessIndexAccessScope.authorize_row(...)` 校验当前用户对该租户和对象的可见性，再使用 `BusinessIndexResolution.create_authorized(...)` 返回结果。SDK 会将返回作用域与已验签身份、请求对象逐项核对；宿主仍负责可靠地判断用户是否能看到该行。
 
-## 驱动与构建工作流
+## 模型资源、工作流驱动与本地单测
 
-`ReachWorkflowClient` 使用同一套项目精确正文签名直接调用 `/api/project-workflows/{projectCode}/...`，支持 `run`、`stream`（SSE 异步迭代）、`start`、`await_completion`、`signal`/`approve`/`reject`、`cancel`、`list_by_business_key`、`get_trace`（OTLP JSON）、`run_batch` 以及 `verify_webhook_signature` 验签；`ReachGraph.workflow(...)` 可在 Python 代码中流式构建 GraphSpec v2 定义。
+统一客户端 `ReachAiClient`（组合 `ReachAiResources` 与 `ReachWorkflowClient`）使用同一套项目精确正文签名：
+
+- **项目资源调用（`/api/project-resources/{projectCode}/...`）**：支持 `generate`、`generate_json`、多轮 `chat`（支持 `ToolDefinition.from_callable(...)` / `from_pydantic(...)`、`image_urls` 多模态图片与 `ChatOptions(fallback_aliases=...)` 容灾降级）、强类型 `chat_structured(..., PydanticModel)`（服务端 JSON Schema 校验 + 自动自愈重试）、SSE `stream_chat`（`content.delta` / `reasoning.delta` / `tool_call.delta` / `usage`）、`embed` / `embed_one`、`rerank`、`search_knowledge` 以及版本化提示词库 `get_prompt` / `render_prompt`。
+- **工作流驱动、资产定义与 CI 评测/埋点**：支持 `run`（含 `interrupt_before` / `interrupt_after` 动态断点）、`stream`（含 `message.delta`、`node.reasoning.delta` 与 `node.progress` 自定义进度事件，以及 `WorkflowRunOptions(conversation_id=...)`）、`start`、`await_completion`、`list_checkpoints` / `get_checkpoint` / `update_state` / `recover`、`submit_feedback` / `list_feedback`、`append_client_spans`、`signal`/`approve`/`reject`、`cancel`、`list_by_business_key`、`get_trace`、`run_batch` 与 `verify_webhook_signature`；提供 `ReachGraph.workflow(...)`（含 `cyclic_edge`、`state_reducer`、`dynamic_parallel`、`sub_workflow(..., allow_pause=True)`、`review_edit`）与 `ReachAgent.define(...)`（含 `handoff` 同项目移交与 `middleware` 脱敏/护栏/角色工具收敛），以及 `ReachEvalRunner`（数据集与轨迹断言 + 自动上报 `CI_EVAL` 反馈）与 `ReachTracer` / `@reach_traceable`。
+- **进程内单测运行器（`LocalGraphRunner`）**：默认对平台治理节点 fail-closed；原生支持受控循环、状态归约、`DYNAMIC_MAP`、动态断点与 `fork_and_replay` 本地时间旅行，在 `pytest` 中可显式开启 `enable_interactive_testing=True`（本地测试 `REVIEW_EDIT` / `HUMAN_APPROVAL` 挂起与 `await runner.resume(...)`）、`allow_python_code=True`、`tool_aware_llm_bridge` 及 `mock_http` / `mock_mcp` / `sub_workflows`。
 
 ## 验证
 

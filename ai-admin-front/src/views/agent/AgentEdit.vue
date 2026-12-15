@@ -1,22 +1,78 @@
 <template>
   <WorkbenchPage class="agent-edit-page" density="compact" full-height>
+    <Teleport v-if="!isNew" defer to="#breadcrumb-actions">
+      <nav class="agent-links" aria-label="Agent 操作">
+        <el-button v-if="activeSection !== 'config' && !codeDefined && !canWriteAgent" link :icon="EditPen" @click="activeSection = 'config'">返回配置</el-button>
+        <el-button v-if="activeSection !== 'overview' && (codeDefined || !canWriteAgent)" link @click="activeSection = 'overview'">查看详情</el-button>
+        <el-button link :icon="Clock" @click="showVersionSection">版本记录</el-button>
+        <el-button v-if="canReadEmbed" link :icon="Connection" @click="activeSection = 'embed'">嵌入</el-button>
+        <el-button v-if="canReadRuns" link :icon="DataAnalysis" @click="openRunRecords()">运行记录</el-button>
+        <el-button v-if="canEvaluateAgent" link :icon="Finished" @click="openAgentEval">评测</el-button>
+        <el-button v-if="canWriteAgent" link type="primary" :icon="Plus" @click="router.push({ path:'/agent/new/edit', query: { projectId: form.projectId } })">新建 Agent</el-button>
+      </nav>
+    </Teleport>
     <PageHeader
-      :variant="isNew ? 'standard' : 'entity'"
+      variant="entity"
       domain="agent"
       presentation="plain"
       action-presentation="inline"
-      :title="isNew ? '新建 Agent' : (form.name || agentId || 'Agent 配置')"
+      :title="form.name || (isNew ? '未命名 Agent' : agentId)"
       tag-placement="title"
-      :description="isNew ? '创建一个能够理解需求并调用企业流程的 Agent。' : (form.description || '尚未填写职责说明')"
       density="compact"
       :artwork="false"
     >
-      <template v-if="!isNew" #leading>
+      <template #leading>
         <span class="app-page-header__entity-mark agent-entity-mark"><el-icon><Cpu /></el-icon></span>
       </template>
-      <template v-if="!isNew" #tags>
+      <template v-if="editableIdentity" #title>
+        <input
+          v-model="form.name" class="agent-inline agent-name" aria-label="Agent 名称"
+          placeholder="未命名 Agent" :disabled="identityBusy" @blur="form.name = form.name.trim()"
+          @keydown.enter="finishInput"
+        />
+      </template>
+      <template #meta>
+        <div class="agent-meta" :title="form.description || undefined">
+          <template v-if="editableIdentity">
+            <span>
+              <el-icon><Folder /></el-icon>
+              <el-select
+                v-model="form.projectId" class="agent-project" aria-label="所属项目" placeholder="平台级 / 全局"
+                :clearable="isNew || canWriteGlobalAgent" filterable :disabled="identityBusy" @change="handleProjectChange"
+              >
+                <el-option v-for="project in writableScanProjects" :key="project.id" :label="projectOptionLabel(project)" :value="project.id" />
+                <template #label>{{ projectSummaryLabel }}</template>
+              </el-select>
+            </span>
+            <code>
+              <input
+                v-if="slugEditable" v-model="form.keySlug" class="agent-inline" aria-label="唯一标识"
+                placeholder="填写唯一标识" title="唯一标识，创建后不可修改" :disabled="identityBusy"
+                @blur="form.keySlug = form.keySlug.trim()" @keydown.enter="finishInput"
+              />
+              <template v-else>{{ form.keySlug }}</template>
+            </code>
+            <span>
+              <el-icon><User /></el-icon>
+              <AgentRoleInput
+                v-model="form.allowedRoles" class="agent-roles" placeholder="不限角色"
+                collapse-tags collapse-tags-tooltip :disabled="identityBusy"
+              />
+            </span>
+          </template>
+          <template v-else>
+            <span><el-icon><Folder /></el-icon>{{ projectSummaryLabel }}</span>
+            <code>{{ form.keySlug }}</code>
+            <span><el-icon><User /></el-icon>{{ form.allowedRoles?.join('、') || '不限角色' }}</span>
+          </template>
+        </div>
+      </template>
+      <template #tags>
+        <el-button v-if="editableIdentity" link :disabled="identityBusy" :icon="EditPen" aria-label="基本信息" title="基本信息" @click="showConfigSection('basic')" />
+        <StatusTag v-if="hasChanges && canWriteAgent" label="未保存" tone="warning" />
         <StatusTag v-if="sourceDefinition" :label="`代码定义 · ${sourceDefinition.sourceCode || form.keySlug} · r${sourceDefinition.sourceRevision}`" tone="info" />
         <StatusTag
+          v-if="!form.enabled || codeDefined"
           :label="form.enabled !== false ? '已启用' : '已停用'"
           :tone="form.enabled !== false ? 'success' : 'info'"
         />
@@ -28,33 +84,26 @@
         <StatusTag v-if="!isNew && draftConfig" :label="`草稿 v${draftConfig.versionNo} 待发布`" tone="warning" />
       </template>
       <template #actions>
-        <template v-if="isNew">
-          <el-button type="primary" :loading="saving" @click="handleSave">保存</el-button>
-        </template>
-        <template v-else-if="activeSection === 'config'">
+        <template v-if="activeSection === 'config'">
+          <el-button v-if="isNew" :disabled="saving" @click="router.push('/agent')">取消</el-button>
+          <AiHandoffButton
+            v-if="isNew && slugEditable" scenario="agent-create" :context="creationContext"
+            :disabled="identityBusy || !canWriteAgent || !form.projectCode"
+            :title="!canWriteAgent || !form.projectCode ? '请先选择可编辑的项目' : undefined"
+          />
           <AiHandoffButton v-if="!isNew && canWriteAgent && !codeDefined" scenario="agent-config" :context="{ agentId }" />
-          <el-button v-if="canDebugAgent && canWriteAgent" :icon="VideoPlay" :loading="saving" @click="handleSaveAndDebug">保存并调试</el-button>
-          <el-button v-else-if="canDebugAgent" :icon="VideoPlay" @click="openDebug">调试</el-button>
-          <el-button v-if="canWriteAgent" :loading="saving" @click="handleSave">保存草稿</el-button>
-          <el-button v-if="canPublishAgent && (!codeDefined || draftConfig)" type="primary" :loading="publishing" @click="handlePublish">发布配置</el-button>
+          <el-button v-if="!isNew && canDebugAgent" :icon="VideoPlay" :aria-expanded="debugOpen" @click="toggleDebug">{{ debugOpen ? '收起调试' : '调试' }}</el-button>
+          <el-button v-if="isNew || canWriteAgent" :type="isNew ? 'primary' : 'default'" :disabled="publishing || publishingLatestWorkflows || debugBusy || pageLoading" :loading="saving" @click="handleSave">保存草稿</el-button>
+          <el-button v-if="!isNew && canPublishAgent && (!codeDefined || draftConfig)" type="primary" :disabled="saving || publishingLatestWorkflows || debugBusy || pageLoading" :loading="publishing" @click="handlePublish">发布配置</el-button>
         </template>
         <template v-else>
           <AiHandoffButton v-if="!isNew && canWriteAgent && !codeDefined" scenario="agent-config" :context="{ agentId }" />
-          <el-button v-if="codeDefined && draftConfig && canPublishAgent" type="primary" :loading="publishing" @click="handlePublish">发布配置</el-button>
+          <el-button v-if="codeDefined && draftConfig && canPublishAgent" type="primary" :disabled="saving || publishingLatestWorkflows || debugBusy || pageLoading" :loading="publishing" @click="handlePublish">发布配置</el-button>
           <el-button v-if="canDebugAgent" :icon="VideoPlay" @click="openDebug">调试</el-button>
-          <el-button v-if="canWriteAgent" type="primary" :icon="EditPen" @click="activeSection = 'config'">编辑配置</el-button>
+          <el-button v-if="canWriteAgent" type="primary" :icon="EditPen" @click="activeSection = 'config'">返回配置</el-button>
         </template>
       </template>
     </PageHeader>
-
-    <LiquidGlassNav v-if="!isNew" source="wallpaper" class="agent-detail-tabs" aria-label="Agent 详情分区">
-      <button type="button" :class="{ 'is-active': activeSection === 'overview' }" @click="activeSection = 'overview'">概览</button>
-      <button v-if="!codeDefined" type="button" :class="{ 'is-active': activeSection === 'config' }" @click="activeSection = 'config'">配置</button>
-      <button type="button" :class="{ 'is-active': activeSection === 'versions' }" @click="showVersionSection">版本记录</button>
-      <button v-if="canReadEmbed" type="button" :class="{ 'is-active': activeSection === 'embed' }" @click="activeSection = 'embed'">嵌入</button>
-      <button v-if="canReadRuns" type="button" class="is-link" @click="openRunRecords()">运行记录<el-icon><TopRight /></el-icon></button>
-      <button v-if="canEvaluateAgent" type="button" class="is-link" @click="openAgentEval">评测<el-icon><TopRight /></el-icon></button>
-    </LiquidGlassNav>
 
     <LiquidGlassNotice
       v-if="!isNew && staleWorkflowTools.length"
@@ -79,7 +128,7 @@
           size="small"
           type="warning"
           :loading="publishingLatestWorkflows"
-          :disabled="publishing"
+          :disabled="saving || publishing || hasChanges || debugBusy"
           @click="handlePublishLatestWorkflows"
         >
           更新并发布
@@ -110,6 +159,8 @@
       class="agent-overview-scroll"
       :model-name="selectedModelLabel"
       :system-prompt="supervisor.systemPrompt"
+      :business-summary="businessSummary.text"
+      :business-managed-by-code="codeDefined"
       :workflow-tools="generalWorkflowTools"
       :knowledge-tools="knowledgeTools"
       :agent-id="agentId"
@@ -117,6 +168,8 @@
       :can-evaluate="canEvaluateAgent"
       :remote-agents="remoteAgentBindings"
       :skills="skillBindings"
+      :sandbox-enabled="sandboxExecutionActive"
+      :sandbox-label="sandboxSummaryLabel"
       :active-version-no="activeConfig?.versionNo"
       :draft-version-no="draftConfig?.versionNo"
       :project-label="projectSummaryLabel"
@@ -176,42 +229,54 @@
       :can-manage="canManageEmbed"
     />
 
-    <AgentVersionsPanel v-if="!isNew && activeSection === 'versions'" />
+    <AgentVersionsPanel v-if="!isNew && activeSection === 'versions'" :busy="debugBusy || saving || publishing" />
 
-    <el-form
-      v-show="!codeDefined && (isNew || activeSection === 'config')"
-      ref="formRef"
-      class="agent-config-form"
-      :model="form"
-      :rules="rules"
-      label-position="top"
-      v-loading="pageLoading"
-    >
-      <main class="workbench-layout" :class="{ 'has-section-nav': !isNew }">
-        <AgentConfigNav />
-        <section class="agent-workbench__main">
-          <div class="agent-foundation-grid" :class="{ 'is-single': !isNew }">
-            <AgentBasicSection />
-
-            <AgentDecisionSection />
-          </div>
-
-        <AgentWorkflowSection />
-
-        <AgentKnowledgeSection />
-
-        <AgentCollaborationSection />
-
-        <AgentSkillSection />
-
-        <AgentMemorySection />
-
+    <AgentBasicSection v-if="!codeDefined" />
+    <AgentConfigNav v-if="!codeDefined && activeSection === 'config'" />
+    <div v-show="activeSection === 'config' && !codeDefined" class="agent-studio" :class="{ expanded: debugExpanded }">
+      <el-form
+        ref="formRef"
+        class="agent-config-form"
+        :model="form"
+        @submit.prevent
+        label-position="top"
+        v-loading="pageLoading"
+      >
+        <section class="agent-workbench__main" :inert="saving || publishing || publishingLatestWorkflows || pageLoading">
+          <AgentDecisionSection />
+          <AgentBusinessSection />
+          <AgentWorkflowSection />
+          <AgentSkillSection />
+          <AgentKnowledgeSection />
+          <AgentCollaborationSection />
+          <AgentSandboxSection />
+          <WorkbenchPanel v-if="activeConfigSection === 'executor'" id="agent-config-executor" density="compact">
+            <ExecutorChoice v-model="entryConfigText" :disabled="!canWriteAgent" />
+          </WorkbenchPanel>
+          <AgentMemorySection />
+          <AgentGuardrails />
+          <WorkbenchPanel v-if="activeConfigSection === 'suggestions'" id="agent-config-suggestions" density="compact">
+            <AgentLearnedFlowPanel v-if="!isNew && !codeDefined && useProjectCapabilities && !pageLoading" :agent-id="agentId" :readonly="!canWriteAgent || hasChanges || debugBusy" @enabled="loadAgentConfig" />
+            <div v-else class="suggestion-empty">
+              <el-icon><Opportunity /></el-icon>
+              <strong>暂无沉淀建议</strong>
+              <span>{{ isNew ? '创建并发布 Agent 后，才能根据运行记录查看建议。' : '请先在能力检索中开启按需查找项目业务能力。' }}</span>
+            </div>
+          </WorkbenchPanel>
         </section>
 
-      </main>
-
-      <AgentAdvancedDrawer />
-    </el-form>
+        <AgentAdvancedDrawer />
+      </el-form>
+      <aside v-if="debugMounted && canDebugAgent && !isNew" v-show="debugOpen" class="agent-debug-dock glass-surface-panel">
+        <div class="dock-controls">
+          <strong>调试</strong>
+          <el-button link :icon="FullScreen" :aria-label="debugExpanded ? '还原调试' : '放大调试'" @click="debugExpanded = !debugExpanded" />
+          <el-button link :icon="Close" aria-label="关闭调试" @click="toggleDebug" />
+        </div>
+        <span v-if="hasChanges" class="debug-warning">未保存的修改不参与调试，请先保存草稿。</span>
+        <AgentDebug :key="debugRevision" embedded @busy="debugBusy = $event" />
+      </aside>
+    </div>
 
     <ProjectResourceGrantsDrawer
       v-if="codeDefined && form.projectId && form.projectCode"
@@ -228,8 +293,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { Cpu, EditPen, TopRight, VideoPlay } from '@element-plus/icons-vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
+import { ElMessageBox } from 'element-plus'
+import { Clock, Close, Connection, DataAnalysis, Finished, Folder, FullScreen, Opportunity, Plus, User } from '@element-plus/icons-vue'
+import AgentGuardrails from './edit/AgentGuardrails.vue'
+import AgentLearnedFlowPanel from './edit/AgentLearnedFlowPanel.vue'
+import ExecutorChoice from './edit/ExecutorChoice.vue'
+import { Cpu, EditPen, VideoPlay } from '@element-plus/icons-vue'
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import AgentDetailOverview from '@/components/agent/AgentDetailOverview.vue'
 import AgentEmbedPanel from '@/components/agent/AgentEmbedPanel.vue'
@@ -238,21 +309,35 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import WorkbenchPage from '@/components/common/WorkbenchPage.vue'
 import WorkbenchPanel from '@/components/common/WorkbenchPanel.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
-import { LiquidGlassButton, LiquidGlassNav, LiquidGlassNotice } from '@/components/common/liquid-glass'
+import { LiquidGlassButton, LiquidGlassNotice } from '@/components/common/liquid-glass'
 import { platformSessionUser } from '@/auth/platformSession'
 import { hasPlatformResourcePermission, PLATFORM_PERMISSION_WRITE } from '@/auth/platformAccess'
 import ProjectResourceGrantsDrawer from '@/views/registry/components/ProjectResourceGrantsDrawer.vue'
 import AgentVersionsPanel from './edit/AgentVersionsPanel.vue'
 import AgentConfigNav from './edit/AgentConfigNav.vue'
+import AgentRoleInput from './edit/AgentRoleInput.vue'
 import AgentBasicSection from './edit/AgentBasicSection.vue'
 import AgentDecisionSection from './edit/AgentDecisionSection.vue'
+import AgentBusinessSection from './edit/AgentBusinessSection.vue'
 import AgentWorkflowSection from './edit/AgentWorkflowSection.vue'
 import AgentKnowledgeSection from './edit/AgentKnowledgeSection.vue'
 import AgentCollaborationSection from './edit/AgentCollaborationSection.vue'
 import AgentSkillSection from './edit/AgentSkillSection.vue'
+import AgentSandboxSection from './edit/AgentSandboxSection.vue'
 import AgentMemorySection from './edit/AgentMemorySection.vue'
 import AgentAdvancedDrawer from './edit/AgentAdvancedDrawer.vue'
 import { provideAgentEditor, useAgentEditor } from './edit/useAgentEditor'
+
+const AgentDebug = defineAsyncComponent(() => import('./AgentDebug.vue'))
+const debugOpen = ref(false)
+const debugMounted = ref(false)
+const debugExpanded = ref(false)
+const debugBusy = ref(false)
+function toggleDebug() {
+  debugMounted.value = true
+  debugOpen.value = !debugOpen.value
+  debugExpanded.value = false
+}
 
 const editor = useAgentEditor()
 provideAgentEditor(editor)
@@ -261,6 +346,7 @@ const {
   agentId,
   isNew,
   activeSection,
+  activeConfigSection,
   formRef,
   pageLoading,
   saving,
@@ -269,6 +355,8 @@ const {
   workflowFreshness,
   remoteAgentBindings,
   skillBindings,
+  sandboxExecutionActive,
+  sandboxSummaryLabel,
   supervisor,
   canWriteAgent,
   codeDefined,
@@ -283,7 +371,11 @@ const {
   isDevelopmentPolicy,
   openPolicySettings,
   form,
-  rules,
+  slugEditable,
+  canWriteGlobalAgent,
+  writableScanProjects,
+  handleProjectChange,
+  projectOptionLabel,
   activeConfig,
   draftConfig,
   staleWorkflowTools,
@@ -296,10 +388,16 @@ const {
   openA2aBindingDialog,
   openSkillPicker,
   handleSave,
-  handleSaveAndDebug,
+  router,
+  hasChanges,
+  debugRevision,
+  useProjectCapabilities,
+  loadAgentConfig,
+  entryConfigText,
   handlePublish,
   openDebug,
   formatWorkflowVersionLabel,
+  businessSummary,
   generalWorkflowTools,
   knowledgeTools,
   canReadRuns,
@@ -308,6 +406,33 @@ const {
   openAgentEval,
   openKnowledgeFromOverview,
 } = editor
+
+const editableIdentity = computed(() => activeSection.value === 'config' && (isNew || canWriteAgent.value))
+const identityBusy = computed(() => pageLoading.value || saving.value || publishing.value || publishingLatestWorkflows.value || debugBusy.value)
+function finishInput(event: KeyboardEvent) {
+  if (!event.isComposing && event.target instanceof HTMLInputElement) event.target.blur()
+}
+
+const creationContext = computed(() => ({
+  projectCode: form.projectCode,
+  identity: JSON.stringify({
+    name: form.name, keySlug: form.keySlug, description: form.description,
+    allowedRoles: form.allowedRoles, enabled: form.enabled, visibility: form.visibility,
+  }),
+}))
+
+watch(activeConfigSection, () => {
+  const surface = formRef.value?.$el?.querySelector('.agent-workbench__main')
+  if (surface) surface.scrollTop = 0
+}, { flush: 'post' })
+async function confirmLeave() {
+  if (!hasChanges.value || (!isNew && !canWriteAgent.value)) return true
+  return ElMessageBox.confirm('离开后将丢失尚未保存的修改。', '离开编辑页？', {
+    confirmButtonText: '离开', cancelButtonText: '继续编辑', type: 'warning',
+  }).then(() => true, () => false)
+}
+onBeforeRouteLeave(confirmLeave)
+onBeforeRouteUpdate((to, from) => to.params.id === from.params.id || confirmLeave())
 
 const sdkReadinessLoading = ref(false)
 const sdkReadinessScanning = ref(false)
@@ -347,19 +472,6 @@ function openProjectResourceGrants(payload?: { modelAlias?: string; executorAlia
   font-size: 28px;
 }
 
-.agent-detail-tabs {
-  flex: 0 0 auto;
-  align-self: flex-start;
-}
-
-.agent-detail-tabs button.is-link {
-  color: var(--text-muted);
-}
-
-.agent-detail-tabs button.is-link .el-icon {
-  font-size: 12px;
-}
-
 .agent-overview-scroll,
 .agent-version-section {
   min-height: 0;
@@ -378,50 +490,88 @@ function openProjectResourceGrants(payload?: { modelAlias?: string; executorAlia
   overflow: hidden;
 }
 
-.workbench-layout {
-  display: grid;
-  min-height: 0;
-  flex: 1 1 auto;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--section-gap);
-  overflow-x: hidden;
-  overflow-y: auto;
-  padding-right: 2px;
-  scrollbar-gutter: stable;
+.agent-links, .agent-meta, .agent-meta > span, .dock-controls { display:flex; align-items:center; gap:6px; }
+.agent-links { flex-wrap:wrap; justify-content:flex-end; }
+.agent-links :deep(.el-button) { font-size:13px; }
+.agent-meta { font-size:13px; color:var(--text-on-wallpaper-secondary); flex-wrap:wrap; overflow-wrap:anywhere; }
+.agent-meta code { background:none; color:inherit; padding:0 12px; border-inline:1px solid var(--border-divider); margin:0 6px; }
+.agent-inline {
+  field-sizing: content;
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 0 3px;
+  min-width: 5em;
+  max-width: min(28ch, 42vw);
+}
+.agent-inline::placeholder { color: inherit; opacity: 1; }
+.agent-inline:hover, .agent-roles:hover, .agent-meta :deep(.el-select__wrapper:hover) { background: var(--surface-control); }
+.agent-inline:focus-visible, .agent-roles:focus-within, .agent-meta :deep(.el-select__wrapper.is-focused) {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: -2px;
+  background: var(--surface-solid-control);
+}
+.agent-project { width: 140px; }
+.agent-roles { width: 168px; }
+.agent-meta .agent-roles, .agent-meta :deep(.el-select__wrapper) {
+  min-height: 26px;
+  padding: 2px 5px;
+  box-shadow: none;
+  font-size: inherit;
+  background: transparent;
+}
+.agent-meta :deep(.el-select__placeholder), .agent-roles :deep(input::placeholder) { color: var(--text-on-wallpaper-secondary); }
+.agent-studio { display:flex; flex:1; min-height:0; min-width:0; gap:14px; position:relative; }
+.agent-config-form { container:editor / inline-size; min-width:0; }
+.agent-workbench__main { flex:1; min-height:0; overflow:auto; padding:1px 2px 3px; }
+.agent-workbench__main :deep(:is(#agent-config-memory, #agent-config-business, #agent-config-middleware) .workbench-panel__body) {
+  width:100%;
+  max-width:1060px;
+  margin-inline:auto;
+}
+.agent-workbench__main > :deep(.workbench-panel) { min-height:100%; padding:20px 24px; }
+.agent-workbench__main :deep(.workbench-panel) { box-sizing:border-box; --panel-padding:18px; }
+.agent-workbench__main :deep(.agent-split .workbench-panel) { padding:18px 22px; }
+@container editor (max-width:1050px) {
+  .agent-workbench__main :deep(.agent-split .workbench-panel) { padding:14px; }
+}
+.agent-debug-dock { flex:0 0 clamp(380px,34%,700px); display:flex; flex-direction:column; padding:12px; border-radius:var(--radius-lg); min-width:0; min-height:0; overflow:hidden; }
+.dock-controls { padding:0 6px 8px; }
+.dock-controls strong { flex:1; }
+.debug-warning { color:var(--el-color-warning-dark-2); font-size:13px; }
+.expanded .agent-config-form { display:none; }
+.expanded .agent-debug-dock { flex:1; }
+@media(max-width:1180px) {
+  .agent-debug-dock { position:absolute; inset:0 0 0 auto; width:min(460px,100%); z-index:5; background:var(--surface-solid-control); }
+  .expanded .agent-debug-dock { width:100%; }
+  .agent-links :deep(.el-icon) { display:none; }
+}
+.suggestion-empty { display:grid; justify-items:center; gap:12px; padding:18vh 0 0; color:var(--text-muted); font-size:13px; }
+.suggestion-empty strong { font-size:17px; color:var(--text-primary); }
+.suggestion-empty .el-icon { padding:15px; border-radius:18px; font-size:26px; color:var(--brand-active); background:var(--brand-selected-bg); }
+
+.agent-workbench__main :deep(.workbench-panel__header) {
+  align-items: center;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-divider);
 }
 
-.workbench-layout.has-section-nav {
-  grid-template-columns: 220px minmax(0, 1fr);
-  align-items: start;
-}
-
-.agent-workbench__main,
-.form-grid {
-  min-width: 0;
-}
-
-.agent-workbench__main {
-  display: grid;
-  gap: var(--section-gap);
-}
-
-.agent-foundation-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
-  gap: 12px;
-  align-items: start;
-}
-
-.agent-foundation-grid.is-single {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.agent-foundation-grid :deep(.agent-core-panel) {
-  min-height: 0;
+.agent-workbench__main :deep(.workbench-panel__title) {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 22px;
+  letter-spacing: -0.01em;
 }
 
 .agent-workbench__main :deep(.workbench-panel__description) {
-  max-width: 52ch;
+  max-width: 60ch;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .agent-config-form :deep(.el-form-item__label) {
@@ -471,23 +621,4 @@ function openProjectResourceGrants(payload?: { modelAlias?: string; executorAlia
   font-size: 12px;
 }
 
-@media (max-width: 1280px) {
-  .agent-foundation-grid {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-  .workbench-layout.has-section-nav {
-      grid-template-columns: 196px minmax(0, 1fr);
-    }
-}
-
-@media (max-width: 960px) {
-  .workbench-layout.has-section-nav {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-  .workflow-tool-zero-state .el-button {
-      width: 100%;
-    }
-}
 </style>

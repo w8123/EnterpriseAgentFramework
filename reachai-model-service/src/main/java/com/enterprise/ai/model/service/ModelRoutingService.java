@@ -14,38 +14,189 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+
 @Service
 @RequiredArgsConstructor
 public class ModelRoutingService {
 
     private static final Logger log = LoggerFactory.getLogger(ModelRoutingService.class);
+    public static final int MAX_FALLBACK_CANDIDATES = 4;
 
     private final ModelInstanceService modelInstanceService;
     private final ModelInstanceRuntimeCache runtimeCache;
     private final OpenAiCompatibleRuntimeClient openAiCompatibleRuntimeClient;
 
     public ChatResponse chat(ChatRequest request) {
-        ModelInstanceRuntime runtime = resolveRuntime(request.getModelInstanceId());
-        assertModelType(runtime, ModelType.LLM);
-        return openAiCompatibleRuntimeClient.chat(runtime, request);
+        List<ModelInstanceRuntime> candidates = resolveCandidateChain(
+                request.getModelInstanceId(), request.getFallbackModelInstanceIds(), ModelType.LLM);
+        return executeWithFallback(candidates, "chat",
+                runtime -> openAiCompatibleRuntimeClient.chat(runtime, request));
     }
 
     public Flux<ModelStreamEvent> chatStreamEvents(ChatRequest request) {
-        ModelInstanceRuntime runtime = resolveRuntime(request.getModelInstanceId());
-        assertModelType(runtime, ModelType.LLM);
-        return openAiCompatibleRuntimeClient.chatStreamEvents(runtime, request);
+        List<ModelInstanceRuntime> candidates = resolveCandidateChain(
+                request.getModelInstanceId(), request.getFallbackModelInstanceIds(), ModelType.LLM);
+        return streamWithFallback(candidates, 0, request);
     }
 
     public EmbeddingResponse embed(EmbeddingRequest request) {
-        ModelInstanceRuntime runtime = resolveRuntime(request.getModelInstanceId());
-        assertModelType(runtime, ModelType.EMBEDDING);
-        return openAiCompatibleRuntimeClient.embed(runtime, request.getTexts());
+        List<ModelInstanceRuntime> candidates = resolveCandidateChain(
+                request.getModelInstanceId(), request.getFallbackModelInstanceIds(), ModelType.EMBEDDING);
+        return executeWithFallback(candidates, "embed",
+                runtime -> openAiCompatibleRuntimeClient.embed(runtime, request.getTexts()));
     }
 
     public RerankResponse rerank(RerankRequest request) {
-        ModelInstanceRuntime runtime = resolveRuntime(request.getModelInstanceId());
-        assertModelType(runtime, ModelType.RERANKER);
-        return openAiCompatibleRuntimeClient.rerank(runtime, request);
+        List<ModelInstanceRuntime> candidates = resolveCandidateChain(
+                request.getModelInstanceId(), request.getFallbackModelInstanceIds(), ModelType.RERANKER);
+        return executeWithFallback(candidates, "rerank",
+                runtime -> openAiCompatibleRuntimeClient.rerank(runtime, request));
+    }
+
+    public static boolean isRetryableFailoverError(Throwable error) {
+        if (error instanceof BizException biz) {
+            int code = biz.getCode();
+            return code == 408 || code == 429 || (code >= 500 && code <= 599);
+        }
+        return error instanceof IOException || error instanceof TimeoutException;
+    }
+
+    public static List<String> configuredFallbackIds(ModelInstanceRuntime runtime) {
+        if (runtime == null || runtime.getDefaultOptions() == null) {
+            return List.of();
+        }
+        Object raw = runtime.getDefaultOptions().get("fallbackInstanceIds");
+        if (!(raw instanceof List<?> list) || list.isEmpty()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (Object item : list) {
+            if (item != null) {
+                String trimmed = String.valueOf(item).trim();
+                if (!trimmed.isEmpty()) {
+                    out.add(trimmed);
+                }
+            }
+        }
+        return out;
+    }
+
+    private <T> T executeWithFallback(List<ModelInstanceRuntime> candidates,
+                                      String operation,
+                                      Function<ModelInstanceRuntime, T> action) {
+        RuntimeException lastError = null;
+        for (int i = 0; i < candidates.size(); i++) {
+            ModelInstanceRuntime candidate = candidates.get(i);
+            try {
+                return action.apply(candidate);
+            } catch (RuntimeException ex) {
+                lastError = ex;
+                if (i + 1 >= candidates.size() || !isRetryableFailoverError(ex)) {
+                    throw ex;
+                }
+                log.warn("model.fallback op={} primaryOrPrev={} next={} reason={}",
+                        operation, candidate.getId(), candidates.get(i + 1).getId(), ex.getMessage());
+            }
+        }
+        throw lastError != null ? lastError : new BizException(502, "模型调用失败，无可用候选模型实例");
+    }
+
+    private Flux<ModelStreamEvent> streamWithFallback(List<ModelInstanceRuntime> candidates,
+                                                      int index,
+                                                      ChatRequest request) {
+        ModelInstanceRuntime candidate = candidates.get(index);
+        boolean hasNextCandidate = index + 1 < candidates.size();
+        AtomicBoolean emitted = new AtomicBoolean(false);
+        AtomicReference<ModelStreamEvent> suppressedPreEmitError = new AtomicReference<>();
+        return Flux.defer(() -> openAiCompatibleRuntimeClient.chatStreamEvents(candidate, request))
+                .concatMap(ev -> {
+                    if (isSubstantiveStreamEvent(ev)) {
+                        emitted.set(true);
+                        ModelStreamEvent prevError = suppressedPreEmitError.getAndSet(null);
+                        return prevError != null ? Flux.just(prevError, ev) : Flux.just(ev);
+                    }
+                    if (!emitted.get() && hasNextCandidate) {
+                        suppressedPreEmitError.set(ev);
+                        return Flux.empty();
+                    }
+                    return Flux.just(ev);
+                })
+                .concatWith(Flux.defer(() -> {
+                    ModelStreamEvent heldError = suppressedPreEmitError.getAndSet(null);
+                    if (heldError == null) {
+                        return Flux.empty();
+                    }
+                    if (!emitted.get() && hasNextCandidate
+                            && ModelStreamEvent.CODE_STREAM_INTERRUPTED.equals(heldError.getCode())) {
+                        return Flux.error(new BizException(502, heldError.getMessage()));
+                    }
+                    return Flux.just(heldError);
+                }))
+                .onErrorResume(err -> {
+                    if (!emitted.get() && hasNextCandidate && isRetryableFailoverError(err)) {
+                        suppressedPreEmitError.set(null);
+                        log.warn("model.stream.fallback prev={} next={} reason={}",
+                                candidate.getId(), candidates.get(index + 1).getId(), err.getMessage());
+                        return streamWithFallback(candidates, index + 1, request);
+                    }
+                    ModelStreamEvent heldError = suppressedPreEmitError.getAndSet(null);
+                    if (heldError != null) {
+                        return Flux.concat(Flux.just(heldError), Flux.error(err));
+                    }
+                    return Flux.error(err);
+                });
+    }
+
+    private static boolean isSubstantiveStreamEvent(ModelStreamEvent event) {
+        return event != null && !ModelStreamEvent.ERROR.equals(event.getType());
+    }
+
+    private List<ModelInstanceRuntime> resolveCandidateChain(String primaryId,
+                                                             List<String> requestFallbacks,
+                                                             ModelType expectedType) {
+        ModelInstanceRuntime primary = resolveRuntime(primaryId);
+        assertModelType(primary, expectedType);
+
+        LinkedHashSet<String> seenIds = new LinkedHashSet<>();
+        seenIds.add(primaryId.trim());
+        List<String> extraIds = new ArrayList<>();
+        if (requestFallbacks != null) {
+            extraIds.addAll(requestFallbacks);
+        }
+        extraIds.addAll(configuredFallbackIds(primary));
+
+        List<ModelInstanceRuntime> chain = new ArrayList<>(MAX_FALLBACK_CANDIDATES);
+        chain.add(primary);
+        for (String fbId : extraIds) {
+            if (chain.size() >= MAX_FALLBACK_CANDIDATES) {
+                break;
+            }
+            if (fbId == null || fbId.isBlank()) {
+                continue;
+            }
+            String normalized = fbId.trim();
+            if (!seenIds.add(normalized)) {
+                continue;
+            }
+            try {
+                ModelInstanceRuntime fbRuntime = resolveRuntime(normalized);
+                if (expectedType.name().equals(fbRuntime.getModelType())) {
+                    chain.add(fbRuntime);
+                }
+            } catch (RuntimeException unavailableFallback) {
+                log.debug("Skipping unavailable fallback model instance {}: {}",
+                        normalized, unavailableFallback.getMessage());
+            }
+        }
+        return chain;
     }
 
     private ModelInstanceRuntime resolveRuntime(String modelInstanceId) {

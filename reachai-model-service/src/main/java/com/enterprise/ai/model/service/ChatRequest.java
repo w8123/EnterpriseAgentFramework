@@ -19,6 +19,7 @@ import java.util.Map;
 public class ChatRequest {
 
     private String modelInstanceId;
+    private List<String> fallbackModelInstanceIds;
     private List<ChatMessage> messages;
     private JsonNode tools;
 
@@ -26,6 +27,14 @@ public class ChatRequest {
     private JsonNode toolChoice;
 
     private Map<String, Object> options;
+
+    public ChatRequest(String modelInstanceId,
+                       List<ChatMessage> messages,
+                       JsonNode tools,
+                       JsonNode toolChoice,
+                       Map<String, Object> options) {
+        this(modelInstanceId, null, messages, tools, toolChoice, options);
+    }
 
     @Data
     @Builder

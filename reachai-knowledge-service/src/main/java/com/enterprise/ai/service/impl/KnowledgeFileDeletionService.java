@@ -24,16 +24,14 @@ public class KnowledgeFileDeletionService {
     private final DocumentIndexExecutionRepository executions;
     private final DocumentIndexExecutionStore indexStore;
     private final DocumentArtifactStore artifacts;
-    private final UserFilePermissionRepository permissions;
     private final TransactionTemplate transactions;
 
     public KnowledgeFileDeletionService(KnowledgeBaseRepository bases, FileInfoRepository files,
             ChunkRepository chunks, DocumentImportJobRepository jobs, DocumentIndexExecutionRepository executions,
             DocumentIndexExecutionStore indexStore, DocumentArtifactStore artifacts,
-            UserFilePermissionRepository permissions, PlatformTransactionManager manager) {
+            PlatformTransactionManager manager) {
         this.bases = bases; this.files = files; this.chunks = chunks; this.jobs = jobs;
         this.executions = executions; this.indexStore = indexStore; this.artifacts = artifacts;
-        this.permissions = permissions;
         this.transactions = new TransactionTemplate(manager);
     }
 
@@ -101,7 +99,6 @@ public class KnowledgeFileDeletionService {
         retireExecutionsAndJobs(kb, references, oldExecutions, cancelled);
         chunks.delete(new LambdaQueryWrapper<Chunk>().eq(Chunk::getKnowledgeBaseId, kb.getId()).eq(Chunk::getFileId, fileId));
         if (file != null) {
-            permissions.delete(new LambdaQueryWrapper<UserFilePermission>().eq(UserFilePermission::getFileId, fileId));
             if (files.deleteById(file.getId()) != 1) throw new IllegalStateException("无法删除原文件记录");
             retireArtifacts(file.getSourceObjectKey(), file.getParseArtifactObjectKey());
         }
@@ -132,7 +129,6 @@ public class KnowledgeFileDeletionService {
                 .filter(job -> !"COMPLETED".equals(job.getStatus()) && !"CANCELLED".equals(job.getStatus())).toList();
         retireExecutionsAndJobs(kb, references, oldExecutions, cancelled);
         for (var file : ownedFiles) {
-            permissions.delete(new LambdaQueryWrapper<UserFilePermission>().eq(UserFilePermission::getFileId, file.getFileId()));
             retireArtifacts(file.getSourceObjectKey(), file.getParseArtifactObjectKey());
         }
         chunks.delete(new LambdaQueryWrapper<Chunk>().eq(Chunk::getKnowledgeBaseId, kb.getId()));

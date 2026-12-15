@@ -19,9 +19,6 @@ import java.util.Map;
 )
 public interface ModelServiceClient {
 
-    @PostMapping("/chat")
-    ApiResult<Map<String, Object>> chat(@RequestBody Map<String, Object> request);
-
     @PostMapping("/embedding")
     ApiResult<EmbeddingResult> embed(@RequestBody EmbeddingParam request);
 

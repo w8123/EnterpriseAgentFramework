@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { discoverUpstreamModels } from '@/api/model'
-import type { UpstreamModel } from '@/types/model'
+import { discoverUpstreamModels, getModelInstances } from '@/api/model'
+import type { ModelInstance, UpstreamModel } from '@/types/model'
 import type { ModelInstanceDraft, FriendlyOptionFields } from '../modelCenterUi'
 import {
   buildDraftTestRequest,
@@ -10,7 +10,9 @@ import {
   hasBaseUrlAuthorityChanged,
   mergeFriendlyOptions,
   modelTypeLabel,
+  normalizeListPayload,
   pathKeyForType,
+  providerDisplayName,
   readModelApiPayload,
   shouldShowDeepSeekThinking,
   splitFriendlyOptions,
@@ -49,7 +51,34 @@ const friendly = reactive<FriendlyOptionFields>({
   maxTokens: undefined,
   thinkingType: undefined,
   reasoningEffort: undefined,
+  fallbackInstanceIds: [],
   advancedJson: '{}',
+})
+
+const fallbackCandidates = ref<ModelInstance[]>([])
+const loadingFallbacks = ref(false)
+
+const availableFallbackInstances = computed(() =>
+  fallbackCandidates.value.filter(
+    (item) => item.id !== props.instanceId && item.modelType === props.draft.modelType && item.status === 'ACTIVE',
+  ),
+)
+
+async function loadFallbackCandidates() {
+  loadingFallbacks.value = true
+  try {
+    const res = await getModelInstances({ modelType: props.draft.modelType })
+    const payload = (res as unknown as { data?: unknown })?.data ?? res
+    fallbackCandidates.value = normalizeListPayload<ModelInstance>(payload)
+  } catch {
+    // Keep manual ID entry working even if catalog cannot be prefetched
+  } finally {
+    loadingFallbacks.value = false
+  }
+}
+
+onMounted(() => {
+  void loadFallbackCandidates()
 })
 
 const pathKey = computed(() => pathKeyForType(props.draft.modelType))
@@ -148,6 +177,7 @@ function syncFriendlyFromDraft() {
   friendly.maxTokens = next.maxTokens
   friendly.thinkingType = next.thinkingType
   friendly.reasoningEffort = next.reasoningEffort
+  friendly.fallbackInstanceIds = next.fallbackInstanceIds || []
   friendly.advancedJson = next.advancedJson
 }
 
@@ -188,11 +218,14 @@ function onModelTypeChange(value: ModelInstanceDraft['modelType']) {
     rerankPath: undefined,
     [pathKeyForType(value)]: defaultPathForType(value),
   }
+  const nextOptions = value === 'LLM' ? { ...props.draft.defaultOptions } : {}
+  delete nextOptions.fallbackInstanceIds
   patchDraft({
     modelType: value,
     connection,
-    defaultOptions: value === 'LLM' ? props.draft.defaultOptions : {},
+    defaultOptions: nextOptions,
   })
+  void loadFallbackCandidates()
 }
 
 function commitFriendlyOptions() {
@@ -469,6 +502,41 @@ defineExpose({
     <section class="model-instance-form__section">
       <header class="model-instance-form__section-header">
         <span>{{ draft.modelType === 'LLM' ? '5' : '4' }}</span>
+        <div>
+          <h4>容灾备选链（Fallback Failover）</h4>
+          <p>当主模型遇到限流（429）、超时（408）或上游异常（5xx）时，网关按所选顺序自动切换同类型备选模型。</p>
+        </div>
+      </header>
+      <el-form-item label="备选模型实例（按优先级排序，最多 3 个）">
+        <el-select
+          v-model="friendly.fallbackInstanceIds"
+          multiple
+          :multiple-limit="3"
+          filterable
+          allow-create
+          default-first-option
+          clearable
+          :loading="loadingFallbacks"
+          placeholder="选择或输入同类型启用中的备选模型实例 ID"
+          style="width: 100%"
+          @change="syncFriendlyAndEmitRuntime"
+        >
+          <el-option
+            v-for="item in availableFallbackInstances"
+            :key="item.id"
+            :label="`${item.name} (${providerDisplayName(item.provider)} · ${item.modelName})`"
+            :value="item.id"
+          />
+        </el-select>
+        <p class="field-hint">
+          仅对同类型（{{ modelTypeLabel(draft.modelType) }}）启用中的实例生效；流式对话在首字输出前遇到故障会自动无感降级。
+        </p>
+      </el-form-item>
+    </section>
+
+    <section class="model-instance-form__section">
+      <header class="model-instance-form__section-header">
+        <span>{{ draft.modelType === 'LLM' ? '6' : '5' }}</span>
         <div>
           <h4>高级模型参数（JSON）</h4>
           <p>仅在需要传入供应商特有参数时填写。</p>

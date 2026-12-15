@@ -16,7 +16,6 @@ class CapabilityOutboundTransportPolicyTest {
                 "DIRECT_TLS",
                 "https://runtime.internal",
                 "https://model.internal",
-                "https://knowledge.internal/ai",
                 production);
 
         assertDoesNotThrow(() -> policy.requireAllowed(
@@ -34,7 +33,6 @@ class CapabilityOutboundTransportPolicyTest {
                 "",
                 "http://runtime:18604",
                 "http://model:18601",
-                "http://knowledge:18602/ai",
                 production));
     }
 }

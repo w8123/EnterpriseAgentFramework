@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createConversationController } from './createConversationController'
+import { createConversationController, type ConversationController } from './createConversationController'
 import type { ConversationTransport } from '../transports/transportTypes'
 import { createEvent } from './conversationEvents'
 import { textContentOf } from './conversationTypes'
@@ -683,6 +683,122 @@ describe('createConversationController assistant placeholder lifecycle', () => {
     expect(publicEvents).not.toContain('message.started')
     expect(publicEvents.filter((t) => t === 'message.delta')).toHaveLength(1)
     expect(publicEvents.filter((t) => t === 'turn.completed')).toHaveLength(1)
+    controller.dispose()
+  })
+
+  it('M: restore() discards late history snapshot when user starts a new turn or clears session meanwhile', async () => {
+    let resolveRestore!: (snapshot: ReturnType<ConversationController['getState']> | null) => void
+    const transport: ConversationTransport = {
+      kind: 'embed',
+      capabilities: baseCaps({ restore: true }),
+      async *startTurn() {
+        yield createEvent('turn.started', { sessionId: 's-live' }, { sessionId: 's-live' })
+        yield createEvent('turn.completed', { answer: '新回复', sessionId: 's-live' }, { sessionId: 's-live' })
+      },
+      restoreSession() {
+        return new Promise((resolve) => {
+          resolveRestore = resolve
+        })
+      },
+      dispose() {},
+    }
+
+    const controller = createConversationController({ transport })
+    const restorePromise = controller.restore()
+
+    // User sends a new message before restore finishes
+    await controller.send('新问题')
+    expect(controller.getState().messages).toHaveLength(2)
+
+    resolveRestore({
+      sessionId: 's-old',
+      turnStatus: 'idle',
+      messages: [
+        {
+          id: 'history-1',
+          role: 'user',
+          status: 'completed',
+          createdAt: '2026-01-01T00:00:00Z',
+          blocks: [{ id: 'b1', type: 'text', text: '旧历史', status: 'completed' }],
+        },
+      ],
+    })
+    const restored = await restorePromise
+    expect(restored).toBeNull()
+    expect(controller.getState().messages.map((m) => textContentOf(m))).toEqual(['新问题', '新回复'])
+
+    // Also verify clearSession() invalidates an in-flight restore even though turnStatus returns to idle
+    const secondRestore = controller.restore()
+    await controller.clearSession()
+    resolveRestore({
+      sessionId: 's-old-2',
+      turnStatus: 'idle',
+      messages: [
+        {
+          id: 'history-2',
+          role: 'user',
+          status: 'completed',
+          createdAt: '2026-01-01T00:00:01Z',
+          blocks: [{ id: 'b2', type: 'text', text: '不应恢复的旧历史', status: 'completed' }],
+        },
+      ],
+    })
+    expect(await secondRestore).toBeNull()
+    expect(controller.getState().messages).toHaveLength(0)
+    controller.dispose()
+  })
+
+  it('N: interaction cancel aborts any still-open previous turn signal and uses a fresh signal for cancel submit', async () => {
+    let startSignal: AbortSignal | undefined
+    let resumeSignal: AbortSignal | undefined
+    let markWaitingReady!: () => void
+    const waitingReady = new Promise<void>((resolve) => {
+      markWaitingReady = resolve
+    })
+    let releaseWaitingTurn!: () => void
+    const waitingTurnOpen = new Promise<void>((resolve) => {
+      releaseWaitingTurn = resolve
+    })
+
+    const transport: ConversationTransport = {
+      kind: 'embed',
+      capabilities: baseCaps(),
+      async *startTurn(_input, signal) {
+        startSignal = signal
+        yield createEvent('ui.requested', {
+          uiRequest: {
+            schemaVersion: '1.0',
+            interactionId: 'ix-open-stream',
+            component: 'confirm',
+          },
+        })
+        yield createEvent('turn.waiting', {})
+        markWaitingReady()
+        // Simulate server keeping the initial SSE stream open while waiting
+        await waitingTurnOpen
+      },
+      async *resumeInteraction(_id, action, _values, signal) {
+        resumeSignal = signal
+        expect(action).toBe('cancel')
+        yield createEvent('turn.cancelled', { status: 'CANCELLED' })
+      },
+      dispose() {},
+    }
+
+    const controller = createConversationController({ transport })
+    const initialTurn = controller.send('trigger interaction')
+    await waitingReady
+    expect(controller.getState().turnStatus).toBe('waiting')
+    expect(startSignal?.aborted).toBe(false)
+
+    await controller.submitInteraction('ix-open-stream', 'cancel', {})
+    expect(startSignal?.aborted).toBe(true)
+    expect(resumeSignal).toBeDefined()
+    expect(resumeSignal).not.toBe(startSignal)
+    expect(resumeSignal?.aborted).toBe(false)
+
+    releaseWaitingTurn()
+    await initialTurn
     controller.dispose()
   })
 })

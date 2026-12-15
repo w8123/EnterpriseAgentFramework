@@ -121,6 +121,89 @@ class ProjectResourcesControllerTest {
         assertEquals("no-store", result.getHeaders().getCacheControl());
     }
 
+    @Test
+    void chatSupportsJsonSchemaValidationAndAutomaticSelfRepairRetry() throws Exception {
+        grant(7);
+        identity(7);
+        String payload = """
+                {
+                  "alias": "llm",
+                  "messages": [{"role": "user", "content": "抽取退款摘要"}],
+                  "temperature": 0.1,
+                  "jsonSchema": {
+                    "type": "object",
+                    "properties": {
+                      "orderId": {"type": "string"},
+                      "amount": {"type": "number"}
+                    },
+                    "required": ["orderId", "amount"]
+                  },
+                  "schemaRepairRetries": 1
+                }
+                """;
+        when(models.chatForProject(any()))
+                .thenReturn(ApiResult.ok(new ControlModelChatClient.ProjectChatResponse(
+                        "{\"orderId\":\"ORD-1\"}", "gpt-4o", "openai",
+                        new ControlModelChatClient.Usage(20, 10, 30, null), null, null, "stop")))
+                .thenReturn(ApiResult.ok(new ControlModelChatClient.ProjectChatResponse(
+                        "```json\n{\"orderId\":\"ORD-1\",\"amount\":88.5}\n```", "gpt-4o", "openai",
+                        new ControlModelChatClient.Usage(35, 15, 50, null), null, null, "stop")));
+
+        var resp = controller.chat(signed("model/chat", bytes(payload)), "orders");
+        var data = resp.getBody().getData();
+        assertEquals(1, data.path("schemaRepairAttempts").asInt());
+        assertEquals("ORD-1", data.path("structuredOutput").path("orderId").asText());
+        assertEquals(88.5, data.path("structuredOutput").path("amount").asDouble(), 0.001);
+        assertEquals(80, data.path("usage").path("totalTokens").asInt());
+        verify(models, times(2)).chatForProject(any());
+    }
+
+    @Test
+    void embedRerankAndStreamEnforceGrantsAndForwardCleanPayloads() throws Exception {
+        var project = new ProjectResourceGrants.Project();
+        project.setProjectId(7L);
+        project.setModels(Map.of("llm", "instance-1", "emb", "emb-1", "rerank", "rerank-1"));
+        grants.getProjects().put("orders", project);
+        identity(7);
+
+        when(models.embedForProject(new ControlModelChatClient.ProjectEmbeddingRequest(
+                "orders", "emb-1", java.util.List.of("退货政策"))))
+                .thenReturn(ApiResult.ok(new ControlModelChatClient.ProjectEmbeddingResponse(
+                        "bge-m3", "local", 2, java.util.List.of(java.util.List.of(0.25f, 0.75f)))));
+        var embData = controller.embed(
+                signed("model/embed", bytes("{\"alias\":\"emb\",\"texts\":[\"退货政策\"]}")), "orders")
+                .getBody().getData();
+        assertEquals(2, embData.path("dimension").asInt());
+        assertEquals(0.25, embData.path("embeddings").get(0).get(0).asDouble(), 0.001);
+
+        when(models.rerankForProject(new ControlModelChatClient.ProjectRerankRequest(
+                "orders", "rerank-1", "退款", java.util.List.of("文档A", "文档B"), 1)))
+                .thenReturn(ApiResult.ok(new ControlModelChatClient.ProjectRerankResponse(
+                        "bge-reranker", "local",
+                        java.util.List.of(new ControlModelChatClient.RerankItem(1, 0.92f, "文档B")))));
+        var rrData = controller.rerank(
+                signed("model/rerank", bytes("{\"alias\":\"rerank\",\"query\":\"退款\",\"documents\":[\"文档A\",\"文档B\"],\"topN\":1}")),
+                "orders").getBody().getData();
+        assertEquals("文档B", rrData.path("results").get(0).path("document").asText());
+
+        ControlProjectModelStreamProxy streamProxy = mock(ControlProjectModelStreamProxy.class);
+        doAnswer(inv -> {
+            java.io.OutputStream out = inv.getArgument(1);
+            ControlProjectModelStreamProxy.writeSseEvent(out, "content.delta", "{\"type\":\"content.delta\",\"text\":\"你好\"}");
+            ControlProjectModelStreamProxy.writeSseEvent(out, "completed", "{\"type\":\"completed\",\"finishReason\":\"stop\"}");
+            return null;
+        }).when(streamProxy).streamProjectChat(any(), any());
+        controller.setModelStreamProxy(streamProxy);
+
+        var streamResp = controller.chatStream(
+                signed("model/chat/stream", bytes("{\"alias\":\"llm\",\"prompt\":\"你好\"}")), "orders");
+        var buffer = new java.io.ByteArrayOutputStream();
+        streamResp.getBody().writeTo(buffer);
+        String sse = buffer.toString(StandardCharsets.UTF_8);
+        assertTrue(sse.contains("event: content.delta"));
+        assertTrue(sse.contains("\"text\":\"你好\""));
+    }
+
     private void identity(long id) {
         when(auth.verify(any())).thenReturn(new CapabilityProjectRequestVerificationGateway.VerifiedProject(
                 id, "orders", 31, "hash"));

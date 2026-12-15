@@ -25,6 +25,9 @@ public final class ModelProtectedOptions {
 
     private static final Set<String> RERANK_KEYS = Set.of("model", "query", "documents", "top_n");
 
+    /** Internal ReachAI routing metadata stored in defaultOptions; never forwarded to upstream OpenAI JSON. */
+    private static final Set<String> INTERNAL_ROUTING_KEYS = Set.of("fallbackInstanceIds");
+
     private ModelProtectedOptions() {
     }
 
@@ -62,7 +65,7 @@ public final class ModelProtectedOptions {
         }
     }
 
-    /** 浅合并：defaults 为底，overrides 覆盖同名键。 */
+    /** 浅合并：defaults 为底，overrides 覆盖同名键，并剥离平台内部路由元数据。 */
     public static Map<String, Object> mergeOptions(Map<String, Object> defaults, Map<String, Object> overrides) {
         Map<String, Object> merged = new LinkedHashMap<>();
         if (defaults != null) {
@@ -71,6 +74,7 @@ public final class ModelProtectedOptions {
         if (overrides != null) {
             merged.putAll(overrides);
         }
+        INTERNAL_ROUTING_KEYS.forEach(merged::remove);
         return merged;
     }
 }

@@ -1,12 +1,11 @@
 package com.enterprise.ai.control.knowledge;
 
-import com.enterprise.ai.control.identity.PlatformPrincipal;
-
 import com.enterprise.ai.control.identity.PlatformAuthAuditService;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformAuthorizationService;
 import com.enterprise.ai.control.identity.PlatformConsoleAuthInterceptor;
 import com.enterprise.ai.control.identity.PlatformPermissionGrant;
+import com.enterprise.ai.control.identity.PlatformPrincipal;
 import com.enterprise.ai.control.identity.PlatformUserEntity;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -21,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -52,7 +52,7 @@ class KnowledgeDocumentImportControllerTest {
                 "file", "contract.pdf", "application/pdf", "pdf".getBytes(StandardCharsets.UTF_8));
 
         var response = controller.submit(
-                request, file, "contracts", "fixed_length", 500, 50, "{}");
+                request, file, "contracts", null, null, null);
 
         assertEquals(200, response.getStatusCode().value());
         verify(authorization).requireResourcePermission(
@@ -66,6 +66,7 @@ class KnowledgeDocumentImportControllerTest {
         assertEquals("orders", fields.getValue().get("projectCode"));
         assertEquals("PROJECT", fields.getValue().get("resourceScope"));
         assertEquals("false", fields.getValue().get("autoCommit"));
+        assertNull(fields.getValue().get("chunkStrategy"));
     }
 
     @Test
@@ -75,51 +76,6 @@ class KnowledgeDocumentImportControllerTest {
 
         assertEquals(401, failure.getStatusCode().value());
         verify(gateway, never()).exchange(anyString(), anyString(), anyString(), anyString(), any(), any());
-    }
-
-    @Test
-    void ownReadAccessUsesLiveActorAndRequiresReadScopeBeforeForwarding() {
-        String root = KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT + "/files/file_test";
-        when(gateway.exchange("GET", root + "/scope", "default", "42", null, null))
-                .thenReturn(json("{\"code\":200,\"data\":{\"workspaceId\":\"workspace-a\",\"projectCode\":\"orders\",\"scope\":\"PROJECT\"}}"));
-        when(gateway.exchange("GET", root + "/read-access", "default", "42", null, null))
-                .thenReturn(json("{\"code\":200,\"data\":{\"fileId\":\"file_test\",\"userId\":\"42\",\"readable\":false}}"));
-        assertEquals(200, controller.fileReadAccess(authenticatedRequest(), "file_test").getStatusCode().value());
-        verify(authorization).requireResourcePermission(any(), eq("knowledge:read"), eq("PROJECT"), eq("workspace-a"), eq("orders"));
-        verify(gateway).exchange("GET", root + "/read-access", "default", "42", null, null);
-    }
-
-    @Test
-    void ownGrantSignsOnlyResolvedScopeWithLiveActorAndRequiresWritePermission() throws Exception {
-        String root = KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT + "/files/file_test";
-        when(gateway.exchange("GET", root + "/scope", "default", "42", null, null))
-                .thenReturn(json("{\"code\":200,\"data\":{\"workspaceId\":\"workspace-a\",\"projectCode\":\"orders\",\"scope\":\"PROJECT\"}}"));
-        when(gateway.exchange(eq("POST"), eq(root + "/read-access"), eq("default"), eq("42"), any(), any()))
-                .thenReturn(json("{\"code\":200,\"data\":{\"readable\":true}}"));
-        MockHttpServletRequest request = authenticatedRequest();
-        request.setContent("{\"userId\":\"victim\",\"projectCode\":\"foreign\"}".getBytes(StandardCharsets.UTF_8));
-        assertEquals(200, controller.ensureFileReadAccess(request, "file_test").getStatusCode().value());
-        verify(authorization).requireResourcePermission(any(), eq("knowledge:write"), eq("PROJECT"), eq("workspace-a"), eq("orders"));
-        ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
-        verify(gateway).exchange(eq("POST"), eq(root + "/read-access"), eq("default"), eq("42"), body.capture(), eq("application/json"));
-        var assertion = new ObjectMapper().readTree(body.getValue());
-        assertEquals("workspace-a", assertion.path("workspaceId").asText());
-        assertEquals("orders", assertion.path("projectCode").asText());
-        assertEquals("PROJECT", assertion.path("resourceScope").asText());
-        assertEquals(false, assertion.has("userId"));
-    }
-
-    @Test
-    void failedScopePermissionAndUnsignedRequestsCannotGrant() {
-        String root = KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT + "/files/file_test";
-        when(gateway.exchange("GET", root + "/scope", "default", "42", null, null))
-                .thenReturn(json("{\"code\":200,\"data\":{\"workspaceId\":\"workspace-a\",\"projectCode\":\"orders\",\"scope\":\"PROJECT\"}}"));
-        org.mockito.Mockito.doThrow(new ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "denied"))
-                .when(authorization).requireResourcePermission(any(), eq("knowledge:write"), anyString(), anyString(), anyString());
-        assertThrows(ResponseStatusException.class, () -> controller.ensureFileReadAccess(authenticatedRequest(), "file_test"));
-        assertThrows(ResponseStatusException.class, () -> controller.ensureFileReadAccess(new MockHttpServletRequest(), "file_test"));
-        assertThrows(ResponseStatusException.class, () -> controller.fileReadAccess(new MockHttpServletRequest(), "file_test"));
-        verify(gateway, never()).exchange(eq("POST"), anyString(), anyString(), anyString(), any(), any());
     }
 
     private static KnowledgeBizIndexGateway.GatewayResponse json(String body) {

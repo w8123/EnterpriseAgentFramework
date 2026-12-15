@@ -27,7 +27,4 @@ public class BizSearchRequest {
      * <p>示例：{"owner_org_id": ["org_001","org_002"], "biz_type": ["purchase"]}</p>
      */
     private Map<String, List<String>> filters;
-
-    /** 是否包含附件匹配结果，默认 true */
-    private Boolean includeAttachmentMatch;
 }

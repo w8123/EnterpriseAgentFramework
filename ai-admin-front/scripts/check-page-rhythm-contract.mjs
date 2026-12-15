@@ -132,10 +132,10 @@ const STANDARD_PAGE_FILES = new Set([
   'src/views/skill-market/SkillMarket.vue',
   'src/views/skill/SkillCenter.vue',
   'src/views/skill/SkillDetail.vue',
+  'src/views/prompt/PromptRegistry.vue',
   'src/views/automation/AutomationCenter.vue',
   'src/views/api-market/ApiMarket.vue',
   'src/views/capability/BusinessCapabilityWorkbench.vue',
-  'src/views/api/HttpApiDetail.vue',
   'src/views/runops/RunOpsList.vue',
   'src/views/runops/RunOpsDetail.vue',
   'src/views/KnowledgeList.vue',
@@ -145,6 +145,7 @@ const STANDARD_PAGE_FILES = new Set([
   'src/views/BizIndexDetail.vue',
   'src/views/model/ModelInstances.vue',
   'src/views/model/ModelInstanceDetail.vue',
+  'src/views/sandbox/SandboxManagement.vue',
   'src/views/mcp-hub/McpHubLayout.vue',
   'src/views/a2a-hub/A2aHubLayout.vue',
   'src/views/settings/PlatformUserSettings.vue',
@@ -183,6 +184,7 @@ const LIST_FILL_PAGE_FILES = new Set([
   'src/views/capability/BusinessCapabilityWorkbench.vue',
   'src/views/skill-market/SkillMarket.vue',
   'src/views/skill/SkillCenter.vue',
+  'src/views/prompt/PromptRegistry.vue',
   'src/views/automation/AutomationCenter.vue',
   'src/views/registry/RegistryProjectList.vue',
   'src/views/settings/PlatformUserSettings.vue',
@@ -2109,8 +2111,8 @@ function createRepositoryFixture() {
     projectWorkbenchDirectComponentFiles: PROJECT_WORKBENCH_DIRECT_COMPONENT_FILES,
     exemptPageFiles: EXEMPT_PAGE_FILES,
     listFillPageFiles: LIST_FILL_PAGE_FILES,
-    expectedSetSizes: { standard: 37, projectWorkbench: 8, exempt: 3 },
-    expectedListFillSize: 14,
+    expectedSetSizes: { standard: 38, projectWorkbench: 8, exempt: 3 },
+    expectedListFillSize: 15,
   }
 }
 

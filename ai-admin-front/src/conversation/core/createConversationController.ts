@@ -54,6 +54,7 @@ export function createConversationController(options: ConversationControllerOpti
   let disposed = false
   let activeAbort: AbortController | null = null
   let turnGeneration = 0
+  let restoreGeneration = 0
   let currentTurnId: string | undefined
   /** 仅对“同一 turn 内重复终态 / 同 interaction 重复 ui”去重；message.delta 不去重 */
   const emittedTerminalKeys = new Set<string>()
@@ -166,13 +167,9 @@ export function createConversationController(options: ConversationControllerOpti
     if (disposed) return
     const generation = ++turnGeneration
     currentTurnId = createId('turn')
-    // 交互取消提交不得被“停止生成”的 abort 立即打断
-    if (mode === 'start' || input.uiSubmit?.action !== 'cancel') {
-      activeAbort?.abort()
-      activeAbort = new AbortController()
-    } else if (!activeAbort || activeAbort.signal.aborted) {
-      activeAbort = new AbortController()
-    }
+    // 先中止仍在途的旧 turn 流，再为本次请求（含交互 cancel 提交）创建全新的 AbortController
+    activeAbort?.abort()
+    activeAbort = new AbortController()
     const signal = activeAbort.signal
 
     dispatch({ type: 'set_turn_status', status: 'sending' })
@@ -383,7 +380,18 @@ export function createConversationController(options: ConversationControllerOpti
       : undefined,
 
     async restore() {
+      if (disposed) return null
+      const startGen = turnGeneration
+      const myRestoreGen = ++restoreGeneration
       const snapshot = await transport.restoreSession?.()
+      if (
+        disposed
+        || myRestoreGen !== restoreGeneration
+        || turnGeneration !== startGen
+        || state.turnStatus !== 'idle'
+      ) {
+        return null
+      }
       if (snapshot) {
         dispatch({ type: 'restore', snapshot })
         return snapshot

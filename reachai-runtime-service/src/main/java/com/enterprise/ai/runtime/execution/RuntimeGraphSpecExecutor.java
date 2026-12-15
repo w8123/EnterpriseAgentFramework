@@ -109,6 +109,31 @@ public final class RuntimeGraphSpecExecutor {
     }
 
     @Autowired(required = false)
+    public void setOfficeWorkspaceStore(com.enterprise.ai.runtime.sandbox.OfficeWorkspaceStore store) {
+        engine.setOfficeWorkspaceStore(store);
+    }
+
+    @Autowired(required = false)
+    public void setWorkflowSkillMaterializer(RuntimeWorkflowSkillMaterializerPort materializer) {
+        engine.setWorkflowSkillMaterializer(materializer);
+    }
+
+    @Autowired(required = false)
+    public void setManagedAnalysisPort(RuntimeManagedAnalysisPort port) {
+        engine.setManagedAnalysisPort(port);
+    }
+
+    @Autowired(required = false)
+    public void setSandboxConsumerService(com.enterprise.ai.runtime.sandbox.SandboxConsumerService consumer) {
+        engine.setSandboxConsumerService(consumer);
+    }
+
+    @Autowired(required = false)
+    public void setSandboxTaskCoordinator(com.enterprise.ai.runtime.sandbox.SandboxTaskCoordinator coordinator) {
+        engine.setSandboxTaskCoordinator(coordinator);
+    }
+
+    @Autowired(required = false)
     public void setKnowledgeWriteClient(
             com.enterprise.ai.runtime.client.knowledge.RuntimeKnowledgeWriteClient knowledgeWriteClient) {
         engine.setKnowledgeWriteClient(knowledgeWriteClient);
@@ -177,9 +202,19 @@ public final class RuntimeGraphSpecExecutor {
                                                    RuntimeGraphSpecExecutionCancellation cancellation,
                                                    WorkflowExecutionIdentity identity,
                                                    RuntimeEvalExecutionContext evalContext) {
+        return execute(graphSpecJson, request, sink, cancellation, identity, evalContext, null);
+    }
+
+    public RuntimeGraphSpecExecutionResult execute(String graphSpecJson,
+                                                   Map<String, Object> request,
+                                                   RuntimeGraphSpecExecutionEventSink sink,
+                                                   RuntimeGraphSpecExecutionCancellation cancellation,
+                                                   WorkflowExecutionIdentity identity,
+                                                   RuntimeEvalExecutionContext evalContext,
+                                                   RuntimeStepExecutionObserver stepObserver) {
         RuntimeExecutionTraceProjector projector = new RuntimeExecutionTraceProjector(sink);
         return projector.project(engine.execute(
-                graphSpecJson, request, projector, cancellation, identity, evalContext));
+                graphSpecJson, request, projector, cancellation, identity, evalContext, stepObserver));
     }
 
     /** Runs only one node (Studio "test this node"); downstream nodes are not executed. */
@@ -234,9 +269,20 @@ public final class RuntimeGraphSpecExecutor {
                                                            RuntimeGraphSpecExecutionCancellation cancellation,
                                                            WorkflowExecutionIdentity identity,
                                                            RuntimeEvalExecutionContext evalContext) {
+        return executeFromNode(graphSpecJson, request, entryNodeId, sink, cancellation, identity, evalContext, null);
+    }
+
+    public RuntimeGraphSpecExecutionResult executeFromNode(String graphSpecJson,
+                                                           Map<String, Object> request,
+                                                           String entryNodeId,
+                                                           RuntimeGraphSpecExecutionEventSink sink,
+                                                           RuntimeGraphSpecExecutionCancellation cancellation,
+                                                           WorkflowExecutionIdentity identity,
+                                                           RuntimeEvalExecutionContext evalContext,
+                                                           RuntimeStepExecutionObserver stepObserver) {
         RuntimeExecutionTraceProjector projector = new RuntimeExecutionTraceProjector(sink);
         return projector.project(engine.executeFromNode(
-                graphSpecJson, request, entryNodeId, projector, cancellation, identity, evalContext));
+                graphSpecJson, request, entryNodeId, projector, cancellation, identity, evalContext, stepObserver));
     }
 
     /** Explicit durable-checkpoint router. Legacy Map checkpoints are the only compatibility path. */
@@ -246,6 +292,17 @@ public final class RuntimeGraphSpecExecutor {
                                                                  int checkpointSchemaVersion,
                                                                  String executionEngineVersion,
                                                                  WorkflowExecutionIdentity identity) {
+        return executeFromCheckpoint(graphSpecJson, state, entryNodeId, checkpointSchemaVersion,
+                executionEngineVersion, identity, null);
+    }
+
+    public RuntimeGraphSpecExecutionResult executeFromCheckpoint(String graphSpecJson,
+                                                                 Map<String, Object> state,
+                                                                 String entryNodeId,
+                                                                 int checkpointSchemaVersion,
+                                                                 String executionEngineVersion,
+                                                                 WorkflowExecutionIdentity identity,
+                                                                 RuntimeStepExecutionObserver stepObserver) {
         boolean legacy = checkpointSchemaVersion == 0
                 && "LEGACY".equalsIgnoreCase(executionEngineVersion);
         boolean current = checkpointSchemaVersion == WorkflowCheckpointCodec.SCHEMA_VERSION
@@ -266,6 +323,7 @@ public final class RuntimeGraphSpecExecutor {
                 RuntimeGraphSpecExecutionEventSink.NOOP,
                 RuntimeGraphSpecExecutionCancellation.none(),
                 identity == null ? WorkflowExecutionIdentity.untrustedDebug() : identity,
-                RuntimeEvalExecutionContext.none());
+                RuntimeEvalExecutionContext.none(),
+                stepObserver);
     }
 }

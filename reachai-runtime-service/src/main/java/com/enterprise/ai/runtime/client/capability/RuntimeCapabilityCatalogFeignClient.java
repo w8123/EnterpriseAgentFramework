@@ -18,7 +18,8 @@ import java.util.Map;
 @FeignClient(
         name = "reachai-capability-service",
         contextId = "runtimeCapabilityCatalogFeignClient",
-        url = "${services.capability-service.url:http://localhost:18605}")
+        url = "${services.capability-service.url:http://localhost:18605}",
+        configuration = RuntimeCapabilityInternalAuthFeignConfig.class)
 public interface RuntimeCapabilityCatalogFeignClient {
 
     @GetMapping("/internal/capability/tools/{qualifiedName}")

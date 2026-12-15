@@ -51,6 +51,7 @@ test('actual Express routes enforce identity, concurrent scope, schema and callb
     const ts=String(Date.now()), nonce='nonce1', headers={'X-ReachAI-App-Key':key,'X-ReachAI-Timestamp':ts,'X-ReachAI-Nonce':nonce,'X-ReachAI-Signature':registrySignature('demo',ts,nonce,secret)}
     const first=await post(base,'/reachai/registry/capabilities/sync',{},headers); assert.equal(first.status,200); assert.equal(first.body.capabilityCount,1)
     assert.equal((await post(base,'/reachai/registry/capabilities/sync',{},headers)).status,401)
+    const reg=calls.find(c=>c.url.endsWith('/register')); assert.deepEqual(reg.body.allowedOrigins,['http://host.test'])
     const sync=calls.find(c=>c.url.endsWith('/capabilities/sync')); assert.equal(sync.body.capabilities[0].metadata.assetType,'BUSINESS_METHOD'); assert.equal('httpApis' in sync.body,false)
   } finally { await reach.stop(); server.close() }
 })

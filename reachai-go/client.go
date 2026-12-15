@@ -236,6 +236,9 @@ func (c *Client) signedPost(ctx context.Context, path string, body any, enrollme
 	if err != nil || len(b) > 8*1024*1024 {
 		return nil, errors.New("invalid ReachAI response")
 	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return map[string]any{}, nil
+	}
 	var result map[string]any
 	if decodeJSON(b, &result) != nil || result == nil {
 		return nil, errors.New("invalid ReachAI response")
@@ -303,7 +306,21 @@ func (c *Client) register(ctx context.Context) error {
 	if environment == "" {
 		environment = "default"
 	}
-	res, err := c.signedPost(ctx, "/api/registry/projects/register", map[string]any{"projectCode": c.options.ProjectCode, "name": name, "environment": environment, "visibility": "PRIVATE", "baseUrl": c.options.BaseURL, "contextPath": c.options.ContextPath, "appKey": appKey}, enrollment, false, false)
+	registerBody := map[string]any{"projectCode": c.options.ProjectCode, "name": name, "environment": environment, "visibility": "PRIVATE", "baseUrl": c.options.BaseURL, "contextPath": c.options.ContextPath, "appKey": appKey}
+	if len(c.options.AllowedOrigins) > 0 {
+		origins := make([]string, 0, len(c.options.AllowedOrigins))
+		for _, rawOrigin := range c.options.AllowedOrigins {
+			if norm, normErr := normalizeOrigin(rawOrigin); normErr == nil {
+				origins = append(origins, norm)
+			} else if trimmed := strings.TrimSpace(rawOrigin); trimmed != "" {
+				origins = append(origins, trimmed)
+			}
+		}
+		if len(origins) > 0 {
+			registerBody["allowedOrigins"] = origins
+		}
+	}
+	res, err := c.signedPost(ctx, "/api/registry/projects/register", registerBody, enrollment, false, false)
 	if err != nil {
 		return err
 	}

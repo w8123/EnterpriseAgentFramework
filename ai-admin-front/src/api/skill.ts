@@ -6,7 +6,6 @@ import type {
   AgentSkillCaptureDraft,
   AgentSkillCaptureSource,
   AgentSkillDetail,
-  AgentSkillDownloadLink,
   AgentSkillFilePreview,
   AgentSkillImportResult,
   AgentSkillReview,
@@ -96,31 +95,6 @@ export function listAgentSkillAgentBindings(skillId: number) {
   return controlRequest.get<AgentSkillAgentBinding[]>(`/api/skills/${skillId}/agent-bindings`, {
     errorFeedback: 'local',
   })
-}
-
-export function createAgentSkillDownloadLink(
-  skillId: number,
-  versionId: number,
-  body?: { ttlSeconds?: number },
-) {
-  return controlRequest.post<AgentSkillDownloadLink>(
-    `/api/skills/${skillId}/versions/${versionId}/download-links`,
-    body || {},
-  )
-}
-
-export function buildPublicSkillDownloadUrl(
-  skill: Pick<AgentSkillSummary, 'publisher' | 'name'>,
-  version?: string | null,
-  origin?: string,
-) {
-  const base = (origin ?? (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '')
-  const publisher = encodeURIComponent(skill.publisher)
-  const name = encodeURIComponent(skill.name)
-  if (version?.trim()) {
-    return `${base}/api/skills/public/${publisher}/${name}/versions/${encodeURIComponent(version.trim())}.zip`
-  }
-  return `${base}/api/skills/public/${publisher}/${name}/latest.zip`
 }
 
 export function getAgentSkillReviews(skillId: number, versionId: number) {

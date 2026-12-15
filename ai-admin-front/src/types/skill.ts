@@ -25,6 +25,8 @@ export interface AgentSkillSummary {
   latestVersion?: string | null
   latestVersionStatus?: AgentSkillVersionStatus | null
   defaultVersion?: string | null
+  hasScripts?: boolean | null
+  packageManifest?: Record<string, unknown> | null
 }
 
 export interface AgentSkillVersion {
@@ -75,14 +77,6 @@ export interface AgentSkillAgentBinding {
   version?: string | null
   activationMode?: string | null
   enabled: boolean
-}
-
-export interface AgentSkillDownloadLink {
-  url: string
-  version: string
-  publicLink: boolean
-  expiresAt?: string | null
-  ttlSeconds: number
 }
 
 export interface AgentSkillAccessCapabilities {
@@ -147,6 +141,18 @@ export interface AgentSkillFilePreview {
   previewable: boolean
   truncated: boolean
   content?: string | null
+}
+
+export interface SkillSandboxEntrypoint {
+  path: string
+  steps?: string[]
+  inputs?: Record<string, string>
+  outputs?: Record<string, string>
+}
+
+export interface SkillSandboxContract {
+  required: string[]
+  entrypoints: SkillSandboxEntrypoint[]
 }
 
 export interface AgentSkillBindingConfig {

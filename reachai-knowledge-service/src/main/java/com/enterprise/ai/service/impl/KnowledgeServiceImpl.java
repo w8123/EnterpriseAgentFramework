@@ -2,14 +2,12 @@ package com.enterprise.ai.service.impl;
 
 import com.enterprise.ai.domain.dto.*;
 import com.enterprise.ai.domain.entity.KnowledgeBase;
-import com.enterprise.ai.domain.vo.SimilarItem;
 import com.enterprise.ai.repository.KnowledgeBaseLookup;
 import com.enterprise.ai.retrieval.KnowledgeRetrievalEngine;
 import com.enterprise.ai.service.KnowledgeService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
 
 import java.util.List;
 
@@ -43,20 +41,18 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     }
 
     @Override
-    public void enrichFileName(List<SimilarItem> items) {
-        contentQuery.enrichFileName(items);
-    }
-
-    @Override
     public void deleteByFileId(String knowledgeBaseCode, String fileId) {
         fileDeletion.deleteByFileId(knowledgeBaseCode, fileId);
     }
 
-    // ==================== 知识库 CRUD ====================
-
     @Override
     public List<KnowledgeBaseVO> listAll() {
         return operations.listAll();
+    }
+
+    @Override
+    public KnowledgeBaseVO getByCode(String code) {
+        return operations.getByCode(code);
     }
 
     @Override
@@ -65,16 +61,9 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     }
 
     @Override
-    public void update(KnowledgeBaseRequest request) {
-        baseLifecycle.update(request);
-    }
-
-    @Override
     public void deleteByCode(String code) {
         baseLifecycle.deleteByCode(code);
     }
-
-    // ==================== 内容管理与检索 ====================
 
     @Override
     public List<FileInfoVO> getFilesByKbCode(String kbCode) {
@@ -92,7 +81,6 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public ChunkVO updateChunk(Long chunkId, ChunkUpdateRequest request) {
         return chunkEditing.updateChunk(chunkId, request);
     }
@@ -124,20 +112,12 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     }
 
     @Override
-    public void updateKbConfig(String kbCode, KbConfigRequest request) {
-        baseLifecycle.updateConfig(kbCode, request);
-    }
-
-    @Override
     public RetrievalTestResponse retrievalTest(RetrievalTestRequest request) {
         return retrievalEngine.execute(request);
     }
-
-    // ==================== 统计 ====================
 
     @Override
     public KnowledgeStatsVO getStats(String kbCode) {
         return operations.getStats(kbCode);
     }
-
 }

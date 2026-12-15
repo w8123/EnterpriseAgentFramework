@@ -212,7 +212,7 @@ class PlatformConsoleAuthInterceptorTest {
                 .thenReturn(Optional.of(authenticatedSession("pls_live")));
         PlatformConsoleAuthInterceptor interceptor =
                 new PlatformConsoleAuthInterceptor(authService, cookieService());
-        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/ai/knowledge/list");
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/knowledge/bases");
         request.setCookies(
                 new Cookie(PlatformSessionCookieService.SESSION_COOKIE_NAME, "stale-api-token"),
                 new Cookie(PlatformSessionCookieService.SESSION_COOKIE_NAME, "live-token"));
@@ -284,7 +284,7 @@ class PlatformConsoleAuthInterceptorTest {
         assertEquals(403, denied.getStatus());
         assertTrue(denied.getContentAsString().contains(PlatformConsoleAuthInterceptor.PLATFORM_PERMISSION_DENIED));
         assertTrue(denied.getContentAsString().contains("tool-acl:manage"));
-        assertFalse(admitsBearer(developer, "GET", "/ai/knowledge/base/list", new MockHttpServletResponse()));
+        assertFalse(admitsBearer(developer, "GET", "/api/knowledge/bases", new MockHttpServletResponse()));
         assertFalse(admitsBearer(developer, "POST", "/model/chat", new MockHttpServletResponse()));
         assertTrue(admitsBearer(developer, "GET", "/api/scan-projects", new MockHttpServletResponse()));
     }
@@ -294,9 +294,10 @@ class PlatformConsoleAuthInterceptorTest {
         PlatformAuthenticatedSession reader = sessionWith(
                 new PlatformPermissionGrant("knowledge:read", "GLOBAL", "*"));
 
-        assertTrue(admitsBearer(reader, "GET", "/ai/knowledge/base/list", new MockHttpServletResponse()));
-        assertTrue(admitsBearer(reader, "POST", "/ai/retrieval/test", new MockHttpServletResponse()));
-        assertFalse(admitsBearer(reader, "DELETE", "/ai/knowledge/base/kb1", new MockHttpServletResponse()));
+        assertTrue(admitsBearer(reader, "GET", "/api/knowledge/bases", new MockHttpServletResponse()));
+        assertTrue(admitsBearer(reader, "POST", "/api/knowledge/retrieval/test", new MockHttpServletResponse()));
+        assertTrue(admitsBearer(reader, "POST", "/api/knowledge/biz-index/orders/search", new MockHttpServletResponse()));
+        assertFalse(admitsBearer(reader, "DELETE", "/api/knowledge/bases/kb1", new MockHttpServletResponse()));
     }
 
     @Test

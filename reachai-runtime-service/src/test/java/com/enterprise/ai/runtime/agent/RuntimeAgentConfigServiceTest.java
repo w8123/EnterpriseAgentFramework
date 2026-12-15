@@ -8,6 +8,7 @@ import com.enterprise.ai.runtime.workflow.RuntimeWorkflowVersionEntity;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowVersionMapper;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowToolCatalogQuery;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowToolCatalogReader;
+import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -25,6 +26,36 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RuntimeAgentConfigServiceTest {
+
+    @Test
+    void unresolvedPromptBlocksPublicationBeforeSwitchingActiveVersion() {
+        var configs = mock(RuntimeAgentConfigVersionMapper.class);
+        var agents = mock(RuntimeAgentMapper.class);
+        var prompts = mock(RuntimeControlCatalogClient.class);
+        var service = new RuntimeAgentConfigService(configs, mock(RuntimeAgentWorkflowToolMapper.class),
+                mock(RuntimeAgentSkillBindingMapper.class), mock(RuntimeAgentRemoteBindingMapper.class),
+                agents, mock(RuntimeWorkflowToolCatalogQuery.class), new ObjectMapper());
+        service.setPromptCatalog(prompts);
+        var agent = new RuntimeAgentEntity();
+        agent.setId("agent-1");
+        agent.setProjectId(7L);
+        agent.setActiveConfigVersionId(5L);
+        when(agents.selectById("agent-1")).thenReturn(agent);
+        var draft = new RuntimeAgentConfigVersionEntity();
+        draft.setId(6L);
+        draft.setAgentId("agent-1");
+        draft.setStatus("DRAFT");
+        draft.setRuntimeType("AGENTSCOPE");
+        draft.setSystemPrompt("{{prompt:rules@production}}");
+        draft.setModelInstanceId("model-1");
+        draft.setToolCatalogMode("ALLOW_LIST");
+        when(configs.selectById(6L)).thenReturn(draft);
+        assertThrows(IllegalArgumentException.class, () -> service.publish("agent-1", 6L, "tester"));
+        verify(prompts).resolvePrompts(new RuntimeControlCatalogClient.PromptRequest(7L,
+                List.of(new RuntimeControlCatalogClient.PromptReference("rules", null))));
+        assertEquals(5L, agent.getActiveConfigVersionId());
+        assertEquals("DRAFT", draft.getStatus());
+    }
     @Test
     void activeConfigurationSnapshotDoesNotExposeTheOwnersMutableRow() {
         var configs = mock(RuntimeAgentConfigVersionMapper.class);
@@ -316,6 +347,31 @@ class RuntimeAgentConfigServiceTest {
                 () -> service.publish("agent-1", 6L, "tester"));
 
         assertEquals("Agent managedExecutor config contains unsupported field: network", error.getMessage());
+    }
+
+    @Test
+    void publishValidatesManagedExecutorProviderAndKeepsTheLegacyDefault() {
+        ObjectMapper json = new ObjectMapper();
+        RuntimeAgentConfigVersionEntity draft = new RuntimeAgentConfigVersionEntity();
+        draft.setRuntimeType("AGENTSCOPE");
+        draft.setSystemPrompt("Analyse orders");
+        draft.setModelInstanceId("model-1");
+        draft.setToolCatalogMode("ALLOW_LIST");
+        String config = """
+                {"managedExecutor":{"enabled":true,"allowedTools":["managed_executor.start"],
+                  "sandboxProfile":"ANALYZE_READONLY","acceptanceProfile":"PROJECT_DEFAULT",
+                  "maxWallTimeSeconds":900,"approvalTimeoutSeconds":300%s}}
+                """;
+        draft.setConfigJson(config.formatted(""));
+        RuntimeAgentConfigValidator.validatePublishable(json, draft);
+        for (String provider : java.util.List.of("null", "\"CODEX\"", "\" opencode \"")) {
+            draft.setConfigJson(config.formatted(",\"executorProvider\":" + provider));
+            RuntimeAgentConfigValidator.validatePublishable(json, draft);
+        }
+        for (String invalid : java.util.List.of("true", "123", "[]", "\"\"", "\"unknown\"")) {
+            draft.setConfigJson(config.formatted(",\"executorProvider\":" + invalid));
+            assertThrows(IllegalArgumentException.class, () -> RuntimeAgentConfigValidator.validatePublishable(json, draft));
+        }
     }
 
     @Test

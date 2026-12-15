@@ -405,11 +405,26 @@ public class ControlAiCodingAgentAuthoringService {
         Object extra = input.get("config");
         config.put("configJson", extra == null
                 ? json(Map.of("source", "agent-ai-coding", "agentKeySlug", keySlug))
-                : json(mapValue(extra, "supervisorConfig.config")));
+                : safeAgentConfig(mapValue(extra, "supervisorConfig.config")));
         config.put("tools", List.of());
         config.put("skills", List.of());
         config.put("remoteAgents", List.of());
         return config;
+    }
+
+    private boolean protectedSandbox(com.fasterxml.jackson.databind.JsonNode sandbox) {
+        return sandbox.path("enabled").asBoolean() || sandbox.path("python").asBoolean()
+                || sandbox.path("javascript").asBoolean() || !sandbox.path("environmentId").asText("").isBlank();
+    }
+
+    private String safeAgentConfig(Map<String, ?> config) {
+        if (config.containsKey("sandbox")) throw sandboxForbidden();
+        return json(config);
+    }
+
+    private ControlAiCodingAgentException sandboxForbidden() {
+        return new ControlAiCodingAgentException("AGENT_SANDBOX_REQUIRES_CONSOLE",
+                "请在管理台审核并发布含沙箱授权的 Agent", HttpStatus.FORBIDDEN);
     }
 
     private void requireSupportedPolicy(String policyProfile) {
@@ -435,7 +450,7 @@ public class ControlAiCodingAgentAuthoringService {
             update.put("policyProfile", policy);
         }
         if (input.containsKey("config")) {
-            update.put("configJson", json(mapValue(input.get("config"), "config")));
+            update.put("configJson", safeAgentConfig(mapValue(input.get("config"), "config")));
         }
         return update;
     }
@@ -453,6 +468,16 @@ public class ControlAiCodingAgentAuthoringService {
             String agentId,
             Map<String, Object> context) {
         Map<String, Object> draft = contextBase(context);
+        if (draft.get("sandbox") != null && protectedSandbox(objectMapper.valueToTree(draft.get("sandbox")))) {
+            throw sandboxForbidden();
+        }
+        if (draft.get("configJson") instanceof String raw && !raw.isBlank()) {
+            try {
+                if (protectedSandbox(objectMapper.readTree(raw).path("sandbox"))) throw sandboxForbidden();
+            } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+                throw sandboxForbidden();
+            }
+        }
         Object remoteAgents = draft.get("remoteAgents");
         if (remoteAgents instanceof Collection<?> values && !values.isEmpty()) {
             throw new ControlAiCodingAgentException(

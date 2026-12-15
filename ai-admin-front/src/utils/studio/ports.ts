@@ -188,6 +188,14 @@ export function interactionOutputPorts(config: InteractionNodeConfig, outputAlia
     pushPort({ id: 'confirm', name: '确认', type: 'boolean', required: false })
     pushPort({ id: 'reject', name: '拒绝', type: 'boolean', required: false })
   }
+  if (config.interactionType === 'REVIEW_EDIT') {
+    pushPort({ id: `${alias}.confirmed`, name: `${alias}.confirmed`, type: 'boolean', source: alias })
+    pushPort({ id: `${alias}.edited`, name: `${alias}.edited`, type: 'boolean', source: alias })
+    pushPort({ id: `${alias}.action`, name: `${alias}.action`, type: 'string', source: alias })
+    pushPort({ id: `${alias}.route`, name: `${alias}.route`, type: 'string', source: alias })
+    pushPort({ id: 'submit', name: '确认并提交', type: 'boolean', required: false })
+    pushPort({ id: 'reject', name: '退回', type: 'boolean', required: false })
+  }
   if (config.interactionType === 'USER_CHOICE') {
     const valType = isMultiSelectUserChoice(config) ? 'array' : 'string'
     pushPort({ id: `${alias}.value`, name: `${alias}.value`, type: valType, source: alias })

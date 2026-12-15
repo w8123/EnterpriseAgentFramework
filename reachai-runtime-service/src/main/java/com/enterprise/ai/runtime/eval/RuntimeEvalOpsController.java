@@ -63,6 +63,14 @@ public class RuntimeEvalOpsController {
                 .body(datasetService.createVersionFromTrace(datasetId, body));
     }
 
+    @PostMapping("/api/runtime/evals/v2/datasets/{datasetId}/versions/from-feedback")
+    public ResponseEntity<RuntimeEvalDatasetVersionView> createDatasetVersionFromFeedback(
+            @PathVariable Long datasetId,
+            @RequestBody Map<String, Object> body) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(datasetService.createVersionFromFeedback(datasetId, body));
+    }
+
     @GetMapping("/api/runtime/evals/v2/dataset-versions/{versionId}")
     public RuntimeEvalDatasetVersionView getDatasetVersion(@PathVariable Long versionId) {
         return datasetService.getVersion(versionId);

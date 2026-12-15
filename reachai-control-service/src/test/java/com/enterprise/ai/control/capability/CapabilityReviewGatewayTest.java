@@ -34,7 +34,7 @@ class CapabilityReviewGatewayTest {
             var gateway = new CapabilityReviewGateway(new InternalServiceAuthSigner(SECRET), json,
                     "http://127.0.0.1:" + server.getAddress().getPort(), HttpClient.newHttpClient());
             var body = Map.of("displayName", "字典查询与统计");
-            gateway.catalogResources("POST", 7L, false, "/groups", Map.of(), body, "42");
+            gateway.catalogResources("POST", 7L, "/groups", Map.of(), body, "42");
             assertEquals(1, captured.size()); var request = captured.get(0);
             assertEquals("POST", request.method());
             assertEquals("/internal/capability/business-capabilities/projects/7/groups", request.path());
@@ -53,7 +53,7 @@ class CapabilityReviewGatewayTest {
         try {
             var gateway = new CapabilityReviewGateway(new InternalServiceAuthSigner(SECRET), new ObjectMapper(),
                     "http://127.0.0.1:" + server.getAddress().getPort(), HttpClient.newHttpClient());
-            gateway.catalogResources("GET", 7L, false, "/classification/BUSINESS_METHOD", Map.of(), null, "42");
+            gateway.catalogResources("GET", 7L, "/classification/BUSINESS_METHOD", Map.of(), null, "42");
             gateway.listBusinessMethods(2, 5, "query", true, 7L, "42", null, true, testGrant());
             gateway.listHttpApis(7L, "dev", "query", "GET", "DISCOVERED", 2, 5, "42", null, true, testGrant());
             assertEquals("/internal/capability/business-capabilities/projects/7/classification/BUSINESS_METHOD", captured.get(0).path());
@@ -63,17 +63,17 @@ class CapabilityReviewGatewayTest {
         } finally { server.stop(0); }
     }
 
-    @Test void typedResourcesSignInternalSubjectAndGraphPathsWithActorAndExactBody() throws Exception {
+    @Test void typedResourcesSignInternalClassificationPathsWithActorAndExactBody() throws Exception {
         List<CatalogRequest> captured = new CopyOnWriteArrayList<>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> captureCatalog(exchange, captured)); server.start();
         try {
             var gateway = new CapabilityReviewGateway(new InternalServiceAuthSigner(SECRET), new ObjectMapper(),
                     "http://127.0.0.1:" + server.getAddress().getPort(), HttpClient.newHttpClient());
-            gateway.catalogResources("PUT", 7L, false, "/subjects/HTTP_API/21/semantic", Map.of(), Map.of("contentMd", "人工说明"), "42");
-            gateway.catalogResources("GET", 7L, true, "/subjects/BUSINESS_METHOD/11/param-hints", Map.of(), null, "42");
-            assertEquals(List.of("/internal/capability/business-capabilities/projects/7/subjects/HTTP_API/21/semantic",
-                    "/internal/capability/api-graph/projects/7/subjects/BUSINESS_METHOD/11/param-hints"), captured.stream().map(CatalogRequest::path).toList());
+            gateway.catalogResources("PUT", 7L, "/groups/4", Map.of(), Map.of("displayName", "订单分类"), "42");
+            gateway.catalogResources("GET", 7L, "/subjects/HTTP_API/21/classification", Map.of(), null, "42");
+            assertEquals(List.of("/internal/capability/business-capabilities/projects/7/groups/4",
+                    "/internal/capability/business-capabilities/projects/7/subjects/HTTP_API/21/classification"), captured.stream().map(CatalogRequest::path).toList());
             captured.forEach(CapabilityReviewGatewayTest::assertSigned);
         } finally { server.stop(0); }
     }
@@ -207,7 +207,7 @@ class CapabilityReviewGatewayTest {
             var gateway = new CapabilityReviewGateway(new InternalServiceAuthSigner(SECRET), json,
                     "http://127.0.0.1:" + server.getAddress().getPort(), HttpClient.newHttpClient());
             var body = Map.<String, Object>of("catalogReadGrant", Map.of("global", false, "projects", List.of("orders + api"), "requestedProjectId", 7));
-            var response = gateway.catalogResources("GET", 7L, false, "/semantic-docs", Map.of(), body, "42");
+            var response = gateway.catalogResources("GET", 7L, "/groups", Map.of(), body, "42");
             gateway.listBusinessMethods(1, 20, null, null, 7L, "42", null, false, body);
             gateway.listHttpApis(7L, null, null, null, null, 1, 20, "42", null, false, body);
             assertEquals(3, captured.size());

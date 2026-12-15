@@ -11,6 +11,7 @@ import com.enterprise.ai.runtime.supervisor.SupervisorExecutionTraceService.Trac
 import com.enterprise.ai.runtime.supervisor.SupervisorRuntimeAdapter.RemoteAgentBinding;
 import com.enterprise.ai.runtime.supervisor.SupervisorRuntimeAdapter.SupervisorRequest;
 import com.enterprise.ai.runtime.supervisor.SupervisorRuntimeAdapter.SupervisorResult;
+import io.agentscope.core.Version;
 import io.agentscope.core.message.ToolResultBlock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -259,6 +260,7 @@ final class SupervisorTurnFinalizer {
     /** Route an embedded-page read through the same structured plan and policy checks. */
     static SupervisorResult tryRuleFirstPageQuery(AgentScopeSupervisorRuntimeAdapter adapter, SupervisorRunState state) {
         if (state.executionPlan.planCount() > 0 || state.confirmationPending()) return null;
+        if (asksAboutObservation(state)) return null;
         SupervisorPageQueryRouter.Route route = adapter.pageQueryRouter.resolve(state.request, state.targets(), state.userMessage());
         if (route == null) {
             return null;
@@ -297,7 +299,15 @@ final class SupervisorTurnFinalizer {
      * A question this Agent version already answered through a direct flow runs that flow again
      * without the model round that only picked the tool. Anything unusual falls back to the model.
      */
+    // A cached or rule-first list query could change filters and lose the selection the user is asking about.
+    private static boolean asksAboutObservation(SupervisorRunState state) {
+        return !state.request.page().facts().isEmpty() && SupervisorPageQueryPolicy.containsAnyIgnoreCase(
+                state.userMessage(), "这个页面", "当前页面", "本页", "屏幕", "选中", "勾选", "可见", "刚才", "出错",
+                "报错", "弹窗", "表单", "按钮", "this page", "current page", "selected", "on screen", "error", "just now");
+    }
+
     static SupervisorResult tryRememberedDirectFlow(AgentScopeSupervisorRuntimeAdapter adapter, SupervisorRunState state) {
+        if (asksAboutObservation(state)) return null;
         if (adapter.directFlowRouteMemory == null || state.executionPlan.planCount() > 0 || state.confirmationPending()) {
             return null;
         }
@@ -438,7 +448,7 @@ final class SupervisorTurnFinalizer {
             metadata.put("outcomeClass", "UNKNOWN");
             metadata.put("businessOutcome", "UNCONFIRMED");
         }
-        metadata.put("agentScopeVersion", "2.0.0");
+        metadata.put("agentScopeVersion", Version.VERSION);
         metadata.put("agentConfigVersionId", state.request.config().getId());
         metadata.put("agentConfigVersion", state.request.config().getVersionNo());
         metadata.put("versionId", state.request.config().getId());
@@ -455,6 +465,10 @@ final class SupervisorTurnFinalizer {
         metadata.put("workflowCallCount", state.workflowCallCount.get());
         metadata.put("a2aDelegationCount", state.a2aCallCount.get());
         metadata.put("managedExecutorCallCount", state.managedExecutorCallCount.get());
+        var policy = state.managedExecutorPolicy();
+        metadata.put("managedExecutorMode", !policy.enabled() ? "DISABLED" : policy.autoRouteEnabled() ? "AUTO" : "MANUAL");
+        metadata.put("managedExecutorStartAvailable",
+                state.managedExecutorToolNames().contains(ManagedExecutorAgentDelegationService.START_TOOL));
         metadata.put("unplannedToolAttemptCount", state.unplannedToolAttemptCount.get());
         metadata.put("plannedWorkflowToolNames", planSnapshot.plannedToolNames());
         metadata.put("plannedExecutionToolNames", planSnapshot.plannedToolNames());
@@ -510,6 +524,11 @@ final class SupervisorTurnFinalizer {
             copyIfPresent(metadata, modelMetadata, "supervisor.modelRounds");
             copyIfPresent(metadata, modelMetadata, "supervisor.firstPublicDeltaMs");
             copyIfPresent(metadata, modelMetadata, "decisionMode");
+            copyIfPresent(metadata, modelMetadata, "skillScriptExecutionEnabled");
+            copyIfPresent(metadata, modelMetadata, "skillScriptCallCount");
+            copyIfPresent(metadata, modelMetadata, "sandboxCodeExecutionEnabled");
+            copyIfPresent(metadata, modelMetadata, "sandboxCodeCallCount");
+            copyIfPresent(metadata, modelMetadata, "skillSandboxBackend");
         }
         Object uiRequest = state.pendingUiRequest != null
                 ? state.pendingUiRequest

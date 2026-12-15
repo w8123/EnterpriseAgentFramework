@@ -104,6 +104,22 @@ public class ReachAiRegistryClient {
         post("/api/registry/projects/{projectCode}/instances/heartbeat", heartbeatBody());
     }
 
+    public void markOffline() {
+        if (!isConfigured()) {
+            log.debug("[ReachAI Registry] skip markOffline because configuration is incomplete");
+            return;
+        }
+        try {
+            Map<String, Object> body = new LinkedHashMap<String, Object>();
+            body.put("instanceId", instanceId);
+            post("/api/registry/projects/{projectCode}/instances/offline", body);
+            registrationConfirmed.set(false);
+        } catch (Exception e) {
+            log.warn("[ReachAI Registry] markOffline failed project={} registryUrl={} error={}",
+                    properties.getProject().getCode(), properties.getRegistry().getUrl(), e.toString());
+        }
+    }
+
     boolean registrationConfirmed() { return registrationConfirmed.get(); }
 
     void heartbeatOrRetryRegistration() {

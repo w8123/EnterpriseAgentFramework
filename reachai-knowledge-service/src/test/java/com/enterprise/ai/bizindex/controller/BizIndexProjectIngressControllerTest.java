@@ -2,7 +2,7 @@ package com.enterprise.ai.bizindex.controller;
 
 import com.enterprise.ai.bizindex.domain.dto.BizBatchUpsertRequest;
 import com.enterprise.ai.bizindex.service.BizIndexDataService;
-import com.enterprise.ai.internalauth.KnowledgeProjectIngressAuthFilter;
+import com.enterprise.ai.internalauth.KnowledgeInternalAuthFilter;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.server.ResponseStatusException;
@@ -22,7 +22,7 @@ class BizIndexProjectIngressControllerTest {
         BizIndexDataService service = mock(BizIndexDataService.class);
         BizIndexProjectIngressController controller = new BizIndexProjectIngressController(service);
         MockHttpServletRequest request = new MockHttpServletRequest();
-        request.setAttribute(KnowledgeProjectIngressAuthFilter.VERIFIED_PROJECT_ATTRIBUTE, "orders");
+        request.setAttribute(KnowledgeInternalAuthFilter.VERIFIED_PROJECT_ATTRIBUTE, "orders");
         BizBatchUpsertRequest batch = new BizBatchUpsertRequest();
         batch.setItems(List.of());
 
@@ -36,7 +36,7 @@ class BizIndexProjectIngressControllerTest {
         BizIndexDataService service = mock(BizIndexDataService.class);
         BizIndexProjectIngressController controller = new BizIndexProjectIngressController(service);
         MockHttpServletRequest request = new MockHttpServletRequest();
-        request.setAttribute(KnowledgeProjectIngressAuthFilter.VERIFIED_PROJECT_ATTRIBUTE, "other");
+        request.setAttribute(KnowledgeInternalAuthFilter.VERIFIED_PROJECT_ATTRIBUTE, "other");
 
         ResponseStatusException failure = assertThrows(ResponseStatusException.class,
                 () -> controller.delete(request, "orders", "orders_idx",

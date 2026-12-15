@@ -9,7 +9,6 @@ import com.enterprise.ai.control.identity.PlatformAiConnectionService.Connection
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.mcp.application.port.*;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformCatalogResourcePort.Area;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.HttpStatus;

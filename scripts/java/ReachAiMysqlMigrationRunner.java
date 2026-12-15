@@ -395,6 +395,20 @@ public final class ReachAiMysqlMigrationRunner {
         try {
             List<CheckResult> checks = new ArrayList<>();
             switch (script) {
+                case "upgrade-20261211-knowledge-cleanup.sql":
+                    checks.add(requireZero(connection, "knowledge_cleanup.retired_tables",
+                            "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() "
+                                    + "AND TABLE_NAME IN ('knowledge_user_file_permission','knowledge_business_index_attachment')"));
+                    checks.add(requireZero(connection, "knowledge_cleanup.retired_columns",
+                            "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND ("
+                                    + "(TABLE_NAME = 'knowledge_base' AND COLUMN_NAME IN "
+                                    + "('llm_model_instance_id','access_mode','project_id','environment','tenant_id')) OR "
+                                    + "(TABLE_NAME = 'knowledge_file_info' AND COLUMN_NAME = 'raw_text') OR "
+                                    + "(TABLE_NAME = 'knowledge_document_import_job' AND COLUMN_NAME = 'extra_params_json') OR "
+                                    + "(TABLE_NAME = 'knowledge_business_index' AND COLUMN_NAME IN "
+                                    + "('project_id','environment','chunk_size','chunk_overlap','split_type','status')) OR "
+                                    + "(TABLE_NAME = 'knowledge_business_index_record' AND COLUMN_NAME IN ('has_attachment','status')))"));
+                    break;
                 case "upgrade-20261019-consolidated.sql":
                     checks.add(requireTables(connection, "recent.tables", 11,
                             "runtime_http_api_project_connection", "model_provider_account",

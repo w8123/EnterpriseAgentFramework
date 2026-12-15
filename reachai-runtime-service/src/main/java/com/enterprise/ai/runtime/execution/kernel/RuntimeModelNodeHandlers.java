@@ -8,6 +8,7 @@ import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelCha
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionCancellation;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionEventSink;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
+import com.enterprise.ai.runtime.prompt.RuntimePromptReferences;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.util.StringUtils;
 
@@ -29,12 +30,15 @@ final class RuntimeModelNodeHandlers {
     private final ObjectMapper objectMapper;
     private final RuntimeModelUsageTap models;
     private final RuntimeNodeValueResolver valueResolver;
+    private final RuntimePromptReferences promptReferences;
     private final RuntimeLlmPromptAndSchemaSupport llmSupport;
     private RuntimeLlmToolLoopSupport toolLoopSupport;
 
     RuntimeModelNodeHandlers(ObjectMapper objectMapper,
                              RuntimeModelUsageTap models,
-                             RuntimeNodeValueResolver valueResolver) {
+                             RuntimeNodeValueResolver valueResolver,
+                             RuntimePromptReferences promptReferences) {
+        this.promptReferences = promptReferences;
         this.objectMapper = objectMapper;
         this.models = models;
         this.valueResolver = valueResolver;
@@ -239,7 +243,14 @@ final class RuntimeModelNodeHandlers {
     RuntimeGraphSpecExecutionResult executeLlm(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
         Map<String, Object> context = execution.variables();
         RuntimeGraphSpecExecutionCancellation cancel = execution.cancellation();
-        Map<String, Object> config = mergedConfig(node, "llmConfig");
+        Map<String, Object> config;
+        try {
+            var identity = RuntimeTrustedExecutionContexts.identity(context);
+            config = promptReferences.llm(identity.projectTrusted() ? identity.projectId() : null,
+                    mergedConfig(node, "llmConfig"));
+        } catch (IllegalArgumentException ex) {
+            return failure("RUNTIME_GRAPH_PROMPT_REFERENCE_INVALID", ex.getMessage(), node.getId(), "LLM");
+        }
         String modelInstanceId = resolveModelInstanceId(config, context);
         if (!StringUtils.hasText(modelInstanceId)) {
             return failure("RUNTIME_GRAPH_MODEL_REQUIRED",
@@ -270,6 +281,8 @@ final class RuntimeModelNodeHandlers {
                 .options(options)
                 .build();
         boolean publicUserOutput = llmSupport.isSafePublicUserOutputLlm(node, execution.graph(), config);
+        boolean streamReasoning = Boolean.TRUE.equals(config.get("streamReasoning"))
+                || "true".equalsIgnoreCase(text(config.get("streamReasoning")));
         RuntimeGraphSpecExecutionEventSink eventSink = execution.eventSink();
         boolean streamTokens = models.supportsStreaming();
         boolean[] sawDelta = new boolean[]{false};
@@ -279,14 +292,18 @@ final class RuntimeModelNodeHandlers {
             boolean emittedIncrementalDeltas = false;
             Map<String, Object> toolLoopTrace = null;
             if (RuntimeLlmToolLoopSupport.hasAgentTools(config) && toolLoopSupport != null) {
-                var loopOutcome = toolLoopSupport.execute(node, config, context, execution, modelInstanceId, messages, options);
+                var loopOutcome = toolLoopSupport.execute(node, config, context, execution, modelInstanceId,
+                        messages, options, publicUserOutput, structuredRequested, streamReasoning);
                 if (loopOutcome.cancelled()) return cancelled(node.getId(), "LLM");
                 if (loopOutcome.errorCode() != null) return failure(loopOutcome.errorCode(), loopOutcome.errorMessage(), node.getId(), "LLM");
                 data = loopOutcome.finalData();
                 toolLoopTrace = loopOutcome.toolLoopTrace();
+                emittedIncrementalDeltas = loopOutcome.emittedIncrementalDeltas();
+                sawDelta[0] = emittedIncrementalDeltas;
+                streamedReasoningLength = loopOutcome.streamedReasoningLength();
             } else if (streamTokens) {
                 boolean emitStreamingDeltas = publicUserOutput && !structuredRequested && eventSink != null;
-                RuntimeModelUsageTap.StreamedChatResult streamed = models.streamChat(
+                RuntimeModelUsageTap.StreamedChatResult streamed = models.streamChatFull(
                         context,
                         modelRequest,
                         cancel,
@@ -297,6 +314,12 @@ final class RuntimeModelNodeHandlers {
                                 deltaPayload.put("streaming", true);
                                 eventSink.onNodeDelta(node.getId(), "LLM", chunk, deltaPayload);
                                 sawDelta[0] = true;
+                            }
+                        },
+                        reasoningChunk -> {
+                            if (streamReasoning && eventSink != null
+                                    && reasoningChunk != null && !reasoningChunk.isEmpty() && !cancel.isCancelled()) {
+                                eventSink.onNodeReasoningDelta(node.getId(), "LLM", reasoningChunk, safeNodePayload(node, "LLM"));
                             }
                         });
                 if (cancel.isCancelled() || streamed == null) {
@@ -334,18 +357,20 @@ final class RuntimeModelNodeHandlers {
             if (visionImageCount > 0) metadata.put("visionImageCount", visionImageCount);
             if (toolLoopTrace != null) metadata.put("toolLoopTrace", toolLoopTrace);
             if (structuredRequested) {
-                Map<String, Object> structuredOutput;
-                try {
-                    structuredOutput = llmSupport.parseAndValidateStructuredOutput(answer, outputSchema, strictJsonSchema);
-                } catch (IllegalArgumentException invalid) {
+                var repair = RuntimeLlmStructuredRepairSupport.validateOrRepair(
+                        node, config, context, modelInstanceId, messages, options, answer,
+                        outputSchema, strictJsonSchema, llmSupport, models, objectMapper, eventSink, cancel);
+                if (repair.cancelled()) return cancelled(node.getId(), "LLM");
+                if (repair.errorMessage() != null) {
                     return failure("RUNTIME_GRAPH_LLM_STRUCTURED_OUTPUT_INVALID",
-                            "LLM structured output validation failed: " + invalid.getMessage(),
+                            "LLM structured output validation failed: " + repair.errorMessage(),
                             node.getId(), "LLM");
                 }
-                answer = objectMapper.writeValueAsString(structuredOutput);
+                answer = repair.serializedJson();
                 metadata.put("outputFormat", "json");
-                metadata.put("structuredOutput", structuredOutput);
+                metadata.put("structuredOutput", repair.structuredOutput());
                 metadata.put("strictJsonSchema", strictJsonSchema);
+                if (repair.repairAttempts() > 0) metadata.put("schemaRepairAttempts", repair.repairAttempts());
             }
             if (!emittedIncrementalDeltas && publicUserOutput && eventSink != null) {
                 Map<String, Object> deltaPayload = safeNodePayload(node, "LLM");

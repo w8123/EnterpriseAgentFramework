@@ -86,6 +86,10 @@ public class GraphSpec {
         private String sourceHandle;
         private String targetHandle;
         private Integer priority;
+        /** Explicitly permits a bounded back-edge cycle (e.g. generate -> review/evaluate -> revise). */
+        private Boolean allowLoop;
+        /** Maximum traversals permitted for an {@code allowLoop} edge in one execution (default 5, 1..32). */
+        private Integer maxTraversals;
 
         @JsonAnySetter
         private void rejectUnknownField(String field, Object value) {

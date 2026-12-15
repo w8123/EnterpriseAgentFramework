@@ -23,7 +23,10 @@
             </div>
           </el-option>
         </el-select>
-        <div v-if="loadError" class="hint is-error">{{ loadError }}</div>
+        <div v-if="loadError" class="hint is-error subflow-error-row" role="alert">
+          <span>{{ loadError }}</span>
+          <el-button link type="primary" size="small" @click="loadWorkflows">重试</el-button>
+        </div>
       </el-form-item>
       <el-form-item label="版本">
         <el-select
@@ -41,7 +44,19 @@
             :value="item.id"
           />
         </el-select>
-        <div v-if="config.workflowId && !loadingVersions && !versionOptions.length" class="hint">
+        <div v-if="versionsLoadError" class="hint is-error subflow-error-row" role="alert">
+          <span>{{ versionsLoadError }}</span>
+          <el-button
+            v-if="config.workflowId"
+            link
+            type="primary"
+            size="small"
+            @click="reloadSelectedWorkflowVersions"
+          >
+            重试
+          </el-button>
+        </div>
+        <div v-else-if="config.workflowId && !loadingVersions && !versionOptions.length" class="hint">
           这个工作流还没有发布版本，先去发布它。
         </div>
       </el-form-item>
@@ -77,10 +92,19 @@
       <div v-if="!inputRows.length" class="panel-empty-row">
         暂未配置传入参数；如子流程需要入参，请点「添加参数」。
       </div>
+      <el-form-item label="允许子流程挂起与续跑" style="margin-top: 12px">
+        <div class="subflow-pause-row">
+          <el-switch
+            :model-value="config.allowPause === true"
+            @update:model-value="write({ allowPause: $event ? true : undefined })"
+          />
+          <span>{{ config.allowPause ? '已允许子流程中的交互采集或人工确认挂起父流程并断点续跑' : '默认关闭（遇到阻塞交互节点将在发布校验时拦截）' }}</span>
+        </div>
+      </el-form-item>
       <div class="hint">
         子流程里用 <code>params.参数名</code> 读取传入参数；其回复在
         <code>nodeOutput.{{ nodeId || '节点ID' }}.answer</code>，结构化输出在 <code>.output</code>。
-        子流程不能暂停等人确认，也不能再嵌套调用子流程。
+        子流程不支持多层递归嵌套调用。
       </div>
     </ConfigSection>
   </div>
@@ -89,7 +113,7 @@
 <script setup lang="ts">
 import ConfigSection from './ConfigSection.vue'
 import StudioVariableSelect from './StudioVariableSelect.vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { CanvasNodeData, StudioVariableOption, SubWorkflowNodeConfig } from '@/types/studio'
 import type { WorkflowVersion, WorkflowWorkingCopy } from '@/types/workflow'
@@ -123,6 +147,9 @@ const versions = ref<WorkflowVersion[]>([])
 const loadingWorkflows = ref(false)
 const loadingVersions = ref(false)
 const loadError = ref('')
+const versionsLoadError = ref('')
+let workflowsReqSeq = 0
+let versionsReqSeq = 0
 
 const workflowOptions = computed(() => workflows.value.filter((item) => item.id !== currentWorkflowId.value))
 const versionOptions = computed(() => versions.value.filter((item) => item.status === 'ACTIVE' || item.status === 'RETIRED'))
@@ -211,30 +238,48 @@ function removeInputRow(index: number) {
 }
 
 async function loadWorkflows() {
+  const seq = ++workflowsReqSeq
   loadingWorkflows.value = true
   loadError.value = ''
   try {
     const params = props.projectId ? { projectId: props.projectId } : props.projectCode ? { projectCode: props.projectCode } : {}
     const result = await listWorkflows(params)
+    if (seq !== workflowsReqSeq) return
     workflows.value = unwrapArray<WorkflowWorkingCopy>(result)
   } catch {
+    if (seq !== workflowsReqSeq) return
+    workflows.value = []
     loadError.value = '工作流列表加载失败'
   } finally {
-    loadingWorkflows.value = false
+    if (seq === workflowsReqSeq) {
+      loadingWorkflows.value = false
+    }
   }
 }
 
-async function loadVersions(workflowId: string) {
+async function loadVersions(workflowId: string): Promise<boolean> {
+  const seq = ++versionsReqSeq
   versions.value = []
-  if (!workflowId) return
+  versionsLoadError.value = ''
+  if (!workflowId) {
+    loadingVersions.value = false
+    return false
+  }
   loadingVersions.value = true
   try {
     const result = await listWorkflowVersions(workflowId)
+    if (seq !== versionsReqSeq || config.value.workflowId !== workflowId) return false
     versions.value = unwrapArray<WorkflowVersion>(result)
+    return true
   } catch {
+    if (seq !== versionsReqSeq || config.value.workflowId !== workflowId) return false
     versions.value = []
+    versionsLoadError.value = '版本列表加载失败'
+    return false
   } finally {
-    loadingVersions.value = false
+    if (seq === versionsReqSeq) {
+      loadingVersions.value = false
+    }
   }
 }
 
@@ -242,9 +287,28 @@ async function selectWorkflow(value?: string) {
   const workflowId = value || ''
   const name = workflows.value.find((item) => item.id === workflowId)?.name
   write({ workflowId, workflowName: name || undefined, versionId: undefined, versionLabel: undefined })
-  await loadVersions(workflowId)
+  if (!workflowId) {
+    versionsReqSeq += 1
+    versions.value = []
+    versionsLoadError.value = ''
+    loadingVersions.value = false
+    return
+  }
+  const fresh = await loadVersions(workflowId)
+  if (!fresh || config.value.workflowId !== workflowId) return
   const active = versionOptions.value.find((item) => item.status === 'ACTIVE')
   if (active) selectVersion(active.id)
+}
+
+async function reloadSelectedWorkflowVersions() {
+  const workflowId = config.value.workflowId
+  if (!workflowId) return
+  const fresh = await loadVersions(workflowId)
+  if (!fresh || config.value.workflowId !== workflowId) return
+  if (!config.value.versionId) {
+    const active = versionOptions.value.find((item) => item.status === 'ACTIVE')
+    if (active) selectVersion(active.id)
+  }
 }
 
 function selectVersion(value?: number) {
@@ -259,6 +323,22 @@ onMounted(() => {
 
 watch(() => [props.projectId, props.projectCode], () => {
   void loadWorkflows()
+})
+
+watch(() => props.nodeId, () => {
+  if (config.value.workflowId) {
+    void loadVersions(config.value.workflowId)
+  } else {
+    versionsReqSeq += 1
+    versions.value = []
+    versionsLoadError.value = ''
+    loadingVersions.value = false
+  }
+})
+
+onBeforeUnmount(() => {
+  workflowsReqSeq += 1
+  versionsReqSeq += 1
 })
 </script>
 
@@ -295,6 +375,22 @@ watch(() => [props.projectId, props.projectCode], () => {
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   background: var(--surface-solid-control);
+}
+
+.subflow-pause-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.subflow-error-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .hint.is-error {

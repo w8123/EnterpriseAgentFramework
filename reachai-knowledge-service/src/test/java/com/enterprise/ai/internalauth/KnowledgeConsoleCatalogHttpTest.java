@@ -22,7 +22,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class KnowledgeConsoleCatalogHttpTest {
-    private static final String PATH = KnowledgeBizIndexConsoleAuthFilter.CATALOG_PREFIX + "/read";
+    private static final String PATH = KnowledgeInternalAuthFilter.CATALOG_PREFIX + "/read";
     private static final String SECRET = "knowledge-catalog-fixture-secret-32bytes";
     private final KnowledgeService knowledge = mock(KnowledgeService.class);
     private final DocumentImportJobService scopes = mock(DocumentImportJobService.class);
@@ -31,7 +31,7 @@ class KnowledgeConsoleCatalogHttpTest {
 
     private MockMvc mvc() {
         return MockMvcBuilders.standaloneSetup(new KnowledgeConsoleCatalogController(knowledge, scopes, dependencies))
-                .addFilters(new KnowledgeBizIndexConsoleAuthFilter(SECRET, "", 300, 1_048_576, nonces)).build();
+                .addFilters(new KnowledgeInternalAuthFilter(SECRET, "", 300, 1_048_576, nonces)).build();
     }
 
     @Test void unsignedTamperedAndReplayedCommandsNeverReachTheOwner() throws Exception {
@@ -82,13 +82,13 @@ class KnowledgeConsoleCatalogHttpTest {
         when(settings.context("kb")).thenReturn(java.util.Map.of("contractVersion", 1, "revision", "a".repeat(64)));
         var controller = new com.enterprise.ai.controller.KnowledgeSettingsInternalController(settings);
         var mvc = MockMvcBuilders.standaloneSetup(controller)
-                .addFilters(new KnowledgeBizIndexConsoleAuthFilter(SECRET, "", 300, 1_048_576, nonces)).build();
-        String contextPath = KnowledgeBizIndexConsoleAuthFilter.CATALOG_PREFIX + "/settings/context";
+                .addFilters(new KnowledgeInternalAuthFilter(SECRET, "", 300, 1_048_576, nonces)).build();
+        String contextPath = KnowledgeInternalAuthFilter.CATALOG_PREFIX + "/settings/context";
         mvc.perform(post(contextPath).contentType("application/json").content("{\"kbCode\":\"kb\"}"))
                 .andExpect(status().isUnauthorized());
         mvc.perform(signed("{\"kbCode\":\"kb\"}", contextPath)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.contractVersion").value(1));
-        String savePath = KnowledgeBizIndexConsoleAuthFilter.CATALOG_PREFIX + "/settings/save";
+        String savePath = KnowledgeInternalAuthFilter.CATALOG_PREFIX + "/settings/save";
         mvc.perform(signed("{\"kbCode\":\"kb\",\"baseRevision\":\"a\",\"changes\":{},\"actorId\":\"1\"}", savePath))
                 .andExpect(status().isBadRequest());
         verify(settings, never()).save(any(), any(), any());

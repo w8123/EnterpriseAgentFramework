@@ -5,6 +5,8 @@ import com.enterprise.ai.reach.sdk.capability.ReachBusinessRefusal;
 import com.enterprise.ai.reach.sdk.workflow.ReachWorkflow;
 import com.enterprise.ai.reach.sdk.workflow.ReachWorkflowCall;
 import com.enterprise.ai.reach.sdk.workflow.ReachWorkflowResult;
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -368,6 +370,107 @@ public final class ReachWorkflowClient {
         return invokeJson("GET", "/executions/" + executionId.trim() + "/trace", null);
     }
 
+    /** Lists step-level checkpoints recorded for a workflow execution (for Time-Travel & Recovery). */
+    public List<CheckpointSummary> listCheckpoints(String executionId) {
+        String id = requireExecutionId(executionId);
+        JsonNode data = invokeJson("GET", "/executions/" + id + "/checkpoints", null);
+        JsonNode items = data.isArray() ? data : data.get("items");
+        if (items == null || !items.isArray()) {
+            return Collections.emptyList();
+        }
+        List<CheckpointSummary> list = new ArrayList<CheckpointSummary>(items.size());
+        for (int i = 0; i < items.size(); i++) {
+            try {
+                list.add(json.treeToValue(items.get(i), CheckpointSummary.class));
+            } catch (IOException ex) {
+                throw new IllegalStateException("Invalid checkpoint item JSON", ex);
+            }
+        }
+        return list;
+    }
+
+    /** Loads a single step checkpoint with its snapshot context. */
+    public CheckpointDetail getCheckpoint(String executionId, String checkpointId) {
+        String id = requireExecutionId(executionId);
+        String cpId = requireExecutionId(checkpointId);
+        JsonNode data = invokeJson("GET", "/executions/" + id + "/checkpoints/" + cpId, null);
+        try {
+            return json.treeToValue(data, CheckpointDetail.class);
+        } catch (IOException ex) {
+            throw new IllegalStateException("Invalid checkpoint detail JSON", ex);
+        }
+    }
+
+    /** Patches state at a checkpoint (Time-Travel update_state) and optionally forks & resumes a new run. */
+    public StateUpdateResult updateState(String executionId, StateUpdateOptions options) {
+        String id = requireExecutionId(executionId);
+        Objects.requireNonNull(options, "options");
+        Map<String, Object> body = options.toBodyMap();
+        JsonNode data = invokeJson("POST", "/executions/" + id + "/state", body);
+        CheckpointDetail patched = null;
+        if (data.has("checkpoint") && data.get("checkpoint").isObject()) {
+            try {
+                patched = json.treeToValue(data.get("checkpoint"), CheckpointDetail.class);
+            } catch (IOException ex) {
+                throw new IllegalStateException("Invalid patched checkpoint JSON", ex);
+            }
+        }
+        WorkflowExecutionResult forked = null;
+        if (data.has("forkedExecution") && data.get("forkedExecution").isObject()) {
+            forked = parseResult(data.get("forkedExecution"));
+        }
+        return new StateUpdateResult(patched, forked);
+    }
+
+    /** Recovers and resumes a failed or paused workflow execution from a step checkpoint. */
+    public WorkflowExecutionResult recover(String executionId, RecoverOptions options) {
+        String id = requireExecutionId(executionId);
+        Map<String, Object> body = options == null ? Collections.<String, Object>emptyMap() : options.toBodyMap();
+        return parseResult(invokeJson("POST", "/executions/" + id + "/recover", body));
+    }
+
+    /** Submits developer, user, or CI evaluation feedback on an execution. */
+    public FeedbackRecord submitFeedback(String executionId, FeedbackSubmission submission) {
+        String id = requireExecutionId(executionId);
+        Objects.requireNonNull(submission, "submission");
+        JsonNode data = invokeJson("POST", "/executions/" + id + "/feedback", submission.toBodyMap());
+        try {
+            return json.treeToValue(data, FeedbackRecord.class);
+        } catch (IOException ex) {
+            throw new IllegalStateException("Invalid feedback response JSON", ex);
+        }
+    }
+
+    /** Lists all recorded feedback items on an execution. */
+    public List<FeedbackRecord> listFeedback(String executionId) {
+        String id = requireExecutionId(executionId);
+        JsonNode data = invokeJson("GET", "/executions/" + id + "/feedback", null);
+        JsonNode items = data.isArray() ? data : data.get("items");
+        if (items == null || !items.isArray()) {
+            return Collections.emptyList();
+        }
+        List<FeedbackRecord> out = new ArrayList<FeedbackRecord>(items.size());
+        for (int i = 0; i < items.size(); i++) {
+            try {
+                out.add(json.treeToValue(items.get(i), FeedbackRecord.class));
+            } catch (IOException ex) {
+                throw new IllegalStateException("Invalid feedback item JSON", ex);
+            }
+        }
+        return out;
+    }
+
+    /** Appends OTLP-compatible client child spans onto an execution trace. */
+    public JsonNode appendClientSpans(String executionId, List<Map<String, Object>> spans) {
+        String id = requireExecutionId(executionId);
+        if (spans == null || spans.isEmpty() || spans.size() > 64) {
+            throw new IllegalArgumentException("spans must contain 1..64 items");
+        }
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        body.put("spans", spans);
+        return invokeJson("POST", "/executions/" + id + "/spans", body);
+    }
+
     /**
      * Verifies the {@code X-ReachAI-Webhook-Signature} header sent by ReachAI workflow webhooks
      * in constant time ({@code sha256=HMAC_SHA256(secret, timestamp + "\n" + rawBody)}).
@@ -424,6 +527,12 @@ public final class ReachWorkflowClient {
         if (base.getBusinessKey() != null && !base.getBusinessKey().trim().isEmpty()) {
             copy.businessKey(base.getBusinessKey().trim() + "#" + index);
         }
+        if (base.getInterruptBefore() != null && !base.getInterruptBefore().isEmpty()) {
+            copy.interruptBefore(base.getInterruptBefore().toArray(new String[0]));
+        }
+        if (base.getInterruptAfter() != null && !base.getInterruptAfter().isEmpty()) {
+            copy.interruptAfter(base.getInterruptAfter().toArray(new String[0]));
+        }
         return copy;
     }
 
@@ -437,6 +546,12 @@ public final class ReachWorkflowClient {
                 listener.onDelta(textOrEmpty(node, "text"));
             } else if ("node.started".equals(eventName)) {
                 listener.onNodeStarted(textOrNull(node, "nodeId"), textOrNull(node, "nodeType"));
+            } else if ("node.reasoning.delta".equals(eventName)) {
+                listener.onReasoningDelta(textOrNull(node, "nodeId"), textOrEmpty(node, "text"));
+            } else if ("node.progress".equals(eventName)) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> progressMap = json.convertValue(node, Map.class);
+                listener.onProgress(textOrNull(node, "nodeId"), textOrNull(node, "nodeType"), progressMap);
             } else if ("node.completed".equals(eventName)) {
                 listener.onNodeCompleted(textOrNull(node, "nodeId"), textOrNull(node, "nodeType"));
             } else if ("execution.completed".equals(eventName)) {
@@ -493,6 +608,12 @@ public final class ReachWorkflowClient {
         }
         if (effective.getConversationId() != null && !effective.getConversationId().trim().isEmpty()) {
             body.put("conversationId", effective.getConversationId().trim());
+        }
+        if (effective.getInterruptBefore() != null && !effective.getInterruptBefore().isEmpty()) {
+            body.put("interruptBefore", effective.getInterruptBefore());
+        }
+        if (effective.getInterruptAfter() != null && !effective.getInterruptAfter().isEmpty()) {
+            body.put("interruptAfter", effective.getInterruptAfter());
         }
         return body;
     }
@@ -596,6 +717,8 @@ public final class ReachWorkflowClient {
 
     public interface StreamListener {
         default void onDelta(String text) { }
+        default void onReasoningDelta(String nodeId, String text) { }
+        default void onProgress(String nodeId, String nodeType, Map<String, Object> progress) { }
         default void onNodeStarted(String nodeId, String nodeType) { }
         default void onNodeCompleted(String nodeId, String nodeType) { }
         default void onCompleted(WorkflowExecutionResult result) { }
@@ -731,6 +854,8 @@ public final class ReachWorkflowClient {
         private String callbackSecret;
         private String webhookFormat;
         private String conversationId;
+        private List<String> interruptBefore;
+        private List<String> interruptAfter;
 
         public static RunOptions defaults() {
             return new RunOptions();
@@ -786,6 +911,27 @@ public final class ReachWorkflowClient {
             return this;
         }
 
+        public RunOptions interruptBefore(String... nodeIds) {
+            this.interruptBefore = nonBlankStrings(nodeIds);
+            return this;
+        }
+
+        public RunOptions interruptAfter(String... nodeIds) {
+            this.interruptAfter = nonBlankStrings(nodeIds);
+            return this;
+        }
+
+        private static List<String> nonBlankStrings(String[] items) {
+            if (items == null || items.length == 0) return null;
+            List<String> list = new ArrayList<String>(items.length);
+            for (String item : items) {
+                if (item != null && !item.trim().isEmpty()) {
+                    list.add(item.trim());
+                }
+            }
+            return list.isEmpty() ? null : list;
+        }
+
         public Long getVersionId() { return versionId; }
         public String getMessage() { return message; }
         public Long getTimeoutMs() { return timeoutMs; }
@@ -796,6 +942,268 @@ public final class ReachWorkflowClient {
         public String getCallbackSecret() { return callbackSecret; }
         public String getWebhookFormat() { return webhookFormat; }
         public String getConversationId() { return conversationId; }
+        public List<String> getInterruptBefore() { return interruptBefore; }
+        public List<String> getInterruptAfter() { return interruptAfter; }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static final class CheckpointSummary {
+        @JsonAlias({"checkpointId"})
+        private String id;
+        private String executionId;
+        private String parentCheckpointId;
+        private Integer stepIndex;
+        private String nodeId;
+        private String nodeType;
+        private String phase;
+        private String nextNodeId;
+        private String status;
+        private boolean sideEffectCommitted;
+        private String checkpointSource;
+        private Map<String, Object> variables;
+        private Map<String, Object> conversationVariables;
+        private Object nodeOutput;
+        private String createdAt;
+
+        public String getId() { return id; }
+        public String getCheckpointId() { return id; }
+        public String getExecutionId() { return executionId; }
+        public String getParentCheckpointId() { return parentCheckpointId; }
+        public Integer getStepIndex() { return stepIndex; }
+        public String getNodeId() { return nodeId; }
+        public String getNodeType() { return nodeType; }
+        public String getPhase() { return phase; }
+        public String getNextNodeId() { return nextNodeId; }
+        public String getStatus() { return status; }
+        public boolean isSideEffectCommitted() { return sideEffectCommitted; }
+        public String getCheckpointSource() { return checkpointSource; }
+        public Map<String, Object> getVariables() { return variables; }
+        public Map<String, Object> getConversationVariables() { return conversationVariables; }
+        public Object getNodeOutput() { return nodeOutput; }
+        public String getCreatedAt() { return createdAt; }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static final class CheckpointDetail {
+        @JsonAlias({"checkpointId"})
+        private String id;
+        private String executionId;
+        private String parentCheckpointId;
+        private String projectCode;
+        private String workflowId;
+        private Long versionId;
+        private Integer stepIndex;
+        private String nodeId;
+        private String nodeType;
+        private String phase;
+        private String nextNodeId;
+        private String status;
+        private boolean sideEffectCommitted;
+        private String checkpointSource;
+        private Map<String, Object> context;
+        private Map<String, Object> variables;
+        private Map<String, Object> params;
+        private Map<String, Object> conversationVariables;
+        private Map<String, Object> nodeOutputs;
+        private Object nodeOutput;
+        private Object lastOutput;
+        private String createdAt;
+
+        public String getId() { return id; }
+        public String getCheckpointId() { return id; }
+        public String getExecutionId() { return executionId; }
+        public String getParentCheckpointId() { return parentCheckpointId; }
+        public String getProjectCode() { return projectCode; }
+        public String getWorkflowId() { return workflowId; }
+        public Long getVersionId() { return versionId; }
+        public Integer getStepIndex() { return stepIndex; }
+        public String getNodeId() { return nodeId; }
+        public String getNodeType() { return nodeType; }
+        public String getPhase() { return phase; }
+        public String getNextNodeId() { return nextNodeId; }
+        public String getStatus() { return status; }
+        public boolean isSideEffectCommitted() { return sideEffectCommitted; }
+        public String getCheckpointSource() { return checkpointSource; }
+        public Map<String, Object> getVariables() { return variables; }
+        public Map<String, Object> getParams() { return params; }
+        public Map<String, Object> getConversationVariables() { return conversationVariables; }
+        public Map<String, Object> getNodeOutputs() { return nodeOutputs; }
+        public Object getNodeOutput() { return nodeOutput; }
+        public Object getLastOutput() { return lastOutput; }
+        public Map<String, Object> getContext() {
+            if (context != null) {
+                return context;
+            }
+            Map<String, Object> aggregated = new LinkedHashMap<String, Object>();
+            if (variables != null) {
+                aggregated.put("variables", variables);
+            }
+            if (params != null) {
+                aggregated.put("params", params);
+            }
+            if (conversationVariables != null) {
+                aggregated.put("conversationVariables", conversationVariables);
+            }
+            if (nodeOutputs != null) {
+                aggregated.put("nodeOutputs", nodeOutputs);
+            }
+            return aggregated.isEmpty() ? null : Collections.unmodifiableMap(aggregated);
+        }
+        public String getCreatedAt() { return createdAt; }
+    }
+
+    public static final class StateUpdateOptions {
+        private String checkpointId;
+        private String asNode;
+        private String resumeNodeId;
+        private String actorId;
+        private Map<String, Object> values;
+        private Map<String, Object> conversationVariables;
+        private Map<String, Object> nodeOutputs;
+        private boolean forkAndRun;
+        private boolean allowSideEffectReplay;
+        private List<String> interruptBefore;
+        private List<String> interruptAfter;
+
+        public static StateUpdateOptions create() { return new StateUpdateOptions(); }
+        public StateUpdateOptions checkpointId(String checkpointId) { this.checkpointId = checkpointId; return this; }
+        public StateUpdateOptions asNode(String asNode) { this.asNode = asNode; return this; }
+        public StateUpdateOptions resumeNodeId(String resumeNodeId) { this.resumeNodeId = resumeNodeId; return this; }
+        public StateUpdateOptions actorId(String actorId) { this.actorId = actorId; return this; }
+        public StateUpdateOptions values(Map<String, Object> values) { this.values = values; return this; }
+        public StateUpdateOptions conversationVariables(Map<String, Object> conversationVariables) {
+            this.conversationVariables = conversationVariables;
+            return this;
+        }
+        public StateUpdateOptions nodeOutputs(Map<String, Object> nodeOutputs) { this.nodeOutputs = nodeOutputs; return this; }
+        public StateUpdateOptions forkAndRun(boolean forkAndRun) { this.forkAndRun = forkAndRun; return this; }
+        public StateUpdateOptions allowSideEffectReplay(boolean allow) { this.allowSideEffectReplay = allow; return this; }
+        public StateUpdateOptions interruptBefore(List<String> nodeIds) { this.interruptBefore = nodeIds; return this; }
+        public StateUpdateOptions interruptAfter(List<String> nodeIds) { this.interruptAfter = nodeIds; return this; }
+
+        Map<String, Object> toBodyMap() {
+            Map<String, Object> body = new LinkedHashMap<String, Object>();
+            if (checkpointId != null) body.put("checkpointId", checkpointId);
+            if (asNode != null) body.put("asNode", asNode);
+            if (resumeNodeId != null) body.put("resumeNodeId", resumeNodeId);
+            if (actorId != null) body.put("actorId", actorId);
+            if (values != null) body.put("values", values);
+            if (conversationVariables != null) body.put("conversationVariables", conversationVariables);
+            if (nodeOutputs != null) body.put("nodeOutputs", nodeOutputs);
+            body.put("forkAndRun", Boolean.valueOf(forkAndRun));
+            body.put("allowSideEffectReplay", Boolean.valueOf(allowSideEffectReplay));
+            if (interruptBefore != null) body.put("interruptBefore", interruptBefore);
+            if (interruptAfter != null) body.put("interruptAfter", interruptAfter);
+            return body;
+        }
+    }
+
+    public static final class StateUpdateResult {
+        private final CheckpointDetail checkpoint;
+        private final WorkflowExecutionResult forkedExecution;
+
+        StateUpdateResult(CheckpointDetail checkpoint, WorkflowExecutionResult forkedExecution) {
+            this.checkpoint = checkpoint;
+            this.forkedExecution = forkedExecution;
+        }
+
+        public CheckpointDetail getCheckpoint() { return checkpoint; }
+        public WorkflowExecutionResult getForkedExecution() { return forkedExecution; }
+    }
+
+    public static final class RecoverOptions {
+        private String checkpointId;
+        private String actorId;
+        private boolean allowSideEffectReplay;
+        private List<String> interruptBefore;
+        private List<String> interruptAfter;
+
+        public static RecoverOptions create() { return new RecoverOptions(); }
+        public RecoverOptions checkpointId(String checkpointId) { this.checkpointId = checkpointId; return this; }
+        public RecoverOptions actorId(String actorId) { this.actorId = actorId; return this; }
+        public RecoverOptions allowSideEffectReplay(boolean allow) { this.allowSideEffectReplay = allow; return this; }
+        public RecoverOptions interruptBefore(List<String> nodeIds) { this.interruptBefore = nodeIds; return this; }
+        public RecoverOptions interruptAfter(List<String> nodeIds) { this.interruptAfter = nodeIds; return this; }
+
+        Map<String, Object> toBodyMap() {
+            Map<String, Object> body = new LinkedHashMap<String, Object>();
+            if (checkpointId != null) body.put("checkpointId", checkpointId);
+            if (actorId != null) body.put("actorId", actorId);
+            body.put("allowSideEffectReplay", Boolean.valueOf(allowSideEffectReplay));
+            if (interruptBefore != null) body.put("interruptBefore", interruptBefore);
+            if (interruptAfter != null) body.put("interruptAfter", interruptAfter);
+            return body;
+        }
+    }
+
+    public static final class FeedbackSubmission {
+        private final String key;
+        private Double score;
+        private String value;
+        private String comment;
+        private String source;
+        private String actorId;
+        private Map<String, Object> correction;
+
+        public FeedbackSubmission(String key) {
+            if (key == null || key.trim().isEmpty()) {
+                throw new IllegalArgumentException("feedback key is required");
+            }
+            this.key = key.trim();
+        }
+
+        public static FeedbackSubmission of(String key) { return new FeedbackSubmission(key); }
+        public FeedbackSubmission score(double score) { this.score = Double.valueOf(score); return this; }
+        public FeedbackSubmission value(String value) { this.value = value; return this; }
+        public FeedbackSubmission comment(String comment) { this.comment = comment; return this; }
+        public FeedbackSubmission source(String source) { this.source = source; return this; }
+        public FeedbackSubmission actorId(String actorId) { this.actorId = actorId; return this; }
+        public FeedbackSubmission correction(Map<String, Object> correction) { this.correction = correction; return this; }
+
+        Map<String, Object> toBodyMap() {
+            Map<String, Object> body = new LinkedHashMap<String, Object>();
+            body.put("key", key);
+            if (score != null) body.put("score", score);
+            if (value != null) body.put("value", value);
+            if (comment != null) body.put("comment", comment);
+            if (source != null) body.put("source", source);
+            if (actorId != null) body.put("actorId", actorId);
+            if (correction != null) body.put("correction", correction);
+            return body;
+        }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static final class FeedbackRecord {
+        @JsonAlias({"feedbackId"})
+        private String id;
+        private String executionId;
+        private String traceId;
+        private String projectCode;
+        private String workflowId;
+        private String key;
+        private Double score;
+        private String value;
+        private String comment;
+        private String source;
+        private String actorId;
+        private Map<String, Object> correction;
+        private String createdAt;
+
+        public String getId() { return id; }
+        public String getFeedbackId() { return id; }
+        public String getExecutionId() { return executionId; }
+        public String getTraceId() { return traceId; }
+        public String getProjectCode() { return projectCode; }
+        public String getWorkflowId() { return workflowId; }
+        public String getKey() { return key; }
+        public Double getScore() { return score; }
+        public String getValue() { return value; }
+        public String getComment() { return comment; }
+        public String getSource() { return source; }
+        public String getActorId() { return actorId; }
+        public Map<String, Object> getCorrection() { return correction; }
+        public String getCreatedAt() { return createdAt; }
     }
 
     public static final class BatchItemResult {

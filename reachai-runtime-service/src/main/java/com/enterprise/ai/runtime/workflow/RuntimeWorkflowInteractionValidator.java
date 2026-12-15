@@ -62,14 +62,9 @@ final class RuntimeWorkflowInteractionValidator {
                     "Unsupported INTERACTION interactionType: " + rawType);
             return;
         }
-        if (type == WorkflowInteractionType.REVIEW_EDIT) {
-            report.error("GRAPH_INTERACTION_TYPE_UNSUPPORTED", node.getId(),
-                    "REVIEW_EDIT is not part of the formal INTERACTION publish contract");
-            return;
-        }
         validateInteractionPresentation(node, type, config, report);
         switch (type) {
-            case COLLECT_INPUT -> validateCollectInputInteraction(node, config, report);
+            case COLLECT_INPUT, REVIEW_EDIT -> validateCollectInputInteraction(node, config, report);
             case USER_CHOICE -> validateUserChoiceInteraction(node, config, edges, exitNodeIds, report);
             case CONFIRM_ACTION -> validateConfirmActionInteraction(node, config, edges, report);
             case PRESENT_OUTPUT -> validatePresentOutputInteraction(node, config, report);

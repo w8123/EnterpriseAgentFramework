@@ -43,7 +43,6 @@
           还没有这种类型的凭据。{{ canManageCredential ? '点「新建凭据」，填固定的 Token / API Key，或者让平台用账号密码登录换令牌。' : '请联系有凭据管理权限的同事新建。' }}
         </small>
       </el-form-item>
-      <p v-if="refreshNote" class="auth-hint" role="status">{{ refreshNote }}</p>
       <p v-if="saveError" class="auth-warning" role="alert">{{ saveError }}</p>
       <p v-if="!current.configurationAllowed" class="auth-warning">当前还不能配置：请先接纳至少一个 API 的契约。</p>
     </el-form>
@@ -68,7 +67,7 @@ import { platformSessionUser } from '@/auth/platformSession'
 import { hasPlatformPermission, PLATFORM_PERMISSION_ADMIN } from '@/auth/platformAccess'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 import { getHttpApiProjectDefaultConnection, saveHttpApiProjectDefaultConnection } from '@/api/httpApi'
-import { listWorkflowCredentials, refreshHttpApiFlowCredential } from '@/api/workflowCredential'
+import { listWorkflowCredentials } from '@/api/workflowCredential'
 import type { HttpApiProjectDefaultConnection } from '@/types/httpApi'
 import type { WorkflowCredential } from '@/types/workflowCredential'
 
@@ -98,7 +97,6 @@ const credentialsLoading = ref(false)
 const credentialDialog = ref(false)
 const editingCredential = ref<WorkflowCredential | null>(null)
 const egressDialog = ref(false)
-const refreshNote = ref('')
 const isPlatformAdmin = computed(() => hasPlatformPermission(platformSessionUser.value?.permissions, PLATFORM_PERMISSION_ADMIN))
 const originHost = computed(() => { try { return new URL(origin.value.trim()).hostname } catch { return '' } })
 const originPort = computed(() => {
@@ -128,7 +126,7 @@ function originOf(url?: string | null) {
 async function load() {
   if (!props.sampleApiId) return
   const mine = ++sequence
-  loading.value = true; loadError.value = ''; saveError.value = ''; originError.value = ''; refreshNote.value = ''; current.value = null
+  loading.value = true; loadError.value = ''; saveError.value = ''; originError.value = ''; current.value = null
   try {
     const { data } = await getHttpApiProjectDefaultConnection(props.sampleApiId)
     if (mine !== sequence) return
@@ -153,20 +151,8 @@ function credentialCreated(item: WorkflowCredential) {
   credentials.value = [...credentials.value.filter(entry => entry.credentialRef !== item.credentialRef), item]
   credentialRef.value = item.credentialRef
 }
-/** 凭据内容变了：已发布的查询流程直接换上新凭据，写入流程按规则仍要重新发布。 */
-async function credentialUpdated(item: WorkflowCredential) {
+function credentialUpdated(item: WorkflowCredential) {
   credentialCreated(item)
-  try {
-    const { data } = await refreshHttpApiFlowCredential({ projectId: props.projectId, projectCode: props.projectCode })
-    const parts: string[] = []
-    if (data.refreshed) parts.push(`已让 ${data.refreshed} 个已发布的查询接口用上新凭据，不用重新发布`)
-    if (data.writesNeedRepublish) parts.push(`${data.writesNeedRepublish} 个写入接口的流程为了安全需要重新发布后才用新凭据`)
-    if (data.otherNeedRepublish) parts.push(`${data.otherNeedRepublish} 个接口的契约或连接也变了，需要重新发布流程`)
-    refreshNote.value = parts.length ? `凭据已更新：${parts.join('；')}。` : ''
-    if (data.refreshed) ElMessage.success(`已让 ${data.refreshed} 个查询接口用上新凭据`)
-  } catch {
-    refreshNote.value = '凭据已更新，但没能自动让已发布的流程用上新凭据，请到流程里重新发布。'
-  }
 }
 async function save() {
   if (!current.value || !props.sampleApiId || saving.value || !props.canWrite) return

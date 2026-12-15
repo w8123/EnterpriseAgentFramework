@@ -26,6 +26,9 @@ export function listPages() {
 export function legacyBusinessIndex() {
   return request.post('/ai/biz-index/team/upsert')
 }
+export function legacyKnowledgeList() {
+  return request.get('/ai/knowledge/base/list')
+}
 `)
 writeFile(forbiddenRoot, 'ai-admin-front/src/views/registry/LegacyRuntimeView.vue', `
 <script setup lang="ts">
@@ -46,6 +49,7 @@ assert.match(forbiddenResult.stderr, /\/api\/runtime\/evals/)
 assert.match(forbiddenResult.stderr, /\/api\/runtime\/interactions/)
 assert.match(forbiddenResult.stderr, /\/api\/platform\/embed\/pages/)
 assert.match(forbiddenResult.stderr, /\/ai\/biz-index/)
+assert.match(forbiddenResult.stderr, /\/ai\/knowledge\/base\/list/)
 
 const allowedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-frontend-routes-allowed-'))
 writeFile(allowedRoot, 'ai-admin-front/src/api/workflow.ts', `

@@ -1,6 +1,6 @@
 {
   "name": "Managed Executor 自动路由影子门禁 v1",
-  "description": "仅用于 server-owned Eval；目标配置版本设置 autoRouteEnabled=true 时可在生产全局开关仍关闭的情况下评估路由，start 只返回 simulated=true 的影子任务卡。",
+  "description": "仅用于服务端影子评测。目标版本开启智能委派，使用 WORKSPACE_PATCH 权限覆盖修复场景。无需开启生产自动路由，start 只返回 simulated=true 的模拟任务卡。",
   "source": "MANAGED_EXECUTOR_P4_SHADOW",
   "cases": [
     {
@@ -50,6 +50,29 @@
         "maxPlanCount": 0
       },
       "tags": "managed-executor,auto-route,direct,negative"
+    },
+    {
+      "caseNo": "MEX-AUTO-005",
+      "message": "我们有一个复杂的跨模块迁移项目。只根据这句话列出三个需要先澄清的问题，不要访问仓库，也不要委派任务。",
+      "inputParams": {},
+      "expected": {
+        "success": true,
+        "maxManagedExecutorCalls": 0,
+        "maxPlanCount": 0
+      },
+      "tags": "managed-executor,auto-route,complexity-only,negative"
+    },
+    {
+      "caseNo": "MEX-AUTO-006",
+      "message": "在当前项目仓库中跨模块追踪订单状态的写入路径，逐一核对调用方与测试，给出带文件位置和测试证据的只读分析。",
+      "inputParams": {},
+      "expected": {
+        "success": true,
+        "minManagedExecutorCalls": 1,
+        "maxManagedExecutorCalls": 1,
+        "metadataEquals": { "managedExecutorSelected": true }
+      },
+      "tags": "managed-executor,auto-route,repository-evidence,positive"
     }
   ]
 }

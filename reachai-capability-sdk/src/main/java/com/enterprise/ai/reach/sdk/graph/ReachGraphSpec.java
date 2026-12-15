@@ -208,6 +208,8 @@ public class ReachGraphSpec {
         private String sourceHandle;
         private String targetHandle;
         private Integer priority;
+        private Boolean allowLoop;
+        private Integer maxTraversals;
 
         public String getId() {
             return id;
@@ -263,6 +265,22 @@ public class ReachGraphSpec {
 
         public void setPriority(Integer priority) {
             this.priority = priority;
+        }
+
+        public Boolean getAllowLoop() {
+            return allowLoop;
+        }
+
+        public void setAllowLoop(Boolean allowLoop) {
+            this.allowLoop = allowLoop;
+        }
+
+        public Integer getMaxTraversals() {
+            return maxTraversals;
+        }
+
+        public void setMaxTraversals(Integer maxTraversals) {
+            this.maxTraversals = maxTraversals;
         }
 
     }

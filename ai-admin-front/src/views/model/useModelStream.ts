@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
 import type { ModelChatRequest, ModelStreamState } from '@/types/model'
 import { platformCsrfHeaders } from '@/utils/platformAuth'
 import {
@@ -27,8 +27,7 @@ export function useModelStream() {
   const isStreaming = ref(false)
   const error = ref<Error | null>(null)
   let abortController: AbortController | null = null
-  let userAborted = false
-  let terminalNotified = false
+  let scopeDisposed = false
 
   const content = computed(() => state.value.content)
   const reasoningContent = computed(() => state.value.reasoningContent)
@@ -36,13 +35,30 @@ export function useModelStream() {
   const usage = computed(() => state.value.usage)
 
   async function start(body: ModelChatRequest, options?: ModelStreamOptions) {
+    // Abort any unfinished previous stream before starting a new one.
+    abortController?.abort()
+
+    const localController = new AbortController()
+    abortController = localController
+    let localTerminalNotified = false
+
+    const isCurrent = () => abortController === localController
+    const notifyLocalTerminal = (next: ModelStreamState) => {
+      if (localTerminalNotified || scopeDisposed || !isCurrent()) return
+      localTerminalNotified = true
+      options?.onTerminal?.(next)
+    }
+    const handleAbortedExit = () => {
+      if (scopeDisposed || !isCurrent()) return
+      const next = markStreamAborted(state.value)
+      state.value = next
+      notifyLocalTerminal(next)
+    }
+
     // Clear previous round (including usage) before any network I/O.
     state.value = createEmptyModelStreamState()
     error.value = null
-    userAborted = false
-    terminalNotified = false
     isStreaming.value = true
-    abortController = new AbortController()
 
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
 
@@ -51,8 +67,14 @@ export function useModelStream() {
         method: 'POST',
         headers: platformCsrfHeaders({ 'Content-Type': 'application/json', Accept: 'text/event-stream' }),
         body: JSON.stringify(body),
-        signal: abortController.signal,
+        signal: localController.signal,
       })
+
+      if (localController.signal.aborted) {
+        handleAbortedExit()
+        return
+      }
+      if (scopeDisposed || !isCurrent()) return
 
       if (!response.ok) {
         const message = `HTTP ${response.status}: ${response.statusText || '模型流请求失败'}`
@@ -65,7 +87,7 @@ export function useModelStream() {
         const err = new Error(message)
         error.value = err
         options?.onError?.(err, next)
-        notifyTerminal(options, next)
+        notifyLocalTerminal(next)
         return
       }
 
@@ -75,7 +97,7 @@ export function useModelStream() {
         const err = new Error(next.errorMessage || '模型流中断')
         error.value = err
         options?.onError?.(err, next)
-        notifyTerminal(options, next)
+        notifyLocalTerminal(next)
         return
       }
 
@@ -84,46 +106,75 @@ export function useModelStream() {
       let buffer = ''
 
       while (true) {
+        if (localController.signal.aborted) {
+          handleAbortedExit()
+          return
+        }
         const { done, value } = await reader.read()
+        if (localController.signal.aborted) {
+          handleAbortedExit()
+          return
+        }
+        if (scopeDisposed || !isCurrent()) return
         if (done) break
         buffer += decoder.decode(value, { stream: true })
         const parsed = parseSseBuffer(buffer)
         buffer = parsed.rest
         for (const frame of parsed.frames) {
-          applyFrame(frame.data, options)
+          if (localController.signal.aborted) {
+            handleAbortedExit()
+            return
+          }
+          if (scopeDisposed || !isCurrent()) return
+          applyFrame(frame.data, options, () => !scopeDisposed && isCurrent())
           if (state.value.terminal) {
-            notifyTerminal(options, state.value)
+            notifyLocalTerminal(state.value)
             return
           }
         }
       }
 
+      if (localController.signal.aborted) {
+        handleAbortedExit()
+        return
+      }
+      if (scopeDisposed || !isCurrent()) return
+
       if (buffer.trim()) {
         const parsed = parseSseBuffer(`${buffer}\n\n`)
         for (const frame of parsed.frames) {
-          applyFrame(frame.data, options)
+          if (localController.signal.aborted) {
+            handleAbortedExit()
+            return
+          }
+          if (scopeDisposed || !isCurrent()) return
+          applyFrame(frame.data, options, () => !scopeDisposed && isCurrent())
           if (state.value.terminal) {
-            notifyTerminal(options, state.value)
+            notifyLocalTerminal(state.value)
             return
           }
         }
       }
 
       if (!state.value.terminal) {
+        if (localController.signal.aborted) {
+          handleAbortedExit()
+          return
+        }
+        if (scopeDisposed || !isCurrent()) return
         const next = markStreamInterrupted(state.value)
         state.value = next
         const err = new Error(next.errorMessage || '模型流中断')
         error.value = err
         options?.onError?.(err, next)
-        notifyTerminal(options, next)
+        notifyLocalTerminal(next)
       }
     } catch (e) {
-      if (userAborted || (e as Error).name === 'AbortError') {
-        const next = markStreamAborted(state.value)
-        state.value = next
-        notifyTerminal(options, next)
+      if (localController.signal.aborted || (e as Error)?.name === 'AbortError') {
+        handleAbortedExit()
         return
       }
+      if (scopeDisposed || !isCurrent()) return
       const err = e instanceof Error ? e : new Error(String(e))
       error.value = err
       const next = reduceModelStreamEvent(state.value, {
@@ -133,18 +184,14 @@ export function useModelStream() {
       })
       state.value = next
       options?.onError?.(err, next)
-      notifyTerminal(options, next)
+      notifyLocalTerminal(next)
     } finally {
       await releaseReader(reader)
-      isStreaming.value = false
-      abortController = null
+      if (abortController === localController) {
+        isStreaming.value = false
+        abortController = null
+      }
     }
-  }
-
-  function notifyTerminal(options: ModelStreamOptions | undefined, next: ModelStreamState) {
-    if (terminalNotified) return
-    terminalNotified = true
-    options?.onTerminal?.(next)
   }
 
   async function releaseReader(reader: ReadableStreamDefaultReader<Uint8Array> | null) {
@@ -161,17 +208,25 @@ export function useModelStream() {
     }
   }
 
-  function applyFrame(data: unknown, options?: ModelStreamOptions) {
-    if (state.value.terminal) return
+  function applyFrame(data: unknown, options: ModelStreamOptions | undefined, canEmit: () => boolean) {
+    if (!canEmit() || state.value.terminal) return
     const event = decodeModelStreamEvent(data)
     if (!event) return
     state.value = reduceModelStreamEvent(state.value, event)
-    options?.onEvent?.(state.value)
+    if (canEmit()) {
+      options?.onEvent?.(state.value)
+    }
   }
 
   function stop() {
-    userAborted = true
     abortController?.abort()
+  }
+
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      scopeDisposed = true
+      stop()
+    })
   }
 
   return {

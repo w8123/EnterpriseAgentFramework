@@ -42,6 +42,7 @@ public class RuntimeManagedRunProjectionWriter {
                 .eq(RuntimeRunEntity::getId, existing.getId())
                 .eq(RuntimeRunEntity::getTraceId, projection.executionId())
                 .eq(RuntimeRunEntity::getRunType, RUN_TYPE)
+                .set(RuntimeRunEntity::getRuntimeType, projection.runtimeType())
                 .set(RuntimeRunEntity::getStatus, projection.status())
                 .set(RuntimeRunEntity::getSuspensionReason, projection.suspensionReason())
                 .set(RuntimeRunEntity::getOutputSummary, projection.outputSummary())
@@ -57,7 +58,8 @@ public class RuntimeManagedRunProjectionWriter {
     private void requireIdentity(RuntimeRunEntity run, Projection projection) {
         if (run == null || !RUN_TYPE.equals(run.getRunType())
                 || !Objects.equals(run.getTraceId(), projection.executionId())
-                || !"CODEX_HARNESS".equals(run.getRuntimeType())
+                || !(Objects.equals(run.getRuntimeType(), projection.runtimeType())
+                    || ("CODEX_HARNESS".equals(run.getRuntimeType()) && "OPENCODE_HARNESS".equals(projection.runtimeType())))
                 || !Objects.equals(run.getTenantId(), projection.tenantId())
                 || !Objects.equals(run.getProjectCode(), projection.projectCode())
                 || !Objects.equals(run.getEntryType(), projection.sourceType())
@@ -91,7 +93,7 @@ public class RuntimeManagedRunProjectionWriter {
         run.setUserId(projection.requestedByUserId());
         run.setExternalUserId(projection.requestedByUserId());
         run.setGlobalUserId(projection.requestedByUserId());
-        run.setRuntimeType("CODEX_HARNESS");
+        run.setRuntimeType(projection.runtimeType());
         run.setInputSummary(projection.inputSummary());
         run.setOutputSummary(projection.outputSummary());
         run.setErrorCode(projection.errorCode());
@@ -114,7 +116,7 @@ public class RuntimeManagedRunProjectionWriter {
     }
 
     @Builder
-    public record Projection(String executionId, String sourceType, String projectCode, String tenantId,
+    public record Projection(String executionId, String sourceType, String runtimeType, String projectCode, String tenantId,
                              String requestedByUserId, String status, String suspensionReason,
                              String inputSummary, String outputSummary, String errorCode, String errorMessage,
                              Integer latencyMs, int approvalCount, String snapshotJson, String metadataJson,

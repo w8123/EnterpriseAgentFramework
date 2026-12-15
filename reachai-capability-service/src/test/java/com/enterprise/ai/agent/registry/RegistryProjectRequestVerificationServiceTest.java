@@ -60,15 +60,40 @@ class RegistryProjectRequestVerificationServiceTest {
         when(nonces.tryConsume(any(), any(), any(), anyLong(), anyLong(), anyInt())).thenReturn(true);
         var service = new RegistryProjectRequestVerificationService(mapper, nonces, 300, 600, 1000);
         byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
-        String model = "/api/project-resources/orders/model/generate";
-        String search = "/api/project-resources/orders/knowledge/search";
-        for (String path : java.util.List.of(model, search)) {
+        java.util.List<String> resourcePaths = java.util.List.of(
+                "/api/project-resources/orders/model/generate",
+                "/api/project-resources/orders/model/chat",
+                "/api/project-resources/orders/model/chat/stream",
+                "/api/project-resources/orders/model/embed",
+                "/api/project-resources/orders/model/rerank",
+                "/api/project-resources/orders/knowledge/search",
+                "/api/project-resources/orders/prompts/get",
+                "/api/project-resources/orders/prompts/render",
+                "/api/project-resources/orders/store/put",
+                "/api/project-resources/orders/store/get",
+                "/api/project-resources/orders/store/delete",
+                "/api/project-resources/orders/store/search",
+                "/api/project-resources/orders/store/namespaces");
+        for (int i = 0; i < resourcePaths.size(); i++) {
+            String path = resourcePaths.get(i);
+            String otherOperation = resourcePaths.get((i + 1) % resourcePaths.size());
             var signed = ReachAiProjectRequestSigner.sign("rak_orders", "ras_orders", "orders", "POST", path, body);
             assertEquals(3L, service.verify(request(signed, "POST", path)).credentialId());
             assertThrows(IllegalArgumentException.class,
-                    () -> service.verify(request(signed, "POST", path.equals(model) ? search : model)));
+                    () -> service.verify(request(signed, "GET", path)));
             assertThrows(IllegalArgumentException.class,
-                    () -> service.verify(request(signed, "POST", path.replace("orders", "finance"))));
+                    () -> service.verify(request(signed, "POST", otherOperation)));
+            assertThrows(IllegalArgumentException.class,
+                    () -> service.verify(request(signed, "POST", path.replace("/orders/", "/finance/"))));
+        }
+        for (String disallowed : java.util.List.of(
+                "/api/project-resources/orders/unknown",
+                "/api/project-resources/orders/model/unknown",
+                "/api/project-resources/orders/prompts/delete",
+                "/api/project-resources/orders/store/clear")) {
+            var signed = ReachAiProjectRequestSigner.sign("rak_orders", "ras_orders", "orders", "POST", disallowed, body);
+            assertThrows(IllegalArgumentException.class,
+                    () -> service.verify(request(signed, "POST", disallowed)));
         }
     }
 
@@ -172,7 +197,11 @@ class RegistryProjectRequestVerificationServiceTest {
                 "/api/project-workflows/orders/start",
                 "/api/project-workflows/orders/executions/query",
                 "/api/project-workflows/orders/executions/wfe_123456/signal",
-                "/api/project-workflows/orders/executions/wfe_123456/cancel")) {
+                "/api/project-workflows/orders/executions/wfe_123456/cancel",
+                "/api/project-workflows/orders/executions/wfe_123456/state",
+                "/api/project-workflows/orders/executions/wfe_123456/recover",
+                "/api/project-workflows/orders/executions/wfe_123456/feedback",
+                "/api/project-workflows/orders/executions/wfe_123456/spans")) {
             var signed = ReachAiProjectRequestSigner.sign("rak_orders", "ras_orders", "orders", "POST", postPath, body);
             assertEquals("orders", service.verify(request(signed, "POST", postPath)).projectCode());
             assertThrows(IllegalArgumentException.class,
@@ -183,11 +212,28 @@ class RegistryProjectRequestVerificationServiceTest {
 
         for (String getPath : java.util.List.of(
                 "/api/project-workflows/orders/executions/wfe_123456",
-                "/api/project-workflows/orders/executions/wfe_123456/trace")) {
+                "/api/project-workflows/orders/executions/wfe_123456/trace",
+                "/api/project-workflows/orders/executions/wfe_123456/checkpoints",
+                "/api/project-workflows/orders/executions/wfe_123456/checkpoints/wfcp_987654",
+                "/api/project-workflows/orders/executions/wfe_123456/feedback")) {
             var signed = ReachAiProjectRequestSigner.sign("rak_orders", "ras_orders", "orders", "GET", getPath, new byte[0]);
             assertEquals("orders", service.verify(request(signed, "GET", getPath)).projectCode());
             assertThrows(IllegalArgumentException.class,
                     () -> service.verify(request(signed, "POST", getPath)));
+            assertThrows(IllegalArgumentException.class,
+                    () -> service.verify(request(signed, "GET", getPath.replace("/orders/", "/other/"))));
+        }
+
+        for (String invalidWorkflowPath : java.util.List.of(
+                "/api/project-workflows/orders/executions/wfe_123456/unknown",
+                "/api/project-workflows/orders/executions/wfe_123456/checkpoints/ab",
+                "/api/project-workflows/orders/executions/wfe_123456/checkpoints/wfcp_987654/extra")) {
+            var signedPost = ReachAiProjectRequestSigner.sign("rak_orders", "ras_orders", "orders", "POST", invalidWorkflowPath, body);
+            assertThrows(IllegalArgumentException.class,
+                    () -> service.verify(request(signedPost, "POST", invalidWorkflowPath)));
+            var signedGet = ReachAiProjectRequestSigner.sign("rak_orders", "ras_orders", "orders", "GET", invalidWorkflowPath, new byte[0]);
+            assertThrows(IllegalArgumentException.class,
+                    () -> service.verify(request(signedGet, "GET", invalidWorkflowPath)));
         }
     }
 

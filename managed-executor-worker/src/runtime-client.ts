@@ -10,6 +10,7 @@ export interface ManagedRuntimeClientOptions {
   requestTimeoutMs?: number;
   maxResponseBytes?: number;
   allowPlaintextLoopback?: boolean;
+  allowPlaintextInternal?: boolean;
 }
 
 export interface RuntimeWorkerClaimV1 {
@@ -18,7 +19,7 @@ export interface RuntimeWorkerClaimV1 {
   objective: string;
   objectiveSha256: string;
   workspaceProfile: 'ANALYZE_READONLY' | 'WORKSPACE_PATCH';
-  executorProvider: 'CODEX';
+  executorProvider: 'CODEX' | 'OPENCODE' | 'DEEPSEEK_HARNESS' | 'ANTIGRAVITY';
   modelRef: string | null;
   acceptanceProfile: string;
   maxWallTimeMs: number;
@@ -75,7 +76,11 @@ export class ManagedRuntimeClient {
   private readonly brokerSocketPath: string | undefined;
 
   constructor(private readonly options: ManagedRuntimeClientOptions) {
-    this.baseUrl = validateBaseUrl(options.baseUrl, options.allowPlaintextLoopback === true);
+    this.baseUrl = validateBaseUrl(
+      options.baseUrl,
+      options.allowPlaintextLoopback === true,
+      options.allowPlaintextInternal === true,
+    );
     requireIdentifier(options.executionId, 'executionId');
     requireIdentifier(options.workerId, 'workerId');
     const hasToken = typeof options.workerToken === 'string';
@@ -329,7 +334,11 @@ async function readBoundedResponse(response: Response, maximumBytes: number): Pr
   return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('utf8');
 }
 
-function validateBaseUrl(value: string, allowPlaintextLoopback: boolean): URL {
+function validateBaseUrl(
+  value: string,
+  allowPlaintextLoopback: boolean,
+  allowPlaintextInternal = false,
+): URL {
   let url: URL;
   try {
     url = new URL(value);
@@ -338,7 +347,8 @@ function validateBaseUrl(value: string, allowPlaintextLoopback: boolean): URL {
   }
   if (url.username || url.password || url.search || url.hash) throw new Error('Runtime baseUrl contains forbidden components');
   const loopback = ['localhost', '127.0.0.1', '::1'].includes(url.hostname.toLowerCase());
-  if (url.protocol !== 'https:' && !(allowPlaintextLoopback && url.protocol === 'http:' && loopback)) {
+  const allowedHttp = url.protocol === 'http:' && (allowPlaintextInternal || (allowPlaintextLoopback && loopback));
+  if (url.protocol !== 'https:' && !allowedHttp) {
     throw new Error('Runtime baseUrl must use HTTPS');
   }
   url.pathname = '/';

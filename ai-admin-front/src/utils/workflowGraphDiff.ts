@@ -124,7 +124,11 @@ const NODE_TYPE_LABELS: Record<string, string> = {
   HTTP_REQUEST: 'HTTP 请求',
   CODE: '代码执行',
   LIST_OPERATOR: '列表处理',
+  FILE_INPUT: '文件输入',
+  FILE_OUTPUT: '文件输出',
   DOCUMENT_EXTRACT: '文档抽取',
+  MCP_CALL: 'MCP 调用',
+  SKILL: 'Skill 节点',
   LOOP: '循环控制',
   PARALLEL: '并行分支',
   SUB_WORKFLOW: '子流程',
@@ -151,7 +155,8 @@ const CONFIG_SEMANTIC_GROUPS: Array<{ keys: string[]; label: string }> = [
   { keys: ['inputMapping', 'args', 'qualifiedName', 'httpApiAssetId', 'ref'], label: '入参映射 / 能力绑定' },
   { keys: ['knowledgeBaseCodes', 'knowledgeBaseCode', 'query', 'topK', 'similarityThreshold', 'evidencePolicy', 'searchMode'], label: '知识库配置' },
   { keys: ['method', 'url', 'headers', 'queryParams', 'bodyType', 'body', 'credentialRef'], label: 'HTTP 请求配置' },
-  { keys: ['language', 'code', 'inputs', 'outputs', 'timeoutMs'], label: '代码脚本配置' },
+  { keys: ['language', 'code', 'inputs', 'outputs', 'timeoutMs', 'executionMode', 'environmentId'], label: '代码与沙箱配置' },
+  { keys: ['skillId', 'skillVersionId', 'scriptPath'], label: 'Skill 版本与脚本绑定' },
   { keys: ['mode', 'collection', 'bodyEntry', 'bodyExit', 'bodyNodeIds', 'maxIterations', 'parallelism', 'breakConditions', 'loopVariables', 'maxConcurrency', 'failureMode'], label: '循环 / 并行配置' },
   { keys: ['title', 'approverUserIds', 'approverRoleCodes', 'assigneeMode', 'timeoutSeconds'], label: '审批 / 交互配置' },
   { keys: ['sourceExpression', 'format', 'fields'], label: '抽取 / 输入字段' },
@@ -166,6 +171,7 @@ function flattenConfig(rawConfig: Record<string, unknown>): Record<string, unkno
     'classifierConfig', 'parameterConfig', 'httpConfig', 'codeConfig', 'listConfig',
     'loopConfig', 'parallelConfig', 'subWorkflowConfig', 'approvalConfig', 'interactionConfig',
     'answerConfig', 'aggregateConfig', 'userInputConfig', 'documentExtractConfig', 'pageActionConfig',
+    'mcpConfig', 'skillConfig',
   ])
   for (const nestedKey of nestedKeys) {
     const nested = asRecord(rawConfig[nestedKey])

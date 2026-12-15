@@ -32,6 +32,23 @@ beforeEach(() => { vi.resetAllMocks(); api.previewPageActionEffect.mockResolvedV
 afterEach(() => wrapper?.unmount())
 
 describe('页面动作效果审核', () => {
+  it('允许审核无参数的只读查询，写操作不能标为只读', async () => {
+    render(); await flushPromises()
+    expect(wrapper.find('input[value="PAGE_READ"]').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+    api.previewPageActionEffect.mockResolvedValueOnce({ data: {
+      ...contract, riskLevel: 'READ_ONLY', inputSchema: { type: 'object', properties: {} },
+    } })
+    render(); await flushPromises()
+    await wrapper.find('input[value="PAGE_READ"]').setValue()
+    await wrapper.find('#effect-version').setValue('query-v1')
+    await wrapper.find('#effect-target').setValue('个人资料')
+    await wrapper.find('input[type="checkbox"]').setValue(true)
+    api.approvePageActionEffect.mockResolvedValue({})
+    await button('确认审核').trigger('click'); await flushPromises()
+    expect(api.approvePageActionEffect).toHaveBeenCalledWith('mall', 'profile', 'fill',
+      expect.objectContaining({ effect: 'PAGE_READ', fieldLabels: {}, expectedRevision: 3 }))
+  })
   it('默认未知；确认目标、版本及责任后才提交并固定审核修订', async () => {
     render(); await flushPromises()
     expect(wrapper.text()).toContain('未审核或已失效 · UNKNOWN')

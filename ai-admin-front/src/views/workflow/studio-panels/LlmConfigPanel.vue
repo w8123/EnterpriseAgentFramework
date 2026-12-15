@@ -38,6 +38,14 @@
           @change="handlePromptModeChange"
         />
         <div class="prompt-actions">
+          <el-button
+            text
+            :icon="Reading"
+            :disabled="formDisabled"
+            @click="openPromptPicker"
+          >
+            引用提示词
+          </el-button>
           <el-popover trigger="click" placement="bottom-end" :width="300" :disabled="formDisabled">
             <template #reference><el-button text :icon="Coin" :disabled="formDisabled">插入变量</el-button></template>
             <div class="prompt-variable-picker">
@@ -68,7 +76,7 @@
           <el-popover trigger="click" placement="left-start" :width="360">
             <template #reference><el-button text :icon="View">预览</el-button></template>
             <div class="prompt-preview">
-              <p class="preview-hint">变量位置以占位符显示，实际值在运行时替换。</p>
+              <p class="preview-hint">变量与提示词引用在运行时解析替换。</p>
               <div v-for="message in renderedPreview" :key="message.id" class="preview-message">
                 <strong>{{ message.role.toUpperCase() }}</strong>
                 <pre>{{ message.content || '（空消息）' }}</pre>
@@ -79,7 +87,7 @@
       </div>
       <template v-if="config.promptTemplateMode === 'simple'">
         <el-form-item label="系统提示词">
-          <StudioVariableEditor
+          <StudioVariableEditor allow-prompt-references
             v-model="config.systemPrompt"
             :variable-options="variableOptions"
             :rows="4"
@@ -91,7 +99,7 @@
           />
         </el-form-item>
         <el-form-item label="用户提示词">
-          <StudioVariableEditor
+          <StudioVariableEditor allow-prompt-references
             v-model="config.userPrompt"
             :variable-options="variableOptions"
             :rows="3"
@@ -159,7 +167,7 @@
                 />
               </div>
             </div>
-            <StudioVariableEditor
+            <StudioVariableEditor allow-prompt-references
               v-model="message.content"
               :variable-options="variableOptions"
               :rows="message.role === 'system' ? 4 : 3"
@@ -225,6 +233,17 @@
         <el-form-item label="字段校验"
           ><el-switch v-model="config.strictJsonSchema" active-text="严格校验"
         /></el-form-item>
+        <el-form-item label="格式修复重试">
+          <el-input-number
+            :model-value="config.schemaRepairRetries ?? 0"
+            :min="0"
+            :max="2"
+            :step="1"
+            size="small"
+            aria-label="结构化输出修复重试次数"
+            @update:model-value="config.schemaRepairRetries = Math.max(0, Math.min(2, Math.round(Number($event ?? 0))))"
+          />
+        </el-form-item>
         <div class="field-table-head">
           <strong>输出字段</strong>
           <div class="schema-head-actions">
@@ -462,6 +481,14 @@
         />
       </ConfigSection>
     </ConfigSection>
+
+    <PromptReferencePicker
+      v-model="promptPickerVisible"
+      :project-code="props.projectCode"
+      :target-hint="promptInsertTargetHint"
+      missing-project-message="当前 Workflow 未绑定归属项目，无法引用项目提示词。提示词引用不支持跨项目。"
+      @select="insertPromptReference"
+    />
   </div>
 </template>
 
@@ -471,10 +498,12 @@ import { useFormDisabled } from 'element-plus'
 import ConfigSection from './ConfigSection.vue'
 import StudioVariableEditor from './StudioVariableEditor.vue'
 import LlmSchemaFieldTree from './LlmSchemaFieldTree.vue'
-import { Bottom, Coin, Delete, Plus, Top, View } from '@element-plus/icons-vue'
+import { Bottom, Coin, Delete, Plus, Reading, Top, View } from '@element-plus/icons-vue'
 import type { CanvasNodeData, LlmNodeConfig, LlmPromptMessage, StudioVariableOption } from '@/types/studio'
 import type { ModelInstance } from '@/types/model'
 import ModelSelectEmptyState from '@/components/model/ModelSelectEmptyState.vue'
+import PromptReferencePicker, { type PromptReferenceSelection } from '@/components/prompt/PromptReferencePicker.vue'
+import { insertSnippetAtSelection, parsePromptReferenceExpr } from '@/utils/promptReference'
 import { addField, formatMap, parseMap } from './panelUtils'
 import { groupStudioVariableOptions } from './variableOptions'
 import {
@@ -491,6 +520,7 @@ const props = defineProps<{
   modelOptionsLoading: boolean
   modelOptionsLoadError: boolean
   variableOptions: Array<string | StudioVariableOption>
+  projectCode?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -505,8 +535,17 @@ const promptModeOptions = computed(() => [
   { label: '消息编排', value: 'messages' },
   { label: '简洁', value: 'simple', disabled: !simpleModeAvailable.value },
 ])
+interface PendingPromptInsertTarget {
+  targetId: string
+  textarea: HTMLTextAreaElement | null
+  selectionStart: number | null
+  selectionEnd: number | null
+}
+
 const focusedMessageId = ref('')
 const focusedTextarea = shallowRef<HTMLTextAreaElement | null>(null)
+const promptPickerVisible = ref(false)
+const pendingPromptTarget = shallowRef<PendingPromptInsertTarget | null>(null)
 function rememberPromptTarget(id: string, event: FocusEvent) {
   focusedMessageId.value = id
   focusedTextarea.value = event.target as HTMLTextAreaElement
@@ -514,6 +553,8 @@ function rememberPromptTarget(id: string, event: FocusEvent) {
 function handlePromptModeChange() {
   focusedMessageId.value = ''
   focusedTextarea.value = null
+  pendingPromptTarget.value = null
+  promptPickerVisible.value = false
   if (config.value.promptTemplateMode === 'simple') syncPromptShortcuts()
 }
 const variableKeyword = ref('')
@@ -569,6 +610,10 @@ const MODEL_PARAM_SPECS: ModelParamSpec[] = [
 watch(
   () => props.data,
   () => {
+    promptPickerVisible.value = false
+    focusedMessageId.value = ''
+    focusedTextarea.value = null
+    pendingPromptTarget.value = null
     const extra: Record<string, string> = {}
     Object.entries(props.data.llmConfig?.modelParams || {}).forEach(([key, value]) => {
       if (!STRUCTURED_PARAM_KEYS.has(key)) {
@@ -760,6 +805,89 @@ function appendContextVariable(name: string) {
   }
 }
 
+function resolvePromptMessageTarget(targetId: string): LlmPromptMessage | undefined {
+  return activeMessages.value.find((message) => message.id === targetId)
+    || activeMessages.value.find((message) => message.role === 'system' && message.enabled !== false)
+    || [...activeMessages.value].reverse().find((message) => message.role === 'user' && message.enabled !== false)
+    || activeMessages.value[activeMessages.value.length - 1]
+}
+
+const promptInsertTargetHint = computed(() => {
+  const targetId = pendingPromptTarget.value?.targetId || focusedMessageId.value
+  if (config.value.promptTemplateMode === 'simple') {
+    return targetId === 'simple-user' ? '用户提示词' : '系统提示词'
+  }
+  const target = resolvePromptMessageTarget(targetId)
+  if (!target) return '当前消息'
+  const index = activeMessages.value.findIndex((message) => message.id === target.id)
+  return index >= 0 ? `第 ${index + 1} 条消息（${target.role.toUpperCase()}）` : `${target.role.toUpperCase()} 消息`
+})
+
+function openPromptPicker() {
+  if (formDisabled.value) return
+  const textarea = focusedTextarea.value?.isConnected ? focusedTextarea.value : null
+  pendingPromptTarget.value = {
+    targetId: focusedMessageId.value,
+    textarea,
+    selectionStart: textarea ? textarea.selectionStart : null,
+    selectionEnd: textarea ? textarea.selectionEnd : null,
+  }
+  promptPickerVisible.value = true
+}
+
+async function insertPromptReference(selection: PromptReferenceSelection) {
+  if (formDisabled.value) return
+  const token = selection.token
+  const snapshot = pendingPromptTarget.value
+  const targetId = snapshot?.targetId || focusedMessageId.value
+  const textarea = snapshot?.textarea?.isConnected
+    ? snapshot.textarea
+    : (focusedTextarea.value?.isConnected ? focusedTextarea.value : null)
+  const simple = config.value.promptTemplateMode === 'simple'
+  const start = snapshot?.selectionStart ?? (textarea ? textarea.selectionStart : null)
+  const end = snapshot?.selectionEnd ?? (textarea ? textarea.selectionEnd : null)
+
+  let caret = 0
+  let restoreTextarea: HTMLTextAreaElement | null = null
+  if (simple) {
+    const isUserTarget = targetId === 'simple-user'
+    const matchesSnapshot = targetId === 'simple-user' || targetId === 'simple-system'
+    const current = isUserTarget ? (config.value.userPrompt || '') : (config.value.systemPrompt || '')
+    const inserted = insertSnippetAtSelection(
+      current,
+      token,
+      matchesSnapshot ? start : current.length,
+      matchesSnapshot ? end : current.length,
+    )
+    caret = inserted.caret
+    restoreTextarea = matchesSnapshot ? textarea : null
+    if (isUserTarget) config.value.userPrompt = inserted.text
+    else config.value.systemPrompt = inserted.text
+    syncSimpleMessages()
+  } else {
+    const target = resolvePromptMessageTarget(targetId)
+    if (!target) return
+    const matchesSnapshot = target.id === targetId
+    const current = target.content || ''
+    const inserted = insertSnippetAtSelection(
+      current,
+      token,
+      matchesSnapshot ? start : current.length,
+      matchesSnapshot ? end : current.length,
+    )
+    caret = inserted.caret
+    restoreTextarea = matchesSnapshot ? textarea : null
+    target.content = inserted.text
+    syncPromptShortcuts()
+  }
+  pendingPromptTarget.value = null
+  await nextTick()
+  if (restoreTextarea?.isConnected) {
+    restoreTextarea.focus()
+    restoreTextarea.setSelectionRange(caret, caret)
+  }
+}
+
 async function insertVariable(name: string) {
   if (formDisabled.value) return
   const token = `{{ ${name} }}`
@@ -811,6 +939,11 @@ function handleStructuredChange() {
 function renderPreview(text: string) {
   return (text || '').replace(/\{\{\s*([^}]+?)\s*}}/g, (_, key) => {
     const name = String(key).trim()
+    const promptRef = parsePromptReferenceExpr(name)
+    if (promptRef) {
+      const target = promptRef.mode === 'version' ? `v${promptRef.version}` : 'production'
+      return `[提示词引用:${promptRef.promptKey}@${target}]`
+    }
     return `<${name}>`
   })
 }

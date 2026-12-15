@@ -104,7 +104,6 @@ class KnowledgeBaseDimensionTest {
         request.setCode("dimension-probe");
         request.setName("维度探测实验");
         request.setEmbeddingModelInstanceId("embedding-selected");
-        request.setLlmModelInstanceId("llm-selected");
         return request;
     }
 }

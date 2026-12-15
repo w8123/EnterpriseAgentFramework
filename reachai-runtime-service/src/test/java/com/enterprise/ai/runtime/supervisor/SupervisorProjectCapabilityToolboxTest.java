@@ -17,6 +17,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import com.enterprise.ai.common.page.AssistantPageContract.*;
+import com.enterprise.ai.runtime.client.control.RuntimeAssistantPageClient;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -169,6 +171,52 @@ class SupervisorProjectCapabilityToolboxTest {
 
         verify(client, times(SupervisorProjectCapabilityToolbox.MAX_SEARCHES)).search(any());
         verify(client, times(SupervisorProjectCapabilityToolbox.MAX_CALLS)).call(any());
+    }
+
+    @Test
+    void pagesAreOptInUsePerTurnRefsAndRejectAChangedDraftValue() throws Exception {
+        var pages = mock(RuntimeAssistantPageClient.class);
+        toolbox.setPageClient(pages);
+        var old = toolbox.open(config("PROJECT_CAPABILITIES"), employee, false, host);
+        old.bindPages("s", "agent", List.of(), "打开客户", "t");
+        assertEquals(2, old.tools().size());
+        var cfg = RuntimeAgentConfigSnapshot.builder().toolCatalogMode("PROJECT_CAPABILITIES").configJson("""
+                {"businessDiscovery":{"interfaces":false,"pages":true,"actions":true,"limit":3,"embeddingModelInstanceId":"emb"}}
+                """).build();
+        assertNull(toolbox.openEvaluation(cfg, "p", "tenant", "eval", host));
+        var session = toolbox.open(cfg, employee, false, host);
+        session.bindPages("s", "agent", List.of(), "填写客户 姓名：张三", "t");
+        assertEquals(4, session.tools().size());
+        var pin = new Pin("customer", "fill", 1L, 2, "hash");
+        when(pages.search(any())).thenReturn(List.of(new Candidate(pin, "客户", "填写", "客户",
+                "PAGE_LOCAL_DRAFT", Map.of("name", "姓名"), null)));
+        var found = text(session.invoke("find_page_actions", Map.of("query", "客户", "agentId", "spoof")));
+        assertFalse(found.contains("hash"));
+        var ref = new ObjectMapper().readTree(found).at("/matches/0/ref").asText();
+        assertTrue(ref.startsWith("action-"));
+        session.invoke("navigate_to_page", Map.of("ref", ref));
+        session.invoke("execute_page_action", Map.of("ref", ref, "arguments", Map.of("name", "李四")));
+        verify(pages, times(0)).call(any());
+        when(pages.call(any())).thenReturn(new Result(true, "PAGE_BRIDGE_COMPLETED", Map.of()));
+        var args = Map.<String,Object>of("ref", ref, "arguments", Map.of("name", "张三"), "route", "spoof");
+        session.invoke("execute_page_action", args);
+        session.invoke("execute_page_action", args);
+        assertTrue(session.pageExecuted());
+        var capture = ArgumentCaptor.forClass(Call.class);
+        verify(pages).call(capture.capture());
+        assertEquals(pin, capture.getValue().pin());
+        assertEquals("agent", capture.getValue().caller().agentId());
+        assertEquals(Map.of("name", "张三"), capture.getValue().arguments());
+        var search = ArgumentCaptor.forClass(Search.class);
+        verify(pages).search(search.capture());
+        assertEquals(3, search.getValue().limit());
+        assertEquals("emb", search.getValue().embeddingModelInstanceId());
+    }
+
+    @Test void explicitNavigationDoesNotAcceptQuestionsOrNegation() {
+        assertTrue(TrustedPageDraftIntent.explicitPageRequest("打开库存页面", "库存", "物料", true));
+        for (String message : List.of("不要打开库存", "如何打开库存", "查询库存", "打开其他页面"))
+            assertFalse(TrustedPageDraftIntent.explicitPageRequest(message, "库存", "物料", true));
     }
 
     private static RuntimeAgentConfigSnapshot config(String mode) {

@@ -1,5 +1,7 @@
 package com.enterprise.ai.runtime.managed;
 
+import com.enterprise.ai.runtime.sandbox.ManagedExecutorPolicyPort;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -10,12 +12,13 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 @Component
-public class ManagedExecutorProperties {
+public class ManagedExecutorProperties implements ManagedExecutorPolicyPort {
 
     private final boolean enabled;
     private final boolean autoRouteEnabled;
     private final Set<String> allowedProjects;
     private final Set<String> allowedProfiles;
+    private final Set<String> allowedProviders;
     private final int maxClusterConcurrency;
     private final int workerTokenTtlSeconds;
     private final int workerLeaseSeconds;
@@ -25,10 +28,29 @@ public class ManagedExecutorProperties {
     private final int maxWorkerRequestBytes;
 
     public ManagedExecutorProperties(
+            boolean enabled,
+            boolean autoRouteEnabled,
+            String allowedProjects,
+            String allowedProfiles,
+            int maxClusterConcurrency,
+            int workerTokenTtlSeconds,
+            int workerLeaseSeconds,
+            int maxObjectiveCharacters,
+            int maxEventBatchSize,
+            int maxEventBytes,
+            int maxWorkerRequestBytes) {
+        this(enabled, autoRouteEnabled, allowedProjects, allowedProfiles, "CODEX",
+                maxClusterConcurrency, workerTokenTtlSeconds, workerLeaseSeconds,
+                maxObjectiveCharacters, maxEventBatchSize, maxEventBytes, maxWorkerRequestBytes);
+    }
+
+    @Autowired
+    public ManagedExecutorProperties(
             @Value("${reachai.runtime.managed-executor.enabled:false}") boolean enabled,
             @Value("${reachai.runtime.managed-executor.auto-route-enabled:false}") boolean autoRouteEnabled,
             @Value("${reachai.runtime.managed-executor.allowed-projects:}") String allowedProjects,
             @Value("${reachai.runtime.managed-executor.allowed-profiles:ANALYZE_READONLY}") String allowedProfiles,
+            @Value("${reachai.runtime.managed-executor.allowed-providers:CODEX}") String allowedProviders,
             @Value("${reachai.runtime.managed-executor.max-cluster-concurrency:0}") int maxClusterConcurrency,
             @Value("${reachai.runtime.managed-executor.worker-token-ttl-seconds:14400}") int workerTokenTtlSeconds,
             @Value("${reachai.runtime.managed-executor.worker-lease-seconds:90}") int workerLeaseSeconds,
@@ -40,6 +62,7 @@ public class ManagedExecutorProperties {
         this.autoRouteEnabled = autoRouteEnabled;
         this.allowedProjects = csv(allowedProjects);
         this.allowedProfiles = csv(allowedProfiles);
+        this.allowedProviders = csv(allowedProviders);
         this.maxClusterConcurrency = bounded(maxClusterConcurrency, 0, 10_000);
         this.workerTokenTtlSeconds = bounded(workerTokenTtlSeconds, 300, 86_400);
         this.workerLeaseSeconds = bounded(workerLeaseSeconds, 30, 900);
@@ -94,6 +117,11 @@ public class ManagedExecutorProperties {
     public boolean allowsProfile(String profile) {
         return StringUtils.hasText(profile)
                 && allowedProfiles.contains(profile.trim().toUpperCase(Locale.ROOT));
+    }
+
+    public boolean allowsProvider(String provider) {
+        return StringUtils.hasText(provider)
+                && allowedProviders.contains(provider.trim().toUpperCase(Locale.ROOT));
     }
 
     private static Set<String> csv(String value) {

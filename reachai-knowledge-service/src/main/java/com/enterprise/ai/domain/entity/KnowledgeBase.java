@@ -25,21 +25,18 @@ public class KnowledgeBase {
     /** 描述 */
     private String description;
 
-    /** Embedding 模型标识 */
+    /** Embedding 模型实例标识 */
     private String embeddingModelInstanceId;
 
+    /** Rerank 模型实例标识 */
     private String rerankModelInstanceId;
-
-    private String llmModelInstanceId;
 
     private String workspaceId;
 
     private String projectCode;
 
+    /** SHARED / WORKSPACE / PROJECT */
     private String scope;
-
-    /** 谁能检索：ALL_CALLERS（调用方都能查到）/ FILE_GRANTS（仅逐文件授权的用户）。 */
-    private String accessMode;
 
     /** 向量维度 */
     private Integer dimension;

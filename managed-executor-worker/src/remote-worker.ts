@@ -37,7 +37,11 @@ export interface RemoteWorkerConfig {
   codexHome?: string;
   modelRelayHost?: string;
   modelRelayPort?: number;
+  modelRelayBaseUrl?: string;
+  expectedProvider?: 'CODEX' | 'OPENCODE';
+  openCodeBinary?: string;
   allowPlaintextLoopback?: boolean;
+  allowPlaintextInternal?: boolean;
   monitorIntervalMs?: number;
 }
 
@@ -57,7 +61,7 @@ export interface RemoteWorkerDependencies {
   createRuntimeClient?: (config: RemoteWorkerConfig) => RemoteRuntimePort;
   executeJob?: (
     job: LoadedManagedExecutorJob,
-    options: { eventSink: ManagedEventSink; signal: AbortSignal; approvalBroker: RuntimeApprovalBroker },
+    options: { eventSink: ManagedEventSink; signal: AbortSignal; approvalBroker: RuntimeApprovalBroker; codexHome?: string },
   ) => Promise<ExecuteManagedJobResult>;
 }
 
@@ -120,6 +124,13 @@ export async function loadRemoteWorkerConfig(
   if (codexHome && isSameOrDescendant(codexHome, workspaceRoot)) {
     throw new Error('CODEX_HOME must be outside the workspace');
   }
+  const rawProvider = environment.REACHAI_MANAGED_EXECUTOR_PROVIDER?.trim().toUpperCase();
+  if (rawProvider && !['CODEX', 'OPENCODE'].includes(rawProvider)) {
+    throw new Error('REACHAI_MANAGED_EXECUTOR_PROVIDER is unsupported');
+  }
+  const expectedProvider = rawProvider as RemoteWorkerConfig['expectedProvider'];
+  const modelRelayBaseUrl = environment.REACHAI_MODEL_RELAY_BASE_URL?.trim() || undefined;
+  const openCodeBinary = environment.REACHAI_OPENCODE_BINARY?.trim() || undefined;
   return {
     runtimeBaseUrl,
     executionId,
@@ -134,8 +145,13 @@ export async function loadRemoteWorkerConfig(
     ...(codexHome ? { codexHome } : {}),
     ...(modelRelayHost ? { modelRelayHost } : {}),
     ...(modelRelayPort ? { modelRelayPort } : {}),
+    ...(modelRelayBaseUrl ? { modelRelayBaseUrl } : {}),
+    ...(expectedProvider ? { expectedProvider } : {}),
+    ...(openCodeBinary ? { openCodeBinary } : {}),
     ...(environment.REACHAI_RUNTIME_ALLOW_PLAINTEXT_LOOPBACK === 'true'
       ? { allowPlaintextLoopback: true } : {}),
+    ...(environment.REACHAI_ALLOW_PLAINTEXT_INTERNAL === 'true'
+      ? { allowPlaintextInternal: true } : {}),
   };
 }
 
@@ -144,6 +160,7 @@ export async function runRemoteWorker(
   dependencies: RemoteWorkerDependencies = {},
 ): Promise<RuntimeWorkerMutationV1> {
   await prepareCodexConfiguration(config);
+  const stagedHome = await prepareStagedCodexHome(config);
   const client = (dependencies.createRuntimeClient || defaultClient)(config);
   const claim = await client.claim();
   validateClaim(config, claim);
@@ -169,6 +186,7 @@ export async function runRemoteWorker(
       eventSink,
       signal: executionAbort.signal,
       approvalBroker: new RuntimeApprovalBroker(client),
+      ...(stagedHome ? { codexHome: stagedHome } : {}),
     });
 
     if (executionAbort.signal.aborted || result.summary.outcome === 'CANCELLED') {
@@ -202,6 +220,32 @@ export async function runRemoteWorker(
   } finally {
     await stopMonitor();
   }
+}
+
+/** OpenSandbox supplies an approved binary and HTTPS relay, never a personal Codex login. */
+async function prepareStagedCodexHome(config: RemoteWorkerConfig): Promise<string | undefined> {
+  if (config.codexConfigFile || config.expectedProvider !== 'CODEX' || !process.env.REACHAI_EXECUTOR_BINARY) {
+    return undefined;
+  }
+  const base = config.modelRelayBaseUrl;
+  if (!base || /[\s"\\]/.test(base)) throw new Error('Missing or invalid managed HTTPS relay');
+  const url = new URL(base);
+  const content = [
+    'model = "reachai-codex"',
+    'model_provider = "reachai-relay"',
+    '[model_providers.reachai-relay]',
+    'name = "ReachAI Model Relay"',
+    `base_url = "${base}"`,
+    'wire_api = "responses"',
+    'requires_openai_auth = false',
+    '',
+  ].join('\n');
+  validateManagedCodexConfiguration(content, url.hostname, Number(url.port || 443));
+  const home = path.join(config.stateDirectory, 'codex-home');
+  if (isSameOrDescendant(home, config.workspaceRoot)) throw new Error('Unsafe managed Codex directory');
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  await writeFile(path.join(home, 'config.toml'), content, { flag: 'wx', mode: 0o600 });
+  return home;
 }
 
 async function prepareCodexConfiguration(config: RemoteWorkerConfig): Promise<void> {
@@ -343,9 +387,18 @@ async function createJob(config: RemoteWorkerConfig, claim: RuntimeWorkerClaimV1
     workspaceRoot: config.workspaceRoot,
     objectiveFile,
     outputDirectory: config.outputDirectory,
+    executorProvider: claim.executorProvider,
     sandboxProfile: claim.workspaceProfile,
     acceptanceCommands: config.acceptanceCommands,
     ...(claim.modelRef ? { model: claim.modelRef } : {}),
+    ...(config.openCodeBinary ? { openCodeBinary: config.openCodeBinary } : {}),
+    ...(process.env.REACHAI_EXECUTOR_BINARY && claim.executorProvider === 'CODEX'
+      ? { codexBinary: process.env.REACHAI_EXECUTOR_BINARY } : {}),
+    ...(config.modelRelayBaseUrl
+      ? { modelRelayBaseUrl: config.modelRelayBaseUrl }
+      : (config.modelRelayHost && config.modelRelayPort
+        ? { modelRelayBaseUrl: `https://${config.modelRelayHost}:${String(config.modelRelayPort)}/v1` }
+        : {})),
     maxWallTimeMs: claim.maxWallTimeMs,
     approvalTimeoutMs: claim.approvalTimeoutMs,
   }, null, 2)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
@@ -444,7 +497,8 @@ function validateClaim(config: RemoteWorkerConfig, claim: RuntimeWorkerClaimV1):
       || claim.executionId !== config.executionId
       || sha256(Buffer.from(claim.objective, 'utf8')) !== claim.objectiveSha256
       || !['ANALYZE_READONLY', 'WORKSPACE_PATCH'].includes(claim.workspaceProfile)
-      || claim.executorProvider !== 'CODEX') {
+      || !['CODEX', 'OPENCODE'].includes(claim.executorProvider)
+      || (config.expectedProvider && claim.executorProvider !== config.expectedProvider)) {
     throw new Error('Runtime returned an invalid Managed Executor claim');
   }
 }
@@ -457,6 +511,7 @@ function defaultClient(config: RemoteWorkerConfig): ManagedRuntimeClient {
     ...(config.workerToken ? { workerToken: config.workerToken } : {}),
     ...(config.brokerSocketPath ? { brokerSocketPath: config.brokerSocketPath } : {}),
     ...(config.allowPlaintextLoopback ? { allowPlaintextLoopback: true } : {}),
+    ...(config.allowPlaintextInternal ? { allowPlaintextInternal: true } : {}),
   });
 }
 

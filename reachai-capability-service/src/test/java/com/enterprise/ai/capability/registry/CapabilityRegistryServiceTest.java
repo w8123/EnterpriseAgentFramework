@@ -27,7 +27,6 @@ import com.enterprise.ai.agent.registry.RegistryContracts.InstanceHeartbeatReque
 import com.enterprise.ai.agent.registry.RegistryContracts.InstanceHeartbeatResponse;
 import com.enterprise.ai.agent.registry.RegistryContracts.ProjectRegisterRequest;
 import com.enterprise.ai.agent.registry.RegistryContracts.RegistryProjectResponse;
-import com.enterprise.ai.agent.registry.RegistryContracts.SdkCapabilityDescriptionSettings;
 import com.enterprise.ai.agent.registry.RegistrySecurityService;
 import com.enterprise.ai.agent.registry.RegistryEnrollmentService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -83,14 +82,9 @@ class CapabilityRegistryServiceTest {
     private final java.util.Map<String, CapabilityRegistration> methodDeclarations = new java.util.LinkedHashMap<>();
     private final com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService grouping =
             mock(com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService.class);
-    private static org.springframework.beans.factory.ObjectProvider<com.enterprise.ai.capability.catalog.semantic.CapabilitySemanticDocumentStore> documentProvider() {
-        var factory = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
-        factory.registerSingleton("documents", mock(com.enterprise.ai.capability.catalog.semantic.CapabilitySemanticDocumentStore.class));
-        return factory.getBeanProvider(com.enterprise.ai.capability.catalog.semantic.CapabilitySemanticDocumentStore.class);
-    }
     private final CapabilityCatalogProjectionStore projections = new CapabilityCatalogProjectionStore(
             scanProjectToolMapper, toolDefinitionMapper, registryJson, policy,
-            methodAssets, grouping, documentProvider());
+            methodAssets, grouping);
     private final CapabilityReviewEvidenceStore evidence = new CapabilityReviewEvidenceStore(
             snapshotMapper, diffItemMapper, applyRecordMapper);
     private final StarterMvcHttpApiIntakeService httpApiIntake = mock(StarterMvcHttpApiIntakeService.class);
@@ -295,31 +289,6 @@ class CapabilityRegistryServiceTest {
         assertEquals("dev-1", instance.getInstanceId());
         assertEquals("http://orders.default", instance.getBaseUrl());
         assertEquals("ONLINE", instance.getStatus());
-    }
-
-    @Test
-    void returnsSdkDescriptionSettingsWithoutSourceOnlyJavadocEntries() {
-        ScanProjectEntity project = new ScanProjectEntity();
-        project.setId(7L);
-        project.setProjectCode("orders");
-        project.setScanSettings("""
-                {
-                  "descriptionSourceOrder":["JAVADOC","SWAGGER_API_OPERATION","METHOD_NAME"],
-                  "paramDescriptionSourceOrder":["JAVADOC_PARAM","SCHEMA_ANNO","FIELD_NAME"],
-                  "descriptionSourceEnabled":{"SWAGGER_API_OPERATION":false,"METHOD_NAME":true},
-                  "paramDescriptionSourceEnabled":{"SCHEMA_ANNO":true,"FIELD_NAME":false}
-                }
-                """);
-        when(scanProjectMapper.selectOne(any())).thenReturn(project);
-
-        SdkCapabilityDescriptionSettings settings = service.getSdkCapabilityDescriptionSettings("orders");
-
-        assertEquals(List.of("SWAGGER_API_OPERATION", "METHOD_NAME"), settings.descriptionSourceOrder());
-        assertEquals(List.of("SCHEMA_ANNO", "FIELD_NAME"), settings.paramDescriptionSourceOrder());
-        assertEquals(Boolean.FALSE, settings.descriptionSourceEnabled().get("SWAGGER_API_OPERATION"));
-        assertEquals(Boolean.TRUE, settings.descriptionSourceEnabled().get("METHOD_NAME"));
-        assertEquals(Boolean.TRUE, settings.paramDescriptionSourceEnabled().get("SCHEMA_ANNO"));
-        assertEquals(Boolean.FALSE, settings.paramDescriptionSourceEnabled().get("FIELD_NAME"));
     }
 
     @Test

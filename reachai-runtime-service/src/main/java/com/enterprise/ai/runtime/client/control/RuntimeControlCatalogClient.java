@@ -13,6 +13,13 @@ import java.util.Map;
         configuration = RuntimeAgentSkillInternalAuthFeignConfig.class)
 public interface RuntimeControlCatalogClient {
 
+    @PostMapping("/internal/control/prompts/resolve")
+    List<PromptFragment> resolvePrompts(@RequestBody PromptRequest request);
+
+    record PromptRequest(Long projectId, List<PromptReference> references) { }
+    record PromptReference(String key, Integer version) { }
+    record PromptFragment(String key, int version, String content) { }
+
     @GetMapping("/internal/control/page-actions/lookup")
     PageActionCatalogEntry getPageAction(@RequestParam("projectCode") String projectCode,
                                          @RequestParam("pageKey") String pageKey,

@@ -18,7 +18,8 @@ public enum WorkflowInteractionType {
             PRESENT_OUTPUT.name(),
             COLLECT_INPUT.name(),
             USER_CHOICE.name(),
-            CONFIRM_ACTION.name());
+            CONFIRM_ACTION.name(),
+            REVIEW_EDIT.name());
 
     public boolean blocking() {
         return this != PRESENT_OUTPUT;
@@ -28,7 +29,8 @@ public enum WorkflowInteractionType {
         return this == PRESENT_OUTPUT
                 || this == COLLECT_INPUT
                 || this == USER_CHOICE
-                || this == CONFIRM_ACTION;
+                || this == CONFIRM_ACTION
+                || this == REVIEW_EDIT;
     }
 
     public static WorkflowInteractionType resolve(Map<String, Object> config) {

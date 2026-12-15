@@ -95,6 +95,38 @@ describe('StudioVariableEditor', () => {
     expect(wrapper.find('.sve-token-meter').text()).toContain('tok')
   })
 
+  it('does not advertise prompt resolution in other node editors', () => {
+    const wrapper = mountEditor({ modelValue: '{{prompt:rules@v1}}' })
+    expect(wrapper.get('.sve-pill').classes()).toContain('is-unknown')
+  })
+
+  it('recognizes fixed, production, and bare prompt references without flagging them as unknown variables', async () => {
+    const wrapper = mountEditor({
+      allowPromptReferences: true,
+      modelValue: '{{prompt:refund_policy@v2}} {{prompt:refund_policy@production}} {{prompt:tone_guide}} {{ params.question }}',
+    })
+    await nextTick()
+
+    const pills = wrapper.findAll('.sve-pill')
+    expect(pills).toHaveLength(4)
+    expect(pills[0].classes()).toContain('is-prompt')
+    expect(pills[0].classes()).not.toContain('is-unknown')
+    expect(pills[0].find('.sve-pill-type').text()).toBe('Prompt')
+    expect(pills[0].find('.sve-pill-name').text()).toBe('refund_policy@v2')
+
+    expect(pills[1].classes()).toContain('is-prompt')
+    expect(pills[1].classes()).not.toContain('is-unknown')
+    expect(pills[1].find('.sve-pill-name').text()).toBe('refund_policy@production')
+
+    expect(pills[2].classes()).toContain('is-prompt')
+    expect(pills[2].classes()).not.toContain('is-unknown')
+    expect(pills[2].find('.sve-pill-name').text()).toBe('tone_guide@production')
+
+    expect(pills[3].classes()).not.toContain('is-prompt')
+    expect(pills[3].classes()).not.toContain('is-unknown')
+    expect(pills[3].find('.sve-pill-type').text()).toBe('String')
+  })
+
   it('respects disabled ElForm parent and hides mutating controls', async () => {
     const wrapper = mountEditor({ modelValue: '只读内容' }, true)
     await nextTick()

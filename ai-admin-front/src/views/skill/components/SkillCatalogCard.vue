@@ -1,22 +1,18 @@
 <script setup lang="ts">
-import { ArrowRight, Document, Link } from '@element-plus/icons-vue'
+import { ArrowRight, Document } from '@element-plus/icons-vue'
 import { LiquidGlassCard } from '@/components/common/liquid-glass'
 import StatusTag from '@/components/common/StatusTag.vue'
 import type { AgentSkillSummary } from '@/types/skill'
 import { skillScopeLabel, skillSourceLabel, skillStatusLabel, skillStatusTone } from '@/utils/skillLabels'
 
-const props = defineProps<{
+defineProps<{
   skill: AgentSkillSummary
   sourceType?: string | null
 }>()
 
 const emit = defineEmits<{
   open: [skill: AgentSkillSummary]
-  quickCopy: [skill: AgentSkillSummary]
 }>()
-
-const isPublishedPublic = () =>
-  props.skill.visibility === 'PUBLIC' && Boolean(props.skill.defaultVersion || props.skill.latestVersionId)
 </script>
 
 <template>
@@ -60,16 +56,6 @@ const isPublishedPublic = () =>
       </dl>
       <div class="skill-card__footer-right">
         <span class="skill-card__version-count">{{ skill.versionCount }} 个版本</span>
-        <button
-          v-if="isPublishedPublic()"
-          type="button"
-          class="skill-card__copy-link"
-          title="复制公开下载直链"
-          @click.stop="emit('quickCopy', skill)"
-        >
-          <el-icon aria-hidden="true"><Link /></el-icon>
-          <span>直链</span>
-        </button>
       </div>
     </footer>
   </LiquidGlassCard>
@@ -239,25 +225,6 @@ const isPublishedPublic = () =>
 .skill-card__version-count {
   color: var(--text-muted);
   font-size: 11px;
-}
-
-.skill-card__copy-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 3px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--surface-glass-control);
-  color: var(--brand-on-surface);
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-
-  &:hover {
-    border-color: var(--border-focus);
-    background: var(--surface-glass-selected);
-  }
 }
 
 @media (max-width: 390px) {

@@ -3,7 +3,6 @@ package com.enterprise.ai.control.capability;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformDelegatedRequestScope;
 import com.enterprise.ai.control.identity.PlatformPrincipal;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformCatalogResourcePort.Area;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -27,20 +26,20 @@ class CapabilityMcpPlatformCatalogResourceAdapterTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void theFacadeSeesTheConsoleAreaAndMethodNotTheMcpRequest() {
+    void theFacadeSeesTheConsoleBusinessCapabilitiesRouteAndMethodNotTheMcpRequest() {
         var controller = mock(CatalogResourcesConsoleController.class);
         var adapter = new CapabilityMcpPlatformCatalogResourceAdapter(controller, new PlatformDelegatedRequestScope());
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest("POST", "/mcp/platform")));
         var actor = new PlatformAuthenticatedSession(new PlatformPrincipal(7L, "builder", "Builder"), "s", LocalDateTime.now().plusHours(1),
                 List.of(), List.of(), List.of());
 
-        adapter.call(actor, Area.API_GRAPH, "PUT", 3L, "/layout", Map.of(), Map.of("positions", List.of()));
+        adapter.call(actor, "PUT", 3L, "/groups/4", Map.of(), Map.of("displayName", "订单分类"));
 
         ArgumentCaptor<HttpServletRequest> request = ArgumentCaptor.forClass(HttpServletRequest.class);
         ArgumentCaptor<RequestEntity<Object>> entity = ArgumentCaptor.forClass(RequestEntity.class);
-        verify(controller).resource(request.capture(), entity.capture(), eq(3L), eq("/layout"), any());
-        assertEquals("/api/api-graph/projects/3/layout", request.getValue().getRequestURI());
+        verify(controller).resource(request.capture(), entity.capture(), eq(3L), eq("/groups/4"), any());
+        assertEquals("/api/business-capabilities/projects/3/groups/4", request.getValue().getRequestURI());
         assertEquals("PUT", request.getValue().getMethod());
-        assertEquals(Map.of("positions", List.of()), entity.getValue().getBody());
+        assertEquals(Map.of("displayName", "订单分类"), entity.getValue().getBody());
     }
 }

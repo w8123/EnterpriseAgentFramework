@@ -189,7 +189,7 @@ assert.match(missingCapabilityOwnerResult.stderr, /capability public route must 
 assert.match(missingCapabilityOwnerResult.stderr, /GET \/api\/tools/)
 
 const missingMigratedCapabilityRouteRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-route-contracts-missing-migrated-cap-'))
-writeFile(missingMigratedCapabilityRouteRoot, 'ai-agent-service/src/main/java/com/enterprise/ai/agent/capability/ApiGraphController.java', `
+writeFile(missingMigratedCapabilityRouteRoot, 'ai-agent-service/src/main/java/com/enterprise/ai/agent/capability/ClassificationController.java', `
 package com.enterprise.ai.agent.capability;
 
 import org.springframework.web.bind.annotation.GetMapping;
@@ -197,10 +197,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@RequestMapping("/api/api-graph/projects/{projectId}")
-class ApiGraphController {
-    @GetMapping("/snapshot")
-    Object snapshot() { return null; }
+@RequestMapping("/api/business-capabilities/projects/{projectId}")
+class ClassificationController {
+    @GetMapping("/groups")
+    Object groups() { return null; }
 }
 `)
 writeFile(missingMigratedCapabilityRouteRoot, 'reachai-control-service/src/main/java/com/enterprise/ai/control/compat/CapabilityCompatibilityProxyController.java', `
@@ -211,7 +211,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 class CapabilityCompatibilityProxyController {
-    @RequestMapping({"/api/api-graph", "/api/api-graph/{*path}"})
+    @RequestMapping({"/api/business-capabilities", "/api/business-capabilities/{*path}"})
     Object proxy() { return null; }
 }
 `)
@@ -223,7 +223,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 class CapabilityLegacyCompatibilityProxyController {
-    @RequestMapping({"/api/api-graph", "/api/api-graph/{*path}"})
+    @RequestMapping({"/api/business-capabilities", "/api/business-capabilities/{*path}"})
     Object proxy() { return null; }
 }
 `)
@@ -235,7 +235,7 @@ const missingMigratedCapabilityRouteResult = spawnSync(process.execPath, [script
 
 assert.notStrictEqual(missingMigratedCapabilityRouteResult.status, 0, missingMigratedCapabilityRouteResult.stderr || missingMigratedCapabilityRouteResult.stdout)
 assert.match(missingMigratedCapabilityRouteResult.stderr, /migrated Capability route must have a real implementation/)
-assert.match(missingMigratedCapabilityRouteResult.stderr, /GET \/internal\/capability\/api-graph\/projects\/\{projectId\}\/snapshot/)
+assert.match(missingMigratedCapabilityRouteResult.stderr, /GET \/internal\/capability\/business-capabilities\/projects\/\{projectId\}\/groups/)
 
 const forbiddenCapabilityProxyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-route-contracts-forbidden-capability-proxy-'))
 writeFile(forbiddenCapabilityProxyRoot, 'reachai-capability-service/src/main/java/com/enterprise/ai/capability/compat/CapabilityLegacyCompatibilityProxyController.java', `
@@ -269,7 +269,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 class CapabilityCompatibilityProxyController {
-    @RequestMapping({"/api/api-graph", "/api/api-graph/{*path}"})
+    @RequestMapping({"/api/business-capabilities", "/api/business-capabilities/{*path}"})
     Object proxy() { return null; }
 }
 `)
@@ -281,7 +281,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 class CapabilityLegacyCompatibilityProxyController {
-    @RequestMapping({"/api/api-graph", "/api/api-graph/{*path}"})
+    @RequestMapping({"/api/business-capabilities", "/api/business-capabilities/{*path}"})
     Object proxy() { return null; }
 }
 `)
@@ -293,7 +293,7 @@ const missingMigratedCapabilityWithoutLegacyAgentResult = spawnSync(process.exec
 
 assert.notStrictEqual(missingMigratedCapabilityWithoutLegacyAgentResult.status, 0, missingMigratedCapabilityWithoutLegacyAgentResult.stderr || missingMigratedCapabilityWithoutLegacyAgentResult.stdout)
 assert.match(missingMigratedCapabilityWithoutLegacyAgentResult.stderr, /migrated Capability route must have a real implementation/)
-assert.match(missingMigratedCapabilityWithoutLegacyAgentResult.stderr, /GET \/internal\/capability\/api-graph\/projects\/\{projectId\}\/snapshot/)
+assert.match(missingMigratedCapabilityWithoutLegacyAgentResult.stderr, /GET \/internal\/capability\/business-capabilities\/projects\/\{projectId\}\/groups/)
 
 const missingPlatformOwnerRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-route-contracts-missing-platform-owner-'))
 writeFile(missingPlatformOwnerRoot, 'ai-agent-service/src/main/java/com/enterprise/ai/agent/platform/PlatformAuthController.java', `
@@ -982,36 +982,11 @@ class CapabilityScanProjectCatalogController {
     @PostMapping("/{id}/sdk-access-check")
     Object checkSdkAccess() { return null; }
 
-    @PatchMapping("/{id}/scan-settings")
-    Object updateScanSettings() { return null; }
-
     @DeleteMapping("/{id}")
     Object delete() { return null; }
 
-
     @PostMapping("/{id}/rescan")
     Object rescan() { return null; }
-
-    @PostMapping("/{id}/sensitive-data/scan")
-    Object startSensitiveDataScan() { return null; }
-
-    @GetMapping("/{id}/sensitive-data/status")
-    Object sensitiveDataScanStatus() { return null; }
-
-    @GetMapping("/{id}/tools")
-    Object tools() { return null; }
-
-    @PostMapping("/{projectId}/tools/reconcile")
-    Object reconcileTools() { return null; }
-
-    @GetMapping("/{projectId}/scan-tools/{scanToolId}")
-    Object tool() { return null; }
-
-    @PostMapping("/{projectId}/scan-tools/{scanToolId}/rescan-from-source")
-    Object rescanTool() { return null; }
-
-    @GetMapping("/{id}/sources")
-    Object sources() { return null; }
 
     @GetMapping("/{id}/operation-blockers")
     Object operationBlockers() { return null; }
@@ -1126,14 +1101,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/internal/capability/business-capabilities/projects/{projectId}")
 class CapabilityCatalogEnrichmentController {
-    @GetMapping("/semantic-docs")
-    Object query() { return null; }
-
-    @PostMapping("/semantic/generate")
-    Object batchGenerate() { return null; }
-
-    @GetMapping("/semantic/status")
-    Object batchStatus() { return null; }
+    @GetMapping("/classification/{subjectType}")
+    Object index() { return null; }
 
     @GetMapping("/groups")
     Object modules() { return null; }
@@ -1143,18 +1112,6 @@ class CapabilityCatalogEnrichmentController {
 
     @PutMapping("/groups/{groupId}")
     Object rename() { return null; }
-
-    @PostMapping("/subjects/{subjectType}/{subjectId}/semantic/generate")
-    Object generateScanTool() { return null; }
-
-    @PutMapping("/subjects/{subjectType}/{subjectId}/semantic")
-    Object edit() { return null; }
-
-    @GetMapping("/subjects/{subjectType}/{subjectId}/enrichment")
-    Object enrichment() { return null; }
-
-    @GetMapping("/subjects/{subjectType}/{subjectId}/semantic")
-    Object semanticBody() { return null; }
 
     @GetMapping("/classification/{subjectType}/assignments")
     Object assignments() { return null; }
@@ -1172,7 +1129,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 @RestController
 class CatalogResourcesConsoleController {
-    @RequestMapping(path = {"/api/business-capabilities/projects/{projectId}/{*path}", "/api/api-graph/projects/{projectId}/{*path}"})
+    @RequestMapping(path = {"/api/business-capabilities/projects/{projectId}/{*path}"})
     Object resource() { return null; }
 }
 `)
@@ -1189,9 +1146,6 @@ import org.springframework.web.bind.annotation.RestController;
 class CapabilityRegistryCompatibilityController {
     @PostMapping("/projects/register")
     Object registerProject() { return null; }
-
-    @GetMapping("/projects/{projectCode}/capability-description-settings")
-    Object settings() { return null; }
 
     @GetMapping("/projects/{projectCode}/instances")
     Object instances() { return null; }
@@ -1229,58 +1183,6 @@ class CapabilityRegistryCompatibilityController {
     @PostMapping("/projects/{projectCode}/capability-diff-items/{diffItemId}/rollback")
     Object rollback() { return null; }
 }
-
-
-`)
-writeFile(allowedRoot, 'reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/graph/CapabilityApiGraphSnapshotController.java', `
-package com.enterprise.ai.capability.catalog.graph;
-
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
-
-@RestController
-@RequestMapping("/internal/capability/api-graph/projects/{projectId}")
-class CapabilityApiGraphSnapshotController {
-    @GetMapping("/snapshot")
-    Object snapshot() { return null; }
-
-    @GetMapping("/candidates")
-    Object candidates() { return null; }
-
-    @PostMapping("/candidates/{edgeId}/confirm")
-    Object confirm() { return null; }
-
-    @PostMapping("/candidates/{edgeId}/reject")
-    Object reject() { return null; }
-
-    @GetMapping("/subjects/{subjectType}/{subjectId}/param-hints")
-    Object paramHints() { return null; }
-
-    @PostMapping("/infer")
-    Object infer() { return null; }
-
-    @PostMapping("/infer/request-response")
-    Object inferRequestResponse() { return null; }
-
-    @PostMapping("/regenerate")
-    Object regenerate() { return null; }
-
-    @PostMapping("/rebuild")
-    Object rebuild() { return null; }
-
-    @PostMapping("/edges")
-    Object upsertEdge() { return null; }
-
-    @DeleteMapping("/edges/{edgeId}")
-    Object deleteEdge() { return null; }
-
-    @PutMapping("/layout")
-    Object saveLayout() { return null; }
-}
 `)
 
 const allowedResult = spawnSync(process.execPath, [scriptPath], {
@@ -1316,7 +1218,7 @@ for (const [name, mutate, expected] of [
   ['missing-typed-owner', root => {
     const rel = 'reachai-capability-service/src/main/java/com/enterprise/ai/capability/catalog/enrichment/CapabilityCatalogEnrichmentController.java'
     const file = path.join(root, rel)
-    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('@GetMapping("/subjects/{subjectType}/{subjectId}/enrichment")', '@GetMapping("/unrelated")'))
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('@GetMapping("/subjects/{subjectType}/{subjectId}/classification")', '@GetMapping("/unrelated")'))
   }, /migrated Capability route must have a real implementation/],
   ['missing-typed-control', root => fs.unlinkSync(path.join(root, 'reachai-control-service/src/main/java/com/enterprise/ai/control/capability/CatalogResourcesConsoleController.java')), /typed catalog public route must have a Control facade/],
   ['retired-classification-merge-owner', root => writeFile(root, 'reachai-capability-service/src/main/java/com/enterprise/ai/capability/RetiredClassificationMergeController.java', `

@@ -30,6 +30,16 @@ describe('aiPromptScenarios', () => {
     }
   })
 
+  it('hands off Agent creation in a chosen project without publishing', () => {
+    const scenario = findAiPromptScenario('agent-create')!
+    expect(missingAiPromptVariables(scenario, {}).map(item => item.name)).toEqual(['projectCode'])
+    const prompt = renderAiPrompt(scenario, { projectCode: 'orders', identity: '{"keySlug":"order-assistant"}' })
+    expect(prompt).toContain('projectCode="orders"')
+    expect(prompt).toContain('order-assistant')
+    expect(prompt).toContain('reachai_agent_save_draft')
+    expect(prompt).toContain('只保存草稿，不发布')
+  })
+
   it('fills variables and reports missing required ones', () => {
     const scenario = findAiPromptScenario('project-workbench-onboarding')!
     expect(missingAiPromptVariables(scenario, {}).map(item => item.name)).toEqual(['projectCode'])

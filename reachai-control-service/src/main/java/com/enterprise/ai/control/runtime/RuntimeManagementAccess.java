@@ -140,7 +140,7 @@ final class RuntimeManagementAccess {
         return actualCode;
     }
 
-    private HttpServletRequest currentRequest() {
+    HttpServletRequest currentRequest() {
         if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes) {
             return attributes.getRequest();
         }

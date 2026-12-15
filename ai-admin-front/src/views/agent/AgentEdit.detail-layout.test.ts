@@ -8,12 +8,12 @@ const overviewSource = readFileSync(resolve(__dirname, '../../components/agent/A
 const overviewTemplate = overviewSource.split('<style scoped')[0]
 
 describe('Agent detail information hierarchy', () => {
-  it('uses a view-first layout with overview, configuration and version sections', () => {
+  it('keeps the read-only detail and version sections alongside direct editing', () => {
     expect(agentEditTemplate).toContain('AgentDetailOverview')
     expect(agentEditTemplate).toContain("activeSection === 'overview'")
     expect(agentEditTemplate).toContain("activeSection === 'config'")
     expect(agentEditTemplate).toContain("activeSection === 'versions'")
-    expect(agentEditTemplate).toContain('编辑配置')
+    expect(agentEditTemplate).toContain('返回配置')
   })
 
   it('places dialogue and decision before callable workflows in the overview', () => {
@@ -21,7 +21,21 @@ describe('Agent detail information hierarchy', () => {
     const workflowIndex = overviewTemplate.indexOf('title="可调用 Workflow"')
 
     expect(decisionIndex).toBeGreaterThan(-1)
-    expect(workflowIndex).toBeGreaterThan(decisionIndex)
+    const businessIndex = overviewTemplate.indexOf('title="业务能力"')
+    expect(businessIndex).toBeGreaterThan(decisionIndex)
+    expect(workflowIndex).toBeGreaterThan(businessIndex)
+    expect(overviewTemplate).toContain("emit('edit-section', 'business')")
+  })
+
+  it('keeps business discovery, workflows and skills as sibling panels', () => {
+    const page = readFileSync(resolve(__dirname, 'AgentEdit.vue'), 'utf8')
+    const workflow = readFileSync(resolve(__dirname, 'edit/AgentWorkflowSection.vue'), 'utf8')
+    expect(page).toMatch(/<AgentBusinessSection \/>\s*<AgentWorkflowSection \/>\s*<AgentSkillSection \/>/)
+    expect(agentEditTemplate).toContain('id="agent-config-business"')
+    expect(agentEditTemplate).toContain("activeConfigSection === 'business'")
+    expect(agentEditTemplate).toContain("showConfigSection('business')")
+    expect(workflow).not.toContain('AgentBusinessDiscovery')
+    expect(workflow).not.toContain('按需查找项目业务能力')
   })
 
   it('keeps every editable capability reachable from the configuration page', () => {
@@ -38,10 +52,10 @@ describe('Agent detail information hierarchy', () => {
   })
 
   it('shows one configuration area at a time and keeps technical fields behind progressive disclosure', () => {
-    expect(agentEditTemplate).toContain('v-show="isNew || activeConfigSection === \'workflows\'"')
-    expect(agentEditTemplate).toContain('v-show="isNew || activeConfigSection === \'remote\'"')
-    expect(agentEditTemplate).toContain('v-show="isNew || activeConfigSection === \'skills\'"')
-    expect(agentEditTemplate).toContain('<summary>高级</summary>')
+    expect(agentEditTemplate).toContain('v-show="activeConfigSection === \'workflows\'"')
+    expect(agentEditTemplate).toContain('v-show="activeConfigSection === \'remote\'"')
+    expect(agentEditTemplate).toContain('v-show="activeConfigSection === \'skills\'"')
+    expect(agentEditTemplate).toContain('<summary>调用设置</summary>')
     expect(agentEditTemplate).not.toContain('scrollIntoView')
   })
 
@@ -50,7 +64,9 @@ describe('Agent detail information hierarchy', () => {
     const overlays = [...agentEditTemplate.matchAll(/<App(?:Dialog|Drawer)\b[\s\S]*?>/g)]
       .map((match) => match[0])
 
-    expect(overlays).toHaveLength(6)
+    expect(overlays).toHaveLength(7)
+    const promptPicker = readFileSync(resolve(__dirname, '../../components/prompt/PromptReferencePicker.vue'), 'utf8')
+    expect(promptPicker).toContain('append-to-body')
     overlays.forEach((overlay) => expect(overlay).toContain('append-to-body'))
     expect(agentEditTemplate).toContain('@add-remote="openA2aBindingDialog"')
   })

@@ -34,7 +34,7 @@
       class="page-alert"
       type="warning"
       title="当前项目不是 SDK 接入项目"
-      description="项目接入工作台仅适用于 SDK 接入或混合接入项目；OpenAPI 导入项目请继续使用 API 目录和项目来源工作台。"
+      description="项目接入工作台仅适用于 SDK 接入或混合接入项目；OpenAPI 导入项目请继续使用「业务能力」页面管理 HTTP API 与重新扫描文档。"
     />
 
     <ProjectRouteMissingState
@@ -276,8 +276,8 @@
             <section class="config-section">
               <h3>2. 同步并核对能力</h3>
               <p v-if="sdkLanguage === 'java'">Java 注解模式默认在项目注册后同步业务方法。可在「代码 Agent 接入」核对节点依赖。需要验证平台到业务系统的签名回调时，执行下方扫描。</p>
-              <p>打开本项目的「接入与变更」，选择「同步与发现 → 扫描并同步接口」。确认同步目标、响应和实例，在能力目录核对本次开放的方法及输入输出，显式接纳需要生效的契约变化。</p>
-              <el-link v-if="capabilitySyncHref" :href="capabilitySyncHref" type="primary" target="_blank" rel="noopener noreferrer">打开接入与变更</el-link>
+              <p>打开本项目的「业务能力」页面，点击顶栏「同步 SDK」扫描并同步接口，在能力目录核对本次开放的方法及输入输出，并通过顶栏「待确认变更」显式接纳需要生效的契约变化。</p>
+              <el-link v-if="capabilitySyncHref" :href="capabilitySyncHref" type="primary" target="_blank" rel="noopener noreferrer">打开业务能力</el-link>
             </section>
             <section class="config-section">
               <h3>3. 查看平台证据</h3>
@@ -661,7 +661,7 @@
             <p v-else class="ai-workbench-note" role="status">{{ emptyTaskActivityText }}</p>
           </LiquidGlassCard>
 
-          <LiquidGlassCard v-if="panels.heartbeat !== 'hidden'" class="ai-workbench-panel ai-heartbeat-panel" :data-state="panels.heartbeat" source="backdrop" aria-label="业务服务心跳">
+          <LiquidGlassCard v-if="panels.heartbeat !== 'hidden'" class="ai-workbench-panel ai-heartbeat-panel" :data-state="heartbeatPanelVisualState" source="backdrop" aria-label="业务服务心跳">
             <header class="ai-panel-header">
               <h2>
                 <svg class="ai-heartbeat-panel__icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -670,7 +670,7 @@
                 </svg>
                 业务服务心跳
               </h2>
-              <span class="ai-heartbeat-panel__state" :data-state="panels.heartbeat" role="status">
+              <span class="ai-heartbeat-panel__state" :data-state="heartbeatPanelVisualState" role="status">
                 {{ businessHeartbeatLabel }}
               </span>
             </header>
@@ -1438,6 +1438,10 @@ const platformCheckLabels: Record<string, string> = {
 }
 const platformVerificationPending = computed(() =>
   hasConversationCheck.value && !selfCheckVerified.value && platformCheckItems.value.every((item) => item.status === 'PASS'),
+)
+
+const heartbeatPanelVisualState = computed(() =>
+  loading.value ? 'loading' : panels.value.heartbeat,
 )
 
 const businessHeartbeatLabel = computed(() => {

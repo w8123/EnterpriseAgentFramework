@@ -2,7 +2,6 @@ package com.enterprise.ai.capability.catalog.scan;
 
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectBlockers;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolEntity;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -12,7 +11,6 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 
 import java.lang.reflect.Method;
 import java.util.List;
@@ -20,8 +18,6 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -56,21 +52,10 @@ class CapabilityScanProjectCatalogControllerTest {
                 "updateRegistryCredential", Long.class, CapabilityScanProjectCatalogController.ScanProjectRegistryCredentialSaveRequest.class);
         Method sdkAccessCheck = CapabilityScanProjectCatalogController.class.getDeclaredMethod(
                 "sdkAccessCheck", Long.class);
-        Method updateScanSettings = CapabilityScanProjectCatalogController.class.getDeclaredMethod(
-                "updateScanSettings", Long.class, com.enterprise.ai.agent.capability.catalog.scan.ScanSettings.class);
         Method delete = CapabilityScanProjectCatalogController.class.getDeclaredMethod("delete", Long.class);
         Method rescan = CapabilityScanProjectCatalogController.class.getDeclaredMethod("rescan", Long.class);
         Method triggerSdkScan = CapabilityScanProjectCatalogController.class.getDeclaredMethod(
                 "triggerSdkScan", Long.class);
-        Method startSensitiveDataScan = CapabilityScanProjectCatalogController.class.getDeclaredMethod(
-                "startSensitiveDataScan", Long.class, String.class);
-        Method sensitiveDataScanStatus = CapabilityScanProjectCatalogController.class.getDeclaredMethod(
-                "sensitiveDataScanStatus", Long.class, String.class);
-        Method tools = CapabilityScanProjectCatalogController.class.getDeclaredMethod("tools", Long.class, String.class);
-        Method tool = CapabilityScanProjectCatalogController.class.getDeclaredMethod("tool", Long.class, Long.class);
-        Method rescanScanToolFromSource = CapabilityScanProjectCatalogController.class.getDeclaredMethod(
-                "rescanScanToolFromSource", Long.class, Long.class);
-        Method reconcileTools = CapabilityScanProjectCatalogController.class.getDeclaredMethod("reconcileTools", Long.class);
         Method operationBlockers = CapabilityScanProjectCatalogController.class.getDeclaredMethod("operationBlockers", Long.class, ScanProjectBlockers.Operation.class);
 
         assertArrayEquals(new String[] {"/api/scan-projects"}, controllerMapping.value());
@@ -80,27 +65,24 @@ class CapabilityScanProjectCatalogControllerTest {
         assertArrayEquals(new String[] {"/{id}"}, update.getAnnotation(PutMapping.class).value());
         assertArrayEquals(new String[] {"/{id}/registry-credential"}, updateRegistryCredential.getAnnotation(PatchMapping.class).value());
         assertArrayEquals(new String[] {"/{id}/sdk-access-check"}, sdkAccessCheck.getAnnotation(PostMapping.class).value());
-        assertArrayEquals(new String[] {"/{id}/scan-settings"}, updateScanSettings.getAnnotation(PatchMapping.class).value());
         assertArrayEquals(new String[] {"/{id}"}, delete.getAnnotation(DeleteMapping.class).value());
         assertArrayEquals(new String[] {"/{id}/rescan"}, rescan.getAnnotation(PostMapping.class).value());
         assertArrayEquals(new String[] {"/{id}/sdk-sync/scan"},
                 triggerSdkScan.getAnnotation(PostMapping.class).value());
-        assertArrayEquals(new String[] {"/{id}/sensitive-data/scan"},
-                startSensitiveDataScan.getAnnotation(PostMapping.class).value());
-        assertArrayEquals(new String[] {"/{id}/sensitive-data/status"},
-                sensitiveDataScanStatus.getAnnotation(GetMapping.class).value());
-        assertArrayEquals(new String[] {"/{id}/tools"}, tools.getAnnotation(GetMapping.class).value());
-        assertEquals(false, tools.getParameters()[1].getAnnotation(RequestParam.class).required());
-        assertArrayEquals(new String[] {"/{projectId}/scan-tools/{scanToolId}"}, tool.getAnnotation(GetMapping.class).value());
-        assertArrayEquals(new String[] {"/{projectId}/scan-tools/{scanToolId}/rescan-from-source"},
-                rescanScanToolFromSource.getAnnotation(PostMapping.class).value());
-        assertArrayEquals(new String[] {"/{projectId}/tools/reconcile"}, reconcileTools.getAnnotation(PostMapping.class).value());
         assertArrayEquals(new String[] {"/{id}/operation-blockers"}, operationBlockers.getAnnotation(GetMapping.class).value());
     }
 
     @Test
     void hasNoIndependentScanAssetMutationOrExecutionRoutes() {
         java.util.Set<String> retiredRoutes = java.util.Set.of(
+                "PATCH /{}/scan-settings",
+                "POST /{}/sensitive-data/scan",
+                "GET /{}/sensitive-data/status",
+                "GET /{}/tools",
+                "GET /{}/sources",
+                "GET /{}/scan-tools/{}",
+                "POST /{}/scan-tools/{}/rescan-from-source",
+                "POST /{}/tools/reconcile",
                 "PUT /{}/scan-tools/{}",
                 "PUT /{}/scan-tools/{}/toggle",
                 "POST /{}/scan-tools/{}/test",
@@ -191,7 +173,7 @@ class CapabilityScanProjectCatalogControllerTest {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
         CapabilitySdkSyncTriggerService sdkSyncTriggerService = mock(CapabilitySdkSyncTriggerService.class);
         CapabilityScanProjectCatalogController controller =
-                new CapabilityScanProjectCatalogController(service, null, sdkSyncTriggerService);
+                new CapabilityScanProjectCatalogController(service, sdkSyncTriggerService);
         CapabilitySdkSyncTriggerService.SdkSyncTriggerResponse delegated =
                 new CapabilitySdkSyncTriggerService.SdkSyncTriggerResponse(
                 7L,
@@ -215,7 +197,7 @@ class CapabilityScanProjectCatalogControllerTest {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
         CapabilitySdkSyncTriggerService sdkSyncTriggerService = mock(CapabilitySdkSyncTriggerService.class);
         CapabilityScanProjectCatalogController controller =
-                new CapabilityScanProjectCatalogController(service, null, sdkSyncTriggerService);
+                new CapabilityScanProjectCatalogController(service, sdkSyncTriggerService);
         String targetUrl = "https://orders.example.com/reachai/registry/capabilities/sync";
         when(sdkSyncTriggerService.triggerScan(7L)).thenThrow(
                 new CapabilitySdkSyncTriggerService.SdkSyncRequestException(
@@ -404,45 +386,6 @@ class CapabilityScanProjectCatalogControllerTest {
     }
 
     @Test
-    void startsSensitiveDataScan() {
-        CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilitySensitiveDataScanOrchestrator orchestrator = mock(CapabilitySensitiveDataScanOrchestrator.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, orchestrator);
-        when(orchestrator.startProjectScan(7L, "model-main")).thenReturn("task-1");
-
-        ResponseEntity<?> response = controller.startSensitiveDataScan(7L, "model-main");
-
-        assertEquals(HttpStatus.ACCEPTED, response.getStatusCode());
-        CapabilityScanProjectCatalogController.SensitiveScanStartResponse body =
-                (CapabilityScanProjectCatalogController.SensitiveScanStartResponse) response.getBody();
-        assertEquals("task-1", body.taskId());
-        verify(orchestrator).startProjectScan(7L, "model-main");
-    }
-
-    @Test
-    void getsSensitiveDataScanStatus() {
-        CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilitySensitiveDataScanOrchestrator orchestrator = mock(CapabilitySensitiveDataScanOrchestrator.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service, orchestrator);
-        CapabilitySensitiveDataScanTask task = new CapabilitySensitiveDataScanTask();
-        task.setTaskId("task-1");
-        task.setProjectId(7L);
-        task.setStage(CapabilitySensitiveDataScanTask.Stage.RUNNING);
-        task.setTotalSteps(3);
-        task.setCompletedSteps(1);
-        when(orchestrator.getTask("task-1")).thenReturn(java.util.Optional.of(task));
-
-        ResponseEntity<CapabilityScanProjectCatalogController.SensitiveScanTaskDTO> response =
-                controller.sensitiveDataScanStatus(7L, "task-1");
-
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertEquals("task-1", response.getBody().taskId());
-        assertEquals("RUNNING", response.getBody().stage());
-        assertEquals(3, response.getBody().totalSteps());
-        assertEquals(1, response.getBody().completedSteps());
-    }
-
-    @Test
     void rescanReturnsConflictWhenProjectIsStillReferenced() {
         CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
         CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
@@ -459,57 +402,6 @@ class CapabilityScanProjectCatalogControllerTest {
     }
 
     @Test
-    void listsScanProjectTools() {
-        CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
-        ScanProjectToolEntity tool = scanTool();
-        tool.setModuleId(4L);
-        when(service.moduleDisplayNames(7L, List.of(4L))).thenReturn(Map.of(4L, "订单查询"));
-        when(service.listTools(7L)).thenReturn(List.of(tool));
-        when(service.resolveToolLinks(List.of(tool))).thenReturn(Map.of(tool.getId(), new CapabilityScanProjectCatalogService.ToolLinkStatus(
-                "PENDING_UPDATE",
-                "Global Tool differs from scan row",
-                List.of("description"))));
-
-        ResponseEntity<List<CapabilityScanProjectCatalogController.ProjectToolDTO>> response =
-                controller.tools(7L, "summary");
-
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        CapabilityScanProjectCatalogController.ProjectToolDTO dto = response.getBody().get(0);
-        assertEquals(11L, dto.scanToolId());
-        assertEquals(7L, dto.projectId());
-        assertEquals("orders_create", dto.name());
-        assertEquals(1, dto.parameterCount());
-        assertEquals("PENDING_UPDATE", dto.toolLinkStatus());
-        assertEquals(true, dto.globalToolOutOfSync());
-        assertEquals(List.of("description"), dto.toolSyncDiffFields());
-        assertEquals(99L, dto.globalToolDefinitionId());
-        assertEquals("订单查询", dto.moduleDisplayName());
-        verify(service).listTools(7L);
-        verify(service).moduleDisplayNames(7L, List.of(4L));
-        verify(service).resolveToolLinks(List.of(tool));
-        verify(service, never()).resolveToolLink(tool);
-    }
-
-    @Test
-    void pagedSourcesReturnGlobalStatsWithoutFetchingAllTools() {
-        var service = mock(CapabilityScanProjectCatalogService.class);
-        var controller = new CapabilityScanProjectCatalogController(service);
-        var tool = scanTool();
-        when(service.sourcePage(7L, 2, 5, "订单", 3L, false, List.of(11L), 11L)).thenReturn(
-                new CapabilityScanProjectCatalogService.SourcePage(List.of(tool), 9, 2, 5,
-                        new CapabilityScanProjectCatalogService.SourceStats(100, 4),
-                        List.of(new CapabilityScanProjectCatalogService.SourceModule(3L, "订单模块", 60))));
-        when(service.resolveToolLinks(List.of(tool))).thenReturn(Map.of());
-        var response = controller.sources(7L, 2, 5, "订单", 3L, false, List.of(11L), 11L);
-        var page = (CapabilityScanProjectCatalogController.SourcePageDTO)response.getBody();
-        assertEquals(HttpStatus.OK, response.getStatusCode()); assertEquals(9, page.total());
-        assertEquals(100, page.stats().total()); assertEquals(4, page.stats().removed());
-        assertEquals(1, page.records().size()); assertTrue(page.records().get(0).parameters().isEmpty());
-        verify(service, never()).listTools(7L);
-    }
-
-    @Test
     void obsoleteScanDoesNotMarkTheNewerProjectAsFailed() {
         var service = mock(CapabilityScanProjectCatalogService.class);
         var controller = new CapabilityScanProjectCatalogController(service);
@@ -517,112 +409,6 @@ class CapabilityScanProjectCatalogControllerTest {
         assertEquals(HttpStatus.CONFLICT, controller.rescan(7L).getStatusCode());
         verify(service, never()).markFailed(org.mockito.ArgumentMatchers.any(Long.class), anyString());
     }
-
-    @Test
-    void toolsReturnsNotFoundWhenProjectMissing() {
-        CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
-        when(service.listTools(404L)).thenThrow(new IllegalArgumentException("missing"));
-
-        ResponseEntity<List<CapabilityScanProjectCatalogController.ProjectToolDTO>> response =
-                controller.tools(404L, null);
-
-        assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
-    }
-
-    @Test
-    void getsScanProjectToolDetail() {
-        CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
-        ScanProjectToolEntity tool = scanTool();
-        tool.setModuleId(4L);
-        when(service.moduleDisplayNames(7L, List.of(4L))).thenReturn(Map.of(4L, "订单查询"));
-        when(service.getTool(7L, 11L)).thenReturn(tool);
-
-        ResponseEntity<CapabilityScanProjectCatalogController.ProjectToolDTO> response =
-                controller.tool(7L, 11L);
-
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        CapabilityScanProjectCatalogController.ProjectToolDTO dto = response.getBody();
-        assertEquals(11L, dto.scanToolId());
-        assertEquals("orders_create", dto.name());
-        assertEquals(1, dto.parameters().size());
-        assertEquals("body", dto.parameters().get(0).name());
-        assertEquals("LINKED", dto.toolLinkStatus());
-        assertEquals("订单查询", dto.moduleDisplayName());
-        verify(service).getTool(7L, 11L);
-    }
-
-    @Test
-    void rescansSingleScanToolFromSource() {
-        CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
-        ScanProjectToolEntity tool = scanTool();
-        tool.setDescription("Fresh description");
-        when(service.rescanSingleTool(7L, 11L)).thenReturn(new CapabilityScanProjectCatalogService.SingleSourceRefreshResult(
-                tool, new CapabilityScanProjectCatalogService.HttpApiRefreshResult(true, 1, null, false)));
-
-        ResponseEntity<?> response = controller.rescanScanToolFromSource(7L, 11L);
-
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        CapabilityScanProjectCatalogController.SingleSourceRefreshDTO body =
-                (CapabilityScanProjectCatalogController.SingleSourceRefreshDTO) response.getBody();
-        assertEquals("Fresh description", body.sourceObservation().description());
-        assertTrue(body.httpApiRefresh().confirmed());
-        verify(service).rescanSingleTool(7L, 11L);
-    }
-
-    @Test
-    void unknownSingleSourceRefreshReturnsCommittedUnconfirmedResult() {
-        CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        var controller = new CapabilityScanProjectCatalogController(service);
-        when(service.rescanSingleTool(7L, 11L)).thenReturn(new CapabilityScanProjectCatalogService.SingleSourceRefreshResult(
-                scanTool(), new CapabilityScanProjectCatalogService.HttpApiRefreshResult(false, 0, "身份变化需完整同步", true)));
-        ResponseEntity<?> response = controller.rescanScanToolFromSource(7L, 11L);
-        var body = (CapabilityScanProjectCatalogController.SingleSourceRefreshDTO) response.getBody();
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertFalse(body.httpApiRefresh().confirmed());
-        assertEquals("身份变化需完整同步", body.httpApiRefresh().reason());
-        assertTrue(body.httpApiRefresh().fullSyncRequired());
-    }
-
-    @Test
-    void toolDetailReturnsNotFoundWhenMissing() {
-        CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
-        when(service.getTool(7L, 404L)).thenThrow(new IllegalArgumentException("missing"));
-
-        ResponseEntity<CapabilityScanProjectCatalogController.ProjectToolDTO> response =
-                controller.tool(7L, 404L);
-
-        assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
-    }
-
-
-
-
-
-
-    @Test
-    void reconcilesScanProjectTools() {
-        CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
-        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
-        CapabilityScanProjectCatalogService.ToolReconcileSummary summary =
-                new CapabilityScanProjectCatalogService.ToolReconcileSummary(0, 1, 2, 3, 4, 5, 0);
-        when(service.reconcileTools(7L)).thenReturn(summary);
-
-        ResponseEntity<CapabilityScanProjectCatalogService.ToolReconcileSummary> response =
-                controller.reconcileTools(7L);
-
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertEquals(3, response.getBody().pendingUpdate());
-        assertEquals(5, response.getBody().globalMissing());
-        verify(service).reconcileTools(7L);
-    }
-
-
-
-
 
     @Test
     void operationBlockersReturnsCatalogBlockers() {
@@ -665,30 +451,5 @@ class CapabilityScanProjectCatalogControllerTest {
         project.setStatus("created");
         project.setAuthType(null);
         return project;
-    }
-
-    private ScanProjectToolEntity scanTool() {
-        ScanProjectToolEntity tool = new ScanProjectToolEntity();
-        tool.setId(11L);
-        tool.setProjectId(7L);
-        tool.setModuleId(3L);
-        tool.setName("orders_create");
-        tool.setTitle("创建订单");
-        tool.setDescription("Create order");
-        tool.setParametersJson("[{\"name\":\"body\",\"type\":\"object\",\"description\":\"request\",\"required\":true,\"location\":\"body\"}]");
-        tool.setSource("code");
-        tool.setSourceLocation("com.example.OrderController#create");
-        tool.setHttpMethod("POST");
-        tool.setBaseUrl("https://api.example.com");
-        tool.setContextPath("/api");
-        tool.setEndpointPath("/orders");
-        tool.setRequestBodyType("OrderCreateRequest");
-        tool.setResponseType("OrderDTO");
-        tool.setAiDescription("AI description");
-        tool.setCapabilityMetadataJson("{\"group\":\"order\"}");
-        tool.setEnabled(true);
-        tool.setGlobalToolDefinitionId(99L);
-        tool.setRemovedFromSource(false);
-        return tool;
     }
 }

@@ -143,7 +143,7 @@ class PlatformPageActionClaimPolicyTransactionTest {
         jdbc.execute("""
                 CREATE TABLE control_page_action (id BIGINT PRIMARY KEY, page_id BIGINT, project_id BIGINT, project_code VARCHAR(96),
                  page_key VARCHAR(160), action_key VARCHAR(160), title VARCHAR(160), description VARCHAR(1000), action_type VARCHAR(32),
-                 risk_level VARCHAR(24), confirm_required BOOLEAN, permission_key VARCHAR(160), input_schema_json CLOB, output_schema_json CLOB,
+                 risk_level VARCHAR(24), confirm_required BOOLEAN, submit_policy VARCHAR(32), permission_key VARCHAR(160), input_schema_json CLOB, output_schema_json CLOB,
                  sample_args_json CLOB, allowed_agent_ids_json CLOB, implementation_ref VARCHAR(1000), source_type VARCHAR(32), status VARCHAR(24),
                  metadata_json CLOB, last_verified_at TIMESTAMP, created_at TIMESTAMP, updated_at TIMESTAMP)
                 """);

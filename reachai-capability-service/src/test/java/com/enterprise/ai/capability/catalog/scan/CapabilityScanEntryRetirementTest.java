@@ -11,37 +11,36 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-/** Source observations remain readable; independent maintenance and execution have no route. */
+/** Retired source observation, reconcile, sensitive scan, and scan-settings endpoints have no route. */
 class CapabilityScanEntryRetirementTest {
-    @Test void manualProjectionAndDirectTestRoutesHaveNoHandlerOrOwnerLookup() throws Exception {
+    @Test void retiredSourceObservationMaintenanceAndExecutionRoutesHaveNoHandlerOrOwnerLookup() throws Exception {
         var service = mock(CapabilityScanProjectCatalogService.class);
         var mvc = MockMvcBuilders.standaloneSetup(new CapabilityScanProjectCatalogController(service))
                 .setMessageConverters(new MappingJackson2HttpMessageConverter()).build();
-        for (String action : List.of("promote-to-tool", "push-to-global-tool", "unpromote-from-global", "test")) {
+        for (String action : List.of("promote-to-tool", "push-to-global-tool", "unpromote-from-global", "test", "rescan-from-source")) {
             mvc.perform(post("/api/scan-projects/7/scan-tools/11/" + action))
                     .andExpect(status().isNotFound()).andExpect(content().string(""));
         }
         mvc.perform(post("/api/scan-projects/7/scan-tools/promote-by-module"))
-                .andExpect(status().isMethodNotAllowed()).andExpect(content().string(""));
+                .andExpect(status().isNotFound()).andExpect(content().string(""));
+        mvc.perform(post("/api/scan-projects/7/tools/reconcile"))
+                .andExpect(status().isNotFound()).andExpect(content().string(""));
+        mvc.perform(post("/api/scan-projects/7/sensitive-data/scan"))
+                .andExpect(status().isNotFound()).andExpect(content().string(""));
+        mvc.perform(patch("/api/scan-projects/7/scan-settings")
+                .contentType("application/json").content("{}"))
+                .andExpect(status().isNotFound()).andExpect(content().string(""));
+        for (String path : List.of("/api/scan-projects/7/tools", "/api/scan-projects/7/sources",
+                "/api/scan-projects/7/scan-tools/11", "/api/scan-projects/7/sensitive-data/status")) {
+            mvc.perform(get(path))
+                    .andExpect(status().isNotFound()).andExpect(content().string(""));
+        }
         for (String suffix : List.of("", "/toggle")) {
-            var response = mvc.perform(put("/api/scan-projects/7/scan-tools/11" + suffix)
+            mvc.perform(put("/api/scan-projects/7/scan-tools/11" + suffix)
                     .contentType("application/json").content("{}"))
-                    .andExpect(content().string("")).andReturn().getResponse();
-            assertEquals(suffix.isEmpty() ? 405 : 404, response.getStatus());
+                    .andExpect(status().isNotFound()).andExpect(content().string(""));
         }
         verifyNoInteractions(service);
-    }
-
-    @Test void missingAndCrossProjectSourceReadsRemainScoped() throws Exception {
-        var service = mock(CapabilityScanProjectCatalogService.class);
-        when(service.getTool(7L, 99L)).thenThrow(new IllegalArgumentException("Scan project tool does not exist"));
-        when(service.getTool(99L, 11L)).thenThrow(new IllegalArgumentException("Scan project tool does not exist"));
-        var mvc = MockMvcBuilders.standaloneSetup(new CapabilityScanProjectCatalogController(service))
-                .setMessageConverters(new MappingJackson2HttpMessageConverter()).build();
-        mvc.perform(get("/api/scan-projects/7/scan-tools/99"))
-                .andExpect(status().isNotFound()).andExpect(content().string(""));
-        mvc.perform(get("/api/scan-projects/99/scan-tools/11"))
-                .andExpect(status().isNotFound()).andExpect(content().string(""));
     }
 
     @Test void projectOperationIsExplicitAndDeletionReturnsTypedOwnerEvidence() throws Exception {

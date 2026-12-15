@@ -35,6 +35,7 @@ ReachAI 让员工用一句话操作企业里的业务系统：在业务系统右
 6. [运行中心：查每一次运行](manager/run-center.md)
 7. [把好的做法沉淀成 Skill](manager/skills.md)
 8. [让 AI 按计划自动办事](manager/automations.md)
+9. [流程进化：把高频路径固化成流程](manager/evolution.md)
 
 ## 我是平台管理员
 
@@ -56,15 +57,16 @@ ReachAI 让员工用一句话操作企业里的业务系统：在业务系统右
 4. [业务身份桥：让 AI 以员工本人身份办事](developer/business-identity.md)
 5. [核对业务能力](developer/capabilities.md)
 6. [接入模型](developer/model-setup.md)
-7. [创建第一个 Workflow](developer/first-workflow.md)
-8. [配置和调试 Agent](developer/agent.md)
-9. [在业务页面嵌入助手](developer/embed-chat.md)
-10. [发布 MCP 服务给员工](developer/publish-mcp.md)
-11. [交给我的 AI：让 Codex、Claude Code 帮你干活](developer/ai-tool-handoff.md)
-12. [AI 改造记录：用自己的 AI 改造并沉淀方案](developer/retrofit.md)
-13. [创建知识库](developer/knowledge-base.md)
-14. [芋道 ERP 接入实战](developer/yudao-example.md)
-15. [开发者常见问题](developer/troubleshooting.md)
+7. [管理提示词库](developer/prompts.md)
+8. [创建第一个 Workflow](developer/first-workflow.md)
+9. [配置和调试 Agent](developer/agent.md)
+10. [在业务页面嵌入助手](developer/embed-chat.md)
+11. [发布 MCP 服务给员工](developer/publish-mcp.md)
+12. [交给我的 AI：让 Codex、Claude Code 帮你干活](developer/ai-tool-handoff.md)
+13. [AI 改造记录：用自己的 AI 改造并沉淀方案](developer/retrofit.md)
+14. [创建知识库](developer/knowledge-base.md)
+15. [芋道 ERP 接入实战](developer/yudao-example.md)
+16. [开发者常见问题](developer/troubleshooting.md)
 
 ## 深入原理
 
@@ -82,6 +84,7 @@ ReachAI 让员工用一句话操作企业里的业务系统：在业务系统右
 | 产品概念 | [产品](product.md) |
 | 服务、数据归属和代码边界 | [架构](architecture.md) |
 | 构建、开发、测试与排错 | [开发](development.md) |
+| 业务系统接入与页面桥 | [系统接入](integration.md) |
 | 业务能力与 Workflow | [业务能力与 Workflow](workflow.md) |
 | Agent、记忆和标准 Skill | [Agent](agent.md) |
 | 知识、业务索引和模型 | [数据与模型](data.md) |

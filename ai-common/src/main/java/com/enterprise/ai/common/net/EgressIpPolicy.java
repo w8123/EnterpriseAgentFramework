@@ -23,9 +23,9 @@ public final class EgressIpPolicy {
             "metadata.azure.com",
             "metadata.tencentyun.com");
 
-    /** Default ReachAI platform service ports that must never be reached over loopback egress. */
+    /** Default ReachAI platform service ports (including sandbox-worker 18608) that must never be reached by SSRF egress. */
     private static final Set<Integer> REACHAI_INTERNAL_PORTS = Set.of(
-            18601, 18602, 18603, 18604, 18605);
+            18601, 18602, 18603, 18604, 18605, 18608);
 
     private EgressIpPolicy() {
     }
@@ -139,8 +139,21 @@ public final class EgressIpPolicy {
         return uri != null && isLoopbackAddress(address) && isReachAiInternalPort(effectivePort(uri));
     }
 
+    /** Blocks private or loopback egress to ReachAI's own platform service ports regardless of host/IP form. */
+    public static boolean isDeniedPrivateOrLoopbackPlatformPort(URI uri, InetAddress address) {
+        return uri != null && isPrivateOrLoopback(address) && isReachAiInternalPort(effectivePort(uri));
+    }
+
+    public static boolean isReachAiInternalPort(URI uri) {
+        return uri != null && isReachAiInternalPort(effectivePort(uri));
+    }
+
     public static boolean isReachAiInternalPort(int port) {
         return REACHAI_INTERNAL_PORTS.contains(port);
+    }
+
+    public static Set<Integer> reachAiInternalPorts() {
+        return REACHAI_INTERNAL_PORTS;
     }
 
     /**

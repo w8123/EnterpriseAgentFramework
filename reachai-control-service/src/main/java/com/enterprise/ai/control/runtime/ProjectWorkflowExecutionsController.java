@@ -46,10 +46,19 @@ public class ProjectWorkflowExecutionsController {
 
     private static final Set<String> RUN_ALLOWED_FIELDS = Set.of(
             "workflowCode", "workflowId", "versionId", "message", "inputs", "timeoutMs", "actorId",
-            "idempotencyKey", "businessKey", "callbackUrl", "callbackSecret", "webhookFormat", "conversationId");
+            "idempotencyKey", "businessKey", "callbackUrl", "callbackSecret", "webhookFormat", "conversationId",
+            "interruptBefore", "interruptAfter");
     private static final Set<String> QUERY_ALLOWED_FIELDS = Set.of("businessKey", "limit");
     private static final Set<String> SIGNAL_ALLOWED_FIELDS = Set.of(
             "action", "values", "message", "idempotencyKey", "actorId");
+    private static final Set<String> STATE_UPDATE_ALLOWED_FIELDS = Set.of(
+            "checkpointId", "values", "conversationVariables", "nodeOutputs", "asNode",
+            "resumeNodeId", "forkAndRun", "allowSideEffectReplay", "interruptBefore", "interruptAfter", "actorId");
+    private static final Set<String> RECOVER_ALLOWED_FIELDS = Set.of(
+            "checkpointId", "allowSideEffectReplay", "interruptBefore", "interruptAfter", "actorId");
+    private static final Set<String> FEEDBACK_ALLOWED_FIELDS = Set.of(
+            "key", "score", "value", "comment", "correction", "source", "actorId");
+    private static final Set<String> SPANS_ALLOWED_FIELDS = Set.of("spans");
 
     private final CapabilityProjectRequestVerificationGateway credentials;
     private final InternalServiceAuthSigner signer;
@@ -198,6 +207,165 @@ public class ProjectWorkflowExecutionsController {
                 (headers, exactBody) -> runtime.cancelProjectWorkflowExecution(id, headers, exactBody));
     }
 
+    @GetMapping("/executions/{executionId}/checkpoints")
+    public ResponseEntity<ApiResult<Object>> listCheckpoints(HttpServletRequest request,
+                                                             @PathVariable String projectCode,
+                                                             @PathVariable String executionId) {
+        String id = validateExecutionId(executionId);
+        var identity = verify(request, "GET", projectCode, new byte[0]);
+        String path = "/internal/runtime/project-workflows/executions/" + id + "/checkpoints";
+        Map<String, String> headers = signRuntime("GET", path, identity, new byte[0]);
+        try {
+            ResponseEntity<Object> upstream = runtime.listProjectWorkflowCheckpoints(id, headers);
+            return ResponseEntity.status(upstream.getStatusCode())
+                    .cacheControl(CacheControl.noStore())
+                    .body(ApiResult.ok(upstream.getBody()));
+        } catch (FeignException ex) {
+            return mapRuntimeFailure(ex);
+        }
+    }
+
+    @GetMapping("/executions/{executionId}/checkpoints/{checkpointId}")
+    public ResponseEntity<ApiResult<Object>> getCheckpoint(HttpServletRequest request,
+                                                           @PathVariable String projectCode,
+                                                           @PathVariable String executionId,
+                                                           @PathVariable String checkpointId) {
+        String id = validateExecutionId(executionId);
+        String cpId = validateExecutionId(checkpointId);
+        var identity = verify(request, "GET", projectCode, new byte[0]);
+        String path = "/internal/runtime/project-workflows/executions/" + id + "/checkpoints/" + cpId;
+        Map<String, String> headers = signRuntime("GET", path, identity, new byte[0]);
+        try {
+            ResponseEntity<Object> upstream = runtime.getProjectWorkflowCheckpoint(id, cpId, headers);
+            return ResponseEntity.status(upstream.getStatusCode())
+                    .cacheControl(CacheControl.noStore())
+                    .body(ApiResult.ok(upstream.getBody()));
+        } catch (FeignException ex) {
+            return mapRuntimeFailure(ex);
+        }
+    }
+
+    @PostMapping(value = "/executions/{executionId}/state", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResult<Object>> updateState(HttpServletRequest request,
+                                                         @PathVariable String projectCode,
+                                                         @PathVariable String executionId) throws IOException {
+        String id = validateExecutionId(executionId);
+        byte[] body = readBody(request);
+        var identity = verify(request, "POST", projectCode, body);
+        JsonNode input = parseAllowedObject(body, STATE_UPDATE_ALLOWED_FIELDS);
+        Map<String, Object> runtimeBody = new LinkedHashMap<>();
+        runtimeBody.put("projectId", identity.projectId());
+        runtimeBody.put("projectCode", identity.projectCode());
+        copyOptionalText(input, "checkpointId", runtimeBody, 96);
+        copyOptionalText(input, "asNode", runtimeBody, 128);
+        copyOptionalText(input, "resumeNodeId", runtimeBody, 128);
+        copyOptionalText(input, "actorId", runtimeBody, 128);
+        copyOptionalObject(input, "values", runtimeBody);
+        copyOptionalObject(input, "conversationVariables", runtimeBody);
+        copyOptionalObject(input, "nodeOutputs", runtimeBody);
+        copyOptionalBoolean(input, "forkAndRun", runtimeBody);
+        copyOptionalBoolean(input, "allowSideEffectReplay", runtimeBody);
+        copyOptionalStringList(input, "interruptBefore", runtimeBody);
+        copyOptionalStringList(input, "interruptAfter", runtimeBody);
+        recordAudit(identity, "UPDATE_STATE", id);
+        String path = "/internal/runtime/project-workflows/executions/" + id + "/state";
+        return forwardJson(path, "POST", identity, runtimeBody,
+                (headers, exactBody) -> runtime.updateProjectWorkflowExecutionState(id, headers, exactBody));
+    }
+
+    @PostMapping(value = "/executions/{executionId}/recover", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResult<Object>> recover(HttpServletRequest request,
+                                                     @PathVariable String projectCode,
+                                                     @PathVariable String executionId) throws IOException {
+        String id = validateExecutionId(executionId);
+        byte[] body = readBody(request);
+        var identity = verify(request, "POST", projectCode, body);
+        JsonNode input = body.length == 0 ? json.createObjectNode() : parseAllowedObject(body, RECOVER_ALLOWED_FIELDS);
+        Map<String, Object> runtimeBody = new LinkedHashMap<>();
+        runtimeBody.put("projectId", identity.projectId());
+        runtimeBody.put("projectCode", identity.projectCode());
+        copyOptionalText(input, "checkpointId", runtimeBody, 96);
+        copyOptionalText(input, "actorId", runtimeBody, 128);
+        copyOptionalBoolean(input, "allowSideEffectReplay", runtimeBody);
+        copyOptionalStringList(input, "interruptBefore", runtimeBody);
+        copyOptionalStringList(input, "interruptAfter", runtimeBody);
+        recordAudit(identity, "RECOVER", id);
+        String path = "/internal/runtime/project-workflows/executions/" + id + "/recover";
+        return forwardJson(path, "POST", identity, runtimeBody,
+                (headers, exactBody) -> runtime.recoverProjectWorkflowExecution(id, headers, exactBody));
+    }
+
+    @PostMapping(value = "/executions/{executionId}/feedback", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResult<Object>> submitFeedback(HttpServletRequest request,
+                                                            @PathVariable String projectCode,
+                                                            @PathVariable String executionId) throws IOException {
+        String id = validateExecutionId(executionId);
+        byte[] body = readBody(request);
+        var identity = verify(request, "POST", projectCode, body);
+        JsonNode input = parseAllowedObject(body, FEEDBACK_ALLOWED_FIELDS);
+        Map<String, Object> runtimeBody = new LinkedHashMap<>();
+        runtimeBody.put("projectId", identity.projectId());
+        runtimeBody.put("projectCode", identity.projectCode());
+        copyOptionalText(input, "key", runtimeBody, 64);
+        if (!runtimeBody.containsKey("key")) {
+            throw invalid("key is required");
+        }
+        if (input.has("score") && !input.get("score").isNull()) {
+            if (!input.get("score").isNumber()) {
+                throw invalid("score must be a number");
+            }
+            runtimeBody.put("score", input.get("score").doubleValue());
+        }
+        copyOptionalText(input, "value", runtimeBody, 256);
+        copyOptionalText(input, "comment", runtimeBody, 2_000);
+        copyOptionalText(input, "source", runtimeBody, 32);
+        copyOptionalText(input, "actorId", runtimeBody, 128);
+        copyOptionalObject(input, "correction", runtimeBody);
+        recordAudit(identity, "FEEDBACK", id);
+        String path = "/internal/runtime/project-workflows/executions/" + id + "/feedback";
+        return forwardJson(path, "POST", identity, runtimeBody,
+                (headers, exactBody) -> runtime.submitProjectWorkflowFeedback(id, headers, exactBody));
+    }
+
+    @GetMapping("/executions/{executionId}/feedback")
+    public ResponseEntity<ApiResult<Object>> listFeedback(HttpServletRequest request,
+                                                          @PathVariable String projectCode,
+                                                          @PathVariable String executionId) {
+        String id = validateExecutionId(executionId);
+        var identity = verify(request, "GET", projectCode, new byte[0]);
+        String path = "/internal/runtime/project-workflows/executions/" + id + "/feedback";
+        Map<String, String> headers = signRuntime("GET", path, identity, new byte[0]);
+        try {
+            ResponseEntity<Object> upstream = runtime.listProjectWorkflowFeedback(id, headers);
+            return ResponseEntity.status(upstream.getStatusCode())
+                    .cacheControl(CacheControl.noStore())
+                    .body(ApiResult.ok(upstream.getBody()));
+        } catch (FeignException ex) {
+            return mapRuntimeFailure(ex);
+        }
+    }
+
+    @PostMapping(value = "/executions/{executionId}/spans", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResult<Object>> appendClientSpans(HttpServletRequest request,
+                                                               @PathVariable String projectCode,
+                                                               @PathVariable String executionId) throws IOException {
+        String id = validateExecutionId(executionId);
+        byte[] body = readBody(request);
+        var identity = verify(request, "POST", projectCode, body);
+        JsonNode input = parseAllowedObject(body, SPANS_ALLOWED_FIELDS);
+        JsonNode spansNode = input.get("spans");
+        if (spansNode == null || !spansNode.isArray() || spansNode.isEmpty() || spansNode.size() > 64) {
+            throw invalid("spans must be a non-empty JSON array with at most 64 items");
+        }
+        Map<String, Object> runtimeBody = new LinkedHashMap<>();
+        runtimeBody.put("projectId", identity.projectId());
+        runtimeBody.put("projectCode", identity.projectCode());
+        runtimeBody.put("spans", json.convertValue(spansNode, java.util.List.class));
+        String path = "/internal/runtime/project-workflows/executions/" + id + "/spans";
+        return forwardJson(path, "POST", identity, runtimeBody,
+                (headers, exactBody) -> runtime.appendProjectWorkflowClientSpans(id, headers, exactBody));
+    }
+
     private Map<String, Object> buildRunPayload(CapabilityProjectRequestVerificationGateway.VerifiedProject identity,
                                                 JsonNode input) {
         Map<String, Object> runtimeBody = new LinkedHashMap<>();
@@ -234,7 +402,50 @@ public class ProjectWorkflowExecutionsController {
             }
             runtimeBody.put("inputs", json.convertValue(input.get("inputs"), Map.class));
         }
+        copyOptionalStringList(input, "interruptBefore", runtimeBody);
+        copyOptionalStringList(input, "interruptAfter", runtimeBody);
         return runtimeBody;
+    }
+
+    private void copyOptionalObject(JsonNode input, String field, Map<String, Object> target) {
+        if (!input.has(field) || input.get(field).isNull()) {
+            return;
+        }
+        if (!input.get(field).isObject()) {
+            throw invalid(field + " must be a JSON object");
+        }
+        target.put(field, json.convertValue(input.get(field), Map.class));
+    }
+
+    private static void copyOptionalBoolean(JsonNode input, String field, Map<String, Object> target) {
+        if (!input.has(field) || input.get(field).isNull()) {
+            return;
+        }
+        if (!input.get(field).isBoolean()) {
+            throw invalid(field + " must be a boolean");
+        }
+        target.put(field, input.get(field).booleanValue());
+    }
+
+    private static void copyOptionalStringList(JsonNode input, String field, Map<String, Object> target) {
+        if (!input.has(field) || input.get(field).isNull()) {
+            return;
+        }
+        JsonNode arr = input.get(field);
+        if (!arr.isArray() || arr.size() > 64) {
+            throw invalid(field + " must be a JSON array with at most 64 items");
+        }
+        java.util.List<String> items = new java.util.ArrayList<>(arr.size());
+        for (JsonNode item : arr) {
+            if (item == null || !item.isTextual() || item.textValue().trim().isEmpty()
+                    || item.textValue().length() > 128) {
+                throw invalid("Invalid node id in " + field);
+            }
+            items.add(item.textValue().trim());
+        }
+        if (!items.isEmpty()) {
+            target.put(field, items);
+        }
     }
 
     @FunctionalInterface

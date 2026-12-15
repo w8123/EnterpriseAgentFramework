@@ -249,17 +249,40 @@ class RuntimeWaveBHardeningTest {
         assertTrue(evalRes.success());
         assertEquals("A-B", evalRes.answer());
 
-        // Closed variants (REVIEW_EDIT / CUSTOM) are rejected even in debug / executeSingleNode
+        // Closed variant (CUSTOM) is rejected even in debug / executeSingleNode, while REVIEW_EDIT pauses with prefill
         RuntimeGraphSpecExecutionResult closedDebug = executor.executeSingleNode("""
                 {
                   "schemaVersion": 2,
                   "entryNodeId": "rev",
                   "exitNodeIds": ["rev"],
-                  "nodes": [{"id": "rev", "type": "INTERACTION", "config": {"interactionType": "REVIEW_EDIT"}}]
+                  "nodes": [{"id": "rev", "type": "INTERACTION", "config": {"interactionType": "CUSTOM"}}]
                 }
                 """, Map.of(), "rev");
         assertFalse(closedDebug.success());
         assertEquals(WorkflowInteractionCodes.VARIANT_DISABLED, closedDebug.code());
+
+        RuntimeGraphSpecExecutionResult reviewWait = executor.executeSingleNode("""
+                {
+                  "schemaVersion": 2,
+                  "entryNodeId": "rev",
+                  "exitNodeIds": ["rev"],
+                  "nodes": [{
+                    "id": "rev",
+                    "type": "INTERACTION",
+                    "config": {
+                      "interactionType": "REVIEW_EDIT",
+                      "dataExpression": "params.draft",
+                      "fields": [{"key": "amount", "type": "number", "required": true}]
+                    }
+                  }]
+                }
+                """, Map.of("draft", Map.of("amount", 88.5)), "rev");
+        assertTrue(reviewWait.isWaitingUser());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> uiReq = (Map<String, Object>) reviewWait.uiRequest();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> prefilled = (Map<String, Object>) uiReq.get("prefilled");
+        assertEquals(88.5, ((Number) prefilled.get("amount")).doubleValue(), 0.001);
 
         // AUTOMATION_EMPLOYEE fails closed on HUMAN_APPROVAL
         RuntimeGraphSpecExecutionResult autoEmpApproval = executor.execute("""

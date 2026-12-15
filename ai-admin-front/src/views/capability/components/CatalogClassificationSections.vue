@@ -2,7 +2,7 @@
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 import { computed, ref, watch } from 'vue'
 import { platformSessionId } from '@/auth/platformSession'
-import { ArrowDown, ArrowRight, Document, MoreFilled } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowRight } from '@element-plus/icons-vue'
 import type { CatalogClassificationGroup, CatalogClassificationIndex } from '@/types/semanticDoc'
 import { buildClassificationSections, classificationMemberships, classificationNavigationGroups } from './catalogClassification'
 
@@ -13,7 +13,7 @@ const props = withDefaults(defineProps<{ rows: Row[]; identity: (row: Row) => nu
 const emit = defineEmits<{ select: [value: string]; retry: [];
   create: [];
   assign: [rows: Row[]];
-  edit: [group: CatalogClassificationGroup, mode: 'description' | 'rename'] }>()
+  edit: [group: CatalogClassificationGroup, mode: 'rename'] }>()
 const sections = computed(() => buildClassificationSections(props.rows, props.index, props.selected, props.identity))
 const visibleGroups = computed(() => classificationNavigationGroups(props.index, props.selected, canAdjust.value))
 const many = computed(() => visibleGroups.value.length > 5)
@@ -46,8 +46,8 @@ watch(() => props.allProjects, () => { collapsed.value = [] })
 function toggle(key: string) { collapsed.value = collapsed.value.includes(key) ? collapsed.value.filter(value => value !== key) : [...collapsed.value, key] }
 function membershipsFor(row: Row) { return classificationMemberships(props.index, props.identity(row)) }
 function isSelected(row: Row) { return selectedIds.value.includes(props.identity(row)) }
-function editGroup(group: CatalogClassificationGroup, command: string) {
-  if (command === 'description' || (command === 'rename' && canAdjust.value)) emit('edit', group, command)
+function renameGroup(group: CatalogClassificationGroup) {
+  if (canAdjust.value) emit('edit', group, 'rename')
 }
 const selectedGroup = computed(() => props.index?.groups.find(group => String(group.id) === props.selected))
 const selectionMissing = computed(() => !!props.selected && props.selected !== 'unclassified' && !!props.index && !selectedGroup.value)
@@ -102,17 +102,8 @@ const selectionMissing = computed(() => !!props.selected && props.selected !== '
             <div class="classification-section__actions">
               <el-button v-if="section.group && selected !== section.key" text size="small" :aria-label="`仅查看${section.title}分类`"
                 @click="emit('select', section.key)">查看此分类</el-button>
-              <el-tooltip v-if="section.group && !canAdjust" content="查看分类说明" :trigger="['hover', 'focus']" placement="top">
-                <el-button text size="small" class="classification-description-action" :aria-label="`查看${section.title}分类说明`"
-                  :icon="Document" @click="editGroup(section.group!, 'description')" />
-              </el-tooltip>
-              <el-dropdown v-else-if="section.group" trigger="click" @command="editGroup(section.group!, $event)">
-                <el-button text size="small" :aria-label="`整理${section.title}分类`" :icon="MoreFilled" />
-                <template #dropdown><el-dropdown-menu>
-                  <el-dropdown-item command="description">查看分类说明</el-dropdown-item>
-                  <el-dropdown-item command="rename">重命名分类</el-dropdown-item>
-                </el-dropdown-menu></template>
-              </el-dropdown>
+              <el-button v-if="section.group && canAdjust" text size="small" :aria-label="`重命名${section.title}分类`"
+                @click="renameGroup(section.group!)">重命名分类</el-button>
               <el-button v-else-if="section.key === 'pending' && !loading" text size="small" @click="emit('retry')">更新分类</el-button>
             </div>
           </header>
@@ -146,7 +137,6 @@ const selectionMissing = computed(() => !!props.selected && props.selected !== '
 .classification-section__toggle { display: inline-flex; align-items: center; gap: 7px; padding: 0; border: 0; background: transparent; color: var(--text-primary); cursor: pointer; font-size: 13px; line-height: 1.5; }
 .classification-section__count { color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .classification-section__actions { display: flex; align-items: center; margin-left: auto; gap: 4px; }
-.classification-section__actions :deep(.classification-description-action) { min-width: 32px; height: 32px; padding: 0; }
 .catalog-classification button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 @media (max-width: 760px) {
   .classification-navigation { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 6px; }

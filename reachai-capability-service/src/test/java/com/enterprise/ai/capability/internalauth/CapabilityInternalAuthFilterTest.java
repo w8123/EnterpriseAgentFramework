@@ -46,11 +46,11 @@ class CapabilityInternalAuthFilterTest {
         assertEquals(401, denied.getStatus()); verifyNoInteractions(chain);
     }
 
-    @Test void typedCatalogAndGraphRequireControlSignatureEvenForNormalizedPaths() throws Exception {
+    @Test void typedCatalogClassificationRequiresControlSignatureEvenForNormalizedPaths() throws Exception {
         for (var route : List.of(
-                new RequestCase("GET", "/internal/capability/business-capabilities/projects/7/subjects/HTTP_API/21/enrichment", "/internal/capability/business-capabilities/projects/7/subjects/HTTP_API/21/enrichment"),
-                new RequestCase("PUT", "/internal/capability/business-capabilities/projects/7/subjects/BUSINESS_METHOD/11/semantic", "/internal/capability/business-capabilities/projects/7/subjects/BUSINESS_METHOD/11/semantic"),
-                new RequestCase("POST", "/internal/capability//api-graph/projects/7/./rebuild;ignored=x", "/internal/capability/api-graph/projects/7/rebuild"))) {
+                new RequestCase("GET", "/internal/capability/business-capabilities/projects/7/classification/HTTP_API", "/internal/capability/business-capabilities/projects/7/classification/HTTP_API"),
+                new RequestCase("PUT", "/internal/capability/business-capabilities/projects/7/classification/BUSINESS_METHOD", "/internal/capability/business-capabilities/projects/7/classification/BUSINESS_METHOD"),
+                new RequestCase("POST", "/internal/capability//business-capabilities/projects/7/./groups;ignored=x", "/internal/capability/business-capabilities/projects/7/groups"))) {
             byte[] body = "GET".equals(route.method()) ? new byte[0] : "{}".getBytes(StandardCharsets.UTF_8);
             var unsigned = new MockHttpServletRequest(route.method(), route.uri()); unsigned.setContent(body);
             var rejected = new MockHttpServletResponse(); var rejectedChain = mock(FilterChain.class); filter().doFilter(unsigned, rejected, rejectedChain);
@@ -118,7 +118,7 @@ class CapabilityInternalAuthFilterTest {
         }
         assertFalse(filter.shouldNotFilter(projectLookup));
         assertTrue(filter.shouldNotFilter(unknownCatalogPath));
-        assertTrue(filter.shouldNotFilter(lookup));
+        assertFalse(filter.shouldNotFilter(lookup));
         assertFalse(filter.shouldNotFilter(projectVerification));
         assertFalse(filter.shouldNotFilter(capabilityReview));
         assertFalse(filter.shouldNotFilter(snapshotDiffItems));
@@ -312,6 +312,108 @@ class CapabilityInternalAuthFilterTest {
             filter().doFilter(signed, accepted, acceptedChain);
             assertEquals(200, accepted.getStatus(), route.uri()); verify(acceptedChain).doFilter(any(), same(accepted));
         }
+    }
+
+    @Test
+    void allInternalCapabilityRoutesIncludingOnboardingEmbedProjectAndToolLookupsAreFailClosed() throws Exception {
+        CapabilityInternalAuthFilter filter = filter();
+        assertTrue(filter.shouldNotFilter(new MockHttpServletRequest("GET", "/internal/capability/health")));
+        assertFalse(filter.shouldNotFilter(new MockHttpServletRequest("POST", "/internal/capability/health")));
+
+        var controlOnlyRoutes = List.of(
+                new RequestCase("GET", "/internal/capability/projects/by-id/7/onboarding",
+                        "/internal/capability/projects/by-id/7/onboarding"),
+                new RequestCase("PUT", "/internal/capability/projects/by-id/7/ai-coding-access",
+                        "/internal/capability/projects/by-id/7/ai-coding-access"),
+                new RequestCase("POST", "/internal/capability/projects/by-id/7/sdk-sync",
+                        "/internal/capability/projects/by-id/7/sdk-sync"),
+                new RequestCase("GET", "/internal/capability/projects/by-id/7/business-method-states",
+                        "/internal/capability/projects/by-id/7/business-method-states"),
+                new RequestCase("GET", "/internal/capability/embed/credentials",
+                        "/internal/capability/embed/credentials"),
+                new RequestCase("PUT", "/internal/capability/embed/credentials/3/policy",
+                        "/internal/capability/embed/credentials/3/policy"),
+                new RequestCase("POST", "/internal/capability/embed/token/exchange/verify",
+                        "/internal/capability/embed/token/exchange/verify"),
+                new RequestCase("GET", "/%69nternal;v=1/capability//projects/by-id/7/./onboarding",
+                        "/internal/capability/projects/by-id/7/onboarding"));
+
+        for (var route : controlOnlyRoutes) {
+            byte[] body = "GET".equals(route.method()) ? new byte[0] : "{}".getBytes(StandardCharsets.UTF_8);
+            var unsigned = new MockHttpServletRequest(route.method(), route.uri());
+            unsigned.setContent(body);
+            assertFalse(filter.shouldNotFilter(unsigned), route.uri());
+            var denied = new MockHttpServletResponse();
+            var deniedChain = mock(FilterChain.class);
+            filter.doFilter(unsigned, denied, deniedChain);
+            assertEquals(401, denied.getStatus(), route.uri());
+            verifyNoInteractions(deniedChain);
+
+            var signed = new MockHttpServletRequest(route.method(), route.uri());
+            signed.setContent(body);
+            signedControlHeaders(route.method(), route.canonicalPath(), body).forEach(signed::addHeader);
+            var accepted = new MockHttpServletResponse();
+            var acceptedChain = mock(FilterChain.class);
+            filter.doFilter(signed, accepted, acceptedChain);
+            assertEquals(200, accepted.getStatus(), route.uri());
+            verify(acceptedChain).doFilter(any(), same(accepted));
+        }
+
+        // Runtime service-level GET lookups succeed on permitted lookup routes, but fail 401 on /onboarding
+        for (String lookupPath : List.of(
+                "/internal/capability/projects/orders",
+                "/internal/capability/projects/by-id/7",
+                "/internal/capability/projects/by-id/7/tools",
+                "/internal/capability/projects/by-id/7/readiness-facts",
+                "/internal/capability/tools/bzjs20:team.memory.resolve")) {
+            var unsigned = new MockHttpServletRequest("GET", lookupPath);
+            var denied = new MockHttpServletResponse();
+            filter.doFilter(unsigned, denied, mock(FilterChain.class));
+            assertEquals(401, denied.getStatus(), lookupPath);
+
+            var runtimeSigned = new MockHttpServletRequest("GET", lookupPath);
+            signedRuntimeLookupHeaders("GET", lookupPath).forEach(runtimeSigned::addHeader);
+            var accepted = new MockHttpServletResponse();
+            var acceptedChain = mock(FilterChain.class);
+            filter.doFilter(runtimeSigned, accepted, acceptedChain);
+            assertEquals(200, accepted.getStatus(), lookupPath);
+            verify(acceptedChain).doFilter(any(), same(accepted));
+        }
+
+        var runtimeOnboardingAttempt = new MockHttpServletRequest(
+                "GET", "/internal/capability/projects/by-id/7/onboarding");
+        signedRuntimeLookupHeaders("GET", "/internal/capability/projects/by-id/7/onboarding")
+                .forEach(runtimeOnboardingAttempt::addHeader);
+        var runtimeOnboardingDenied = new MockHttpServletResponse();
+        filter.doFilter(runtimeOnboardingAttempt, runtimeOnboardingDenied, mock(FilterChain.class));
+        assertEquals(401, runtimeOnboardingDenied.getStatus());
+
+        // Malformed percent encoding fails closed with 401
+        var malformed = new MockHttpServletRequest("GET", "/%69nternal/capability/projects/by-id/7/onboarding;x=%ZZ");
+        assertFalse(filter.shouldNotFilter(malformed));
+        var malformedDenied = new MockHttpServletResponse();
+        filter.doFilter(malformed, malformedDenied, mock(FilterChain.class));
+        assertEquals(401, malformedDenied.getStatus());
+    }
+
+    private Map<String, String> signedRuntimeLookupHeaders(String method, String path) {
+        String timestamp = String.valueOf(System.currentTimeMillis());
+        String nonce = UUID.randomUUID().toString();
+        String digest = InternalServiceHmac.bodySha256Hex(new byte[0]);
+        String canonical = InternalServiceHmac.canonical(
+                method, path, InternalServiceAuthHeaders.CALLER_RUNTIME,
+                InternalServiceAuthHeaders.IDENTITY_SOURCE_RUNTIME_UNTRUSTED,
+                "", "", timestamp, nonce, digest);
+        return Map.of(
+                InternalServiceAuthHeaders.CALLER, InternalServiceAuthHeaders.CALLER_RUNTIME,
+                InternalServiceAuthHeaders.IDENTITY_SOURCE,
+                InternalServiceAuthHeaders.IDENTITY_SOURCE_RUNTIME_UNTRUSTED,
+                InternalServiceAuthHeaders.IDENTITY_TENANT_ID, "",
+                InternalServiceAuthHeaders.IDENTITY_USER_ID, "",
+                InternalServiceAuthHeaders.TIMESTAMP, timestamp,
+                InternalServiceAuthHeaders.NONCE, nonce,
+                InternalServiceAuthHeaders.BODY_SHA256, digest,
+                InternalServiceAuthHeaders.SIGNATURE, InternalServiceHmac.sign(SECRET, canonical));
     }
 
     private CapabilityInternalAuthFilter filter() {

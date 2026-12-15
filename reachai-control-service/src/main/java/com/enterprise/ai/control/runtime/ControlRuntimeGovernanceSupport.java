@@ -109,7 +109,7 @@ final class ControlRuntimeGovernanceSupport {
                 requireRuntimeBodyProject(c, session, PlatformPermissions.WORKFLOW_WRITE, body);
             }
         }
-        return c.runtimeProxyClient.updateWorkflow(id, body);
+        return c.runtimeProxyClient.updateWorkflow(id, c.guardWorkflow(body, body, false));
     }
 
     static ResponseEntity<Object> applySdkParamOverrides(ControlRuntimePublicController c,
@@ -471,6 +471,8 @@ final class ControlRuntimeGovernanceSupport {
                                                             String agentId,
                                                             Map<String, Object> body) {
         boolean attachToAgent = body == null || !Boolean.FALSE.equals(body.get("attachToAgent"));
+        String kbCode = normalizedText(body == null ? null : body.get("knowledgeBaseCode"));
+        String verifiedPublishedBy = null;
         if (c.runtimeManagementAccess != null) {
             String agentPermission = attachToAgent ? PlatformPermissions.AGENT_PUBLISH : PlatformPermissions.AGENT_WRITE;
             PlatformAuthenticatedSession session = requireRuntimePermission(c, agentPermission);
@@ -478,13 +480,32 @@ final class ControlRuntimeGovernanceSupport {
             requireRuntimeResponseProject(c, session, agentPermission, agent);
             requireRuntimeResponseProject(c, session, PlatformPermissions.WORKFLOW_PUBLISH, agent);
             requireRuntimePermission(c, PlatformPermissions.KNOWLEDGE_READ);
+            if (c.knowledgeCatalogPort != null && kbCode != null) {
+                ResponseEntity<?> kbRead = c.knowledgeCatalogPort.read(
+                        session,
+                        com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.Operation.STATS,
+                        Map.of("kbCode", kbCode));
+                if (kbRead == null || !kbRead.getStatusCode().is2xxSuccessful()) {
+                    throw new org.springframework.web.server.ResponseStatusException(
+                            kbRead == null ? org.springframework.http.HttpStatus.BAD_GATEWAY : kbRead.getStatusCode(),
+                            "knowledge base is not readable in caller scope");
+                }
+            }
+            if (session.user() != null) {
+                verifiedPublishedBy = normalizedText(session.user().getDisplayName());
+                if (verifiedPublishedBy == null) {
+                    verifiedPublishedBy = normalizedText(session.user().getUsername());
+                }
+            }
+        } else {
+            verifiedPublishedBy = normalizedText(body == null ? null : body.get("publishedBy"));
         }
         Map<String, Object> runtimeBody = new LinkedHashMap<>();
         runtimeBody.put("attachToAgent", attachToAgent);
-        runtimeBody.put("knowledgeBaseCode", normalizedText(body == null ? null : body.get("knowledgeBaseCode")));
+        runtimeBody.put("knowledgeBaseCode", kbCode);
         runtimeBody.put("knowledgeBaseName", normalizedText(body == null ? null : body.get("knowledgeBaseName")));
         runtimeBody.put("modelInstanceId", normalizedText(body == null ? null : body.get("modelInstanceId")));
-        runtimeBody.put("publishedBy", normalizedText(body == null ? null : body.get("publishedBy")));
+        runtimeBody.put("publishedBy", verifiedPublishedBy);
         return c.runtimeProxyClient.attachKnowledgeQaWorkflow(agentId, runtimeBody);
     }
 
@@ -641,58 +662,6 @@ final class ControlRuntimeGovernanceSupport {
             requireRuntimeResponseProject(c, session, workflowPermission, agent);
         }
         return session;
-    }
-
-    static ResponseEntity<Object> generateHttpApiFlows(ControlRuntimePublicController c, Map<String, Object> body) {
-        Map<String, Object> safeBody = body == null ? Map.of() : body;
-        Long projectId = safeBody.get("projectId") instanceof Number number ? number.longValue() : null;
-        String projectCode = normalizedText(safeBody.get("projectCode"));
-        boolean publish = Boolean.TRUE.equals(safeBody.get("publish"));
-        PlatformAuthenticatedSession session = requireRuntimeProject(
-                c, PlatformPermissions.WORKFLOW_WRITE, projectId, projectCode);
-        if (session == null || session.user() == null || !StringUtils.hasText(session.user().getUsername())) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "platform session is required");
-        }
-        if (publish) {
-            requireRuntimeProject(c, PlatformPermissions.WORKFLOW_PUBLISH, projectId, projectCode);
-        }
-        Map<String, Object> runtimeBody = new LinkedHashMap<>();
-        runtimeBody.put("projectId", projectId);
-        runtimeBody.put("projectCode", projectCode);
-        runtimeBody.put("apis", safeBody.get("apis"));
-        runtimeBody.put("publish", publish);
-        runtimeBody.put("publishedBy", session.user().getUsername().trim());
-        return c.runtimeProxyClient.generateHttpApiFlows(runtimeBody);
-    }
-
-    static ResponseEntity<Object> refreshHttpApiFlowCredential(ControlRuntimePublicController c,
-                                                               Map<String, Object> body) {
-        Map<String, Object> safeBody = body == null ? Map.of() : body;
-        Long projectId = safeBody.get("projectId") instanceof Number number ? number.longValue() : null;
-        String projectCode = normalizedText(safeBody.get("projectCode"));
-        if (projectId == null || projectCode == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "projectId 和 projectCode 必填");
-        }
-        requireRuntimeProject(c, PlatformPermissions.WORKFLOW_CREDENTIAL_MANAGE, projectId, projectCode);
-        requireRuntimeProject(c, PlatformPermissions.WORKFLOW_PUBLISH, projectId, projectCode);
-        Map<String, Object> runtimeBody = new LinkedHashMap<>();
-        runtimeBody.put("projectId", projectId);
-        runtimeBody.put("projectCode", projectCode);
-        return c.runtimeProxyClient.refreshHttpApiFlowCredential(runtimeBody);
-    }
-
-    static ResponseEntity<Object> suggestHttpApiFlowNames(ControlRuntimePublicController c, Map<String, Object> body) {
-        Map<String, Object> safeBody = body == null ? Map.of() : body;
-        Long projectId = safeBody.get("projectId") instanceof Number number ? number.longValue() : null;
-        String projectCode = normalizedText(safeBody.get("projectCode"));
-        if (projectCode == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "projectCode 必填");
-        }
-        requireRuntimeProject(c, PlatformPermissions.WORKFLOW_WRITE, projectId, projectCode);
-        Map<String, Object> runtimeBody = new LinkedHashMap<>();
-        runtimeBody.put("projectCode", projectCode);
-        runtimeBody.put("apiIds", safeBody.get("apiIds"));
-        return c.runtimeProxyClient.suggestHttpApiFlowNames(runtimeBody);
     }
 
     static ResponseEntity<Object> addHttpEgressHost(ControlRuntimePublicController c,

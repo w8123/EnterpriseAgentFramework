@@ -6,12 +6,16 @@ import com.enterprise.ai.agent.graph.GraphSpecParallelPlan;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionCancellation;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionEventSink;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
+import com.enterprise.ai.runtime.execution.context.WorkflowOutputAliasWriter;
 import com.enterprise.ai.runtime.execution.context.WorkflowVariableNamespaces;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
 import org.springframework.util.StringUtils;
 
+import java.lang.reflect.Array;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -28,15 +32,23 @@ final class RuntimeParallelNodeHandler {
     static final Set<String> FORBIDDEN_BRANCH_TYPES = Set.of(
             "PARALLEL", "ANSWER", "INTERACTION", "HUMAN_APPROVAL", "PAGE_ACTION", "USER_INPUT");
     /** Positional or per-step variables owned by the main path; branches never overwrite them on merge. */
-    private static final Set<String> PATH_LOCAL_KEYS = Set.of(
+    static final Set<String> PATH_LOCAL_KEYS = Set.of(
             "lastOutput", "previousOutput", "route", "lastRoute", "input", "userInput", "message");
 
     private final BranchExecutor branchExecutor;
     private final RuntimeConcurrentNodeRunner runner;
+    private final RuntimeNodeValueResolver valueResolver;
 
     RuntimeParallelNodeHandler(BranchExecutor branchExecutor, RuntimeConcurrentNodeRunner runner) {
+        this(branchExecutor, runner, new RuntimeNodeValueResolver());
+    }
+
+    RuntimeParallelNodeHandler(BranchExecutor branchExecutor,
+                               RuntimeConcurrentNodeRunner runner,
+                               RuntimeNodeValueResolver valueResolver) {
         this.branchExecutor = branchExecutor;
         this.runner = runner;
+        this.valueResolver = valueResolver == null ? new RuntimeNodeValueResolver() : valueResolver;
     }
 
     RuntimeGraphSpecExecutionResult executeParallel(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
@@ -64,6 +76,10 @@ final class RuntimeParallelNodeHandler {
                         "PARALLEL branch cannot contain " + (exits.contains(member) ? "an exit node" : type)
                                 + ": " + member, node.getId());
             }
+        }
+
+        if (plan.dynamicMap()) {
+            return executeDynamicMap(node, execution, graph, nodesById, plan);
         }
 
         Map<String, Object> context = execution.variables();
@@ -147,7 +163,8 @@ final class RuntimeParallelNodeHandler {
                 succeeded++;
                 summary.put("status", "SUCCESS");
                 summary.put("output", branchOutput(result, branchContexts.get(index)));
-                merge(context, baseline, branchContexts.get(index));
+                RuntimeStateReducerSupport.mergeBranch(
+                        graph, context, baseline, branchContexts.get(index), PATH_LOCAL_KEYS);
             } else {
                 String code = waiting ? "RUNTIME_GRAPH_PARALLEL_BRANCH_WAITING" : result.code();
                 summary.put("status", "FAILED");
@@ -204,6 +221,246 @@ final class RuntimeParallelNodeHandler {
                 succeeded + "/" + results.size(), node.getId(), "PARALLEL", steps, metadata);
     }
 
+    private RuntimeGraphSpecExecutionResult executeDynamicMap(GraphSpec.Node node,
+                                                              RuntimeNodeExecutionContext execution,
+                                                              GraphSpec graph,
+                                                              Map<String, GraphSpec.Node> nodesById,
+                                                              GraphSpecParallelPlan plan) {
+        Map<String, Object> context = execution.variables();
+        List<Object> items = resolveDynamicItems(plan.itemsExpression(), context);
+        if (items.size() > plan.maxItems()) {
+            return failure("RUNTIME_GRAPH_PARALLEL_MAX_ITEMS_EXCEEDED",
+                    "DYNAMIC_MAP PARALLEL items size (" + items.size() + ") exceeds maxItems (" + plan.maxItems() + ")",
+                    node.getId());
+        }
+        List<Map<String, Object>> steps = new ArrayList<>();
+        steps.add(step(node.getId()));
+        if (items.isEmpty()) {
+            Map<String, Object> structured = new LinkedHashMap<>();
+            structured.put("mode", GraphSpecParallelPlan.MODE_DYNAMIC_MAP);
+            structured.put("items", List.of());
+            structured.put("branches", List.of());
+            structured.put("succeeded", 0);
+            structured.put("failed", 0);
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            metadata.put("nodeId", node.getId());
+            metadata.put("nodeType", "PARALLEL");
+            metadata.put("structuredOutput", structured);
+            metadata.put("forceNextNodeId", plan.joinNodeId());
+            metadata.put("traceSummary", Map.of(
+                    "mode", GraphSpecParallelPlan.MODE_DYNAMIC_MAP,
+                    "itemCount", 0,
+                    "joinNodeId", plan.joinNodeId()));
+            return new RuntimeGraphSpecExecutionResult(
+                    true, "RUNTIME_GRAPH_EXECUTED", "0/0", node.getId(), "PARALLEL", steps, metadata);
+        }
+
+        String workerEntry = plan.branchEntries().get(0);
+        Set<String> workerMembers = plan.branchNodeIds().get(0);
+        String itemAlias = plan.itemAlias();
+        String indexAlias = plan.indexAlias();
+        Map<String, Object> baseline = RuntimeContextCopies.copy(context);
+        boolean failFast = GraphSpecParallelPlan.FAIL_FAST.equals(plan.failureMode());
+        RuntimeGraphSpecExecutionCancellation branchCancel = failFast
+                ? RuntimeGraphSpecExecutionCancellation.childOf(execution.cancellation())
+                : execution.cancellation();
+        Object sinkLock = new Object();
+        List<Map<String, Object>> branchContexts = new ArrayList<>();
+        List<RuntimeConcurrentNodeRunner.GuardedEventSink> sinks = new ArrayList<>();
+        List<Callable<RuntimeGraphSpecExecutionResult>> tasks = new ArrayList<>();
+
+        for (int index = 0; index < items.size(); index++) {
+            Object currentItem = items.get(index);
+            int currentIndex = index;
+            Map<String, Object> branchContext = RuntimeContextCopies.copy(context);
+            branchContext.put(RuntimeInvocationScope.KEY,
+                    RuntimeInvocationScope.from(context).child("send:" + node.getId() + ":" + currentIndex));
+            branchContext.put(itemAlias, currentItem);
+            branchContext.put(indexAlias, currentIndex);
+            WorkflowOutputAliasWriter.writeAlias(branchContext, itemAlias, currentItem);
+            WorkflowOutputAliasWriter.writeAlias(branchContext, indexAlias, currentIndex);
+            branchContexts.add(branchContext);
+
+            Map<String, Object> marker = new LinkedHashMap<>();
+            marker.put("parallelNodeId", node.getId());
+            marker.put("branchIndex", currentIndex);
+            marker.put("dynamicMap", true);
+            RuntimeConcurrentNodeRunner.GuardedEventSink sink =
+                    new RuntimeConcurrentNodeRunner.GuardedEventSink(execution.eventSink(), marker, sinkLock);
+            sinks.add(sink);
+            tasks.add(() -> {
+                RuntimeGraphSpecExecutionResult res = branchExecutor.execute(graph, nodesById, workerMembers,
+                        workerEntry, plan.joinNodeId(), branchContext, sink, branchCancel);
+                boolean waiting = res.isWaitingUser() || WorkflowInteractionCodes.WAITING.equals(res.code());
+                if (failFast && (!res.success() || waiting) && !execution.cancellation().isCancelled()) {
+                    branchCancel.cancel();
+                }
+                return res;
+            });
+        }
+
+        List<RuntimeGraphSpecExecutionResult> results;
+        try {
+            results = runner.runAll(tasks, Math.min(items.size(), plan.maxConcurrency()));
+        } catch (IllegalStateException ex) {
+            if ("RUNTIME_GRAPH_CANCELLED".equals(ex.getMessage()) || execution.cancellation().isCancelled()) {
+                return failure("RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled", node.getId());
+            }
+            throw ex;
+        } finally {
+            sinks.forEach(RuntimeConcurrentNodeRunner.GuardedEventSink::close);
+        }
+
+        Set<String> dynamicLocalKeys = new LinkedHashSet<>(PATH_LOCAL_KEYS);
+        dynamicLocalKeys.add(itemAlias);
+        dynamicLocalKeys.add(indexAlias);
+
+        List<Object> mappedOutputs = new ArrayList<>();
+        List<Map<String, Object>> branchSummaries = new ArrayList<>();
+        List<Object> branchTraces = new ArrayList<>();
+        RuntimeGraphSpecExecutionResult firstFailure = null;
+        int failureIndex = -1;
+        int succeeded = 0;
+        for (int index = 0; index < results.size(); index++) {
+            RuntimeGraphSpecExecutionResult result = results.get(index);
+            if (result.steps() != null) steps.addAll(result.steps());
+            if (result.metadata() != null && result.metadata().get("workflowNodeTraces") instanceof List<?> traces) {
+                branchTraces.addAll(traces);
+            }
+            if (execution.cancellation().isCancelled()) {
+                return failure("RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled", node.getId());
+            }
+            if ("RUNTIME_GRAPH_CANCELLED".equals(result.code())) {
+                if (!failFast) {
+                    return failure("RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled", node.getId());
+                }
+                Map<String, Object> cancelledSummary = new LinkedHashMap<>();
+                cancelledSummary.put("index", index);
+                cancelledSummary.put("entryNodeId", workerEntry);
+                cancelledSummary.put("status", "CANCELLED");
+                cancelledSummary.put("output", null);
+                branchSummaries.add(cancelledSummary);
+                continue;
+            }
+            boolean waiting = result.isWaitingUser() || WorkflowInteractionCodes.WAITING.equals(result.code());
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("index", index);
+            summary.put("entryNodeId", workerEntry);
+            if (result.success() && !waiting) {
+                succeeded++;
+                Object out = branchOutput(result, branchContexts.get(index));
+                mappedOutputs.add(out);
+                summary.put("status", "SUCCESS");
+                summary.put("output", out);
+                stripWorkerIterBindings(branchContexts.get(index), baseline, itemAlias, indexAlias);
+                RuntimeStateReducerSupport.mergeBranch(
+                        graph, context, baseline, branchContexts.get(index), dynamicLocalKeys);
+            } else {
+                String code = waiting ? "RUNTIME_GRAPH_PARALLEL_BRANCH_WAITING" : result.code();
+                summary.put("status", "FAILED");
+                summary.put("code", code);
+                summary.put("message", RuntimeNodeFailureReasons.safeReason(code, result.answer()));
+                summary.put("output", null);
+                if (firstFailure == null) {
+                    firstFailure = waiting
+                            ? failure(code, "PARALLEL branch cannot pause for user input", node.getId())
+                            : result;
+                    failureIndex = index;
+                }
+                if (result.metadata() != null && Boolean.TRUE.equals(result.metadata().get("nonRecoverableWrite"))) {
+                    Map<String, Object> metadata = new LinkedHashMap<>(result.metadata());
+                    metadata.put("failureBranchIndex", index);
+                    return new RuntimeGraphSpecExecutionResult(false, result.code(), result.answer(),
+                            node.getId(), "PARALLEL", steps, metadata);
+                }
+            }
+            branchSummaries.add(summary);
+        }
+
+        if (execution.eventSink() != null) {
+            execution.eventSink().onNodeProgress(node.getId(), "PARALLEL", Map.of(
+                    "phase", "parallel.map.completed",
+                    "total", items.size(),
+                    "succeeded", succeeded));
+        }
+
+        Map<String, Object> structured = new LinkedHashMap<>();
+        structured.put("mode", GraphSpecParallelPlan.MODE_DYNAMIC_MAP);
+        structured.put("items", mappedOutputs);
+        structured.put("branches", branchSummaries);
+        structured.put("succeeded", succeeded);
+        structured.put("failed", results.size() - succeeded);
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("nodeId", node.getId());
+        metadata.put("nodeType", "PARALLEL");
+        metadata.put("parallelBranchTraces", branchTraces);
+        metadata.put("traceSummary", Map.of(
+                "mode", GraphSpecParallelPlan.MODE_DYNAMIC_MAP,
+                "itemCount", items.size(),
+                "succeeded", succeeded,
+                "joinNodeId", plan.joinNodeId(),
+                "maxConcurrency", plan.maxConcurrency()));
+        if (firstFailure != null && failFast) {
+            metadata.put("failureBranchIndex", failureIndex);
+            metadata.put("structuredOutput", structured);
+            return new RuntimeGraphSpecExecutionResult(false,
+                    firstText(firstFailure.code(), "RUNTIME_GRAPH_PARALLEL_BRANCH_FAILED"),
+                    firstText(firstFailure.answer(), "DYNAMIC_MAP branch " + failureIndex + " failed"),
+                    node.getId(), "PARALLEL", steps, metadata);
+        }
+        metadata.put("structuredOutput", structured);
+        metadata.put("forceNextNodeId", plan.joinNodeId());
+        return new RuntimeGraphSpecExecutionResult(true, "RUNTIME_GRAPH_EXECUTED",
+                succeeded + "/" + results.size(), node.getId(), "PARALLEL", steps, metadata);
+    }
+
+    private List<Object> resolveDynamicItems(String expression, Map<String, Object> context) {
+        if (!StringUtils.hasText(expression)) {
+            return List.of();
+        }
+        Object raw = valueResolver.resolveContextValue(expression, context);
+        if (raw == null) {
+            raw = valueResolver.renderInputValue(expression, context);
+        }
+        if (raw == null || (raw instanceof String s && s.equals(expression.trim()))) {
+            return List.of();
+        }
+        if (raw instanceof Collection<?> col) {
+            return new ArrayList<>(col);
+        }
+        if (raw.getClass().isArray()) {
+            int len = Array.getLength(raw);
+            List<Object> list = new ArrayList<>(len);
+            for (int i = 0; i < len; i++) {
+                list.add(Array.get(raw, i));
+            }
+            return list;
+        }
+        return List.of(raw);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void stripWorkerIterBindings(Map<String, Object> branchContext,
+                                                Map<String, Object> baseline,
+                                                String itemAlias,
+                                                String indexAlias) {
+        if (!(branchContext.get(WorkflowVariableNamespaces.VAR_ROOT) instanceof Map<?, ?> branchVarRaw)) {
+            return;
+        }
+        Map<String, Object> branchVar = new LinkedHashMap<>((Map<String, Object>) branchVarRaw);
+        Map<?, ?> baseVar = baseline.get(WorkflowVariableNamespaces.VAR_ROOT) instanceof Map<?, ?> m ? m : Map.of();
+        for (String alias : List.of(itemAlias, indexAlias)) {
+            if (!baseVar.containsKey(alias)) {
+                branchVar.remove(alias);
+                branchContext.remove(WorkflowVariableNamespaces.VAR_ROOT + "." + alias);
+            } else {
+                branchVar.put(alias, baseVar.get(alias));
+                branchContext.put(WorkflowVariableNamespaces.VAR_ROOT + "." + alias, baseVar.get(alias));
+            }
+        }
+        branchContext.put(WorkflowVariableNamespaces.VAR_ROOT, branchVar);
+    }
+
     private static Object branchOutput(RuntimeGraphSpecExecutionResult result, Map<String, Object> branchContext) {
         if (result.metadata() != null && result.metadata().containsKey("structuredOutput")) {
             return result.metadata().get("structuredOutput");
@@ -220,47 +477,7 @@ final class RuntimeParallelNodeHandler {
 
     @SuppressWarnings("unchecked")
     static void merge(Map<String, Object> target, Map<String, Object> original, Map<String, Object> branch) {
-        for (Map.Entry<String, Object> entry : branch.entrySet()) {
-            String key = entry.getKey();
-            if (key == null || PATH_LOCAL_KEYS.contains(key) || key.startsWith("__")) continue;
-            Object value = entry.getValue();
-            Object before = original.get(key);
-            if (original.containsKey(key) && Objects.equals(before, value)) continue;
-            if (value instanceof Map<?, ?> branchMap
-                    && ("nodeOutput".equals(key) || "var".equals(key) || "params".equals(key)
-                    || WorkflowVariableNamespaces.CONVERSATION_ROOT.equals(key))) {
-                Map<?, ?> beforeMap = before instanceof Map<?, ?> map ? map : Map.of();
-                if (before instanceof Map<?, ?> && !(target.get(key) instanceof Map<?, ?>)) {
-                    target.put(key, value);
-                    continue;
-                }
-                Map<String, Object> current = target.get(key) instanceof Map<?, ?> live
-                        ? new LinkedHashMap<>((Map<String, Object>) live) : new LinkedHashMap<>();
-                mergeChangedFields(current, beforeMap, branchMap);
-                target.put(key, current);
-                continue;
-            }
-            target.put(key, value);
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void mergeChangedFields(Map<String, Object> target, Map<?, ?> baseline, Map<?, ?> branch) {
-        branch.forEach((key, value) -> {
-            String name = String.valueOf(key);
-            Object before = baseline.get(name);
-            if (baseline.containsKey(name) && Objects.equals(before, value)) return;
-            if (value instanceof Map<?, ?> nested
-                    && (!(before instanceof Map<?, ?>) || target.get(name) instanceof Map<?, ?>)) {
-                Map<?, ?> previous = before instanceof Map<?, ?> map ? map : Map.of();
-                Map<String, Object> copy = target.get(name) instanceof Map<?, ?> current
-                        ? new LinkedHashMap<>((Map<String, Object>) current) : new LinkedHashMap<>();
-                mergeChangedFields(copy, previous, nested);
-                target.put(name, copy);
-            } else {
-                target.put(name, value);
-            }
-        });
+        RuntimeStateReducerSupport.mergeBranch(null, target, original, branch, PATH_LOCAL_KEYS);
     }
 
     private RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId) {

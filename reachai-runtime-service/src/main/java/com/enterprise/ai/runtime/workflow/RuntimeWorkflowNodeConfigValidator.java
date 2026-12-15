@@ -205,9 +205,31 @@ final class RuntimeWorkflowNodeConfigValidator {
 
     private static final java.util.regex.Pattern CODE_PYTHON_MAIN_DECLARATION =
             java.util.regex.Pattern.compile("(?s).*\\bdef\\s+main\\s*\\(.*");
+    private static final java.util.regex.Pattern SANDBOX_ENV_ID_PATTERN =
+            java.util.regex.Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,63}");
 
     void validateCode(GraphSpec.Node node, RuntimeWorkflowReleaseValidationResult.Builder report) {
         Map<String, Object> config = mergedConfig(node, "codeConfig");
+        String executionMode = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                .normalizeCodeExecutionMode(config.get("executionMode"));
+        if (!com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.CODE_EXECUTION_MODES.contains(executionMode)) {
+            report.error("GRAPH_CODE_EXECUTION_MODE_INVALID", node.getId(),
+                    "代码节点 executionMode 仅支持 LIGHT、SANDBOX 或 MANAGED");
+        }
+        if ("MANAGED".equals(executionMode)) {
+            if (!com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.validManagedTask(config)) {
+                report.error("GRAPH_MANAGED_TASK_INVALID", node.getId(), "请选择托管执行器并填写 1 到 8000 字的任务目标");
+            }
+            return;
+        }
+        String envId = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                .normalizeEnvironmentId(config.get("environmentId"));
+        if (StringUtils.hasText(envId) && !SANDBOX_ENV_ID_PATTERN.matcher(envId).matches()) {
+            report.error("GRAPH_CODE_ENVIRONMENT_INVALID", node.getId(),
+                    "代码节点沙箱环境 ID 格式不合法：" + envId);
+        }
+        boolean sandboxMode = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                .CODE_EXECUTION_SANDBOX.equals(executionMode);
         String language = firstText(text(config.get("language")), "expression");
         boolean isJavascript = "javascript".equalsIgnoreCase(language) || "js".equalsIgnoreCase(language);
         boolean isPython = "python".equalsIgnoreCase(language)
@@ -219,8 +241,9 @@ final class RuntimeWorkflowNodeConfigValidator {
                 report.error("GRAPH_CODE_REQUIRED", node.getId(), "代码节点需要填写代码");
                 return;
             }
-            if (code.length() > 20_000) {
-                report.error("GRAPH_CODE_TOO_LONG", node.getId(), "代码超过 20000 个字符");
+            int maxCodeLen = sandboxMode ? 60_000 : 20_000;
+            if (code.length() > maxCodeLen) {
+                report.error("GRAPH_CODE_TOO_LONG", node.getId(), "代码超过 " + maxCodeLen + " 个字符");
             }
             if (isJavascript && !CODE_MAIN_DECLARATION.matcher(code).matches()) {
                 report.error("GRAPH_CODE_MAIN_MISSING", node.getId(), "代码里需要定义 function main(inputs) { ... }");
@@ -236,12 +259,17 @@ final class RuntimeWorkflowNodeConfigValidator {
                 }
             }
             Object rawTimeout = config.get("timeoutMs");
-            if (!isUnsetNumeric(rawTimeout)) {
+            if (!sandboxMode && !isUnsetNumeric(rawTimeout)) {
                 Integer timeout = strictIntValue(rawTimeout);
                 if (timeout == null || timeout < 100 || timeout > 10_000) {
                     report.error("GRAPH_CODE_TIMEOUT_INVALID", node.getId(), "代码运行时限需要在 0.1 到 10 秒之间");
                 }
             }
+            return;
+        }
+        if (sandboxMode) {
+            report.error("GRAPH_CODE_SANDBOX_LANGUAGE_INVALID", node.getId(),
+                    "独立沙箱模式仅支持 Python 或 JavaScript 代码");
             return;
         }
         if (!"expression".equalsIgnoreCase(language)) {
@@ -250,6 +278,60 @@ final class RuntimeWorkflowNodeConfigValidator {
         }
         if (!(config.get("outputs") instanceof Map<?, ?> outputs) || outputs.isEmpty()) {
             report.error("GRAPH_CODE_OUTPUTS_REQUIRED", node.getId(), "表达式模式至少需要一个输出字段");
+        }
+    }
+
+    void validateSkill(GraphSpec.Node node, RuntimeWorkflowReleaseValidationResult.Builder report) {
+        Map<String, Object> config = mergedConfig(node, "skillConfig");
+        Long skillId = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.positiveLong(config.get("skillId"));
+        Long skillVersionId = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                .positiveLong(config.get("skillVersionId"));
+        if (skillId == null) {
+            report.error("GRAPH_SKILL_ID_REQUIRED", node.getId(), "Skill 节点需要选择有效的 skillId");
+        }
+        if (skillVersionId == null) {
+            report.error("GRAPH_SKILL_VERSION_ID_REQUIRED", node.getId(),
+                    "Skill 节点需要固定一个已发布的版本 skillVersionId");
+        }
+        String mode = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                .normalizeSkillMode(config.get("mode"));
+        if (mode == null || !com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.SKILL_MODES.contains(mode)) {
+            report.error("GRAPH_SKILL_MODE_INVALID", node.getId(), "Skill 节点 mode 必须为 SCRIPT 或 AI");
+            return;
+        }
+        String envId = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                .normalizeEnvironmentId(config.get("environmentId"));
+        if (StringUtils.hasText(envId) && !SANDBOX_ENV_ID_PATTERN.matcher(envId).matches()) {
+            report.error("GRAPH_SKILL_ENVIRONMENT_INVALID", node.getId(),
+                    "Skill 节点沙箱环境 ID 格式不合法：" + envId);
+        }
+        if (config.get("inputs") != null && !(config.get("inputs") instanceof Map<?, ?>)) {
+            report.error("GRAPH_SKILL_INPUTS_INVALID", node.getId(), "Skill 节点的 inputs 需要是对象映射");
+        }
+        if (com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.SKILL_MODE_SCRIPT.equals(mode)) {
+            String scriptPath = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                    .normalizeRelativeScriptPath(config.get("scriptPath"));
+            String runtime = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                    .resolveRuntimeForScriptPath(scriptPath);
+            if (scriptPath == null || runtime == null) {
+                report.error("GRAPH_SKILL_SCRIPT_PATH_INVALID", node.getId(),
+                        "SCRIPT 模式的 Skill 节点需要填写合法的包内脚本路径（支持 .py/.js/.mjs/.cjs/.sh/.bash）");
+            }
+        } else {
+            if (!StringUtils.hasText(text(config.get("prompt")))) {
+                report.error("GRAPH_SKILL_PROMPT_REQUIRED", node.getId(),
+                        "AI 模式的 Skill 节点需要填写任务提示词 prompt");
+            }
+            Object rawMaxIter = config.get("maxIterations");
+            if (!isUnsetNumeric(rawMaxIter)) {
+                Integer maxIter = strictIntValue(rawMaxIter);
+                if (maxIter == null
+                        || maxIter < com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.SKILL_MIN_ITERATIONS
+                        || maxIter > com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.SKILL_MAX_ITERATIONS) {
+                    report.error("GRAPH_SKILL_MAX_ITERATIONS_INVALID", node.getId(),
+                            "AI 模式 Skill 节点的 maxIterations 必须在 1 到 6 之间");
+                }
+            }
         }
     }
 
@@ -354,6 +436,21 @@ final class RuntimeWorkflowNodeConfigValidator {
     private static final int DOCUMENT_EXTRACT_MAX_REGEX_LENGTH = 512;
     private static final java.util.regex.Pattern DOCUMENT_PATH_EXPR = java.util.regex.Pattern.compile(
             "^(?:[A-Za-z_][A-Za-z0-9_]*|\\d+|\\[\\d+\\])(\\.[A-Za-z0-9_]+|\\[\\d+\\])*$");
+
+    void validateFileNode(GraphSpec.Node node, RuntimeWorkflowReleaseValidationResult.Builder report) {
+        Map<String, Object> config = mergedConfig(node, "fileConfig");
+        if (!StringUtils.hasText(text(config.get("sourceExpression")))) {
+            report.error("GRAPH_FILE_SOURCE_REQUIRED", node.getId(), "文件节点需要配置来源变量");
+        }
+        if ("FILE_OUTPUT".equals(node.getType())) {
+            try {
+                com.enterprise.ai.runtime.sandbox.OfficeReports.validateName(text(config.get("fileName")));
+            } catch (IllegalArgumentException invalid) {
+                report.error("GRAPH_FILE_NAME_INVALID", node.getId(), "请输入合法的 txt、json、csv、xlsx 或 docx 文件名");
+            }
+            report.warn("GRAPH_FILE_OUTPUT", node.getId(), "文件将保存到当前项目的员工报表箱，需以员工身份运行");
+        }
+    }
 
     void validateDocumentExtract(GraphSpec.Node node, RuntimeWorkflowReleaseValidationResult.Builder report) {
         Map<String, Object> config = mergedConfig(node, "documentExtractConfig");

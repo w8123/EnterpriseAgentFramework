@@ -1,6 +1,6 @@
 <template>
   <WorkbenchPanel
-    v-show="isNew || activeConfigSection === 'knowledge'"
+    v-show="activeConfigSection === 'knowledge'"
     id="agent-config-knowledge"
     class="knowledge-panel"
     title="知识库"
@@ -48,7 +48,15 @@
   >
     <div class="knowledge-picker" v-loading="knowledgeOptionsLoading">
       <p class="knowledge-picker__intro">选择后会准备好对应的知识问答 Workflow，并加入当前草稿。</p>
-      <div v-if="!knowledgeOptionsLoading && !knowledgeOptions.length" class="knowledge-empty-state is-compact">
+      <div
+        v-if="!knowledgeOptionsLoading && knowledgeLoadError"
+        class="knowledge-empty-state is-compact"
+        role="alert"
+      >
+        <strong>{{ knowledgeLoadError }}</strong>
+        <el-button type="primary" plain size="small" @click="loadKnowledgeOptions">重试</el-button>
+      </div>
+      <div v-else-if="!knowledgeOptionsLoading && !knowledgeOptions.length" class="knowledge-empty-state is-compact">
         <strong>没有可用的知识库</strong>
       </div>
       <div v-for="kb in knowledgeOptions" :key="kb.code" class="knowledge-picker__row">
@@ -90,8 +98,10 @@ const {
   knowledgePickerVisible,
   knowledgeOptions,
   knowledgeOptionsLoading,
+  knowledgeLoadError,
   knowledgeAddingCode,
   knowledgeOptionAttached,
+  loadKnowledgeOptions,
   openKnowledgePicker,
   addKnowledgeBase,
   removeWorkflowToolById,

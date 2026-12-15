@@ -62,9 +62,131 @@ public final class ReachAiClient {
         return resources.generateJson(modelAlias, prompt, type);
     }
 
+    /** Multi-turn chat completion against an authorized project model alias. */
+    public ReachAiResources.ChatCompletion chat(String modelAlias, List<ReachAiResources.ChatMessage> messages) {
+        return resources.chat(modelAlias, messages);
+    }
+
+    /** Multi-turn chat completion with explicit options (tools, temperature, maxTokens, JSON Schema). */
+    public ReachAiResources.ChatCompletion chat(String modelAlias,
+                                                List<ReachAiResources.ChatMessage> messages,
+                                                ReachAiResources.ChatOptions options) {
+        return resources.chat(modelAlias, messages, options);
+    }
+
+    /** Typed structured chat completion with automatic JSON Schema derivation and self-repair retry. */
+    public <T> T chatStructured(String modelAlias,
+                                List<ReachAiResources.ChatMessage> messages,
+                                Class<T> outputType) {
+        return resources.chatStructured(modelAlias, messages, outputType);
+    }
+
+    /** Typed structured chat completion with custom options. */
+    public <T> T chatStructured(String modelAlias,
+                                List<ReachAiResources.ChatMessage> messages,
+                                Class<T> outputType,
+                                ReachAiResources.ChatOptions options) {
+        return resources.chatStructured(modelAlias, messages, outputType, options);
+    }
+
+    /** Real-time SSE token, reasoning, and tool-call streaming against an authorized project model alias. */
+    public void streamChat(String modelAlias,
+                           List<ReachAiResources.ChatMessage> messages,
+                           ReachAiResources.ChatOptions options,
+                           ReachAiResources.ChatStreamListener listener) {
+        resources.streamChat(modelAlias, messages, options, listener);
+    }
+
+    /** Computes dense vector embeddings using an authorized EMBEDDING model alias. */
+    public ReachAiResources.EmbeddingResult embed(String modelAlias, List<String> texts) {
+        return resources.embed(modelAlias, texts);
+    }
+
+    /** Computes dense vector embeddings with ordered fallback aliases on transient failures. */
+    public ReachAiResources.EmbeddingResult embed(String modelAlias, List<String> texts, List<String> fallbackAliases) {
+        return resources.embed(modelAlias, texts, fallbackAliases);
+    }
+
+    /** Computes a single dense vector embedding using an authorized EMBEDDING model alias. */
+    public List<Float> embedOne(String modelAlias, String text) {
+        return resources.embedOne(modelAlias, text);
+    }
+
+    /** Reranks candidate documents using an authorized RERANKER model alias. */
+    public List<ReachAiResources.RerankItem> rerank(String modelAlias,
+                                                    String query,
+                                                    List<String> documents,
+                                                    Integer topN) {
+        return resources.rerank(modelAlias, query, documents, topN);
+    }
+
+    /** Reranks candidate documents with ordered fallback aliases on transient failures. */
+    public List<ReachAiResources.RerankItem> rerank(String modelAlias,
+                                                    String query,
+                                                    List<String> documents,
+                                                    Integer topN,
+                                                    List<String> fallbackAliases) {
+        return resources.rerank(modelAlias, query, documents, topN, fallbackAliases);
+    }
+
+    /** Loads a versioned prompt template from Control's Prompt Registry. */
+    public ReachAiResources.PromptTemplateView getPrompt(String promptKey, Integer version, String label) {
+        return resources.getPrompt(promptKey, version, label);
+    }
+
+    /** Renders a versioned prompt template against variables from Control's Prompt Registry. */
+    public ReachAiResources.RenderedPrompt renderPrompt(String promptKey,
+                                                        Map<String, Object> variables,
+                                                        Integer version,
+                                                        String label) {
+        return resources.renderPrompt(promptKey, variables, version, label);
+    }
+
     /** Shorthand for {@link ReachAiResources#search(String, String, int)}. */
     public List<ReachAiResources.Evidence> searchKnowledge(String knowledgeAlias, String query, int topK) {
         return resources.search(knowledgeAlias, query, topK);
+    }
+
+    /** Multi-query RRF and Parent-Document context window knowledge search. */
+    public List<ReachAiResources.Evidence> searchKnowledge(String knowledgeAlias,
+                                                           String query,
+                                                           int topK,
+                                                           List<String> queries,
+                                                           Integer contextWindowChunks) {
+        return resources.search(knowledgeAlias, query, topK, queries, contextWindowChunks);
+    }
+
+    /** Writes or updates a structured item in the project-isolated {@code ReachStore}. */
+    public ReachAiResources.StoreItem storePut(List<String> namespace, String key, Map<String, Object> value) {
+        return resources.storePut(namespace, key, value);
+    }
+
+    /** Writes or updates a structured item in {@code ReachStore} with options (indexText, embeddingAlias, ttlSeconds). */
+    public ReachAiResources.StoreItem storePut(List<String> namespace,
+                                               String key,
+                                               Map<String, Object> value,
+                                               ReachAiResources.StorePutOptions options) {
+        return resources.storePut(namespace, key, value, options);
+    }
+
+    /** Reads a structured item from {@code ReachStore}, or {@code null} if missing/expired. */
+    public ReachAiResources.StoreItem storeGet(List<String> namespace, String key) {
+        return resources.storeGet(namespace, key);
+    }
+
+    /** Deletes an item from {@code ReachStore}. */
+    public boolean storeDelete(List<String> namespace, String key) {
+        return resources.storeDelete(namespace, key);
+    }
+
+    /** Searches {@code ReachStore} across namespaces using filters, lexical queries, or vector aliases. */
+    public List<ReachAiResources.StoreSearchHit> storeSearch(ReachAiResources.StoreSearchOptions options) {
+        return resources.storeSearch(options);
+    }
+
+    /** Lists active namespaces and item counts in {@code ReachStore}. */
+    public List<ReachAiResources.StoreNamespaceSummary> storeNamespaces(List<String> prefix, Integer maxDepth, Integer limit) {
+        return resources.storeNamespaces(prefix, maxDepth, limit);
     }
 
     /** Shorthand for running a published Workflow owned by this project. */

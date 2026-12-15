@@ -1,5 +1,6 @@
 package com.enterprise.ai.vector.impl;
 
+import com.enterprise.ai.vector.MilvusTextTruncator;
 import com.enterprise.ai.vector.VectorSearchRequest;
 import com.enterprise.ai.vector.VectorSearchResult;
 import com.enterprise.ai.vector.VectorService;
@@ -116,10 +117,12 @@ public class MilvusVectorService implements VectorService {
     @Override
     public void upsert(String collectionName, List<String> ids, List<List<Float>> vectors,
                        List<String> fileIds, List<String> contents) {
+        List<String> safeContents = contents == null ? List.of()
+                : contents.stream().map(MilvusTextTruncator::truncateContent).toList();
         List<InsertParam.Field> fields = new ArrayList<>();
         fields.add(new InsertParam.Field("id", ids));
         fields.add(new InsertParam.Field("file_id", fileIds));
-        fields.add(new InsertParam.Field("content", contents));
+        fields.add(new InsertParam.Field("content", safeContents));
         fields.add(new InsertParam.Field("vector", vectors));
 
         UpsertParam upsertParam = UpsertParam.newBuilder()

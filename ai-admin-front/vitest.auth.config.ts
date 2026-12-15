@@ -40,6 +40,7 @@ export default defineConfig({
       'src/views/settings/MemoryIdentityAdmin.test.ts',
       'src/views/settings/platform-identity/RolePermissionPanel.test.ts',
       'src/views/registry/RegistryProjectList.test.ts',
+      'src/views/sandbox/SandboxManagement.test.ts',
       'src/utils/platformAuth.test.ts',
       'src/utils/projectScope.test.ts',
       'src/utils/openapiDocument.test.ts',

@@ -244,6 +244,28 @@ final class RuntimeProjectWorkflowExecutionSupport {
             }
 
             @Override
+            public void onNodeReasoningDelta(String nodeId, String nodeType, String text, Map<String, Object> safePayload) {
+                if (text == null || text.isEmpty()) {
+                    return;
+                }
+                Map<String, Object> payload = new LinkedHashMap<>(safePayload == null ? Map.of() : safePayload);
+                payload.put("executionId", executionId);
+                payload.put("nodeId", nodeId);
+                payload.put("nodeType", nodeType);
+                payload.put("text", text);
+                sendSse(objectMapper, emitter, "node.reasoning.delta", payload);
+            }
+
+            @Override
+            public void onNodeProgress(String nodeId, String nodeType, Map<String, Object> safePayload) {
+                Map<String, Object> payload = new LinkedHashMap<>(safePayload == null ? Map.of() : safePayload);
+                payload.put("executionId", executionId);
+                payload.put("nodeId", nodeId);
+                payload.put("nodeType", nodeType);
+                sendSse(objectMapper, emitter, "node.progress", payload);
+            }
+
+            @Override
             public void onNodeCompleted(String nodeId, String nodeType, String nodeName, Map<String, Object> safePayload) {
                 sendSse(objectMapper, emitter, "node.completed",
                         safePayload == null ? Map.of("nodeId", nodeId, "nodeType", nodeType) : safePayload);

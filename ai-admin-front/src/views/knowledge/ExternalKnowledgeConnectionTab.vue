@@ -6,6 +6,8 @@
         <ExternalKnowledgeConnectionFields
           v-model="draft"
           :kb-code="kbCode"
+          :scope="kb?.scope"
+          :project-code="kb?.projectCode"
           :api-key-configured="Boolean(kb?.external?.apiKeyConfigured)"
           :provider-locked="Boolean(kb?.externalProvider)"
         />

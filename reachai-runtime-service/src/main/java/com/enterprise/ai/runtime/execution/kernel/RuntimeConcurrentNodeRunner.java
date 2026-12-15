@@ -18,7 +18,6 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
@@ -34,6 +33,7 @@ final class RuntimeConcurrentNodeRunner {
     /** Small server: keep the shared pool tight; excess tasks queue rather than spawn threads. */
     private static final int POOL_THREADS = 16;
     private static final String BRANCH_THREAD_PREFIX = "reachai-graph-branch-";
+    private static final ThreadLocal<Integer> BRANCH_EXECUTION_DEPTH = ThreadLocal.withInitial(() -> 0);
     private static final ExecutorService POOL = new ThreadPoolExecutor(
             POOL_THREADS, POOL_THREADS, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
             new NamedDaemonThreadFactory(BRANCH_THREAD_PREFIX));
@@ -64,52 +64,111 @@ final class RuntimeConcurrentNodeRunner {
         void clear();
     }
 
+    static int currentBranchExecutionDepth() {
+        Integer depth = BRANCH_EXECUTION_DEPTH.get();
+        return depth == null ? 0 : Math.max(0, depth);
+    }
+
+    private static <T> T runWithBranchDepth(int childDepth, Callable<T> action) throws Exception {
+        Integer previous = BRANCH_EXECUTION_DEPTH.get();
+        BRANCH_EXECUTION_DEPTH.set(childDepth);
+        try {
+            return action.call();
+        } finally {
+            if (previous == null || previous <= 0) {
+                BRANCH_EXECUTION_DEPTH.remove();
+            } else {
+                BRANCH_EXECUTION_DEPTH.set(previous);
+            }
+        }
+    }
+
+    private static <T> List<T> runSequential(List<Callable<T>> tasks) {
+        List<T> results = new ArrayList<>(tasks.size());
+        for (Callable<T> task : tasks) {
+            results.add(callUnchecked(task));
+        }
+        return results;
+    }
+
     /** Runs every task with at most {@code concurrency} in flight; results keep task order. */
     <T> List<T> runAll(List<Callable<T>> tasks, int concurrency) {
         if (tasks.isEmpty()) return List.of();
-        // Nested fan-out from a branch worker runs serially: the waiting worker must never queue behind itself.
-        boolean nested = Thread.currentThread().getName().startsWith(BRANCH_THREAD_PREFIX);
+        // Nested fan-out (including inside a TIMEOUT_POOL timer thread) runs serially so workers never deadlock waiting on POOL.
+        int parentDepth = currentBranchExecutionDepth();
+        boolean nested = parentDepth > 0 || Thread.currentThread().getName().startsWith(BRANCH_THREAD_PREFIX);
         if (concurrency <= 1 || tasks.size() == 1 || nested) {
-            List<T> results = new ArrayList<>(tasks.size());
-            for (Callable<T> task : tasks) results.add(callUnchecked(task));
-            return results;
+            return runSequential(tasks);
         }
+        int childDepth = parentDepth + 1;
         List<Object> captured = captureAll();
         Semaphore permits = new Semaphore(concurrency);
         List<CompletableFuture<T>> futures = new ArrayList<>(tasks.size());
-        for (Callable<T> task : tasks) {
-            try {
-                permits.acquire();
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("RUNTIME_GRAPH_CANCELLED", ex);
-            }
-            CompletableFuture<T> future = new CompletableFuture<>();
-            POOL.execute(() -> {
+        List<Future<?>> workerTasks = new ArrayList<>(tasks.size());
+        try {
+            for (Callable<T> task : tasks) {
                 try {
-                    future.complete(withScopes(captured, task));
-                } catch (Throwable error) {
-                    future.completeExceptionally(error);
-                } finally {
-                    permits.release();
+                    permits.acquire();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("RUNTIME_GRAPH_CANCELLED", ex);
                 }
-            });
-            futures.add(future);
-        }
-        List<T> results = new ArrayList<>(futures.size());
-        for (CompletableFuture<T> future : futures) {
-            try {
-                results.add(future.get());
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("RUNTIME_GRAPH_CANCELLED", ex);
-            } catch (ExecutionException ex) {
-                Throwable cause = ex.getCause() == null ? ex : ex.getCause();
-                if (cause instanceof RuntimeException runtime) throw runtime;
-                throw new IllegalStateException(cause);
+                CompletableFuture<T> future = new CompletableFuture<>();
+                futures.add(future);
+                try {
+                    workerTasks.add(submitTracked(captured, task, childDepth, future, permits));
+                } catch (RuntimeException submitEx) {
+                    permits.release();
+                    future.cancel(true);
+                    throw submitEx;
+                }
+            }
+            List<T> results = new ArrayList<>(futures.size());
+            for (CompletableFuture<T> future : futures) {
+                try {
+                    results.add(future.get());
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("RUNTIME_GRAPH_CANCELLED", ex);
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause() == null ? ex : ex.getCause();
+                    if (cause instanceof RuntimeException runtime) throw runtime;
+                    throw new IllegalStateException(cause);
+                }
+            }
+            return results;
+        } finally {
+            for (CompletableFuture<T> future : futures) {
+                if (!future.isDone()) {
+                    future.cancel(true);
+                }
+            }
+            for (Future<?> workerTask : workerTasks) {
+                if (!workerTask.isDone()) {
+                    workerTask.cancel(true);
+                }
             }
         }
-        return results;
+    }
+
+    private <T> Future<?> submitTracked(List<Object> captured,
+                                        Callable<T> task,
+                                        int childDepth,
+                                        CompletableFuture<T> future,
+                                        Semaphore permits) {
+        return POOL.submit(() -> {
+            try {
+                if (future.isCancelled()) {
+                    return;
+                }
+                T value = runWithBranchDepth(childDepth, () -> withScopes(captured, task));
+                future.complete(value);
+            } catch (Throwable error) {
+                future.completeExceptionally(error);
+            } finally {
+                permits.release();
+            }
+        });
     }
 
     /**
@@ -117,12 +176,13 @@ final class RuntimeConcurrentNodeRunner {
      * {@code onTimeout} supplies the result; the abandoned worker keeps running against its own copies only.
      */
     <T> T runWithTimeout(Callable<T> task, long timeoutMs, Supplier<T> onTimeout) {
+        int childDepth = currentBranchExecutionDepth() + 1;
         List<Object> captured = captureAll();
         Future<T> future;
         try {
-            future = TIMEOUT_POOL.submit(() -> withScopes(captured, task));
+            future = TIMEOUT_POOL.submit(() -> runWithBranchDepth(childDepth, () -> withScopes(captured, task)));
         } catch (java.util.concurrent.RejectedExecutionException saturated) {
-            return callUnchecked(task);
+            return callUnchecked(() -> runWithBranchDepth(childDepth, task));
         }
         try {
             return future.get(timeoutMs, TimeUnit.MILLISECONDS);
@@ -172,7 +232,7 @@ final class RuntimeConcurrentNodeRunner {
     static final class GuardedEventSink implements RuntimeGraphSpecExecutionEventSink {
         private final RuntimeGraphSpecExecutionEventSink delegate;
         private final Map<String, Object> extraPayload;
-        private final AtomicBoolean closed = new AtomicBoolean(false);
+        private boolean closed = false;
         private final Object lock;
 
         GuardedEventSink(RuntimeGraphSpecExecutionEventSink delegate, Map<String, Object> extraPayload, Object lock) {
@@ -182,7 +242,9 @@ final class RuntimeConcurrentNodeRunner {
         }
 
         void close() {
-            closed.set(true);
+            synchronized (lock) {
+                closed = true;
+            }
         }
 
         private Map<String, Object> payload(Map<String, Object> safePayload) {
@@ -194,44 +256,82 @@ final class RuntimeConcurrentNodeRunner {
 
         @Override
         public void onExecutionEvent(RuntimeExecutionEvent event) {
-            if (closed.get()) return;
-            synchronized (lock) { delegate.onExecutionEvent(event); }
+            synchronized (lock) {
+                if (closed) return;
+                delegate.onExecutionEvent(event);
+            }
         }
 
         @Override
         public void onNodeStarted(String nodeId, String nodeType, String nodeName, Map<String, Object> safePayload) {
-            if (closed.get()) return;
-            synchronized (lock) { delegate.onNodeStarted(nodeId, nodeType, nodeName, payload(safePayload)); }
+            synchronized (lock) {
+                if (closed) return;
+                delegate.onNodeStarted(nodeId, nodeType, nodeName, payload(safePayload));
+            }
+        }
+
+        @Override
+        public void onNodeInputSnapshot(String nodeId, Map<String, Object> state) {
+            synchronized (lock) {
+                if (closed) return;
+                delegate.onNodeInputSnapshot(nodeId, state);
+            }
         }
 
         @Override
         public void onNodeDelta(String nodeId, String nodeType, String text, Map<String, Object> safePayload) {
-            if (closed.get()) return;
-            synchronized (lock) { delegate.onNodeDelta(nodeId, nodeType, text, payload(safePayload)); }
+            synchronized (lock) {
+                if (closed) return;
+                delegate.onNodeDelta(nodeId, nodeType, text, payload(safePayload));
+            }
+        }
+
+        @Override
+        public void onNodeReasoningDelta(String nodeId, String nodeType, String text, Map<String, Object> safePayload) {
+            synchronized (lock) {
+                if (closed) return;
+                delegate.onNodeReasoningDelta(nodeId, nodeType, text, payload(safePayload));
+            }
+        }
+
+        @Override
+        public void onNodeProgress(String nodeId, String nodeType, Map<String, Object> safePayload) {
+            synchronized (lock) {
+                if (closed) return;
+                delegate.onNodeProgress(nodeId, nodeType, payload(safePayload));
+            }
         }
 
         @Override
         public void onNodeCompleted(String nodeId, String nodeType, String nodeName, Map<String, Object> safePayload) {
-            if (closed.get()) return;
-            synchronized (lock) { delegate.onNodeCompleted(nodeId, nodeType, nodeName, payload(safePayload)); }
+            synchronized (lock) {
+                if (closed) return;
+                delegate.onNodeCompleted(nodeId, nodeType, nodeName, payload(safePayload));
+            }
         }
 
         @Override
         public void onNodeWaiting(String nodeId, String nodeType, String nodeName, Map<String, Object> safePayload) {
-            if (closed.get()) return;
-            synchronized (lock) { delegate.onNodeWaiting(nodeId, nodeType, nodeName, payload(safePayload)); }
+            synchronized (lock) {
+                if (closed) return;
+                delegate.onNodeWaiting(nodeId, nodeType, nodeName, payload(safePayload));
+            }
         }
 
         @Override
         public void onNodeFailed(String nodeId, String nodeType, String nodeName, Map<String, Object> safePayload) {
-            if (closed.get()) return;
-            synchronized (lock) { delegate.onNodeFailed(nodeId, nodeType, nodeName, payload(safePayload)); }
+            synchronized (lock) {
+                if (closed) return;
+                delegate.onNodeFailed(nodeId, nodeType, nodeName, payload(safePayload));
+            }
         }
 
         @Override
         public void onExecutionCancelled(Map<String, Object> safePayload) {
-            if (closed.get()) return;
-            synchronized (lock) { delegate.onExecutionCancelled(payload(safePayload)); }
+            synchronized (lock) {
+                if (closed) return;
+                delegate.onExecutionCancelled(payload(safePayload));
+            }
         }
     }
 

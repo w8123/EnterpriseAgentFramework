@@ -52,7 +52,7 @@ class KnowledgeCombinedPublicationIT {
                 var transactionManager = new DataSourceTransactionManager(source);
                 var executions = KnowledgeIndexTestSupport.executions(session, transactionManager);
                 var metadata = new MetadataPersistStep(bases, files, chunks, new com.fasterxml.jackson.databind.ObjectMapper(),
-                        new DocumentImportPublicationGuard(jobs, executions, org.mockito.Mockito.mock(com.enterprise.ai.service.impl.KnowledgeFileDeletionService.class), org.mockito.Mockito.mock(com.enterprise.ai.service.impl.KnowledgeFileReadAccessService.class)));
+                        new DocumentImportPublicationGuard(jobs, executions, org.mockito.Mockito.mock(com.enterprise.ai.service.impl.KnowledgeFileDeletionService.class)));
                 var current = context(collection, "current", "当前发布正文");
                 var stale = context(collection, "stale", "旧执行正文");
                 var vectorStep = new VectorStoreStep(vectors, executions);
@@ -75,13 +75,8 @@ class KnowledgeCombinedPublicationIT {
                 assertEquals(2, vectors.search(rawQuery).size());
                 var embedding = mock(com.enterprise.ai.embedding.EmbeddingService.class);
                 when(embedding.embed(anyString(), anyString())).thenReturn(List.of(1.0f, 0.0f));
-                // Publication verification substitutes authorization; its own real-DB cases cover permission lifecycle.
-                var authorization = mock(com.enterprise.ai.retrieval.KnowledgeRetrievalAuthorization.class);
-                when(authorization.capture(any())).thenReturn(new com.enterprise.ai.security.FileAccessSnapshot("actor", Map.of(
-                        1L, new com.enterprise.ai.security.FileAccessSnapshot.Grant(1L, "a".repeat(32), 1L, "b".repeat(32), 1L, "file", collection))));
-                when(authorization.retain(any(), anyList())).thenAnswer(inv -> inv.getArgument(1));
                 var core = new KnowledgeRetrievalCore(new DefaultKnowledgeRetrievalEngine(new KnowledgeBaseLookup(bases), files, chunks,
-                        mock(KnowledgeHitLogRepository.class), embedding, mock(com.enterprise.ai.client.ModelServiceClient.class), vectors, authorization), authorization);
+                        mock(KnowledgeHitLogRepository.class), embedding, mock(com.enterprise.ai.client.ModelServiceClient.class), vectors));
                 var request = KnowledgeRetrievalCoreRequest.builder().knowledgeBaseCodes(List.of("business-kb")).query("正文")
                         .searchMode("vector").topK(5).scoreThreshold(0.1f).rerankEnabled(false).recordHit(false).build();
                 assertTrue(core.retrieve(request).getItems().isEmpty());

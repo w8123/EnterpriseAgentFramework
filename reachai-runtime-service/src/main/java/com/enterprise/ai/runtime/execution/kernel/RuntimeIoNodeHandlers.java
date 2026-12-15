@@ -41,6 +41,8 @@ final class RuntimeIoNodeHandlers {
             "scoreFilteredCandidateCount",
             "topKTruncatedCandidateCount",
             "returnedCandidateCount",
+            "queryVariantCount",
+            "contextWindowChunks",
             "returnedHitCount",
             "returnedContentChars",
             "contentTruncatedCount",
@@ -57,6 +59,7 @@ final class RuntimeIoNodeHandlers {
     private final WorkflowHttpClient httpClient;
     private final RuntimeNodeValueResolver valueResolver;
     private volatile RuntimeWorkflowFileResolver workflowFileResolver;
+    private volatile RuntimeModelUsageTap modelUsage;
 
     RuntimeIoNodeHandlers(ObjectMapper objectMapper,
                           RuntimeKnowledgeRetrievalClient knowledgeClient,
@@ -70,6 +73,10 @@ final class RuntimeIoNodeHandlers {
 
     void setWorkflowFileResolver(RuntimeWorkflowFileResolver workflowFileResolver) {
         this.workflowFileResolver = workflowFileResolver;
+    }
+
+    void setModelUsage(RuntimeModelUsageTap modelUsage) {
+        this.modelUsage = modelUsage;
     }
 
     RuntimeGraphSpecExecutionResult executeKnowledgeRetrieval(GraphSpec.Node node,
@@ -124,6 +131,10 @@ final class RuntimeIoNodeHandlers {
         List<RuntimeKnowledgeRetrievalClient.MetadataFilter> metadataFilters =
                 parseMetadataFilters(config.get("metadataFilters"), context);
         String metadataFilterLogic = "OR".equalsIgnoreCase(text(config.get("metadataFilterLogic"))) ? "OR" : "AND";
+        Integer contextWindowChunks = config.get("contextWindowChunks") == null
+                || String.valueOf(config.get("contextWindowChunks")).isBlank()
+                ? null : Math.max(0, Math.min(3, intValue(config.get("contextWindowChunks"), 0)));
+        List<String> extraQueries = resolveExpandedQueries(query, config, context);
         try {
             KnowledgeRetrievalResult result = knowledgeClient.retrieve(KnowledgeRetrievalRequest.builder()
                     .query(query)
@@ -139,6 +150,8 @@ final class RuntimeIoNodeHandlers {
                     .rerankEnabled(rerankRequested)
                     .metadataFilters(metadataFilters.isEmpty() ? null : metadataFilters)
                     .metadataFilterLogic(metadataFilters.isEmpty() ? null : metadataFilterLogic)
+                    .queries(extraQueries.isEmpty() ? null : extraQueries)
+                    .contextWindowChunks(contextWindowChunks)
                     .build());
             if (cancel.isCancelled()) {
                 return cancelled(node.getId(), "KNOWLEDGE_RETRIEVAL");
@@ -169,6 +182,12 @@ final class RuntimeIoNodeHandlers {
                     ? Map.of() : sanitizeKnowledgeDiagnostics(data.getDiagnostics());
             Map<String, Object> structured = new LinkedHashMap<>();
             structured.put("query", query);
+            if (!extraQueries.isEmpty()) {
+                structured.put("rewrittenQueries", extraQueries);
+            }
+            if (contextWindowChunks != null && contextWindowChunks > 0) {
+                structured.put("contextWindowChunks", contextWindowChunks);
+            }
             structured.put("hits", hitMaps);
             structured.put("hitCount", hitMaps.size());
             structured.put("total", hitMaps.size());
@@ -255,6 +274,13 @@ final class RuntimeIoNodeHandlers {
         return out;
     }
 
+    private List<String> resolveExpandedQueries(String primaryQuery,
+                                                Map<String, Object> config,
+                                                Map<String, Object> context) {
+        return RuntimeKnowledgeQueryRewriter.expand(
+                primaryQuery, config, context, valueResolver, this.modelUsage, objectMapper);
+    }
+
     RuntimeGraphSpecExecutionResult executeHttpRequest(GraphSpec.Node node,
                                                        RuntimeNodeExecutionContext execution) {
         Map<String, Object> context = execution.variables();
@@ -312,6 +338,10 @@ final class RuntimeIoNodeHandlers {
         Map<String, Object> metadata = nodeMetadata(node, "HTTP_REQUEST");
         metadata.put("traceSummary", result.traceSummary());
         metadata.put("retryableFailure", result.retryableFailure());
+        if (isDispatchedWriteHttpRequest(method, result)) {
+            metadata.put("nonRecoverableWrite", true);
+            metadata.put("sideEffectCommitted", true);
+        }
         if (!result.success()) {
             metadata.put("structuredOutput", result.structuredOutput());
             return new RuntimeGraphSpecExecutionResult(
@@ -339,6 +369,23 @@ final class RuntimeIoNodeHandlers {
             answer = "statusCode=" + result.statusCode();
         }
         return success(node, "HTTP_REQUEST", answer, metadata);
+    }
+
+    private static boolean isDispatchedWriteHttpRequest(String method, HttpExecutionResult result) {
+        if (result == null || !StringUtils.hasText(method)) {
+            return false;
+        }
+        String normalizedMethod = method.trim().toUpperCase(Locale.ROOT);
+        if (!Set.of("POST", "PUT", "PATCH", "DELETE").contains(normalizedMethod)) {
+            return false;
+        }
+        if (result.success() || result.statusCode() > 0) {
+            return true;
+        }
+        String code = result.code();
+        return "RUNTIME_HTTP_TIMEOUT".equals(code)
+                || "RUNTIME_HTTP_RESPONSE_TOO_LARGE".equals(code)
+                || "RUNTIME_HTTP_FAILED".equals(code);
     }
 
     boolean allowsAutomaticHttpRetry(GraphSpec.Node node) {

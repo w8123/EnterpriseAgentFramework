@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import {
   ArrowRight,
+  Box,
   ChatDotRound,
   CircleCheckFilled,
   Connection,
@@ -19,11 +20,13 @@ import AgentRecentActivity from '@/components/agent/AgentRecentActivity.vue'
 import type { AgentA2aRemoteBindingConfig, AgentWorkflowToolConfig } from '@/types/agent'
 import type { AgentSkillBindingConfig } from '@/types/skill'
 
-type ConfigSection = 'basic' | 'decision' | 'workflows' | 'knowledge' | 'remote' | 'skills'
+import type { AgentConfigSection } from '@/views/agent/edit/useAgentEditor'
 
 const props = defineProps<{
   modelName: string
   systemPrompt: string
+  businessSummary: string
+  businessManagedByCode: boolean
   workflowTools: AgentWorkflowToolConfig[]
   /** 以知识问答 Workflow 接入的知识库，不计入 workflowTools。 */
   knowledgeTools?: AgentWorkflowToolConfig[]
@@ -32,6 +35,8 @@ const props = defineProps<{
   canEvaluate?: boolean
   remoteAgents: AgentA2aRemoteBindingConfig[]
   skills: AgentSkillBindingConfig[]
+  sandboxEnabled?: boolean
+  sandboxLabel?: string
   activeVersionNo?: number | null
   draftVersionNo?: number | null
   projectLabel: string
@@ -41,7 +46,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  'edit-section': [section: ConfigSection]
+  'edit-section': [section: AgentConfigSection]
   'edit-prompt': []
   advanced: []
   'add-workflow': []
@@ -133,6 +138,16 @@ function riskClass(value?: string) {
             </div>
           </button>
         </div>
+      </WorkbenchPanel>
+
+      <WorkbenchPanel class="overview-panel" title="业务能力" density="compact">
+        <template #actions>
+          <el-button v-if="!props.businessManagedByCode" link type="primary" @click="emit('edit-section', 'business')">
+            {{ props.canWrite ? '管理' : '查看' }}
+            <el-icon class="el-icon--right"><ArrowRight /></el-icon>
+          </el-button>
+        </template>
+        <span class="business-summary">{{ props.businessSummary }}</span>
       </WorkbenchPanel>
 
       <WorkbenchPanel
@@ -237,6 +252,14 @@ function riskClass(value?: string) {
               @click="emit('add-skill')"
             >添加 <el-icon class="el-icon--right"><ArrowRight /></el-icon></el-button>
             <el-button v-else link type="primary" @click="emit('edit-section', 'skills')">查看 <el-icon class="el-icon--right"><ArrowRight /></el-icon></el-button>
+          </div>
+          <div class="collaboration-summary-item">
+            <span class="summary-icon"><el-icon><Box /></el-icon></span>
+            <div class="collaboration-copy">
+              <strong>沙箱执行</strong>
+              <span>{{ props.sandboxEnabled ? `已启用（${props.sandboxLabel || '沙箱'}）` : '未启用' }}</span>
+            </div>
+            <el-button link type="primary" @click="emit('edit-section', 'sandbox')">配置 <el-icon class="el-icon--right"><ArrowRight /></el-icon></el-button>
           </div>
         </div>
       </WorkbenchPanel>
@@ -351,6 +374,12 @@ function riskClass(value?: string) {
 .prompt-summary:hover strong,
 .prompt-summary:focus-visible strong {
   color: var(--brand-active);
+}
+
+.business-summary {
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .prompt-summary:focus-visible {

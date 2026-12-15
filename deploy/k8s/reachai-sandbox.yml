@@ -1,0 +1,112 @@
+# 可选独立轻量沙箱插件（承载 SANDBOX_REVIEWED Agent Skill 脚本与 Workflow Python CODE 节点）。
+# 不需要脚本沙箱的环境无需部署本清单（Runtime 默认 REACHAI_SKILL_SANDBOX_BACKEND=disabled）。
+#
+# 安全基线：
+# - 非 root（65532:65532）、只读根文件系统、丢弃全部 Linux Capabilities、不挂载 ServiceAccount Token；
+# - 配套 NetworkPolicy 拒绝全部出站流量（Egress: []），仅允许 reachai-runtime-service 入站访问 TCP 18608。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reachai-sandbox
+  labels:
+    app: reachai-sandbox
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: reachai-sandbox
+  template:
+    metadata:
+      labels:
+        app: reachai-sandbox
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sandbox
+          image: ghcr.io/w8123/reachai-sandbox-full:latest
+          ports:
+            - containerPort: 18608
+          env:
+            - name: REACHAI_SANDBOX_PORT
+              value: "18608"
+            - name: REACHAI_SANDBOX_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ai-secrets
+                  key: reachai-sandbox-secret
+            - name: REACHAI_SANDBOX_ALLOWED_RUNTIMES
+              value: "python,node,shell"
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+              ephemeral-storage: "512Mi"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+              ephemeral-storage: "2Gi"
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 18608
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 18608
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          volumeMounts:
+            - name: sandbox-tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: sandbox-tmp
+          emptyDir:
+            sizeLimit: "512Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: reachai-sandbox
+spec:
+  selector:
+    app: reachai-sandbox
+  ports:
+    - port: 18608
+      targetPort: 18608
+  type: ClusterIP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: reachai-sandbox-isolation
+spec:
+  podSelector:
+    matchLabels:
+      app: reachai-sandbox
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: reachai-runtime-service
+      ports:
+        - protocol: TCP
+          port: 18608
+  egress: []

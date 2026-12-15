@@ -60,12 +60,7 @@ export default defineConfig(({ command }) => {
           proxy.on('proxyReq', forwardDevOrigin)
         },
       },
-      /** Knowledge console routes go through Control, which checks the platform session. */
-      '/ai': {
-        target: process.env.VITE_CONTROL_API_TARGET || 'http://localhost:18603',
-        changeOrigin: true,
-      },
-      /** reachai-control-service：统一收口 /api，避免前端直连 Runtime/Capability 内部服务 */
+      /** reachai-control-service：统一收口 /api，避免前端直连 Runtime/Capability/Knowledge 内部服务 */
       '/api': {
         target: process.env.VITE_CONTROL_API_TARGET || 'http://localhost:18603',
         changeOrigin: true,

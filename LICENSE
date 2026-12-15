@@ -1,3 +1,299 @@
+ReachAI Open Source License
+Copyright (c) 2026 w8123
+
+================================================================================
+PART I: REACHAI ADDITIONAL COMMERCIAL TERMS & SDK EXEMPTION
+第一部分：ReachAI 商业附加条款与客户端接入 SDK 豁免声明
+================================================================================
+
+Except for the Client Integration SDKs listed in Section B below (which are
+licensed separately under the MIT License) and third-party components noted in
+THIRD_PARTY_NOTICES files, the ReachAI platform services, management console,
+workers, deployment artifacts, and documentation in this repository
+(collectively, the "Software") are licensed under the Apache License,
+Version 2.0 (set forth in Part II), subject to the Additional Commercial Terms
+in Section A below. In the event of any conflict between the Apache License,
+Version 2.0 and these Additional Commercial Terms, these Additional Commercial
+Terms shall prevail.
+
+除下方 B 节所列的客户端接入 SDK（独立适用宽松的 MIT 协议）以及第三方声明文件记录的组件外，
+本仓库中的 ReachAI 平台服务端、管理工作台、执行器、部署制品及相关文档（统称“本软件”）
+均基于第二部分的 Apache License 2.0 授权，并同时受下方 A 节“商业附加条款”约束。
+若 Apache License 2.0 与本商业附加条款存在冲突，以本商业附加条款为准。
+
+--------------------------------------------------------------------------------
+A. Additional Commercial Terms (商业附加条款)
+--------------------------------------------------------------------------------
+
+You are granted the rights under the Apache License, Version 2.0 to deploy,
+audit, modify, and use the Software free of charge for your own internal
+business operations, strictly subject to all of the following conditions:
+
+您可以在遵守以下全部前提条件的基础上，免费部署、审计、修改并在您所在组织内部自用本软件：
+
+1. No Unauthorized SaaS or Third-Party Commercial Delivery
+   (禁止未经授权的托管云服务与第三方商业交付)
+   Without a separate written commercial license from the Copyright Holder, you
+   may NOT:
+   (a) offer, host, or provide the Software (or any modified or derivative work
+       thereof) to third parties as a hosted, managed, or multi-tenant service
+       (including SaaS, PaaS, or commercial API/MCP hosting); or
+   (b) sell, sublicense, bundle, embed, distribute, or deliver the Software (or
+       any modified or derivative work thereof) to third-party clients or
+       end-customers as part of a commercial software product, paid industry
+       solution, or paid system integration, consulting, outsourcing, or
+       implementation project.
+
+   未经版权所有人另行签署书面商业授权，您不得：
+   (a) 将本软件（或其修改版、衍生作品）作为托管服务、云服务或多租户平台（SaaS / PaaS 等）
+       向第三方提供；或
+   (b) 将本软件（或其修改版、衍生作品）打包、嵌入、分发或作为商业软件产品、付费行业解决
+       方案、付费定制开发 / 系统集成 / 实施外包项目的一部分交付给第三方客户。
+
+2. Branding, Logo & Attribution Preservation
+   (禁止未经授权的白标 OEM 与品牌标识移除)
+   Without a separate written commercial license (such as White-Label / OEM
+   Authorization) from the Copyright Holder, you may NOT remove, hide, obscure,
+   alter, or replace any "ReachAI" product names, logos, trademarks, watermarks,
+   or copyright notices displayed in the management console, login pages,
+   employee portals, or embedded business-page assistant interfaces.
+
+   未经版权所有人书面商业授权（如白标 / OEM 授权），您不得移除、隐藏、遮挡、修改或替换
+   管理工作台、登录页、员工个人页及嵌入式业务页面助手界面中展示的“ReachAI”名称、Logo、
+   商标、水印或版权标识。
+
+3. Authorization & Control Mechanism Integrity
+   (禁止篡改或绕过授权与配额校验机制)
+   Without a separate written commercial license from the Copyright Holder, you
+   may NOT remove, disable, modify, comment out, spoof, bypass, or otherwise
+   circumvent any license key verification, digital signature check, edition
+   gate, authorization check, or quota control mechanism present in the
+   Software.
+
+   未经版权所有人书面商业授权，您不得移除、禁用、修改、注释、伪造、跳过或以其他任何方式
+   绕过本软件中包含的许可证密钥（License Key）校验、签名验证、版本功能门禁或配额控制逻辑。
+
+For commercial licensing (including Multi-Project Delivery Authorization,
+White-Label / OEM Authorization, Enterprise Quotas, and Official Consulting),
+please contact the Copyright Holder via the official channels listed in
+README.md.
+
+如需获取商业授权（包括多项目交付授权、白标 OEM 授权、企业规模化授权及原厂咨询服务），
+请通过仓库 README.md 公示的官方渠道联系版权所有人。
+
+--------------------------------------------------------------------------------
+B. Client Integration SDK Exemption (客户端接入 SDK 豁免声明 — 独立适用 MIT 协议)
+--------------------------------------------------------------------------------
+
+To ensure zero license contamination and unrestricted integration with your own
+proprietary or open-source business systems, the following client integration
+SDK modules, page bridge client scripts, and integration examples in this
+repository are licensed separately under the permissive MIT License (set forth
+in Part III) and are NOT subject to the Additional Commercial Terms in
+Section A:
+
+为保障企业自有业务系统（无论闭源或开源）在接入时零协议传染、零商业附加限制，本仓库以下
+客户端接入 SDK 目录、页面桥接前端 SDK 及接入示例独立适用第三部分的宽松 MIT 许可证，不受
+上述 A 节商业附加条款约束：
+
+- reachai-capability-sdk/
+- reachai-spring-boot2-starter/
+- reachai-workflow-jvm/
+- reachai-dotnet/
+- reachai-python/
+- reachai-node/
+- reachai-go/
+- reachai-php/
+- ai-admin-front/src/sdk/
+- examples/
+
+
+================================================================================
+PART II: APACHE LICENSE, VERSION 2.0
+================================================================================
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+
+================================================================================
+PART III: MIT LICENSE (APPLICABLE TO CLIENT INTEGRATION SDKS IN PART I.B)
+================================================================================
+
 MIT License
 
 Copyright (c) 2026 w8123

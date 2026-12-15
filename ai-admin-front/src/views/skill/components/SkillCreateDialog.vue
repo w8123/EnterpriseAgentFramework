@@ -6,7 +6,7 @@ import { LiquidGlassButton, LiquidGlassInput, LiquidGlassSelect } from '@/compon
 import { authorAgentSkill } from '@/api/skill'
 import type { AgentSkillImportResult } from '@/types/skill'
 import type { ScanProject } from '@/types/scanProject'
-import { buildSkillTemplate } from '../skillInstallGuide'
+import { buildSkillTemplate } from '../skillPackageHelpers'
 
 const props = defineProps<{
   modelValue: boolean
@@ -137,7 +137,7 @@ async function submit() {
             <el-option label="私有（仅自己可见）" value="PRIVATE" />
             <el-option label="项目（本项目员工与 Agent 可用）" value="PROJECT" />
             <el-option label="共享（全平台内部可用）" value="SHARED" :disabled="!canImportSharedOrPublic" />
-            <el-option label="公开（支持免登直链安装）" value="PUBLIC" :disabled="!canImportSharedOrPublic" />
+            <el-option label="公开（全平台可见）" value="PUBLIC" :disabled="!canImportSharedOrPublic" />
           </LiquidGlassSelect>
         </el-form-item>
         <el-form-item v-if="form.visibility === 'PROJECT'" label="所属项目" required>

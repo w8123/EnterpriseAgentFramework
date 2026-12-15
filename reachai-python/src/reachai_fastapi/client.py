@@ -72,9 +72,18 @@ class RegistryClient:
                     raise RuntimeError("enrollment outcome uncertain; recover credentials before retrying")
                 # Persist before sending: a lost response or crash must never replay a one-time token.
                 await self.store.mark_enrollment_started()
-            body = {"projectCode": self.options.project_code, "name": self.options.project_name or self.options.project_code,
-                    "environment": self.options.environment, "visibility": "PRIVATE", "baseUrl": self.options.base_url,
-                    "contextPath": self.options.context_path, "appKey": self.credentials.app_key if self.credentials else None}
+            body: dict[str, Any] = {
+                "projectCode": self.options.project_code,
+                "name": self.options.project_name or self.options.project_code,
+                "environment": self.options.environment,
+                "visibility": "PRIVATE",
+                "baseUrl": self.options.base_url,
+                "contextPath": self.options.context_path,
+                "appKey": self.credentials.app_key if self.credentials else None,
+            }
+            origins = [o.strip() for o in self.options.allowed_origins if isinstance(o, str) and o.strip()]
+            if origins:
+                body["allowedOrigins"] = origins
             response = await self.post("/api/registry/projects/register", body, enrollment=enrollment)
             response = response.get("data", response)
             if not isinstance(response, dict) or response.get("projectCode") != self.options.project_code:

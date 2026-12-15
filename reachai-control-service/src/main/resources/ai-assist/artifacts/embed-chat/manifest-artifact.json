@@ -4,7 +4,7 @@
   "version": "1.0.0-SNAPSHOT",
   "format": "npm-tarball",
   "filename": "reachai-embed-chat-1.0.0-SNAPSHOT.tgz",
-  "integritySha256": "b8a341443da8305061f511abec0a8d6f330d310fc7cd01bf5889f1f33832f1eb",
+  "integritySha256": "47c5efb2cc2e19d0e49b161789960248959d496ce85cc93ae8732fa8b3c7b02f",
   "downloadUrlTemplate": "/api/ai-assist/artifacts/embed-chat/{version}.tgz",
   "artifactPathWithinSkill": "reachai-onboarding/artifacts/reachai-embed-chat-1.0.0-SNAPSHOT.tgz",
   "installScriptWithinSkill": "reachai-onboarding/scripts/install-embed-chat.mjs",

@@ -122,6 +122,21 @@ public final class RuntimeExecutionEventBridgeSink implements RuntimeGraphSpecEx
     }
 
     @Override
+    public void onNodeReasoningDelta(String nodeId,
+                                     String nodeType,
+                                     String text,
+                                     Map<String, Object> safePayload) {
+        delegate.onNodeReasoningDelta(nodeId, nodeType, text, safePayload);
+    }
+
+    @Override
+    public void onNodeProgress(String nodeId,
+                               String nodeType,
+                               Map<String, Object> safePayload) {
+        delegate.onNodeProgress(nodeId, nodeType, safePayload);
+    }
+
+    @Override
     public void onNodeCompleted(String nodeId,
                                 String nodeType,
                                 String nodeName,

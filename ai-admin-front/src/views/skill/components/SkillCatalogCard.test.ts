@@ -33,7 +33,7 @@ describe('Skill catalog card', () => {
     expect(wrapper.text()).not.toContain('可绑定')
   })
 
-  it('opens once from its native title button or card surface and supports public direct-link quick copy', async () => {
+  it('opens once from its native title button or card surface', async () => {
     const publicSkill: AgentSkillSummary = {
       ...skill,
       visibility: 'PUBLIC',
@@ -48,8 +48,6 @@ describe('Skill catalog card', () => {
     expect(button.attributes('aria-label')).toBe('查看 Writing guidelines 详情')
     await button.trigger('click')
     expect(wrapper.emitted('open')).toEqual([[publicSkill]])
-    await wrapper.get('.skill-card__copy-link').trigger('click')
-    expect(wrapper.emitted('quickCopy')).toEqual([[publicSkill]])
     expect(wrapper.emitted('open')).toHaveLength(1)
   })
 })

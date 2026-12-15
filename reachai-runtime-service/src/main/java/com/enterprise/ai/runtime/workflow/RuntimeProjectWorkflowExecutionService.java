@@ -4,6 +4,7 @@ import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionCancellation
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionEventSink;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutor;
+import com.enterprise.ai.runtime.execution.RuntimeStepExecutionObserver;
 import com.enterprise.ai.runtime.execution.RuntimeInteractionResumeService;
 import com.enterprise.ai.runtime.execution.RuntimeWorkflowApprovalService;
 import com.enterprise.ai.runtime.execution.RuntimeWorkflowInteractionSessionService;
@@ -92,6 +93,7 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
     private volatile RuntimeTraceEvidenceWriter traceEvidence;
     private volatile RuntimeRunLifecycleService runLifecycleService;
     private volatile RuntimeWorkflowConversationService conversationService;
+    private volatile RuntimeWorkflowCheckpointService checkpointService;
 
     private final Map<String, RuntimeWorkflowWebhookDispatcher.CallbackConfig> callbackConfigs =
             Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, true) {
@@ -162,6 +164,11 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
         this.conversationService = conversationService;
     }
 
+    @Autowired(required = false)
+    public void setCheckpointService(RuntimeWorkflowCheckpointService checkpointService) {
+        this.checkpointService = checkpointService;
+    }
+
     private final AtomicInteger asyncThreadSeq = new AtomicInteger(1);
     private final ExecutorService asyncExecutor = new ThreadPoolExecutor(
             4, 32, 60L, TimeUnit.SECONDS,
@@ -199,19 +206,21 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
             String callbackUrl,
             String callbackSecret,
             String webhookFormat,
-            String conversationId) {
+            String conversationId,
+            List<String> interruptBefore,
+            List<String> interruptAfter) {
         public RunRequest(Long projectId, String projectCode, String workflowCode, String workflowId,
                           Long versionId, String message, Map<String, Object> inputs, Long timeoutMs,
                           String actorId) {
             this(projectId, projectCode, workflowCode, workflowId, versionId, message, inputs, timeoutMs, actorId,
-                    null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null);
         }
 
         public RunRequest(Long projectId, String projectCode, String workflowCode, String workflowId,
                           Long versionId, String message, Map<String, Object> inputs, Long timeoutMs,
                           String actorId, String idempotencyKey, String businessKey) {
             this(projectId, projectCode, workflowCode, workflowId, versionId, message, inputs, timeoutMs, actorId,
-                    idempotencyKey, businessKey, null, null, null, null);
+                    idempotencyKey, businessKey, null, null, null, null, null, null);
         }
 
         public RunRequest(Long projectId, String projectCode, String workflowCode, String workflowId,
@@ -219,7 +228,15 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
                           String actorId, String idempotencyKey, String businessKey,
                           String callbackUrl, String callbackSecret, String webhookFormat) {
             this(projectId, projectCode, workflowCode, workflowId, versionId, message, inputs, timeoutMs, actorId,
-                    idempotencyKey, businessKey, callbackUrl, callbackSecret, webhookFormat, null);
+                    idempotencyKey, businessKey, callbackUrl, callbackSecret, webhookFormat, null, null, null);
+        }
+
+        public RunRequest(Long projectId, String projectCode, String workflowCode, String workflowId,
+                          Long versionId, String message, Map<String, Object> inputs, Long timeoutMs,
+                          String actorId, String idempotencyKey, String businessKey,
+                          String callbackUrl, String callbackSecret, String webhookFormat, String conversationId) {
+            this(projectId, projectCode, workflowCode, workflowId, versionId, message, inputs, timeoutMs, actorId,
+                    idempotencyKey, businessKey, callbackUrl, callbackSecret, webhookFormat, conversationId, null, null);
         }
     }
 
@@ -683,6 +700,14 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
         String code = requireProjectCode(projectCode);
         String id = requireExecutionId(executionId);
         ExecutionView tracked = executionStore.findById(code, id).orElse(null);
+        RuntimeWorkflowCheckpointService currentCp = this.checkpointService;
+        if (tracked != null && "WORKFLOW_BREAKPOINT_PAUSED".equals(tracked.code()) && currentCp != null) {
+            String act = request == null || !StringUtils.hasText(request.action())
+                    ? "continue" : request.action().trim().toLowerCase(Locale.ROOT);
+            if (!"cancel".equals(act)) {
+                return currentCp.recover(code, projectId, id, null);
+            }
+        }
         String interactionId = tracked == null ? null : tracked.interactionId();
         RuntimeWorkflowInteractionSessionService.WaitingSessionSummary durable = null;
         if (!StringUtils.hasText(interactionId)) {
@@ -856,10 +881,19 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
 
         RunTraceHandle runTrace = RuntimeProjectWorkflowRunTraceRecorder.beginRunTrace(
                 objectMapper, rootSpans, runLifecycleService, traceId, executionId, target, identity, inputMap, businessKey);
+        RuntimeWorkflowCheckpointService currentCp = this.checkpointService;
+        RuntimeStepExecutionObserver stepObserver = currentCp != null
+                && identity.source() != WorkflowExecutionIdentity.Source.WORKFLOW_EXTERNAL_API
+                ? currentCp.createObserver(
+                        storageScope, executionId, target.workflowId(), target.versionId(),
+                        target.snapshot().graphSpecJson(), 0, null,
+                        request.interruptBefore(), request.interruptAfter(), null)
+                : null;
         RuntimeGraphSpecExecutionResult result;
         try {
             result = graphSpecExecutor.execute(
-                    target.snapshot().graphSpecJson(), inputMap, sink, cancellation, identity);
+                    target.snapshot().graphSpecJson(), inputMap, sink, cancellation, identity,
+                    com.enterprise.ai.runtime.execution.policy.RuntimeEvalExecutionContext.none(), stepObserver);
         } catch (RuntimeException ex) {
             RuntimeProjectWorkflowRunTraceRecorder.finishRunTraceFailure(
                     rootSpans, runLifecycleService, runTrace, "WORKFLOW_EXECUTION_FAILED", ex.getMessage());
@@ -873,6 +907,17 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
                     target.versionId(), "FAILED", false, false, "WORKFLOW_EXECUTION_EMPTY",
                     null, null, null, null, null, null, "Workflow returned no result",
                     startedAt, Instant.now().toString(), idempotencyKey, businessKey);
+        } else if (result.isWaitingUser()
+                && result.metadata() != null
+                && "BREAKPOINT".equals(result.metadata().get("interactionType"))) {
+            String waitingConvId = activeConversation == null ? null : activeConversation.conversationId();
+            view = new ExecutionView(
+                    executionId, traceId, target.projectCode(), target.workflowId(), target.workflowCode(),
+                    target.versionId(), "WAITING_INPUT", true, true, "WORKFLOW_BREAKPOINT_PAUSED",
+                    result.answer(), null, result.nodeId(), result.nodeType(),
+                    result.interactionId(), result.uiRequest(), null,
+                    startedAt, Instant.now().toString(), idempotencyKey, businessKey,
+                    waitingConvId, null);
         } else if (result.isWaitingUser()) {
             if (identity.source() == WorkflowExecutionIdentity.Source.WORKFLOW_EXTERNAL_API) {
                 view = new ExecutionView(

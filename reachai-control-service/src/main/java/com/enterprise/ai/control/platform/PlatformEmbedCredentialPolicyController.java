@@ -78,15 +78,14 @@ public class PlatformEmbedCredentialPolicyController {
                         : "来源不在白名单内"));
 
         List<String> agents = policy == null ? List.of() : readList(policy.get("allowedAgentIdsJson"));
-        Map<?, ?> agent = findAgent(projectCode, agentId);
-        boolean agentAllowed = agents.isEmpty() || agents.contains(agentId)
-                || (agent != null && agents.contains(String.valueOf(agent.get("id"))))
-                || (agent != null && agents.contains(String.valueOf(agent.get("keySlug"))));
+        // Capability checks the exact signed agentId. Runtime aliases only establish availability.
+        boolean agentAllowed = agents.isEmpty() || agents.contains(agentId);
         checks.add(new EmbedReadinessCheck("agentAllowed", policy != null && agentAllowed,
                 agentAllowed ? (agents.isEmpty() ? "业务系统允许嵌入所有 Agent" : "Agent 在允许列表内")
                         : "Agent 不在该业务系统的允许列表内"));
-        checks.add(new EmbedReadinessCheck("agentAvailable", agent != null,
-                agent != null ? "Agent 已启用" : "找不到已启用的 Agent，或 Agent 属于其他项目"));
+        boolean available = agentAvailable(projectCode, agentId);
+        checks.add(new EmbedReadinessCheck("agentAvailable", available,
+                available ? "Agent 已启用" : "找不到已启用的 Agent，或 Agent 属于其他项目"));
 
         boolean corsAllowed = normalizedOrigin != null && originPolicy.allows(normalizedOrigin);
         checks.add(new EmbedReadinessCheck("cors", corsAllowed,
@@ -108,15 +107,13 @@ public class PlatformEmbedCredentialPolicyController {
                 .orElse(null);
     }
 
-    private Map<?, ?> findAgent(String projectCode, String agentId) {
+    private boolean agentAvailable(String projectCode, String agentId) {
         try {
-            ResponseEntity<Object> response = runtimeProxyClient.listAgents(null, projectCode);
-            if (response == null || !response.getStatusCode().is2xxSuccessful()) {
-                return null;
-            }
-            return PlatformEmbedAgentLookup.find(response.getBody(), projectCode, agentId).orElse(null);
+            ResponseEntity<Object> response = runtimeProxyClient.listEmbedAgentIdentities(projectCode, "embed-identity");
+            return response != null && response.getStatusCode().is2xxSuccessful()
+                    && PlatformEmbedAgentLookup.find(response.getBody(), projectCode, agentId).isPresent();
         } catch (RuntimeException ex) {
-            return null;
+            return false;
         }
     }
 

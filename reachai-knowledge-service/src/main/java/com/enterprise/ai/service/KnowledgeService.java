@@ -2,7 +2,6 @@ package com.enterprise.ai.service;
 
 import com.enterprise.ai.domain.dto.*;
 import com.enterprise.ai.domain.entity.KnowledgeBase;
-import com.enterprise.ai.domain.vo.SimilarItem;
 
 import java.util.List;
 
@@ -29,31 +28,24 @@ public interface KnowledgeService {
     List<KnowledgeBase> resolveKnowledgeBases(List<String> codes);
 
     /**
-     * 为 SimilarItem 列表补充 fileName
-     */
-    void enrichFileName(List<SimilarItem> items);
-
-    /**
      * 按文件ID删除知识（向量 + 数据库）
      */
     void deleteByFileId(String knowledgeBaseCode, String fileId);
 
-    // ==================== 知识库 CRUD ====================
+    // ==================== 知识库生命周期 ====================
 
     List<KnowledgeBaseVO> listAll();
 
-    void create(KnowledgeBaseRequest request);
+    KnowledgeBaseVO getByCode(String code);
 
-    void update(KnowledgeBaseRequest request);
+    void create(KnowledgeBaseRequest request);
 
     void deleteByCode(String code);
 
-    // ==================== V2 新增：知识库详情/文件管理/检索测试 ====================
+    // ==================== 内容管理与检索 ====================
 
-    /** 获取知识库下的文件列表 */
     List<FileInfoVO> getFilesByKbCode(String kbCode);
 
-    /** 获取文件的 chunk 列表 */
     List<ChunkVO> getChunksByFileId(String fileId);
 
     List<ChunkVO> listChunks(String kbCode, String keyword, Integer enabled, Integer limit);
@@ -68,13 +60,8 @@ public interface KnowledgeService {
 
     KnowledgeOpsDashboardVO getOpsDashboard(String kbCode);
 
-    /** 按文件ID删除（自动查找所属知识库，同时删除向量） */
     void deleteFileById(String fileId);
 
-    /** 更新知识库 chunk 策略配置 */
-    void updateKbConfig(String kbCode, KbConfigRequest request);
-
-    /** 检索测试（纯检索，不调用LLM） */
     RetrievalTestResponse retrievalTest(RetrievalTestRequest request);
 
     KnowledgeStatsVO getStats(String kbCode);

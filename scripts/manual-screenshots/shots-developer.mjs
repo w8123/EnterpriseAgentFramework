@@ -72,7 +72,7 @@ export const developerShots = [
     await page.getByText('查询产品库存').first().click()
     await settle(page, 2500)
   }),
-  devPage('dev-agent-overview', 'Agent 概览', '/agent', page => openAgent(page)),
+  devPage('dev-agent-overview', 'Agent 配置', '/agent', page => openAgent(page)),
   devPage('dev-agent-embed', 'Agent 的嵌入设置', '/agent', page => openAgent(page, '嵌入')),
   // 芋道的业务方法要求真实员工身份，管理台调试用的是平台账号，调用会被拒绝，所以这里只拍调试页本身。
   devPage('dev-agent-debug', 'Agent 调试', '/agent', async page => {
@@ -84,7 +84,7 @@ export const developerShots = [
     await settle(page, 1200)
   }),
   devPage('dev-ai-connections', '我的 AI 工具接入（平台账号）', '/me/ai-connections', null, 'my'),
-  devPage('dev-page-assistant', '业务页面工作台', '/registry/projects/yudao-erp/page-assistant'),
+  devPage('dev-page-assistant', '页面接入中心', '/registry/projects/yudao-erp/page-assistant'),
   devPage('dev-retrofit', 'AI 改造记录', '/registry/projects/yudao-erp/retrofit-records'),
   devPage('dev-mcp-new', '新建 MCP 服务', '/mcp-hub/publications', async page => {
     await page.getByRole('button', { name: '新建 MCP 服务' }).click()
@@ -98,4 +98,5 @@ export const developerShots = [
     await page.getByRole('button', { name: '新建知识库' }).first().click()
     await settle(page, 1200)
   }),
+  devPage('dev-prompts', '提示词库', '/prompts'),
 ]

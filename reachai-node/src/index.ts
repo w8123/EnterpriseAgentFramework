@@ -4,3 +4,7 @@ export * from './protocol';
 export { createReachRouter } from './express';
 export { BusinessIndexAccessScope, BusinessIndexResolution, type BusinessIndexRequest } from './business-index';
 export * from './workflow';
+export * from './agent';
+export * from './resources';
+export * from './local-runner';
+export * from './eval-trace';

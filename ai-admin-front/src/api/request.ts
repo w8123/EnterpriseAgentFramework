@@ -14,6 +14,29 @@ declare module 'axios' {
   }
 }
 
+export interface ApiBusinessError extends Error {
+  code: number
+  httpStatus: number
+  traceId?: string
+  status?: number
+  response?: {
+    status: number
+    headers?: AxiosResponse['headers']
+    data: Record<string, unknown>
+  }
+}
+
+export function isCanceledRequestError(error: unknown): boolean {
+  if (!error) return false
+  if (axios.isCancel(error)) return true
+  const candidate = error as { code?: unknown; name?: unknown }
+  return (
+    candidate.code === 'ERR_CANCELED'
+    || candidate.name === 'CanceledError'
+    || candidate.name === 'AbortError'
+  )
+}
+
 export function shouldHandlePlatformSessionFailure(error: any): boolean {
   const config = error?.config
   if (!config || config.platformAuthFailure === 'ignore') return false
@@ -54,7 +77,21 @@ function createInstance(baseURL: string, platformSession = false): AxiosInstance
         if (code !== 200 && code !== 0) {
           const msg = typeof res.message === 'string' ? res.message : '请求失败'
           if (response.config.errorFeedback !== 'local') ElMessage.error(msg)
-          return Promise.reject(new Error(msg))
+          const err = new Error(msg) as ApiBusinessError
+          err.code = code
+          err.httpStatus = response.status
+          if (typeof res.traceId === 'string' && res.traceId) {
+            err.traceId = res.traceId
+          }
+          if (typeof code === 'number' && code >= 400 && code < 600) {
+            err.status = code
+            err.response = {
+              status: code,
+              headers: response.headers,
+              data: res,
+            }
+          }
+          return Promise.reject(err)
         }
         if ('data' in res && Object.prototype.hasOwnProperty.call(res, 'data')) {
           response.data = res.data as unknown
@@ -63,6 +100,9 @@ function createInstance(baseURL: string, platformSession = false): AxiosInstance
       return response as AxiosResponse<ApiResult>
     },
     (error) => {
+      if (isCanceledRequestError(error)) {
+        return Promise.reject(error)
+      }
       if (error?.config?.platformAuthFailure === 'ignore') {
         return Promise.reject(error)
       }
@@ -84,16 +124,8 @@ function createInstance(baseURL: string, platformSession = false): AxiosInstance
   return instance
 }
 
-/**
- * Knowledge / Retrieval console routes under /ai. Control attests the platform session and
- * forwards them to reachai-knowledge-service, so they carry the same CSRF header as /api.
- */
-const textRequest = createInstance(import.meta.env.VITE_API_BASE_URL || '/ai', true)
-
 /** Platform Control public API/BFF (current reachai-control-service): /api prefix. */
 export const controlRequest = createInstance('', true)
 
 /** Model console routes under /model, guarded by Control before reaching reachai-model-service. */
 export const modelRequest = createInstance('/model', true)
-
-export default textRequest

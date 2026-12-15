@@ -21,6 +21,23 @@ import static org.mockito.Mockito.when;
 class RuntimeWorkflowReleaseValidationServiceTest {
 
     @Test
+    void releaseChecksNestedLlmReferencesAgainstWorkflowOwner() {
+        var control = mock(RuntimeControlCatalogClient.class);
+        var workflow = workflow("""
+                {"entryNodeId":"ask","exitNodeIds":["ask"],"nodes":[
+                 {"id":"ask","type":"LLM","config":{"llmConfig":{
+                    "modelInstanceId":"m1","userPrompt":"{{prompt:orders@v3}}"}}}],"edges":[]}
+                """);
+        workflow.setProjectId(7L);
+        var validator = service(control);
+        assertTrue(hasError(validator.validate(workflow), "GRAPH_LLM_PROMPT_REFERENCE_INVALID"));
+        when(control.resolvePrompts(new RuntimeControlCatalogClient.PromptRequest(7L,
+                List.of(new RuntimeControlCatalogClient.PromptReference("orders", 3)))))
+                .thenReturn(List.of(new RuntimeControlCatalogClient.PromptFragment("orders", 3, "订单规则")));
+        assertFalse(hasError(validator.validate(workflow), "GRAPH_LLM_PROMPT_REFERENCE_INVALID"));
+    }
+
+    @Test
     void humanApprovalRequiresExplicitApprovedEdge() {
         RuntimeWorkflowDefinitionEntity workflow = workflow("""
                 {"schemaVersion":2,"entryNodeId":"approval","exitNodeIds":["done"],
@@ -319,7 +336,7 @@ class RuntimeWorkflowReleaseValidationServiceTest {
         RuntimeWorkflowReleaseValidationService service = service(mock(RuntimeControlCatalogClient.class));
         RuntimeWorkflowDefinitionEntity workflow = workflow("""
                 {
-                  "nodes":[{"id":"ask","type":"INTERACTION","config":{"mode":"review_edit"}}],
+                  "nodes":[{"id":"ask","type":"INTERACTION","config":{"mode":"custom"}}],
                   "edges":[],
                   "entryNodeId":"ask",
                   "exitNodeIds":["ask"]
@@ -398,7 +415,7 @@ class RuntimeWorkflowReleaseValidationServiceTest {
     }
 
     @Test
-    void interactionCustomAndReviewEditFailClosed() {
+    void interactionCustomFailsClosedWhileReviewEditValidatesFields() {
         RuntimeWorkflowReleaseValidationService service = openInteractionService();
         RuntimeWorkflowDefinitionEntity badCustom = workflow("""
                 {
@@ -410,7 +427,7 @@ class RuntimeWorkflowReleaseValidationServiceTest {
                   "exitNodeIds":["ask"]
                 }
                 """);
-        RuntimeWorkflowDefinitionEntity reviewEdit = workflow("""
+        RuntimeWorkflowDefinitionEntity reviewEditValid = workflow("""
                 {
                   "nodes":[{"id":"ask","type":"INTERACTION","config":{
                     "interactionType":"REVIEW_EDIT",
@@ -421,9 +438,20 @@ class RuntimeWorkflowReleaseValidationServiceTest {
                   "exitNodeIds":["ask"]
                 }
                 """);
+        RuntimeWorkflowDefinitionEntity reviewEditMissingFields = workflow("""
+                {
+                  "nodes":[{"id":"ask","type":"INTERACTION","config":{
+                    "interactionType":"REVIEW_EDIT"
+                  }}],
+                  "edges":[],
+                  "entryNodeId":"ask",
+                  "exitNodeIds":["ask"]
+                }
+                """);
 
         assertTrue(hasError(service.validate(badCustom), "GRAPH_INTERACTION_CUSTOM_RENDERER_UNSUPPORTED"));
-        assertTrue(hasError(service.validate(reviewEdit), "GRAPH_INTERACTION_TYPE_UNSUPPORTED"));
+        assertTrue(service.validate(reviewEditValid).valid());
+        assertTrue(hasError(service.validate(reviewEditMissingFields), "GRAPH_INTERACTION_FIELDS_REQUIRED"));
     }
 
     @Test

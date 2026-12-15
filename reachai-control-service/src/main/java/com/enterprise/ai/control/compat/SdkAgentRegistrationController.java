@@ -145,6 +145,12 @@ public class SdkAgentRegistrationController {
             }
             item.put("workflows", definition.workflows());
             item.put("skills", snapshots.assembleForAiCodingProject(Map.of("skills", selections), project.projectCode()).get("skills"));
+            if (definition.handoffAgents() != null && !definition.handoffAgents().isEmpty()) {
+                item.put("handoffAgents", definition.handoffAgents());
+            }
+            if (definition.middleware() != null && !definition.middleware().isEmpty()) {
+                item.put("middleware", definition.middleware());
+            }
             byte[] verified = json.writeValueAsBytes(Map.of("projectId", project.projectId(), "agents", List.of(item)));
             String path = "/api/registry/projects/" + project.projectCode() + "/agents/sync";
             var response = runtime.syncAgentDefinitions(project.projectCode(), signer.sign("POST", path,
@@ -196,5 +202,11 @@ public class SdkAgentRegistrationController {
 
     public record Input(String syncId, String source, Boolean apply, List<Definition> agents) {}
     public record Definition(String code, Long revision, String name, String description, String instructions,
-                             String model, String managedExecutor, List<String> workflows, Map<String, String> skills) {}
+                             String model, String managedExecutor, List<String> workflows, Map<String, String> skills,
+                             List<String> handoffAgents, Map<String, Object> middleware) {
+        public Definition(String code, Long revision, String name, String description, String instructions,
+                          String model, String managedExecutor, List<String> workflows, Map<String, String> skills) {
+            this(code, revision, name, description, instructions, model, managedExecutor, workflows, skills, null, null);
+        }
+    }
 }

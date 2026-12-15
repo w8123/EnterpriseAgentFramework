@@ -61,26 +61,34 @@ public class KnowledgeDocumentImportController {
             HttpServletRequest request,
             @RequestParam("file") MultipartFile file,
             @RequestParam("knowledgeBaseCode") String knowledgeBaseCode,
-            @RequestParam(value = "chunkStrategy", defaultValue = "fixed_length") String chunkStrategy,
-            @RequestParam(value = "chunkSize", defaultValue = "500") Integer chunkSize,
-            @RequestParam(value = "chunkOverlap", defaultValue = "50") Integer chunkOverlap,
-            @RequestParam(value = "extraParams", required = false) String extraParamsJson) {
-        return platformSubmit(requireSession(request), file, knowledgeBaseCode, chunkStrategy, chunkSize, chunkOverlap, extraParamsJson);
+            @RequestParam(value = "chunkStrategy", required = false) String chunkStrategy,
+            @RequestParam(value = "chunkSize", required = false) Integer chunkSize,
+            @RequestParam(value = "chunkOverlap", required = false) Integer chunkOverlap) {
+        return platformSubmit(requireSession(request), file, knowledgeBaseCode, chunkStrategy, chunkSize, chunkOverlap);
     }
 
     /** Same scope check, audit and owner call as the page upload; platform AI uploads arrive here with their own file. */
-    ResponseEntity<byte[]> platformSubmit(PlatformAuthenticatedSession actor, MultipartFile file, String knowledgeBaseCode,
-                                          String chunkStrategy, Integer chunkSize, Integer chunkOverlap, String extraParamsJson) {
+    ResponseEntity<byte[]> platformSubmit(PlatformAuthenticatedSession actor,
+                                          MultipartFile file,
+                                          String knowledgeBaseCode,
+                                          String chunkStrategy,
+                                          Integer chunkSize,
+                                          Integer chunkOverlap) {
         String code = requiredIdentifier(knowledgeBaseCode, "knowledgeBaseCode", 64);
         ResourceScope scope = authorizeScope(actor, WRITE_PERMISSION,
                 KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT
                         + "/knowledge-bases/" + encode(code) + "/scope");
         Map<String, String> fields = new LinkedHashMap<>();
         fields.put("knowledgeBaseCode", code);
-        fields.put("chunkStrategy", chunkStrategy == null ? "" : chunkStrategy);
-        fields.put("chunkSize", String.valueOf(chunkSize));
-        fields.put("chunkOverlap", String.valueOf(chunkOverlap));
-        fields.put("extraParams", extraParamsJson == null ? "" : extraParamsJson);
+        if (StringUtils.hasText(chunkStrategy)) {
+            fields.put("chunkStrategy", chunkStrategy.trim());
+        }
+        if (chunkSize != null) {
+            fields.put("chunkSize", String.valueOf(chunkSize));
+        }
+        if (chunkOverlap != null) {
+            fields.put("chunkOverlap", String.valueOf(chunkOverlap));
+        }
         fields.put("autoCommit", "false");
         fields.put("workspaceId", scope.workspaceId());
         fields.put("projectCode", scope.projectCode());
@@ -152,35 +160,6 @@ public class KnowledgeDocumentImportController {
                 actorId(actor),
                 body,
                 MediaType.APPLICATION_JSON_VALUE));
-    }
-
-    @GetMapping("/import-files/{fileId}/read-access")
-    public ResponseEntity<byte[]> fileReadAccess(HttpServletRequest request, @PathVariable String fileId) {
-        PlatformAuthenticatedSession actor = requireSession(request);
-        String id = requiredIdentifier(fileId, "fileId", 128);
-        authorizeScope(actor, READ_PERMISSION, fileScopePath(id));
-        return respond(gateway.exchange("GET", fileReadAccessPath(id), consoleTenantId, actorId(actor), null, null));
-    }
-
-    @PostMapping("/import-files/{fileId}/read-access")
-    public ResponseEntity<byte[]> ensureFileReadAccess(HttpServletRequest request, @PathVariable String fileId) {
-        PlatformAuthenticatedSession actor = requireSession(request);
-        String id = requiredIdentifier(fileId, "fileId", 128);
-        ResourceScope scope = authorizeScope(actor, WRITE_PERMISSION, fileScopePath(id));
-        Map<String, Object> assertion = new LinkedHashMap<>();
-        assertion.put("workspaceId", scope.workspaceId());
-        assertion.put("projectCode", scope.projectCode());
-        assertion.put("resourceScope", scope.scope());
-        audit(actor, "KNOWLEDGE_DOCUMENT_IMPORTER_READ_GRANT_REQUESTED", id, Map.of("resourceScope", scope.scope()));
-        return respond(gateway.exchange("POST", fileReadAccessPath(id), consoleTenantId, actorId(actor),
-                jsonBody(assertion), MediaType.APPLICATION_JSON_VALUE));
-    }
-
-    private static String fileScopePath(String id) {
-        return KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT + "/files/" + encode(id) + "/scope";
-    }
-    private static String fileReadAccessPath(String id) {
-        return KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT + "/files/" + encode(id) + "/read-access";
     }
 
     private ResponseEntity<byte[]> mutateJob(HttpServletRequest request,

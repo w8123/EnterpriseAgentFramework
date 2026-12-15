@@ -39,12 +39,6 @@ public class BizSearchResponse {
         /** 最高相似度分数 */
         private float score;
 
-        /** 匹配来源: FIELD（业务字段）/ ATTACHMENT（附件） */
-        private String matchSource;
-
-        /** 匹配的附件文件名（matchSource=ATTACHMENT 时有值） */
-        private String matchFileName;
-
         /** 命中的文本片段 */
         private String matchContent;
 

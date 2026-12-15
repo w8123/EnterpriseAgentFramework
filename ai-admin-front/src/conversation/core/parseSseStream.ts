@@ -86,6 +86,7 @@ export async function* parseSseStream(
   const reader = stream.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  let streamDone = false
   const signal = options.signal
 
   const throwIfAborted = () => {
@@ -99,7 +100,10 @@ export async function* parseSseStream(
     while (true) {
       throwIfAborted()
       const { done, value } = await reader.read()
-      if (done) break
+      if (done) {
+        streamDone = true
+        break
+      }
       throwIfAborted()
       buffer += decoder.decode(value, { stream: true })
       const parsed = parseSseBuffer(buffer)
@@ -114,6 +118,9 @@ export async function* parseSseStream(
       if (frame) yield frame
     }
   } finally {
+    if (!streamDone) {
+      await reader.cancel().catch(() => {})
+    }
     try {
       reader.releaseLock()
     } catch {

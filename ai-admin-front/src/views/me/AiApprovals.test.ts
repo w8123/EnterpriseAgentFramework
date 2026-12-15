@@ -36,10 +36,10 @@ const approvalDetail = { ...approval, arguments: { projectCode: 'orders', projec
 let wrapper: ReturnType<typeof mount> | undefined
 
 function knowledgeArguments() {
-  const before: Record<string, unknown> = { name: '协作知识库', description: '审核前的说明', embeddingModelInstanceId: 'embedding', llmModelInstanceId: 'llm',
-    rerankModelInstanceId: null, accessMode: 'FILE_GRANTS', chunkSize: 500, chunkOverlap: 50, splitType: 'FIXED', searchMode: 'hybrid', topK: 5,
+  const before: Record<string, unknown> = { name: '协作知识库', description: '审核前的说明',
+    rerankModelInstanceId: null, scope: 'PROJECT', projectCode: 'orders', chunkSize: 500, chunkOverlap: 50, splitType: 'FIXED', searchMode: 'hybrid', topK: 5,
     similarityThreshold: 0.5, rerankEnabled: false, vectorWeight: 0.7, keywordWeight: 0.3 }
-  const changes = { accessMode: 'ALL_CALLERS', topK: 9 }
+  const changes = { scope: 'WORKSPACE', projectCode: null, topK: 9 }
   return { contractVersion: 1, kbCode: 'kb', knowledgeBaseId: 7, baseRevision: 'a'.repeat(64), dimension: 1536,
     resource: { scope: 'PROJECT', workspaceId: 'team', projectCode: 'orders' }, before, after: { ...before, ...changes }, changes,
     invocationId: approval.invocationId }
@@ -111,12 +111,12 @@ describe('AI 操作审核', () => {
     wrapper = mount(AiApprovals, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await flushPromises(); button('审核').click(); await flushPromises()
     expect(document.body.textContent).toContain('审核知识库设置')
-    expect(document.body.textContent).toContain('无需逐文件授权')
+    expect(document.body.textContent).toContain('可见范围将扩大')
     const changes = document.querySelector('[data-testid="knowledge-settings-changes"]')?.textContent ?? ''
-    expect(changes).toContain('仅授权文件 → 所有调用方')
+    expect(changes).toContain('指定项目 → 工作区共享')
     expect(changes).toContain('5 → 9')
     const content = document.querySelector('[data-testid="approval-input"]')?.textContent ?? ''
-    expect(content).toContain('"before"'); expect(content).toContain('"after"'); expect(content).toContain('embedding')
+    expect(content).toContain('"before"'); expect(content).toContain('"after"'); expect(content).toContain('协作知识库')
     expect(document.body.textContent).not.toContain('调用使用项目测试身份')
     button('批准一次执行').click(); await flushPromises()
     expect(mocks.decide).toHaveBeenCalledWith('approval-1', 'review-digest', true)
@@ -139,7 +139,7 @@ describe('AI 操作审核', () => {
     expect(knowledgeSettingsReview(valid, 'KNOWLEDGE:other', approval.invocationId)).toBeNull()
     expect(knowledgeSettingsReview({ ...valid, changes: { actorId: '1' } }, 'KNOWLEDGE:kb', approval.invocationId)).toBeNull()
     expect(knowledgeSettingsReview({ ...valid, changes: { topK: 12 } }, 'KNOWLEDGE:kb', approval.invocationId)).toBeNull()
-    expect(knowledgeSettingsReview({ ...valid, after: { ...valid.after, llmModelInstanceId: 'hidden-model' } }, 'KNOWLEDGE:kb', approval.invocationId)).toBeNull()
+    expect(knowledgeSettingsReview({ ...valid, after: { ...valid.after, rerankModelInstanceId: 'hidden-model' } }, 'KNOWLEDGE:kb', approval.invocationId)).toBeNull()
     expect(knowledgeSettingsReview({ ...valid, resource: { ...valid.resource, projectCode: '' } }, 'KNOWLEDGE:kb', approval.invocationId)).toBeNull()
   })
 
@@ -389,8 +389,8 @@ describe('AI 操作审核', () => {
     mocks.listApprovals.mockResolvedValue({ data: [change] })
     mocks.review.mockResolvedValue({ data: { ...change, arguments: { contractVersion: 1, operation: 'UPDATE', indexCode: 'orders_idx',
       request: { textTemplate: '{title} {amount}' },
-      before: { indexCode: 'orders_idx', indexName: '订单', textTemplate: '{title}', chunkSize: 500 },
-      after: { indexCode: 'orders_idx', indexName: '订单', textTemplate: '{title} {amount}', chunkSize: 500 },
+      before: { indexCode: 'orders_idx', indexName: '订单', textTemplate: '{title}', dimension: 1536 },
+      after: { indexCode: 'orders_idx', indexName: '订单', textTemplate: '{title} {amount}', dimension: 1536 },
       invocationId: approval.invocationId } } })
     wrapper = mount(AiApprovals, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await flushPromises()
@@ -466,22 +466,6 @@ describe('AI 操作审核', () => {
     button('审核').click(); await flushPromises()
     expect(document.body.textContent).toContain('审核修改 Workflow 凭据')
     expect(document.body.textContent).toContain('更换为新密钥（只保存指纹）')
-    button('批准一次执行').click(); await flushPromises()
-    expect(mocks.decide).toHaveBeenCalledWith('approval-1', 'review-digest', true)
-  })
-  it('reviews regenerating an API graph with the curated relations it drops', async () => {
-    const change = { ...approval, action: 'API_GRAPH_CHANGE', subject: 'API_GRAPH:7' }
-    mocks.listApprovals.mockResolvedValue({ data: [change] })
-    mocks.review.mockResolvedValue({ data: { ...change, arguments: { contractVersion: 1, operation: 'REGENERATE', projectId: 7, edgeId: null,
-      nodeCount: 2, edgeCount: 2, layoutCount: 0, edgesByStatus: { CANDIDATE: 1, CONFIRMED: 1 },
-      curatedEdges: [{ id: 1, sourceNodeId: 10, targetNodeId: 11, kind: 'MODEL_REF', source: 'INFERRED', status: 'CONFIRMED', confirmedBy: 'alice', note: null, enabled: true }],
-      edgeDigest: 'abc', invocationId: approval.invocationId } } })
-    wrapper = mount(AiApprovals, { attachTo: document.body, global: { plugins: [ElementPlus] } })
-    await flushPromises()
-    expect(document.body.textContent).toContain('重新生成项目 #7 的 API 关系图')
-    button('审核').click(); await flushPromises()
-    expect(document.body.textContent).toContain('审核重新生成 API 关系图')
-    expect(document.body.textContent).toContain('#1 节点 10 → 11（MODEL_REF，CONFIRMED，alice 确认）')
     button('批准一次执行').click(); await flushPromises()
     expect(mocks.decide).toHaveBeenCalledWith('approval-1', 'review-digest', true)
   })

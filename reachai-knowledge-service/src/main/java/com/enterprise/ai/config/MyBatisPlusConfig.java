@@ -5,7 +5,6 @@ import com.baomidou.mybatisplus.core.handlers.MetaObjectHandler;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import com.enterprise.ai.domain.entity.FileInfo;
-import com.enterprise.ai.domain.entity.UserFilePermission;
 import org.apache.ibatis.reflection.MetaObject;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -29,8 +28,7 @@ public class MyBatisPlusConfig {
             @Override
             public void insertFill(MetaObject metaObject) {
                 // An INSERT is a new identity even when its caller supplies an old primary key or generation.
-                if (metaObject.getOriginalObject() instanceof FileInfo
-                        || metaObject.getOriginalObject() instanceof UserFilePermission) {
+                if (metaObject.getOriginalObject() instanceof FileInfo) {
                     this.setFieldValByName("recordGeneration", UUID.randomUUID().toString().replace("-", ""), metaObject);
                 }
                 this.strictInsertFill(metaObject, "createTime", LocalDateTime.class, LocalDateTime.now());

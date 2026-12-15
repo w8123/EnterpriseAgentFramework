@@ -18,7 +18,6 @@ import com.enterprise.ai.agent.registry.RegistryContracts.InstanceHeartbeatReque
 import com.enterprise.ai.agent.registry.RegistryContracts.InstanceHeartbeatResponse;
 import com.enterprise.ai.agent.registry.RegistryContracts.ProjectRegisterRequest;
 import com.enterprise.ai.agent.registry.RegistryContracts.RegistryProjectResponse;
-import com.enterprise.ai.agent.registry.RegistryContracts.SdkCapabilityDescriptionSettings;
 import com.enterprise.ai.agent.registry.RegistrySecurityService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -71,24 +70,6 @@ public class CapabilityRegistryService {
 
     public List<ProjectInstanceEntity> listInstances(String projectCode, boolean onlineOnly) {
         return instanceLifecycle.listInstances(getProject(projectCode), onlineOnly);
-    }
-
-    public SdkCapabilityDescriptionSettings getSdkCapabilityDescriptionSettings(String projectCode) {
-        ScanProjectEntity project = getProject(projectCode);
-        JsonNode root = readSettings(project.getScanSettings());
-        List<String> descOrder = filterSdkDescriptionOrder(readStringList(root, "descriptionSourceOrder"));
-        List<String> paramOrder = filterSdkParamOrder(readStringList(root, "paramDescriptionSourceOrder"));
-        if (descOrder.isEmpty()) {
-            descOrder = List.of("SWAGGER_API_OPERATION", "OPENAPI_OPERATION", "METHOD_NAME");
-        }
-        if (paramOrder.isEmpty()) {
-            paramOrder = List.of("SCHEMA_ANNO", "PARAMETER_ANNO", "FIELD_NAME");
-        }
-        return new SdkCapabilityDescriptionSettings(
-                descOrder,
-                paramOrder,
-                filterEnabledMap(readBooleanMap(root, "descriptionSourceEnabled"), descOrder),
-                filterEnabledMap(readBooleanMap(root, "paramDescriptionSourceEnabled"), paramOrder));
     }
 
     @Transactional

@@ -55,6 +55,8 @@ public final class PlatformConsolePermissionPolicy {
             rule("/api/runtime/agents/execute/**", AUTHENTICATED, AUTHENTICATED),
 
             // Platform administration.
+            rule("/api/sandbox/options", List.of(PLATFORM_ADMIN, PLATFORM_READ, WORKFLOW_READ, AGENT_READ, SKILL_READ), List.of(PLATFORM_ADMIN)),
+            rule("/api/sandbox/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),
             rule("/api/platform/account-management/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),
             rule("/api/platform/auth-providers/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),
             rule("/api/platform/users/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),
@@ -102,13 +104,11 @@ public final class PlatformConsolePermissionPolicy {
             rule("/api/business-method-invocations/**", List.of(PLATFORM_READ), List.of(PLATFORM_READ)),
             rule("/api/apis/**", List.of(PLATFORM_READ), List.of(PLATFORM_READ)),
             rule("/api/api-invocations/**", List.of(PLATFORM_READ), List.of(PLATFORM_READ)),
-            rule("/api/api-graph/**", List.of(PLATFORM_READ), List.of(PLATFORM_READ)),
 
             // Knowledge.
+            rule("/api/knowledge/retrieval/test", List.of(KNOWLEDGE_READ), List.of(KNOWLEDGE_READ)),
+            rule("/api/knowledge/biz-index/*/search", List.of(KNOWLEDGE_READ), List.of(KNOWLEDGE_READ)),
             rule("/api/knowledge/**", List.of(KNOWLEDGE_READ), List.of(KNOWLEDGE_WRITE)),
-            rule("/ai/retrieval/**", List.of(KNOWLEDGE_READ), List.of(KNOWLEDGE_READ)),
-            rule("/ai/knowledge/**", List.of(KNOWLEDGE_READ), List.of(KNOWLEDGE_WRITE)),
-            rule("/ai/file/**", List.of(KNOWLEDGE_READ), List.of(KNOWLEDGE_WRITE)),
 
             // Models.
             rule("/model/instances/**", List.of(MODEL_READ), List.of(MODEL_MANAGE)),
@@ -116,13 +116,23 @@ public final class PlatformConsolePermissionPolicy {
             rule("/model/catalog/**", List.of(MODEL_READ), List.of(MODEL_MANAGE)),
             rule("/model/chat/**", List.of(MODEL_READ), List.of(MODEL_READ)),
 
-            // Workflow, Agent and their run-time operations; controllers enforce the rest.
+            // Workflow, Agent, Prompt Registry and their run-time operations; controllers enforce the rest.
+            rule("/api/prompts",
+                    List.of(PLATFORM_READ, WORKFLOW_READ, AGENT_READ),
+                    List.of(PLATFORM_READ, WORKFLOW_READ, AGENT_READ, PLATFORM_WRITE, WORKFLOW_WRITE, AGENT_WRITE)),
+            rule("/api/prompts/**",
+                    List.of(PLATFORM_READ, WORKFLOW_READ, AGENT_READ),
+                    List.of(PLATFORM_READ, WORKFLOW_READ, AGENT_READ, PLATFORM_WRITE, WORKFLOW_WRITE, AGENT_WRITE)),
+            rule("/api/project-stores/search",
+                    List.of(PLATFORM_READ, WORKFLOW_READ, AGENT_READ),
+                    List.of(PLATFORM_READ, WORKFLOW_READ, AGENT_READ)),
+            rule("/api/project-stores/**",
+                    List.of(PLATFORM_READ, WORKFLOW_READ, AGENT_READ),
+                    List.of(PLATFORM_WRITE, WORKFLOW_WRITE, AGENT_WRITE)),
             rule("/api/workflows/**", List.of(WORKFLOW_READ), List.of(WORKFLOW_READ)),
             rule("/api/agents/**", List.of(AGENT_READ), List.of(AGENT_READ)),
             rule("/api/market/**", List.of(AGENT_READ), List.of(AGENT_PUBLISH)),
             rule("/api/runtime/evals/**", List.of(AGENT_EVALUATE), List.of(AGENT_EVALUATE)),
-            rule("/api/runtime/project-evals", List.of(AGENT_EVALUATE), List.of(AGENT_EVALUATE)),
-            rule("/api/runtime/project-evals/**", List.of(AGENT_EVALUATE), List.of(AGENT_EVALUATE)),
             rule("/api/learned-flows/**", List.of(AGENT_READ), List.of(AGENT_READ)),
             rule("/api/flow-evolution/**", List.of(AGENT_READ), List.of(AGENT_READ)),
             rule("/api/runtime/agents/route-evaluation", List.of(AGENT_EVALUATE), List.of(AGENT_EVALUATE)),
@@ -140,6 +150,9 @@ public final class PlatformConsolePermissionPolicy {
             rule("/api/a2a-hub/**", List.of(A2A_HUB_READ), List.of(A2A_HUB_READ)),
             rule("/api/automations/**", List.of(AUTOMATION_READ), List.of(AUTOMATION_READ)),
             rule("/api/traces/**", List.of(RUNOPS_READ), List.of(RUNOPS_READ)),
+            rule("/api/runops/workflow-executions/**",
+                    List.of(RUNOPS_READ, WORKFLOW_READ),
+                    List.of(RUNOPS_READ, RUNOPS_OPERATE, WORKFLOW_READ, WORKFLOW_WRITE, WORKFLOW_DEBUG)),
             rule("/api/runops/**", List.of(RUNOPS_READ), List.of(RUNOPS_READ)),
             rule("/api/trace-center/**", List.of(RUNOPS_READ), List.of(RUNOPS_READ)),
 

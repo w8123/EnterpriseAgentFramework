@@ -469,6 +469,10 @@ onBeforeUnmount(() => {
             <div class="info-row"><span>模型类型</span><em>{{ modelTypeLabel(instance.modelType) }}</em></div>
             <div class="info-row"><span>协议</span><em>{{ instance.protocol }}</em></div>
             <div class="info-row"><span>备注</span><em>{{ instance.remark || '-' }}</em></div>
+            <div v-if="Array.isArray(instance.defaultOptions?.fallbackInstanceIds) && (instance.defaultOptions?.fallbackInstanceIds as unknown[]).length" class="info-row span-2">
+              <span>容灾备选链</span>
+              <em>{{ (instance.defaultOptions?.fallbackInstanceIds as unknown[]).join(' → ') }}</em>
+            </div>
             <div class="info-row"><span>创建时间</span><em>{{ formatDateTime(instance.createdAt) }}</em></div>
             <div class="info-row"><span>更新时间</span><em>{{ formatDateTime(instance.updatedAt) }}</em></div>
           </div>

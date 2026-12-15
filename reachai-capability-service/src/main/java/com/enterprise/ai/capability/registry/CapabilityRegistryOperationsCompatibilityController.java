@@ -50,15 +50,6 @@ public class CapabilityRegistryOperationsCompatibilityController {
         }
     }
 
-    @GetMapping("/projects/{projectCode}/capability-description-settings")
-    public ResponseEntity<?> getSdkCapabilityDescriptionSettings(@PathVariable String projectCode) {
-        try {
-            return ResponseEntity.ok(registryService.getSdkCapabilityDescriptionSettings(projectCode));
-        } catch (IllegalArgumentException ex) {
-            return ResponseEntity.badRequest().body(new ApiErrorResponse(ex.getMessage()));
-        }
-    }
-
     @PostMapping("/projects/{projectCode}/instances/offline")
     public ResponseEntity<?> offline(@PathVariable String projectCode,
                                      @RequestHeader(value = "X-ReachAI-App-Key", required = false) String appKey,

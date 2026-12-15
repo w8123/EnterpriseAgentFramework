@@ -5,7 +5,6 @@ import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolMapper;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanModuleMapper;
-import com.enterprise.ai.agent.capability.catalog.semantic.SemanticDocMapper;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionMapper;
 import com.enterprise.ai.agent.registry.CapabilityApplyRecordMapper;
 import com.enterprise.ai.agent.registry.CapabilityDiffItemMapper;
@@ -32,13 +31,11 @@ import com.enterprise.ai.capability.catalog.httpapi.HttpApiInventoryStateMapper;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiInventoryStateService;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceBindingMapper;
 import com.enterprise.ai.capability.catalog.scan.ScannerHttpApiIntakeService;
-import com.enterprise.ai.capability.catalog.scan.ScannerHttpApiSingleSourceIntakeService;
 import com.enterprise.ai.capability.catalog.scan.ScannerHttpApiContractAdapter;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiInventoryIntakeService;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceKind;
 import com.enterprise.ai.capability.catalog.scan.CapabilityScanProjectReadinessService;
 import com.enterprise.ai.capability.catalog.enrichment.CatalogSubjectResolver;
-import com.enterprise.ai.capability.catalog.enrichment.CatalogOwnerFingerprintReader;
 import com.enterprise.ai.capability.catalog.enrichment.CatalogGroupMemberMapper;
 import com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationStateMapper;
 import com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationEditorService;
@@ -46,12 +43,6 @@ import com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationServ
 import com.enterprise.ai.capability.catalog.enrichment.CatalogGroupSelection;
 import com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService;
 import com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogEnrichmentController;
-import com.enterprise.ai.capability.catalog.graph.CapabilityApiGraphGroupingService;
-import com.enterprise.ai.capability.catalog.graph.CapabilityApiGraphOperationsService;
-import com.enterprise.ai.capability.catalog.semantic.CapabilitySemanticDocumentStore;
-import com.enterprise.ai.agent.capability.catalog.graph.ApiGraphNodeMapper;
-import com.enterprise.ai.agent.capability.catalog.graph.ApiGraphEdgeMapper;
-import com.enterprise.ai.agent.capability.catalog.graph.ApiGraphLayoutMapper;
 import com.enterprise.ai.capability.catalog.scan.CapabilityScanProjectBlockerService;
 import com.enterprise.ai.capability.catalog.scan.CapabilityScanProjectCatalogController;
 import com.enterprise.ai.capability.catalog.scan.CapabilityScanProjectCatalogService;
@@ -246,9 +237,9 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import com.enterprise.ai.text.tooling.scanner.openapi.OpenApiToolManifestScanner;
-import com.enterprise.ai.text.tooling.scanner.manifest.HttpApiOperation;
-import com.enterprise.ai.text.tooling.scanner.manifest.ProjectMetadata;
+import com.enterprise.ai.capability.catalog.scan.openapi.HttpApiOperation;
+import com.enterprise.ai.capability.catalog.scan.openapi.OpenApiToolManifestScanner;
+import com.enterprise.ai.capability.catalog.scan.openapi.ProjectMetadata;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -561,11 +552,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
 
         var response = fixture.multiSourcePublicRequest("POST", "/api/scan-projects/41/tools/reconcile", Map.of());
 
-        assertEquals(200, response.statusCode(), fixture.controlBridge.lastResponseSummary());
-        var summary = fixture.json.readTree(response.body());
-        assertEquals(1, summary.path("notLinked").asInt());
-        assertEquals(0, summary.path("sdkMirrorsEnsured").asInt());
-        assertEquals(0, summary.path("sdkReviewPendingRows").asInt());
+        assertEquals(404, response.statusCode(), fixture.controlBridge.lastResponseSummary());
         assertEquals(sourceRows, fixture.database.jdbc().queryForList("SELECT * FROM capability_scan_project_tool ORDER BY id"));
         assertEquals(projections, fixture.database.jdbc().queryForList("SELECT * FROM capability_tool_definition ORDER BY id"));
         assertEquals(api, fixture.httpApiCatalog.detail(1L));
@@ -577,7 +564,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
     void normalMultiSourceScansConsoleGetAndConflictBlockNewCallsAndPublication() throws Exception {
         fixture.prepareMultiSourceBrowserSurface();
         for (String path : List.of("/api/business-capabilities/projects/41/groups",
-                "/api/business-capabilities/projects/41/semantic/status", "/api/scan-projects/41/sensitive-data/status")) {
+                "/api/business-capabilities/projects/41/classification/HTTP_API")) {
             assertEquals(200, fixture.multiSourcePublicRequest("GET", path, null).statusCode(),
                     "the normal scanning page must read its current auxiliary owner services: " + path);
         }
@@ -708,24 +695,25 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
         var beforeSources = fixture.database.jdbc().queryForList("SELECT * FROM capability_scan_project_tool ORDER BY id");
         String rowPath = "/api/scan-projects/41/scan-tools/" + scanId;
         List<String[]> routes = List.of(new String[]{"PUT", rowPath}, new String[]{"PUT", rowPath + "/toggle"},
-                new String[]{"POST", rowPath + "/test"}, new String[]{"POST", rowPath + "/promote-to-tool"},
+                new String[]{"POST", rowPath + "/test"}, new String[]{"POST", rowPath + "/rescan-from-source"},
+                new String[]{"POST", rowPath + "/promote-to-tool"},
                 new String[]{"POST", rowPath + "/push-to-global-tool"}, new String[]{"POST", rowPath + "/unpromote-from-global"},
                 new String[]{"POST", "/api/scan-projects/41/scan-tools/promote-by-module"});
         for (var route : routes) {
             var publicResult = fixture.multiSourcePublicRequest(route[0], route[1], Map.of("enabled", false));
-            int retiredStatus = route[1].equals(rowPath) || route[1].endsWith("/promote-by-module") ? 405 : 404;
-            assertEquals(retiredStatus, publicResult.statusCode(), route[1] + ": " + new String(publicResult.body(), StandardCharsets.UTF_8));
+            assertEquals(404, publicResult.statusCode(), route[1] + ": " + new String(publicResult.body(), StandardCharsets.UTF_8));
             var direct = HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(fixture.capabilityBridge.baseUrl() + route[1]))
                     .header("Content-Type", "application/json").method(route[0], HttpRequest.BodyPublishers.ofString("{}"))
                     .build(), HttpResponse.BodyHandlers.ofByteArray());
-            assertEquals(retiredStatus, direct.statusCode(), route[1]);
+            assertEquals(404, direct.statusCode(), route[1]);
         }
+        assertEquals(404, fixture.multiSourcePublicRequest("GET", rowPath, null).statusCode());
         assertEquals(404, fixture.multiSourcePublicRequest("POST",
                 "/api/scan-projects/41/scan-tools/999999/promote-to-tool", Map.of()).statusCode());
         var cross = fixture.multiSourcePublicRequest("POST", "/api/scan-projects/" + fixture.projectId()
                 + "/scan-tools/" + scanId + "/test", Map.of());
         assertEquals(404, cross.statusCode()); assertEquals(0, cross.body().length);
-        assertEquals(200, fixture.multiSourcePublicRequest("POST", "/api/scan-projects/41/tools/reconcile", Map.of()).statusCode());
+        assertEquals(404, fixture.multiSourcePublicRequest("POST", "/api/scan-projects/41/tools/reconcile", Map.of()).statusCode());
         var generic = fixture.multiSourcePublicRequest("GET", "/api/tools/orders_legacy_query", null);
         assertEquals(404, generic.statusCode(), "a raw projection without an owner is not a readable method");
         var gateway = new RuntimeCapabilityCatalogGateway(new LoopbackRuntimeCapabilityTransport(
@@ -1287,8 +1275,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     "capability_http_api_source_binding", "capability_http_api_inventory_state",
                     "capability_http_api_inventory_member", "capability_http_api_acceptance",
                     "runtime_http_api_connection", "runtime_http_api_project_connection", "runtime_workflow_http_api_pin", "runtime_console_capability_invocation",
-                    "capability_scan_module", "capability_semantic_doc", "capability_catalog_group_member", "capability_catalog_classification_state",
-                    "capability_api_graph_node", "capability_api_graph_edge", "capability_api_graph_layout",
+                    "capability_scan_module", "capability_catalog_group_member", "capability_catalog_classification_state",
                     "capability_external_api_source", "capability_external_api_provider", "capability_external_api_entry",
                     "capability_external_api_version", "capability_external_api_operation", "capability_external_api_verification",
                     "capability_project_external_api", "capability_project_external_api_operation")) {
@@ -1321,12 +1308,11 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     session.getMapper(BusinessMethodAssetMapper.class), session.getMapper(BusinessMethodRevisionMapper.class),
                     snapshots, differences, policy, json));
             var grouping = transactional(new CapabilityCatalogGroupingService(session.getMapper(ScanModuleMapper.class),
-                    projects, session.getMapper(ScanProjectToolMapper.class), session.getMapper(CatalogGroupMemberMapper.class), session.getMapper(CatalogClassificationStateMapper.class),
-                    transactional(new CapabilityApiGraphGroupingService(session.getMapper(ApiGraphNodeMapper.class))), json));
+                    projects, session.getMapper(ScanProjectToolMapper.class), session.getMapper(CatalogGroupMemberMapper.class),
+                    session.getMapper(CatalogClassificationStateMapper.class), json));
             transactions.registerBean(CapabilityCatalogProjectionStore.class, () -> new CapabilityCatalogProjectionStore(
                     session.getMapper(ScanProjectToolMapper.class), session.getMapper(ToolDefinitionMapper.class), json, policy,
-                    transactions.getBean(BusinessMethodAssetStore.class), grouping,
-                    transactions.getBeanProvider(CapabilitySemanticDocumentStore.class)));
+                    transactions.getBean(BusinessMethodAssetStore.class), grouping));
             transactions.registerBean(RegistryInstanceLifecycleService.class, () -> new RegistryInstanceLifecycleService(
                     session.getMapper(ProjectInstanceMapper.class), json));
             transactions.registerBean(CapabilityReviewEvidenceStore.class, () -> new CapabilityReviewEvidenceStore(
@@ -1346,9 +1332,6 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     projects, session.getMapper(ScanProjectToolMapper.class), session.getMapper(BusinessMethodAssetMapper.class),
                     transactions.getBean(BusinessMethodAssetStore.class), session.getMapper(HttpApiAssetMapper.class),
                     apiBindings, httpApiCatalog, grouping, json));
-            transactions.registerBean(CapabilitySemanticDocumentStore.class, () -> new CapabilitySemanticDocumentStore(
-                    session.getMapper(SemanticDocMapper.class), projects,
-                    transactions.getBean(CatalogSubjectResolver.class), grouping));
             transactions.registerBean(CapabilitySourceIntakeService.class, () -> new CapabilitySourceIntakeService(
                     projects, session.getMapper(ScanProjectToolMapper.class), session.getMapper(ToolDefinitionMapper.class),
                     session.getMapper(CapabilitySyncLogMapper.class), snapshots, differences, json, policy, lifecycle,
@@ -1366,7 +1349,6 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             registry = transactions.getBean(CapabilityRegistryService.class);
             catalog = new CapabilityToolCatalogService(session.getMapper(ToolDefinitionMapper.class), projects,
                     session.getMapper(ScanProjectToolMapper.class), json);
-            httpApiCatalog.setAdoption(transactions.getBeanProvider(CapabilitySemanticDocumentStore.class));
             CapabilityScannerClient scanner = org.mockito.Mockito.mock(CapabilityScannerClient.class);
             org.mockito.Mockito.when(scanner.scanOpenApi(org.mockito.ArgumentMatchers.any())).thenAnswer(call ->
                     actualScannerManifest(call.getArgument(0)));
@@ -1374,18 +1356,10 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             var subjects = transactions.getBean(CatalogSubjectResolver.class);
             var classification = transactional(new CatalogClassificationService(subjects, grouping, session.getMapper(CatalogGroupMemberMapper.class)));
             var groupSelection = new CatalogGroupSelection(grouping, classification);
-            var semanticDocuments = transactions.getBean(CapabilitySemanticDocumentStore.class);
-            var graphOperations = transactional(new CapabilityApiGraphOperationsService(
-                    session.getMapper(ApiGraphEdgeMapper.class), session.getMapper(ApiGraphLayoutMapper.class),
-                    session.getMapper(ApiGraphNodeMapper.class), subjects, json,
-                    new CatalogOwnerFingerprintReader(session.getMapper(BusinessMethodAssetMapper.class),
-                            session.getMapper(BusinessMethodRevisionMapper.class), session.getMapper(HttpApiAssetMapper.class),
-                            new HttpApiContractCanonicalizer(json))));
             CapabilityScanProjectCatalogService scanProjects = transactional(new CapabilityScanProjectCatalogService(
                     projects,
                     session.getMapper(ScanProjectToolMapper.class),
                     session.getMapper(ScanModuleMapper.class),
-                    session.getMapper(SemanticDocMapper.class),
                     session.getMapper(RegistryCredentialMapper.class),
                     enrollment,
                     registrySecurity,
@@ -1394,19 +1368,11 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     scanner,
                     json,
                     apiScannerIntake,
-                    transactional(new ScannerHttpApiSingleSourceIntakeService(apiScannerIntake, apiBindings,
-                            session.getMapper(HttpApiAssetMapper.class))),
                     new CapabilityScanProjectReadinessService(session.getMapper(ProjectInstanceMapper.class), snapshots,
                             registrySecurity, json, session.getMapper(CapabilitySyncLogMapper.class)), grouping));
             scanProjects.setScanTransactions(manager, new com.enterprise.ai.capability.catalog.scan.CapabilityScanRevisionService(
                     session.getMapper(ScanProjectToolMapper.class), session.getMapper(HttpApiInventoryStateMapper.class),
                     session.getMapper(HttpApiInventoryMemberMapper.class), apiBindings));
-            var unusedModel = org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.scan.CapabilityModelClient.class);
-            var semanticCatalog = new com.enterprise.ai.capability.catalog.semantic.CapabilitySemanticCatalogService(
-                    semanticDocuments, subjects, grouping, unusedModel, json);
-            var sensitiveTasks = new com.enterprise.ai.capability.catalog.scan.CapabilitySensitiveDataScanOrchestrator(
-                    scanProjects, new com.enterprise.ai.capability.catalog.scan.CapabilitySensitiveDataScanService(
-                    json, unusedModel, session.getMapper(ScanProjectToolMapper.class)));
             var marketBindings = new com.enterprise.ai.capability.externalapi.ApiMarketHttpApiBindingService(apiAssets,
                     session.getMapper(HttpApiAssetMapper.class), apiBindings,
                     session.getMapper(com.enterprise.ai.capability.externalapi.ProjectExternalApiMapper.class),
@@ -1467,7 +1433,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     new RestTemplateBuilder().messageConverters(
                             new ByteArrayHttpMessageConverter(), new MappingJackson2HttpMessageConverter(json)),
                     new CapabilityOutboundTransportPolicy(
-                    "DEVELOPMENT_PLAINTEXT", sdkBridge.baseUrl(), sdkBridge.baseUrl(), sdkBridge.baseUrl(),
+                    "DEVELOPMENT_PLAINTEXT", sdkBridge.baseUrl(), sdkBridge.baseUrl(),
                     new MockEnvironment()),
                     json);
             var businessMethods = new BusinessMethodCatalogService(session.getMapper(BusinessMethodAssetMapper.class),
@@ -1487,8 +1453,8 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     new HttpApiCatalogInternalController(httpApiCatalog, groupSelection),
                     new com.enterprise.ai.capability.externalapi.ExternalApiCatalogController(market),
                     new CapabilityToolCatalogController(catalog, guard),
-                    new CapabilityScanProjectCatalogController(scanProjects, sensitiveTasks),
-                    new CapabilityCatalogEnrichmentController(subjects, grouping, semanticCatalog, graphOperations, json, classification, transactional(new CatalogClassificationEditorService(subjects, grouping, projects))),
+                    new CapabilityScanProjectCatalogController(scanProjects),
+                    new CapabilityCatalogEnrichmentController(subjects, grouping, classification, transactional(new CatalogClassificationEditorService(subjects, grouping, projects))),
                     new CapabilityProjectInternalController(new CapabilityProjectLookupService(projects)),
                     new CapabilityToolInternalController(
                             new CapabilityToolLookupService(businessMethods, registrySecurity),
@@ -1696,7 +1662,7 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                 CapabilityScannerClient.ScanRequest input) {
             var metadata = new ProjectMetadata(input.projectName(), input.baseUrl(), input.contextPath());
             var options = input.options() == null ? null : json.convertValue(input.options(),
-                    com.enterprise.ai.text.tooling.scanner.ScanOptions.class);
+                    com.enterprise.ai.capability.catalog.scan.openapi.ScanOptions.class);
             // The parser only sees the uploaded document carried by the request.
             var manifest = new OpenApiToolManifestScanner().scan(input.specFileName(), input.specContent(), metadata, options);
             // Match the normal scanner wire boundary: actual facts are serialized, not copied contracts.
@@ -2078,8 +2044,8 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
 
         int retiredEntryRequestCount() {
             return capabilityBridge.routeRequests.entrySet().stream().filter(entry -> entry.getKey().matches(
-                    "(?:POST|PUT) .*?(?:promote-to-tool|push-to-global-tool|unpromote-from-global|promote-by-module|/test|/toggle)$")
-                    || entry.getKey().matches("PUT /api/scan-projects/\\d+/scan-tools/\\d+$"))
+                    "(?:POST|PUT) .*?(?:promote-to-tool|push-to-global-tool|unpromote-from-global|promote-by-module|rescan-from-source|tools/reconcile|/test|/toggle)$")
+                    || entry.getKey().matches("(?:GET|PUT) /api/scan-projects/\\d+/scan-tools/\\d+$"))
                     .mapToInt(entry -> entry.getValue().get()).sum();
         }
 
@@ -2093,10 +2059,6 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                 facts.put(table, database.jdbc().queryForList("SELECT * FROM " + table + " ORDER BY id"));
             }
             return facts;
-        }
-
-        int readOnlyReconcileRequestCount() {
-            return capabilityBridge.requestsFor("POST", "/api/scan-projects/41/tools/reconcile");
         }
 
         Map<String, Object> retirementBrowserEvidence() throws Exception {
@@ -4328,8 +4290,8 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
 
         private static Class<?>[] mapperTypes() {
             return new Class<?>[] {
-                    ScanProjectMapper.class, ScanProjectToolMapper.class, ScanModuleMapper.class, SemanticDocMapper.class, ToolDefinitionMapper.class,
-                    CatalogGroupMemberMapper.class, CatalogClassificationStateMapper.class, ApiGraphNodeMapper.class, ApiGraphEdgeMapper.class, ApiGraphLayoutMapper.class,
+                    ScanProjectMapper.class, ScanProjectToolMapper.class, ScanModuleMapper.class, ToolDefinitionMapper.class,
+                    CatalogGroupMemberMapper.class, CatalogClassificationStateMapper.class,
                     ProjectInstanceMapper.class, CapabilitySyncLogMapper.class, CapabilitySnapshotMapper.class,
                     CapabilityDiffItemMapper.class, CapabilityApplyRecordMapper.class, CapabilitySourceStateMapper.class,
                     BusinessMethodAssetMapper.class, BusinessMethodRevisionMapper.class,

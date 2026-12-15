@@ -4,25 +4,39 @@ declare(strict_types=1);
 
 require __DIR__ . '/../autoload.php';
 
-use ReachAI\Transport;
+use ReachAI\HttpTransport;
 
 /** Records requests and replies with scripted responses. */
-final class FakeTransport implements Transport
+final class FakeTransport implements HttpTransport
 {
-    /** @var array<int, array{url: string, headers: array<string, string>, body: string}> */
+    /** @var array<int, array{method: string, url: string, headers: array<string, string>, body: string}> */
     public $requests = [];
     /** @var array<int, callable|array{0: int, 1: mixed}> */
     public $replies = [];
 
     public function post(string $url, array $headers, string $body, int $timeoutSeconds): array
     {
-        $this->requests[] = ['url' => $url, 'headers' => $headers, 'body' => $body];
+        return $this->dispatch('POST', $url, $headers, $body);
+    }
+
+    public function get(string $url, array $headers, int $timeoutSeconds): array
+    {
+        return $this->dispatch('GET', $url, $headers, '');
+    }
+
+    /**
+     * @param array<string, string> $headers
+     * @return array{0: int, 1: string}
+     */
+    private function dispatch(string $method, string $url, array $headers, string $body): array
+    {
+        $this->requests[] = ['method' => $method, 'url' => $url, 'headers' => $headers, 'body' => $body];
         $reply = array_shift($this->replies);
         if ($reply === null) {
             throw new RuntimeException('unexpected request to ' . $url);
         }
         if (is_callable($reply)) {
-            $reply = $reply($url, $headers, $body);
+            $reply = $reply($url, $headers, $body, $method);
         }
         return [$reply[0], is_string($reply[1]) ? $reply[1] : json_encode($reply[1], JSON_UNESCAPED_UNICODE)];
     }

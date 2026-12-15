@@ -99,17 +99,28 @@ let dragStartClientY = 0
 let dragStartNoteX = 0
 let dragStartNoteY = 0
 
+function stopDrag() {
+  draggingId.value = null
+  window.removeEventListener('pointermove', onPointerMove)
+  window.removeEventListener('pointerup', stopDrag)
+  window.removeEventListener('pointercancel', stopDrag)
+  window.removeEventListener('blur', stopDrag)
+}
+
 function startDrag(event: PointerEvent, note: CanvasNote) {
   if (props.readOnly || event.button !== 0) return
   event.preventDefault()
   event.stopPropagation()
+  stopDrag()
   draggingId.value = note.id
   dragStartClientX = event.clientX
   dragStartClientY = event.clientY
   dragStartNoteX = note.position.x
   dragStartNoteY = note.position.y
   window.addEventListener('pointermove', onPointerMove)
-  window.addEventListener('pointerup', onPointerUp)
+  window.addEventListener('pointerup', stopDrag)
+  window.addEventListener('pointercancel', stopDrag)
+  window.addEventListener('blur', stopDrag)
 }
 
 function onPointerMove(event: PointerEvent) {
@@ -126,15 +137,8 @@ function onPointerMove(event: PointerEvent) {
   })
 }
 
-function onPointerUp() {
-  draggingId.value = null
-  window.removeEventListener('pointermove', onPointerMove)
-  window.removeEventListener('pointerup', onPointerUp)
-}
-
 onBeforeUnmount(() => {
-  window.removeEventListener('pointermove', onPointerMove)
-  window.removeEventListener('pointerup', onPointerUp)
+  stopDrag()
 })
 
 function handleTextInput(id: string, event: Event) {

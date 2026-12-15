@@ -5,6 +5,7 @@ import com.enterprise.ai.runtime.api.SseHeartbeatSupport;
 import com.enterprise.ai.runtime.execution.RuntimeAgentExecutionCancellation;
 import com.enterprise.ai.runtime.supervisor.RuntimeAgentExecutionService;
 import com.enterprise.ai.runtime.execution.TrustedControlTiming;
+import com.enterprise.ai.runtime.execution.EmbedPageContext;
 import com.enterprise.ai.runtime.execution.TrustedPersonalMemoryContext;
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.enterprise.ai.runtime.internalauth.VerifiedInternalServiceAuth;
@@ -78,6 +79,7 @@ public class RuntimeAgentExecutionInternalController {
         TrustedControlTiming controlTiming = TrustedControlTiming.extractAndRemoveFromBody(rawBody);
         Long debugConfigVersionId = extractDebugConfigVersionId(rawBody, identity);
         Map<String, Object> body = sanitizePublicBody(rawBody);
+        EmbedPageContext.attach(body, identity, request == null ? null : request.embedPage());
         Map<String, Object> result = agentExecutionService.execute(
                 body,
                 false,
@@ -144,6 +146,7 @@ public class RuntimeAgentExecutionInternalController {
         TrustedControlTiming controlTiming = TrustedControlTiming.extractAndRemoveFromBody(rawBody);
         Long debugConfigVersionId = extractDebugConfigVersionId(rawBody, identity);
         Map<String, Object> body = sanitizePublicBody(rawBody);
+        EmbedPageContext.attach(body, identity, request == null ? null : request.embedPage());
         SseEmitter emitter = new SseEmitter(AGENT_STREAM_TIMEOUT_MS);
         RuntimeAgentExecutionCancellation cancellation = new RuntimeAgentExecutionCancellation();
         ScheduledFuture<?> heartbeat = heartbeatSupport.start(
@@ -483,8 +486,13 @@ public class RuntimeAgentExecutionInternalController {
     public record TrustedAgentExecuteRequest(
             Map<String, Object> body,
             TrustedIdentityPayload identity,
-            TrustedPersonalMemoryContext personalMemory
+            TrustedPersonalMemoryContext personalMemory,
+            Map<String, Object> embedPage
     ) {
+        public TrustedAgentExecuteRequest(Map<String, Object> body, TrustedIdentityPayload identity,
+                                          TrustedPersonalMemoryContext personalMemory) {
+            this(body, identity, personalMemory, null);
+        }
         public TrustedAgentExecuteRequest {
             personalMemory = personalMemory == null ? TrustedPersonalMemoryContext.empty() : personalMemory;
         }

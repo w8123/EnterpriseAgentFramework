@@ -64,10 +64,21 @@ public class RuntimeCapabilityInternalAuthSigner {
         return "/internal/capability/projects/by-id/" + projectId;
     }
 
+    public boolean secretConfigured() {
+        return StringUtils.hasText(serviceSecret);
+    }
+
+    public Map<String, String> signServiceGet(String canonicalPath) {
+        if (!StringUtils.hasText(canonicalPath) || !canonicalPath.startsWith("/internal/capability/")) {
+            throw new IllegalArgumentException("canonicalPath must target /internal/capability/");
+        }
+        return sign("GET", canonicalPath,
+                InternalServiceAuthHeaders.IDENTITY_SOURCE_RUNTIME_UNTRUSTED, "", "", new byte[0]);
+    }
+
     /** Capability only accepts signed project-by-id lookups; Runtime reads them as a service, without a user. */
     public Map<String, String> signProjectLookup(Long projectId) {
-        return sign("GET", projectLookupPath(projectId),
-                InternalServiceAuthHeaders.IDENTITY_SOURCE_RUNTIME_UNTRUSTED, "", "", new byte[0]);
+        return signServiceGet(projectLookupPath(projectId));
     }
 
     private Map<String, String> sign(String path,

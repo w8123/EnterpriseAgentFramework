@@ -194,6 +194,7 @@ import {
   Files,
   Filter,
   Finished,
+  Guide,
   Link,
   Lock,
   MagicStick,
@@ -246,6 +247,7 @@ const icons: Record<string, Component> = {
   Files,
   Filter,
   Finished,
+  Guide,
   Link,
   LlmModel: LlmModelIcon,
   MagicStick,
@@ -737,6 +739,12 @@ function formatTokenCost(tokens: number) {
   --node-color: var(--brand-on-surface);
   --node-soft: rgba(79, 70, 229, 0.1);
   --node-line: rgba(79, 70, 229, 0.24);
+}
+
+.skill-node {
+  --node-color: var(--status-success);
+  --node-soft: rgba(5, 150, 105, 0.1);
+  --node-line: rgba(5, 150, 105, 0.24);
 }
 
 .code-node,

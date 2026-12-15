@@ -64,6 +64,7 @@ public final class ReachGraph {
         private final Map<String, Object> env = new LinkedHashMap<String, Object>();
         private final List<Map<String, Object>> conversationVariables = new ArrayList<Map<String, Object>>();
         private Map<String, Object> inputSchema;
+        private final Map<String, String> stateReducers = new LinkedHashMap<String, String>();
         private final List<NodeDraft> nodes = new ArrayList<NodeDraft>();
         private final List<EdgeDraft> edges = new ArrayList<EdgeDraft>();
         private final Map<String, Object> metadata = new LinkedHashMap<String, Object>();
@@ -168,6 +169,14 @@ public final class ReachGraph {
             return this;
         }
 
+        /** Declares a field-level state reducer strategy (e.g. {@code append}, {@code add_messages}, {@code sum}, {@code merge_dict}). */
+        public Builder stateReducer(String fieldName, String reducer) {
+            stateReducers.put(
+                    requireText(fieldName, "stateReducer fieldName"),
+                    requireText(reducer, "stateReducer strategy").toLowerCase(Locale.ROOT));
+            return this;
+        }
+
         /** Explicitly sets the workflow entry node id. */
         public Builder entry(String nodeId) {
             this.explicitEntryNodeId = requireText(nodeId, "entry node id");
@@ -263,6 +272,78 @@ public final class ReachGraph {
 
         public Builder strictJsonSchema(boolean enabled) {
             requireCurrentNode("LLM").config.put("strictJsonSchema", Boolean.valueOf(enabled));
+            return this;
+        }
+
+        public Builder schemaRepairRetries(int retries) {
+            requireCurrentNode("LLM").config.put("schemaRepairRetries", Integer.valueOf(Math.max(0, Math.min(2, retries))));
+            return this;
+        }
+
+        public Builder streamReasoning(boolean enabled) {
+            requireCurrentNode("LLM").config.put("streamReasoning", Boolean.valueOf(enabled));
+            return this;
+        }
+
+        public Builder memory(boolean enabled) {
+            return memory(enabled, 6);
+        }
+
+        public Builder memory(boolean enabled, int windowSize) {
+            NodeDraft node = requireCurrentNode("LLM");
+            node.config.put("memoryEnabled", Boolean.valueOf(enabled));
+            if (enabled) {
+                node.config.put("memoryWindowSize", Integer.valueOf(Math.max(1, Math.min(20, windowSize))));
+            }
+            return this;
+        }
+
+        public Builder promptTemplateMode(String mode) {
+            NodeDraft node = requireCurrentNode("LLM");
+            String normalized = "simple".equalsIgnoreCase(trimToNull(mode)) ? "simple" : "messages";
+            node.config.put("promptTemplateMode", normalized);
+            return this;
+        }
+
+        public Builder messages(List<?> messages) {
+            NodeDraft node = requireCurrentNode("LLM");
+            node.config.put("messages", copyMapList(messages));
+            if (!node.config.containsKey("promptTemplateMode")) {
+                node.config.put("promptTemplateMode", "messages");
+            }
+            return this;
+        }
+
+        public Builder promptMessage(String role, String content) {
+            return promptMessage(role, content, true);
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder promptMessage(String role, String content, boolean enabled) {
+            NodeDraft node = requireCurrentNode("LLM");
+            List<Map<String, Object>> list = (List<Map<String, Object>>) node.config.get("messages");
+            if (list == null) {
+                list = new ArrayList<Map<String, Object>>();
+                node.config.put("messages", list);
+            }
+            Map<String, Object> msg = new LinkedHashMap<String, Object>();
+            msg.put("id", "msg_" + (list.size() + 1));
+            msg.put("role", textOr(role, "user").toLowerCase(Locale.ROOT));
+            msg.put("content", content == null ? "" : content);
+            msg.put("templateEngine", "mustache");
+            msg.put("enabled", Boolean.valueOf(enabled));
+            list.add(msg);
+            if (!node.config.containsKey("promptTemplateMode")) {
+                node.config.put("promptTemplateMode", "messages");
+            }
+            return this;
+        }
+
+        public Builder outputSchema(List<?> fields) {
+            NodeDraft node = requireCurrentNode("LLM");
+            node.config.put("outputFormat", "json");
+            node.config.put("structuredOutput", Boolean.TRUE);
+            node.config.put("outputSchema", copyMapList(fields));
             return this;
         }
 
@@ -448,6 +529,36 @@ public final class ReachGraph {
         public Builder metadataFilterLogic(String logic) {
             requireCurrentNode("KNOWLEDGE_RETRIEVAL").config.put(
                     "metadataFilterLogic", requireText(logic, "metadataFilterLogic").toUpperCase(Locale.ROOT));
+            return this;
+        }
+
+        /** Expands each retrieved hit with {@code 0..3} adjacent parent/neighbor chunks from the same document. */
+        public Builder contextWindowChunks(int chunks) {
+            if (chunks < 0 || chunks > 3) {
+                throw new IllegalArgumentException("contextWindowChunks must be between 0 and 3");
+            }
+            requireCurrentNode("KNOWLEDGE_RETRIEVAL").config.put("contextWindowChunks", Integer.valueOf(chunks));
+            return this;
+        }
+
+        /** Enables Multi-Query RRF expansion for the current KNOWLEDGE_RETRIEVAL node. */
+        public Builder queryRewrite(boolean enabled) {
+            return queryRewrite(enabled, null, null);
+        }
+
+        /** Enables Multi-Query RRF expansion with optional rewrite model instance ID and max query count (1..4). */
+        public Builder queryRewrite(boolean enabled, String modelInstanceId, Integer maxQueries) {
+            NodeDraft node = requireCurrentNode("KNOWLEDGE_RETRIEVAL");
+            node.config.put("queryRewriteEnabled", Boolean.valueOf(enabled));
+            if (hasText(modelInstanceId)) {
+                node.config.put("queryRewriteModelInstanceId", modelInstanceId.trim());
+            }
+            if (maxQueries != null) {
+                if (maxQueries.intValue() < 1 || maxQueries.intValue() > 4) {
+                    throw new IllegalArgumentException("maxRewriteQueries must be between 1 and 4");
+                }
+                node.config.put("maxRewriteQueries", maxQueries);
+            }
             return this;
         }
 
@@ -1011,6 +1122,43 @@ public final class ReachGraph {
             return this;
         }
 
+        public Builder fileInput(String id) {
+            return fileInput(id, "params.file");
+        }
+
+        public Builder fileInput(String id, String sourceExpression) {
+            currentNode = addNode(id, "FILE_INPUT");
+            currentNode.config.put("sourceExpression", textOr(sourceExpression, "params.file"));
+            return this;
+        }
+
+        public Builder fileOutput(String id) {
+            return fileOutput(id, "report.txt", "lastOutput");
+        }
+
+        public Builder fileOutput(String id, String fileName, String sourceExpression) {
+            currentNode = addNode(id, "FILE_OUTPUT");
+            currentNode.config.put("fileName", textOr(fileName, "report.txt"));
+            currentNode.config.put("sourceExpression", textOr(sourceExpression, "lastOutput"));
+            return this;
+        }
+
+        public Builder fileSource(String sourceExpression) {
+            requireCurrentNode("FILE_INPUT", "FILE_OUTPUT").config.put(
+                    "sourceExpression", requireText(sourceExpression, "file sourceExpression"));
+            return this;
+        }
+
+        public Builder fileName(String fileName) {
+            requireCurrentNode("FILE_OUTPUT").config.put("fileName", requireText(fileName, "fileOutput fileName"));
+            return this;
+        }
+
+        public Builder customNode(String id, String type) {
+            currentNode = addNode(id, requireText(type, "node type").toUpperCase(Locale.ROOT));
+            return this;
+        }
+
         public Builder loopForEach(String id, String collection, String bodyEntry, String bodyExit, String... bodyNodeIds) {
             currentNode = addNode(id, "LOOP");
             currentNode.config.put("mode", "FOREACH");
@@ -1114,10 +1262,44 @@ public final class ReachGraph {
             return this;
         }
 
+        /** Declares a LangGraph Send-style dynamic map-reduce {@code PARALLEL} fan-out node. */
+        public Builder dynamicParallel(String id,
+                                       String itemsExpression,
+                                       String itemAlias,
+                                       String indexAlias,
+                                       int maxItems,
+                                       int maxConcurrency,
+                                       String joinNodeId) {
+            currentNode = addNode(id, "PARALLEL");
+            currentNode.config.put("mode", "DYNAMIC_MAP");
+            currentNode.config.put("itemsExpression", requireText(itemsExpression, "dynamicParallel itemsExpression"));
+            currentNode.config.put("itemAlias", textOr(itemAlias, "item"));
+            currentNode.config.put("indexAlias", textOr(indexAlias, "index"));
+            currentNode.config.put("maxItems", Integer.valueOf(Math.max(1, Math.min(64, maxItems))));
+            currentNode.config.put("maxConcurrency", Integer.valueOf(Math.max(1, Math.min(8, maxConcurrency))));
+            currentNode.config.put("failureMode", "FAIL_FAST");
+            if (hasText(joinNodeId)) {
+                currentNode.config.put("joinNodeId", joinNodeId.trim());
+            }
+            return this;
+        }
+
+        public Builder failureMode(String failureMode) {
+            requireCurrentNode("PARALLEL").config.put(
+                    "failureMode", requireText(failureMode, "parallel failureMode").toUpperCase(Locale.ROOT));
+            return this;
+        }
+
         public Builder subWorkflow(String id, String workflowId, long versionId) {
             currentNode = addNode(id, "SUB_WORKFLOW");
             currentNode.config.put("workflowId", requireText(workflowId, "subWorkflow workflowId"));
             currentNode.config.put("versionId", Long.valueOf(versionId));
+            return this;
+        }
+
+        /** Allows a child {@code SUB_WORKFLOW} pause ({@code INTERACTION}/{@code HUMAN_APPROVAL}) to suspend and resume the parent workflow. */
+        public Builder subWorkflowAllowPause(boolean allowPause) {
+            requireCurrentNode("SUB_WORKFLOW").config.put("allowPause", Boolean.valueOf(allowPause));
             return this;
         }
 
@@ -1175,6 +1357,14 @@ public final class ReachGraph {
             return this;
         }
 
+        public Builder notifyWebhookSecret(String secret) {
+            NodeDraft node = requireCurrentNode("HUMAN_APPROVAL");
+            if (hasText(secret)) {
+                node.config.put("notifyWebhookSecret", secret.trim());
+            }
+            return this;
+        }
+
         public Builder assigneeMode(String mode) {
             return approverMode(mode);
         }
@@ -1192,6 +1382,15 @@ public final class ReachGraph {
             currentNode.config.put("interactionType", requireText(interactionType, "interactionType").toUpperCase(Locale.ROOT));
             if (hasText(title)) {
                 currentNode.config.put("title", title.trim());
+            }
+            return this;
+        }
+
+        /** Declares a REVIEW_EDIT human-in-the-loop form pre-populated from {@code dataExpression}. */
+        public Builder reviewEdit(String id, String title, String dataExpression) {
+            interaction(id, "REVIEW_EDIT", title);
+            if (hasText(dataExpression)) {
+                currentNode.config.put("dataExpression", dataExpression.trim());
             }
             return this;
         }
@@ -1257,6 +1456,35 @@ public final class ReachGraph {
             NodeDraft node = requireCurrentNode("INTERACTION");
             if (renderSchema != null) {
                 node.config.put("renderSchema", new LinkedHashMap<String, Object>(renderSchema));
+            }
+            return this;
+        }
+
+        public Builder interactionActions(List<?> actions) {
+            requireCurrentNode("INTERACTION").config.put("actions", copyMapList(actions));
+            return this;
+        }
+
+        public Builder interactionProtectedAction(String protectedAction) {
+            requireCurrentNode("INTERACTION").config.put(
+                    "protectedAction", requireText(protectedAction, "interaction protectedAction"));
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder interactionBinding(Map<?, ?> binding) {
+            NodeDraft node = requireCurrentNode("INTERACTION");
+            if (binding != null) {
+                node.config.put("binding", (Map<String, Object>) deepCopyValue(binding));
+            }
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public Builder interactionDataSources(Map<?, ?> dataSources) {
+            NodeDraft node = requireCurrentNode("INTERACTION");
+            if (dataSources != null) {
+                node.config.put("dataSources", (Map<String, Object>) deepCopyValue(dataSources));
             }
             return this;
         }
@@ -1449,8 +1677,30 @@ public final class ReachGraph {
                     requireText(from, "edge source"),
                     requireText(to, "edge target"),
                     textOr(condition, "always"),
-                    trimToNull(sourceHandle)));
+                    trimToNull(sourceHandle),
+                    null,
+                    null));
             return this;
+        }
+
+        /** Declares a bounded controlled cyclic back-edge for iterative refinement or reflection loops. */
+        public Builder cyclicEdge(String from, String to, String condition, int maxTraversals) {
+            int bounded = Math.max(1, Math.min(32, maxTraversals));
+            String normalizedCond = textOr(condition, "always");
+            String sourceHandle = normalizedCond.startsWith("route:")
+                    ? normalizedCond.substring("route:".length()) : null;
+            edges.add(new EdgeDraft(
+                    requireText(from, "edge source"),
+                    requireText(to, "edge target"),
+                    normalizedCond,
+                    trimToNull(sourceHandle),
+                    Boolean.TRUE,
+                    Integer.valueOf(bounded)));
+            return this;
+        }
+
+        public Builder loopEdge(String from, String to, String condition, int maxTraversals) {
+            return cyclicEdge(from, to, condition, maxTraversals);
         }
 
         public Builder routeEdge(String from, String routeId, String to) {
@@ -1485,6 +1735,11 @@ public final class ReachGraph {
             }
             if (inputSchema != null) {
                 spec.setInputSchema(new LinkedHashMap<String, Object>(inputSchema));
+            }
+            if (!stateReducers.isEmpty()) {
+                Map<String, Object> schema = new LinkedHashMap<String, Object>();
+                schema.put("reducers", new LinkedHashMap<String, String>(stateReducers));
+                spec.setStateSchema(schema);
             }
             spec.setNodes(toNodes());
             spec.setEdges(toEdges(spec));
@@ -1566,6 +1821,8 @@ public final class ReachGraph {
                 edge.setTo(draft.to);
                 edge.setCondition(draft.condition);
                 edge.setSourceHandle(draft.sourceHandle);
+                edge.setAllowLoop(draft.allowLoop);
+                edge.setMaxTraversals(draft.maxTraversals);
                 result.add(edge);
             }
             if (!exits.isEmpty()) {
@@ -1706,12 +1963,17 @@ public final class ReachGraph {
         private final String to;
         private final String condition;
         private final String sourceHandle;
+        private final Boolean allowLoop;
+        private final Integer maxTraversals;
 
-        private EdgeDraft(String from, String to, String condition, String sourceHandle) {
+        private EdgeDraft(String from, String to, String condition, String sourceHandle,
+                          Boolean allowLoop, Integer maxTraversals) {
             this.from = normalizeEndpoint(from);
             this.to = normalizeEndpoint(to);
             this.condition = condition;
             this.sourceHandle = sourceHandle;
+            this.allowLoop = allowLoop;
+            this.maxTraversals = maxTraversals;
         }
     }
 
@@ -1774,6 +2036,42 @@ public final class ReachGraph {
 
     private static String trimToNull(String value) {
         return hasText(value) ? value.trim() : null;
+    }
+
+    private static List<Map<String, Object>> copyMapList(List<?> items) {
+        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
+        if (items != null) {
+            for (Object item : items) {
+                if (item instanceof Map<?, ?>) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> copied = (Map<String, Object>) deepCopyValue(item);
+                    if (!copied.isEmpty()) {
+                        result.add(copied);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private static Object deepCopyValue(Object value) {
+        if (value instanceof Map<?, ?>) {
+            Map<String, Object> copy = new LinkedHashMap<String, Object>();
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+                if (entry.getKey() != null) {
+                    copy.put(String.valueOf(entry.getKey()), deepCopyValue(entry.getValue()));
+                }
+            }
+            return copy;
+        }
+        if (value instanceof List<?>) {
+            List<Object> copy = new ArrayList<Object>();
+            for (Object elem : (List<?>) value) {
+                copy.add(deepCopyValue(elem));
+            }
+            return copy;
+        }
+        return value;
     }
 
     private static boolean hasText(String value) {

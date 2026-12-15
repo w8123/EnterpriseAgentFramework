@@ -1,7 +1,8 @@
 package com.enterprise.ai.internal;
 
+import com.enterprise.ai.domain.dto.RetrievalTestResponse;
 import com.enterprise.ai.domain.entity.KnowledgeBase;
-import com.enterprise.ai.internalauth.KnowledgeProjectIngressAuthFilter;
+import com.enterprise.ai.internalauth.KnowledgeInternalAuthFilter;
 import com.enterprise.ai.repository.KnowledgeBaseRepository;
 import com.enterprise.ai.retrieval.KnowledgeRetrievalCore;
 import com.enterprise.ai.retrieval.KnowledgeRetrievalCoreResponse;
@@ -23,47 +24,45 @@ class ProjectKnowledgeSearchControllerTest {
     private final ProjectKnowledgeSearchController.Search query = new ProjectKnowledgeSearchController.Search(17, "q", 1, null);
 
     @Test
-    void unverifiedCallerPrivateBaseAndOtherProjectCannotSearch() {
+    void unverifiedCallerDisabledBaseAndOtherProjectCannotSearch() {
         assertThrows(ResponseStatusException.class, () -> controller.search(servlet, "orders", query));
         verifyNoInteractions(bases, retrieval);
-        servlet.setAttribute(KnowledgeProjectIngressAuthFilter.VERIFIED_PROJECT_ATTRIBUTE, "orders");
-        when(bases.selectById(17L)).thenReturn(base("other", "ALL_CALLERS"), base("orders", "FILE_GRANTS"));
+        servlet.setAttribute(KnowledgeInternalAuthFilter.VERIFIED_PROJECT_ATTRIBUTE, "orders");
+        var disabled = base("orders");
+        disabled.setStatus(0);
+        when(bases.selectById(17L)).thenReturn(base("other"), disabled);
         assertThrows(ResponseStatusException.class, () -> controller.search(servlet, "orders", query));
         assertThrows(ResponseStatusException.class, () -> controller.search(servlet, "orders", query));
         verifyNoInteractions(retrieval);
     }
 
     @Test
-    void sharedBaseNeedsTheExactWorkspaceExplicitlyGrantedByControl() {
-        servlet.setAttribute(KnowledgeProjectIngressAuthFilter.VERIFIED_PROJECT_ATTRIBUTE, "orders");
-        var shared = base(null, "ALL_CALLERS");
-        shared.setScope("WORKSPACE");
-        shared.setWorkspaceId("finance");
-        when(bases.selectById(17L)).thenReturn(shared);
+    void workspaceBaseNeedsTheExactWorkspaceExplicitlyGrantedByControl() {
+        servlet.setAttribute(KnowledgeInternalAuthFilter.VERIFIED_PROJECT_ATTRIBUTE, "orders");
+        var workspaceBase = base(null);
+        workspaceBase.setScope("WORKSPACE");
+        workspaceBase.setWorkspaceId("finance");
+        when(bases.selectById(17L)).thenReturn(workspaceBase);
         assertThrows(ResponseStatusException.class, () -> controller.search(servlet, "orders", query));
         assertThrows(ResponseStatusException.class, () -> controller.search(servlet, "orders",
                 new ProjectKnowledgeSearchController.Search(17, "q", 1, "default")));
         verifyNoInteractions(retrieval);
         var result = KnowledgeRetrievalCoreResponse.builder().items(List.of()).build();
-        when(retrieval.retrieveOpenBase(any(), eq(17L))).thenReturn(result);
-        when(retrieval.isCurrent(result)).thenReturn(true);
+        when(retrieval.retrievePinnedBase(any(), eq(17L))).thenReturn(result);
         assertTrue(controller.search(servlet, "orders",
                 new ProjectKnowledgeSearchController.Search(17, "q", 1, "finance")).isEmpty());
     }
 
     @Test
-    void releasesOnlyCurrentEvidenceAndRechecksBaseAfterLookup() {
-        servlet.setAttribute(KnowledgeProjectIngressAuthFilter.VERIFIED_PROJECT_ATTRIBUTE, "orders");
-        var base = base("orders", "ALL_CALLERS");
+    void releasesOnlyPinnedLocalEvidenceAndRechecksBaseAfterLookup() {
+        servlet.setAttribute(KnowledgeInternalAuthFilter.VERIFIED_PROJECT_ATTRIBUTE, "orders");
+        var base = base("orders");
         when(bases.selectById(17L)).thenReturn(base);
-        var hit = KnowledgeRetrievalCoreResponse.RetrievalItem.builder().chunkDbId(6L).chunkId("c1").fileId("f1")
+        var hit = RetrievalTestResponse.RetrievalItem.builder().chunkDbId(6L).chunkId("c1").fileId("f1")
                 .knowledgeBaseCode("policy").fileName("Returns").content("policy text").build();
         var result = KnowledgeRetrievalCoreResponse.builder().items(List.of(hit)).build();
-        when(retrieval.retrieveOpenBase(any(), eq(17L))).thenReturn(result);
-        when(retrieval.isCurrent(result)).thenReturn(true, false);
+        when(retrieval.retrievePinnedBase(any(), eq(17L))).thenReturn(result);
         assertEquals("policy text", controller.search(servlet, "orders", query).get(0).content());
-        assertThrows(ResponseStatusException.class, () -> controller.search(servlet, "orders", query));
-        when(retrieval.isCurrent(result)).thenReturn(true);
         when(bases.selectById(17L)).thenReturn(base, (KnowledgeBase) null);
         assertThrows(ResponseStatusException.class, () -> controller.search(servlet, "orders", query));
     }
@@ -73,21 +72,20 @@ class ProjectKnowledgeSearchControllerTest {
         var runtime = new KnowledgeRetrievalInternalController(retrieval, bases);
         var pin = new com.enterprise.ai.common.knowledge.ProjectKnowledgeBinding(17, "policy", "orders", null);
         var request = new KnowledgeRetrievalInternalController.RetrievalRequest(
-                "refund", java.util.List.of("policy"), null, 5, null, null, null, null, java.util.List.of(pin));
-        org.mockito.Mockito.when(bases.selectById(17L)).thenReturn(null, base("other", "ALL_CALLERS"));
+                "refund", List.of("policy"), null, 5, null, null, null, null, List.of(pin));
+        when(bases.selectById(17L)).thenReturn(null, base("other"));
         assertThrows(ResponseStatusException.class, () -> runtime.retrieve(request));
         assertThrows(ResponseStatusException.class, () -> runtime.retrieve(request));
         verifyNoInteractions(retrieval);
     }
 
-    private KnowledgeBase base(String project, String mode) {
+    private KnowledgeBase base(String project) {
         var base = new KnowledgeBase();
         base.setCode("policy");
         base.setProjectCode(project);
         base.setScope("PROJECT");
         base.setStatus(1);
         base.setSourceType("LOCAL");
-        base.setAccessMode(mode);
         return base;
     }
 }

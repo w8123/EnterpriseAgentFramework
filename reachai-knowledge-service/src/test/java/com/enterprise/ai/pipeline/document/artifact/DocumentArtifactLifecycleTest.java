@@ -47,10 +47,10 @@ class DocumentArtifactLifecycleTest {
     @BeforeEach
     void setUp() throws Exception {
         db = new KnowledgeQueryTestDatabase(List.of("knowledge_base", "knowledge_file_info", "knowledge_chunk",
-                "knowledge_document_import_job", "knowledge_document_index_execution", "knowledge_user_file_permission", "knowledge_document_artifact_lifecycle"),
+                "knowledge_document_import_job", "knowledge_document_index_execution", "knowledge_document_artifact_lifecycle"),
                 KnowledgeBaseRepository.class, FileInfoRepository.class, ChunkRepository.class,
                 DocumentImportJobRepository.class, DocumentIndexExecutionRepository.class,
-                UserFilePermissionRepository.class, DocumentArtifactLifecycleRepository.class);
+                DocumentArtifactLifecycleRepository.class);
         manager = new DataSourceTransactionManager(db.jdbc().getDataSource());
         var kb = new KnowledgeBase();
         kb.setId(7L); kb.setCode("kb"); kb.setName("工件生命周期验证");
@@ -158,7 +158,7 @@ class DocumentArtifactLifecycleTest {
         var upload = new MockMultipartFile("file", "原件.txt", "text/plain", "原件内容".getBytes(StandardCharsets.UTF_8));
 
         new TransactionTemplate(manager).executeWithoutResult(status -> {
-            service.submit(upload, "kb", "fixed_length", 500, 50, Map.of(), false,
+            service.submit(upload, "kb", "fixed_length", 500, 50, false,
                     new DocumentImportAccessContext("tenant", "actor", "workspace", null, "WORKSPACE"));
             status.setRollbackOnly();
         });
@@ -357,7 +357,7 @@ class DocumentArtifactLifecycleTest {
         return new KnowledgeFileDeletionService(db.mapper(KnowledgeBaseRepository.class), db.mapper(FileInfoRepository.class),
                 db.mapper(ChunkRepository.class), db.mapper(DocumentImportJobRepository.class),
                 db.mapper(DocumentIndexExecutionRepository.class), mock(DocumentIndexExecutionStore.class), store,
-                db.mapper(UserFilePermissionRepository.class), manager);
+                manager);
     }
 
     private DocumentArtifactLifecycleStore journal() {

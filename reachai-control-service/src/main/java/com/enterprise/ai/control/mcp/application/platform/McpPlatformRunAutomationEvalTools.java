@@ -9,7 +9,6 @@ import com.enterprise.ai.control.identity.PlatformAiConnectionService.Connection
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.mcp.application.port.*;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformCatalogResourcePort.Area;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.HttpStatus;
@@ -97,8 +96,6 @@ final class McpPlatformRunAutomationEvalTools {
                     PlatformPermissions.RUNOPS_READ, Map.of("traceId", text("运行追踪标识")), List.of("traceId")),
             new Tool("reachai_run_workflow_candidate_create", "为符合条件的运行创建（或复用已有的）Workflow 候选编码任务，产出只是草稿 Workflow，不会发布或挂到 Agent。需要运行所属项目的平台或 Workflow 写权限，创建人记为当前账号。结果未知时先列出 AI 编码任务。",
                     PlatformPermissions.RUNOPS_READ, Map.of("traceId", text("运行追踪标识"), "executorProvider", text("执行方，默认 CODEX")), List.of("traceId"), false),
-            new Tool("reachai_project_evals_summary", "查看按业务系统的自动评测配置、调度与最近评测结果汇总（仅含当前授权项目）。",
-                    PlatformPermissions.AGENT_EVALUATE, Map.of("projectCode", text("项目编码，可选")), List.of()),
             new Tool("reachai_eval_evaluator_suites", "查看 EvalOps v2 裁判套件及版本列表（需要全局评测权限）。",
                     PlatformPermissions.AGENT_EVALUATE, Map.of(), List.of()),
             new Tool("reachai_eval_readiness", "查看 Agent 评测所需模型与依赖是否就绪，不运行评测。",
@@ -199,7 +196,6 @@ final class McpPlatformRunAutomationEvalTools {
                         optionalText(arguments, "automationKey"), objectArgument(arguments, "fields"), invocationId(arguments));
             case "reachai_automation_execute_approved_change" -> ctx.automationChanges.execute(identity, requiredText(arguments, "approvalId"));
             case "reachai_eval_readiness" -> ctx.reads.evalReadiness(actor);
-            case "reachai_project_evals_summary" -> ctx.reads.getProjectEvalSummary(actor, optionalText(arguments, "projectCode"));
             case "reachai_eval_evaluator_suites" -> ctx.reads.listEvalEvaluatorSuites(actor);
             case "reachai_eval_datasets" -> ctx.reads.listEvalDatasets(actor, optionalText(arguments, "agentId"));
             case "reachai_eval_dataset_get" -> ctx.reads.getEvalDataset(actor, requiredLong(arguments, "datasetId"));

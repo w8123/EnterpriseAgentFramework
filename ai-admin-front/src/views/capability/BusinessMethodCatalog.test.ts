@@ -3,7 +3,6 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElSelect } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import BusinessMethodCatalog from './BusinessMethodCatalog.vue'
-import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import MetricStrip from '@/components/common/MetricStrip.vue'
 import { businessMethodFixture } from '@/test/fixtures/businessMethod'
 import { businessMethodReadiness } from './businessMethodDetail'
@@ -325,7 +324,7 @@ describe('business method catalog scope ownership', () => {
     expect(mocks.getBusinessMethods).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: 7, groupId: 4, keyword: '查询' }))
   })
 
-  it('shows each persistent category in one list row and opens its existing detail without opening the method', async () => {
+  it('shows each persistent category in one list row and filters by category on click without opening the method', async () => {
     canLoadData.value = true
     const method = businessMethodFixture({ projectId: 7, assetId: 101, title: '订单查询', classifications: [
       { id: 4, displayName: '订单' }, { id: 5, displayName: '查询' },
@@ -348,19 +347,12 @@ describe('business method catalog scope ownership', () => {
     expect(filterSelect(wrapper, 'classification').findAllComponents({ name: 'ElOption' }).map(option => option.props('label')))
       .toEqual(['全部能力（35）', '订单（22）', '查询（12）', '未分类（2）'])
     expect(wrapper.findAll('.catalog-category-link').map(button => button.text())).toEqual(['订单', '查询'])
-    const indexReads = mocks.classifications.mock.calls.length
-    const listReads = mocks.getBusinessMethods.mock.calls.length
-    await wrapper.get('button[aria-label="查看订单分类详情"]').trigger('click'); await flushPromises()
-    expect(mocks.classifications).toHaveBeenCalledTimes(indexReads)
-    expect(mocks.getBusinessMethods).toHaveBeenCalledTimes(listReads)
-    expect(wrapper.getComponent({ name: 'CatalogClassificationEditor' }).props()).toMatchObject({ visible: true, mode: 'description', group: { id: 4 } })
+    await wrapper.get('button[aria-label="按订单分类筛选"]').trigger('click'); await flushPromises()
+    expect(mocks.route.query.methodGroupId).toBe('4')
     expect(wrapper.getComponent({ name: 'BusinessMethodDetailDialog' }).props('modelValue')).toBe(false)
     await wrapper.get('.catalog-category-cell').trigger('click')
     expect(wrapper.getComponent({ name: 'BusinessMethodDetailDialog' }).props('modelValue')).toBe(false)
     const classificationFilter = filterSelect(wrapper, 'classification')
-    classificationFilter.vm.$emit('change', '4'); await flushPromises()
-    expect(mocks.getBusinessMethods).toHaveBeenLastCalledWith(expect.objectContaining({ groupId: 4, current: 1 }))
-    expect(mocks.route.query.methodGroupId).toBe('4')
     classificationFilter.vm.$emit('change', 'unclassified'); await flushPromises()
     expect(mocks.getBusinessMethods).toHaveBeenLastCalledWith(expect.objectContaining({ groupId: undefined, ungrouped: true, current: 1 }))
     classificationFilter.vm.$emit('change', undefined); await flushPromises()
@@ -394,7 +386,7 @@ describe('business method catalog scope ownership', () => {
     wrapper = mount(BusinessMethodCatalog, { global: { plugins: [ElementPlus], stubs: { BusinessMethodDetailDialog: true } } })
     await flushPromises()
     expect(wrapper.get('.catalog-category-empty').text()).toBe('分类待更新')
-    expect(wrapper.find('button[aria-label="查看订单分类详情"]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="按订单分类筛选"]').exists()).toBe(false)
     expect(wrapper.findAllComponents({ name: 'ElOption' }).map(option => option.props('label'))).toContain('订单（1）')
   })
 
@@ -413,11 +405,11 @@ describe('business method catalog scope ownership', () => {
     wrapper.getComponent({ name: 'CatalogClassificationEditor' }).vm.$emit('updated')
     await flushPromises()
     expect(wrapper.get('.catalog-category-link').text()).toBe('字典查询')
-    expect(wrapper.find('button[aria-label="查看订单分类详情"]').exists()).toBe(false)
-    expect(wrapper.find('button[aria-label="查看字典查询分类详情"]').exists()).toBe(true)
+    expect(wrapper.find('button[aria-label="按订单分类筛选"]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="按字典查询分类筛选"]').exists()).toBe(true)
   })
 
-  it('navigates from all projects to the clicked category owner before opening its detail', async () => {
+  it('navigates from all projects to the clicked category owner and applies its category filter', async () => {
     canLoadData.value = true; allProjects.value = true
     mocks.route.query = { scope: 'all', methodKeyword: '查询', methodPage: '3', apiKeyword: '/orders' }
     mocks.getBusinessMethods.mockResolvedValue(page([{ assetId: 101, projectCode: 'orders', title: '订单查询',
@@ -428,9 +420,9 @@ describe('business method catalog scope ownership', () => {
     expect(filterSelect(wrapper, 'classification').props()).toMatchObject({
       placeholder: '选择项目后按分类筛选', disabled: true,
     })
-    await wrapper.get('button[aria-label="查看订单分类详情"]').trigger('click'); await flushPromises()
+    await wrapper.get('button[aria-label="按订单分类筛选"]').trigger('click'); await flushPromises()
     expect(mocks.push).toHaveBeenCalledWith(expect.objectContaining({ query: expect.objectContaining({
-      projectId: '7', projectCode: 'orders', classificationId: '4', methodKeyword: '查询', apiKeyword: '/orders',
+      projectId: '7', projectCode: 'orders', methodGroupId: '4', methodKeyword: '查询', apiKeyword: '/orders',
     }) }))
     const query = mocks.push.mock.lastCall?.[0]?.query
     expect(query).not.toHaveProperty('scope')
@@ -438,7 +430,7 @@ describe('business method catalog scope ownership', () => {
     expect(wrapper.getComponent({ name: 'CatalogClassificationEditor' }).props('visible')).toBe(false)
   })
 
-  it('opens a bookmarked category description once without losing the catalog keyword or page', async () => {
+  it('applies a bookmarked classificationId into methodGroupId filter without losing the catalog keyword or page', async () => {
     canLoadData.value = true
     mocks.route.query = { classificationId: '4', methodKeyword: '查询', methodPage: '2', apiKeyword: '/orders' }
     mocks.getBusinessMethods.mockResolvedValue(page())
@@ -446,10 +438,8 @@ describe('business method catalog scope ownership', () => {
       groups: [{ id: 4, projectId: 7, name: 'orders', displayName: '订单', sourceClasses: [], memberCount: 0 }], memberships: [] } })
     wrapper = mount(BusinessMethodCatalog, { global: { plugins: [ElementPlus], stubs: { BusinessMethodDetailDialog: true } } })
     await flushPromises()
-    const editor = wrapper.findComponent({ name: 'CatalogClassificationEditor' })
-    expect(editor.props()).toMatchObject({ visible: true, projectId: 7, mode: 'description', group: { id: 4 } })
     expect(mocks.route.query.classificationId).toBeUndefined()
-    expect(mocks.route.query).toMatchObject({ methodKeyword: '查询', methodPage: '2', apiKeyword: '/orders' })
+    expect(mocks.route.query).toMatchObject({ methodGroupId: '4', methodKeyword: '查询', methodPage: '2', apiKeyword: '/orders' })
   })
 
   it.each([undefined, '4'])('discards a retired classification action with category %s without opening an editor', async classificationId => {
@@ -922,18 +912,13 @@ describe('business method catalog scope ownership', () => {
     expect(wrapper.text()).not.toContain('业务方法还是空的')
   })
 
-  it('renders AiHandoffButton in the method catalog action bar for a populated project', async () => {
+  it('does not render a redundant project label or AI handoff middle bar above the filter bar', async () => {
     canLoadData.value = true
     mocks.getBusinessMethods.mockResolvedValue(page([{ assetId: 101, title: '订单查询' }]))
     wrapper = mount(BusinessMethodCatalog, { global: { plugins: [ElementPlus], stubs: { BusinessMethodDetailDialog: true } } })
     await flushPromises()
 
-    const actionsBar = wrapper.get('.method-catalog-actions')
-    expect(actionsBar.get('.method-catalog-actions-label').text()).toBe('订单系统')
-    const handoffButton = actionsBar.getComponent(AiHandoffButton)
-    expect(handoffButton.props('scenario')).toBe('business-method-try')
-    expect(handoffButton.props('size')).toBe('default')
-    expect(handoffButton.props('context')).toEqual({ projectCode: 'orders' })
+    expect(wrapper.find('.method-catalog-actions').exists()).toBe(false)
   })
 
 })

@@ -1,4 +1,4 @@
-import { computed, reactive, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, reactive, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   createPlatformAiConnection,
@@ -79,11 +79,21 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
 
   const ownerId = computed(() => platformSessionUser.value?.userId ?? null)
   const resolvedWorkspaceKey = ref<SidebarWorkspaceKey>('my')
+  let unmounted = false
+  let stopWorkspaceWatch: (() => void) | null = null
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      unmounted = true
+      stopWorkspaceWatch?.()
+      stopWorkspaceWatch = null
+    })
+  }
   if (!options.workspaceKey) {
     void import('@/composables/useSidebarWorkspace')
       .then(({ useSidebarWorkspace }) => {
+        if (unmounted) return
         const { currentWorkspace } = useSidebarWorkspace()
-        watch(() => currentWorkspace.value.key, (key) => {
+        stopWorkspaceWatch = watch(() => currentWorkspace.value.key, (key) => {
           resolvedWorkspaceKey.value = key
         }, { immediate: true })
       })
@@ -124,6 +134,7 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
   let requestGeneration = 0
   let ownerGeneration = 0
   let createGeneration = 0
+  let callsReqSeq = 0
 
   watch(clientId, (value, previous) => {
     const previousLabel = previous ? PLATFORM_AI_TOOL_OPTIONS.find(tool => tool.value === previous)?.label : undefined
@@ -288,11 +299,23 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
   async function loadCalls() {
     if (!includeTelemetry || ownerId.value === null) return
     const generation = ownerGeneration
+    const seq = ++callsReqSeq
     callsLoading.value = true
     callsError.value = ''
-    await forOwner(listPlatformAiCalls, (data) => { calls.value = data },
-      () => { callsError.value = '任务记录加载失败，请刷新重试。' })
-    if (generation === ownerGeneration) callsLoading.value = false
+    try {
+      const { data } = await listPlatformAiCalls()
+      if (generation === ownerGeneration && seq === callsReqSeq) {
+        calls.value = data
+      }
+    } catch {
+      if (generation === ownerGeneration && seq === callsReqSeq) {
+        callsError.value = '任务记录加载失败，请刷新重试。'
+      }
+    } finally {
+      if (generation === ownerGeneration && seq === callsReqSeq) {
+        callsLoading.value = false
+      }
+    }
   }
 
   async function loadPendingApprovals() {
@@ -527,6 +550,7 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     requestGeneration += 1
     ownerGeneration += 1
     createGeneration += 1
+    callsReqSeq += 1
     connections.value = []
     created.value = null
     clientId.value = null

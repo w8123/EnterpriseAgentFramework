@@ -12,6 +12,7 @@ import com.enterprise.ai.runtime.agentscope.AgentScopeAnswerPhase;
 import com.enterprise.ai.runtime.agentscope.ModelStreamFailure;
 import com.enterprise.ai.runtime.agentscope.ReachAiAgentScopeChatModel;
 import com.enterprise.ai.runtime.chat.RuntimeChatMemoryStore;
+import com.enterprise.ai.runtime.prompt.RuntimePromptReferences;
 import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelStreamHttpClient;
@@ -65,6 +66,7 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
     final SupervisorToolPolicyService policyService;
     final SupervisorExecutionTraceService traceService;
     final ObjectMapper objectMapper;
+    private final RuntimePromptReferences promptReferences;
     final RuntimeContextEngineeringService contextEngineeringService;
     final RuntimeAgentSkillRepositoryFactory skillRepositoryFactory;
     volatile RuntimeModelUsageRecorder usageRecorder;
@@ -74,8 +76,13 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
     SupervisorBusinessMethodRiskGuard businessMethodRiskGuard;
     SupervisorRepeatableReadPolicy repeatableReadPolicy;
     SupervisorProjectCapabilityToolbox capabilityToolbox;
+    SupervisorSkillScriptToolbox skillScriptToolbox;
     SupervisorDirectFlowRouteMemory directFlowRouteMemory;
     SupervisorProjectEvalSettings projectEvalSettings;
+    SupervisorMiddlewarePipeline middlewarePipeline;
+    @Autowired
+    private SupervisorBusinessContext businessContext;
+    SupervisorAgentHandoffService agentHandoffService;
 
     @Autowired(required = false)
     public void setModelUsageRecorder(RuntimeModelUsageRecorder usageRecorder) {
@@ -131,8 +138,23 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
     }
 
     @Autowired(required = false)
+    void setSkillScriptToolbox(SupervisorSkillScriptToolbox toolbox) {
+        this.skillScriptToolbox = toolbox;
+    }
+
+    @Autowired(required = false)
     void setProjectEvalSettings(SupervisorProjectEvalSettings settings) {
         this.projectEvalSettings = settings;
+    }
+
+    @Autowired(required = false)
+    void setMiddlewarePipeline(SupervisorMiddlewarePipeline pipeline) {
+        this.middlewarePipeline = pipeline;
+    }
+
+    @Autowired(required = false)
+    void setAgentHandoffService(SupervisorAgentHandoffService service) {
+        this.agentHandoffService = service;
     }
 
     public AgentScopeSupervisorRuntimeAdapter(
@@ -166,6 +188,7 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
             ObjectMapper objectMapper,
             RuntimeContextEngineeringService contextEngineeringService,
             RuntimeAgentSkillRepositoryFactory skillRepositoryFactory) {
+        this.promptReferences = new RuntimePromptReferences(controlCatalogClient);
         this.modelClient = modelClient;
         this.modelStreamClient = modelStreamClient;
         this.pageQueryRouter = new SupervisorPageQueryRouter(controlCatalogClient, objectMapper);
@@ -179,6 +202,7 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
         this.objectMapper = objectMapper;
         this.contextEngineeringService = contextEngineeringService;
         this.skillRepositoryFactory = skillRepositoryFactory;
+        this.middlewarePipeline = new SupervisorMiddlewarePipeline(objectMapper, null);
     }
 
     /** Compatibility constructor for existing isolated tests. */
@@ -243,24 +267,54 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
             if (ruleFirstResult != null) {
                 return ruleFirstResult;
             }
+            SupervisorMiddlewarePipeline effectiveMw = middlewarePipeline != null
+                    ? middlewarePipeline : new SupervisorMiddlewarePipeline(objectMapper, null);
+            SupervisorMiddlewarePipeline.MiddlewareSpec mwSpec = effectiveMw.parse(config);
+            SupervisorMiddlewarePipeline.BeforeModelOutcome beforeMw = effectiveMw.applyBeforeModel(
+                    mwSpec, "", state.userMessage(), input, resolveTrustedIdentity(request),
+                    agent.projectCode(), request.evalContext().isEvaluation());
+            if (beforeMw.blocked()) {
+                return SupervisorTurnFinalizer.finish(this, state, false, "SUPERVISOR_GUARDRAIL_BLOCKED",
+                        beforeMw.blockReason(), Map.of("guardrailPhase", "BEFORE_MODEL", "contentStreamed", false));
+            }
+            boolean holdStreamForAfterGuard = mwSpec.configured()
+                    && (!mwSpec.redactPiiTypes().isEmpty() || !mwSpec.redactRegexes().isEmpty()
+                    || !mwSpec.blockedKeywords().isEmpty() || !mwSpec.blockedRegexes().isEmpty()
+                    || StringUtils.hasText(mwSpec.afterModelCapability()));
+
             Toolkit toolkit = new Toolkit(ToolkitConfig.builder()
                     .parallel(Boolean.TRUE.equals(config.getParallelReadOnly()))
                     .build());
             toolkit.registerAgentTool(SupervisorToolFactoryAndDelegationRunner.planTool(state));
             toolkit.registerAgentTool(SupervisorToolFactoryAndDelegationRunner.finalAnswerTool(state));
             for (RuntimeResolvedWorkflowTarget target : state.targets()) {
-                toolkit.registerAgentTool(SupervisorToolFactoryAndDelegationRunner.workflowTool(state, target.tool(), target));
+                if (beforeMw.allowsTool(target.tool().getToolName())) {
+                    toolkit.registerAgentTool(SupervisorToolFactoryAndDelegationRunner.workflowTool(state, target.tool(), target));
+                }
             }
             for (RemoteAgentBinding binding : request.remoteAgents()) {
-                toolkit.registerAgentTool(SupervisorDelegationTools.remoteAgent(
-                        binding, objectMapper, args -> SupervisorToolFactoryAndDelegationRunner.executeRemoteAgent(state, binding, args)));
+                if (beforeMw.allowsTool(binding.getToolName())) {
+                    toolkit.registerAgentTool(SupervisorDelegationTools.remoteAgent(
+                            binding, objectMapper, args -> SupervisorToolFactoryAndDelegationRunner.executeRemoteAgent(state, binding, args)));
+                }
             }
             for (String toolName : state.managedExecutorToolNames()) {
-                toolkit.registerAgentTool(SupervisorDelegationTools.managedExecutor(
-                        toolName, args -> SupervisorToolFactoryAndDelegationRunner.executeManagedExecutor(state, toolName, args)));
+                if (beforeMw.allowsTool(toolName)) {
+                    toolkit.registerAgentTool(SupervisorDelegationTools.managedExecutor(
+                            toolName, args -> SupervisorToolFactoryAndDelegationRunner.executeManagedExecutor(state, toolName, args)));
+                }
+            }
+            if (agentHandoffService != null && state.handoffTargets != null) {
+                for (SupervisorAgentHandoffService.HandoffTarget ht : state.handoffTargets) {
+                    if (beforeMw.allowsTool(ht.toolName())) {
+                        toolkit.registerAgentTool(agentHandoffService.buildHandoffTool(state, ht));
+                    }
+                }
             }
             if (state.capabilities != null) {
-                state.capabilities.tools().forEach(toolkit::registerAgentTool);
+                state.capabilities.tools().stream()
+                        .filter(t -> beforeMw.allowsTool(t.getName()))
+                        .forEach(toolkit::registerAgentTool);
             }
 
             AgentScopeAnswerPhase answerPhase = state.answerPhase;
@@ -270,13 +324,14 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                     modelStreamClient,
                     objectMapper,
                     text -> {
-                        if (StringUtils.hasText(text)
+                        if (!holdStreamForAfterGuard
+                                && StringUtils.hasText(text)
                                 && !cancellation.isCancelled()
                                 && state.shouldPublishAnswerText()) {
                             request.eventSink().emit("message.delta", Map.of("text", text));
                         }
                     },
-                    answerPhase);
+                    answerPhase, businessContext == null ? "" : businessContext.forTurn(request));
             var recorder = usageRecorder;
             if (recorder != null) {
                 String usageTraceId = trace.traceId();
@@ -304,9 +359,43 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
             try (PreparedSkills preparedSkills = skillRepositoryFactory == null
                     ? new PreparedSkills(List.of(), List.of(), "")
                     : skillRepositoryFactory.prepare(request.skills(), agent.projectCode())) {
+                var skillTrustedIdentity = resolveTrustedIdentity(request);
+                SupervisorSandboxConfig sandboxConfig = SupervisorSandboxConfig.parse(
+                        objectMapper, config.getConfigJson());
+                String officeAgentId = java.util.Objects.equals(agent.keySlug(), input.get("agentId"))
+                        && agent.keySlug() != null
+                        ? agent.keySlug() : agent.id();
+                String sandboxSource = SupervisorSandboxConfig.agentSource(agent.keySlug(), agent.id());
+                state.skillScripts = skillScriptToolbox == null
+                        ? null
+                        : skillScriptToolbox.open(
+                                preparedSkills,
+                                sandboxConfig,
+                                sandboxSource,
+                                request.evalContext().isEvaluation(),
+                                skillTrustedIdentity,
+                                state.skillScriptHost());
+                if (skillScriptToolbox != null
+                        && (input.containsKey("officeFileIds") || input.containsKey("officeEpoch"))) {
+                    skillScriptToolbox.bindOffice(state.skillScripts, input, skillTrustedIdentity,
+                            officeAgentId, trace.traceId());
+                }
+                if (state.skillScripts != null) {
+                    state.skillScripts.tools().stream()
+                            .filter(t -> beforeMw.allowsTool(t.getName()))
+                            .forEach(toolkit::registerAgentTool);
+                }
+                boolean skillScriptEnabled = state.skillScripts != null && state.skillScripts.hasSkillTool();
                 traceService.skillActivation(trace, agent, config, input,
-                        preparedSkills.activeBindings(), preparedSkills.skippedSkills());
-                String boundSkillPrompt = SupervisorPromptSupport.systemPrompt(objectMapper, request, state.targets(), state);
+                        preparedSkills.activeBindings(), preparedSkills.skippedSkills(),
+                        skillScriptEnabled,
+                        skillScriptEnabled ? state.skillScripts.backendName() : null);
+                String instructions = promptReferences.agent(agent.projectId(), config.getSystemPrompt());
+                String boundSkillPrompt = SupervisorPromptSupport.systemPrompt(
+                        objectMapper, request, state.targets(), state, instructions);
+                if (StringUtils.hasText(beforeMw.enrichedSystemPrompt())) {
+                    boundSkillPrompt = boundSkillPrompt + beforeMw.enrichedSystemPrompt();
+                }
                 if (StringUtils.hasText(preparedSkills.alwaysInstructions())) {
                     boundSkillPrompt = boundSkillPrompt + "\n\n"
                             + "The following reviewed Agent Skills are configured as ALWAYS for this exact Agent "
@@ -327,7 +416,8 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                             + request.remoteAgents().size() + 4
                             + (state.capabilities == null ? 0
                                     : SupervisorProjectCapabilityToolbox.MAX_SEARCHES
-                                            + SupervisorProjectCapabilityToolbox.MAX_CALLS)))
+                                            + SupervisorProjectCapabilityToolbox.MAX_CALLS)
+                            + (state.skillScripts == null ? 0 : state.skillScripts.maxCalls())))
                     .generateOptions(options)
                     .hook(publicFinalHook)
                     .hook(new SupervisorInteractionPauseHook(() -> state.confirmationPending()
@@ -340,7 +430,7 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                 if (preparedSkills.enabled()) {
                     agentBuilder.skillRepositories(preparedSkills.repositories())
                             .dynamicSkillsEnabled(true)
-                            // Reviewed scripts are still data until a separately governed sandbox is installed.
+                            // Never expose AgentScope's raw host ShellCommandTool; SANDBOX_REVIEWED scripts run via execute_skill_script.
                             .skillCodeExecutionEnabled(false);
                 }
                 contextEngineering.configure(toolkit, agentBuilder);
@@ -446,7 +536,17 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                 responseMeta.put("a2aDelegationCount", state.a2aCallCount.get());
                 responseMeta.put("managedExecutorToolCount", state.managedExecutorToolNames().size());
                 responseMeta.put("managedExecutorCallCount", state.managedExecutorCallCount.get());
+                responseMeta.put("handoffCallCount", state.handoffCallCount.get());
                 responseMeta.put("capabilityToolboxEnabled", state.capabilities != null);
+                boolean skillScriptEnabledMeta = state.skillScripts != null && state.skillScripts.hasSkillTool();
+                boolean sandboxCodeEnabledMeta = state.skillScripts != null && state.skillScripts.hasCodeTool();
+                responseMeta.put("skillScriptExecutionEnabled", skillScriptEnabledMeta);
+                responseMeta.put("skillScriptCallCount", state.skillScriptCallCount());
+                responseMeta.put("sandboxCodeExecutionEnabled", sandboxCodeEnabledMeta);
+                responseMeta.put("sandboxCodeCallCount", state.sandboxCodeCallCount());
+                if (state.skillScripts != null) {
+                    responseMeta.put("skillSandboxBackend", state.skillScripts.backendName());
+                }
                 responseMeta.put("activeSkillCount", preparedSkills.activeBindings().size());
                 responseMeta.put("skippedSkillCount", preparedSkills.skippedSkills().size());
                 responseMeta.put("activeSkillVersions", preparedSkills.activeBindings().stream()
@@ -478,8 +578,24 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                             "生成最终回答", "最终回答已生成");
                 }
                 answerPhase.markCompleted();
+                SupervisorMiddlewarePipeline.AfterModelOutcome afterMw = effectiveMw.applyAfterModel(
+                        mwSpec, firstText(answer, ""), state.userMessage(), resolveTrustedIdentity(request),
+                        agent.projectCode(), request.evalContext().isEvaluation());
+                if (afterMw.blocked()) {
+                    responseMeta.put("guardrailPhase", "AFTER_MODEL");
+                    return SupervisorTurnFinalizer.finish(this, state, false, "SUPERVISOR_GUARDRAIL_BLOCKED",
+                            afterMw.blockReason(), responseMeta);
+                }
+                String finalDelivered = afterMw.finalAnswer();
+                if (afterMw.piiRedacted()) {
+                    responseMeta.put("piiRedacted", true);
+                }
+                if (holdStreamForAfterGuard && StringUtils.hasText(finalDelivered)
+                        && !cancellation.isCancelled() && state.shouldPublishAnswerText()) {
+                    request.eventSink().emit("message.delta", Map.of("text", finalDelivered));
+                }
                 return SupervisorTurnFinalizer.finish(this, state, true, "SUPERVISOR_COMPLETED",
-                        firstText(answer, ""), responseMeta);
+                        finalDelivered, responseMeta);
                 }
             }
         } catch (RuntimeSessionBusyException busy) {
@@ -550,7 +666,8 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
         }
         if (state.executionPlan.planCount() != 0 || state.workflowCallCount.get() != 0
                 || state.a2aCallCount.get() != 0 || state.managedExecutorCallCount.get() != 0
-                || state.capabilitiesUsed()) {
+                || state.handoffCallCount.get() != 0
+                || state.capabilitiesUsed() || state.skillScriptsUsed()) {
             return false;
         }
         if (state.answerPhase.isPublicFinal()

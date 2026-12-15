@@ -107,6 +107,8 @@ export function createAgentDebugTransport(options: AgentDebugTransportOptions): 
       return streamExecute({
         ...(debugConfigVersionId ? { debugConfigVersionId } : {}),
         message: input.message,
+        ...(input.managedExecutorRequested === true && !input.interactionId && !input.uiSubmit
+          ? { managedExecutorRequested: true } : {}),
         sessionId: options.getSessionId(),
         agentId: options.agentId,
         entryType: options.entryType || 'DEBUG',

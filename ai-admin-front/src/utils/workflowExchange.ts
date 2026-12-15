@@ -39,6 +39,7 @@ interface GraphNodeLike {
 }
 
 function text(value: unknown) {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
   return typeof value === 'string' ? value.trim() : ''
 }
 
@@ -47,7 +48,14 @@ function push(target: string[], value: unknown) {
   if (item && !target.includes(item)) target.push(item)
 }
 
-const SECRET_CONFIG_KEYS = new Set(['notifyWebhookSecret'])
+const SECRET_CONFIG_KEYS = new Set([
+  'notifyWebhookSecret',
+  'skillSnapshot',
+  '__skillSnapshot',
+  '__trustedIdentity',
+  'scriptApproved',
+  'sandboxApproved',
+])
 
 function scrubSecretsInPlace(target: unknown): void {
   if (!target || typeof target !== 'object') return
@@ -111,7 +119,7 @@ export function workflowDependencies(graphSpec: Record<string, unknown>): Workfl
       push(deps.mcpServers, config.serverUrl || mcp.serverUrl || config.serverRef || mcp.serverRef)
     }
     push(deps.models, config.modelInstanceId)
-    for (const nestedKey of ['llmConfig', 'classifierConfig', 'parameterConfig']) {
+    for (const nestedKey of ['llmConfig', 'classifierConfig', 'parameterConfig', 'skillConfig']) {
       const nested = config[nestedKey] as Record<string, unknown> | undefined
       if (nested && typeof nested === 'object') push(deps.models, nested.modelInstanceId)
     }
@@ -234,9 +242,16 @@ export function stripEnvironmentBindings(graphSpec: Record<string, unknown>): Re
     const config = node.config
     if (!config) continue
     delete config.modelInstanceId
-    for (const key of ['llmConfig', 'classifierConfig', 'parameterConfig']) {
+    if (typeof config.environmentId === 'string') config.environmentId = ''
+    for (const key of ['llmConfig', 'classifierConfig', 'parameterConfig', 'skillConfig']) {
       const nested = config[key] as Record<string, unknown> | undefined
       if (nested && typeof nested === 'object') delete nested.modelInstanceId
+    }
+    for (const key of ['codeConfig', 'skillConfig']) {
+      const nested = config[key] as Record<string, unknown> | undefined
+      if (nested && typeof nested === 'object' && typeof nested.environmentId === 'string') {
+        nested.environmentId = ''
+      }
     }
   }
   return copy

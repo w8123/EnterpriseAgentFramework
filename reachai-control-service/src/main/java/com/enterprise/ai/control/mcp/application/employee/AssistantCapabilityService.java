@@ -7,11 +7,10 @@ import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolSer
 import com.enterprise.ai.control.mcp.application.protocol.McpProtocolApplicationService.McpToolCallResult;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.RequiredArgsConstructor;
+
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
-import java.util.Comparator;
+import org.springframework.beans.factory.annotation.Autowired;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -26,7 +25,6 @@ import java.util.Set;
  * here widens access: the tools, call permission, write approval and audit are the employee's own.
  */
 @Service
-@RequiredArgsConstructor
 public class AssistantCapabilityService {
 
     static final int DEFAULT_LIMIT = 5;
@@ -39,34 +37,45 @@ public class AssistantCapabilityService {
 
     private final McpEmployeeProtocolService employees;
     private final ObjectMapper objectMapper;
+    private final BusinessHybridSearch ranking;
+
+    @Autowired
+    public AssistantCapabilityService(McpEmployeeProtocolService employees, ObjectMapper mapper, BusinessHybridSearch ranking) {
+        this.employees = employees;
+        this.objectMapper = mapper;
+        this.ranking = ranking;
+    }
+
+    AssistantCapabilityService(McpEmployeeProtocolService employees, ObjectMapper mapper) {
+        this(employees, mapper, new BusinessHybridSearch(null, "", ""));
+    }
 
     /** The few capabilities that best match what the employee asked for, with the schema needed to call them. */
     public SearchResult search(Caller caller, String query, Integer limit) {
+        return search(caller, query, limit, null);
+    }
+
+    public SearchResult search(Caller caller, String query, Integer limit, BusinessHybridSearch.Options options) {
         Optional<EmployeeSession> session = session(caller);
         if (session.isEmpty()) {
             return new SearchResult(false, UNAVAILABLE_MESSAGE, 0, List.of());
         }
-        List<Map<String, Object>> visible = employees.visibleTools(session.get()).stream()
+        List<Map<String, Object>> visible = employees.assistantTools(session.get()).stream()
                 .filter(tool -> !EmployeeMemoryTools.handles(String.valueOf(tool.get("name"))))
                 .filter(tool -> !caller.readOnly() || readOnly(tool))
                 .toList();
         int size = Math.max(1, Math.min(MAX_LIMIT, limit == null ? DEFAULT_LIMIT : limit));
-        Set<String> terms = terms(query);
-        record Scored(Map<String, Object> tool, int score, int order) {
-        }
-        List<Scored> scored = new ArrayList<>();
-        for (int index = 0; index < visible.size(); index++) {
-            Map<String, Object> tool = visible.get(index);
-            int score = terms.isEmpty() ? 1 : score(tool, terms);
-            if (score > 0) {
-                scored.add(new Scored(tool, score, index));
-            }
-        }
-        scored.sort(Comparator.comparingInt(Scored::score).reversed().thenComparingInt(Scored::order));
-        List<Map<String, Object>> matches = scored.stream().limit(size).map(item -> {
-            Map<String, Object> view = view(item.tool());
+        var documents = visible.stream().map(tool -> new BusinessHybridSearch.Document(
+                String.valueOf(tool.get("name")), String.valueOf(tool.getOrDefault("description", "")),
+                schemaTerms(tool.get("inputSchema")), tool.get("_meta") instanceof Map<?, ?> meta
+                    && "CAPABILITY".equals(meta.get("reachai/sourceKind")),
+                session.get().exposed().get(String.valueOf(tool.get("name"))).tool().sourceRef())).toList();
+        List<Map<String, Object>> matches = ranking.rank(caller.tenantId(), caller.projectCode(), "INTERFACE",
+                query, documents, size, options).stream().map(index -> {
+            var tool = visible.get(index);
+            Map<String, Object> view = view(tool);
             // Where the capability comes from, so repeated reasoning to it can later become a fixed flow.
-            var exposed = session.get().exposed().get(String.valueOf(item.tool().get("name")));
+            var exposed = session.get().exposed().get(String.valueOf(tool.get("name")));
             if (exposed != null) {
                 view.put("sourceKind", exposed.tool().sourceKind().name());
                 view.put("sourceRef", exposed.tool().sourceRef());
@@ -91,7 +100,7 @@ public class AssistantCapabilityService {
                     : employees.assistantSessionProblem(caller.tenantId(), caller.projectCode(), caller.externalUserId());
             return new SearchResult(false, problem == null ? UNAVAILABLE_MESSAGE : problem, 0, List.of());
         }
-        List<Map<String, Object>> readable = employees.visibleTools(session.get()).stream()
+        List<Map<String, Object>> readable = employees.assistantTools(session.get()).stream()
                 .filter(tool -> !EmployeeMemoryTools.handles(String.valueOf(tool.get("name"))))
                 .filter(AssistantCapabilityService::readOnly)
                 // ReachAI's own helpers (approval status and the like) are not the business system's.
@@ -109,7 +118,7 @@ public class AssistantCapabilityService {
             return CallResult.refused("ASSISTANT_CAPABILITIES_UNAVAILABLE", UNAVAILABLE_MESSAGE);
         }
         String name = toolName == null ? "" : toolName.trim();
-        if (name.isEmpty() || EmployeeMemoryTools.handles(name)) {
+        if (name.isEmpty() || EmployeeMemoryTools.handles(name) || !session.get().exposed().containsKey(name)) {
             return CallResult.refused("MCP_TOOL_NOT_VISIBLE", "没有这个能力：" + name);
         }
         if (caller.readOnly() && employees.visibleTools(session.get()).stream()
@@ -181,17 +190,16 @@ public class AssistantCapabilityService {
         return view;
     }
 
-    private int score(Map<String, Object> tool, Set<String> terms) {
-        String name = String.valueOf(tool.getOrDefault("name", "")).toLowerCase(Locale.ROOT);
-        String description = String.valueOf(tool.getOrDefault("description", "")).toLowerCase(Locale.ROOT);
-        String schema = json(tool.get("inputSchema")).toLowerCase(Locale.ROOT);
-        int score = 0;
-        for (String term : terms) {
-            if (name.contains(term)) score += 3;
-            if (description.contains(term)) score += 2;
-            if (schema.contains(term)) score += 1;
+    // Never embed sample values, credentials or arbitrary caller arguments.
+    private String schemaTerms(Object schema) {
+        if (schema == null) return "";
+        var fields = objectMapper.valueToTree(schema).path("properties").fields();
+        var text = new StringBuilder();
+        while (fields.hasNext() && text.length() < 800) {
+            var field = fields.next();
+            text.append(field.getKey()).append(' ').append(field.getValue().path("description").asText("")).append(' ');
         }
-        return score;
+        return text.toString();
     }
 
     /** Latin words as they are; a run of CJK characters as itself plus its two-character pieces. */

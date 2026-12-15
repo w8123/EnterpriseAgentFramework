@@ -31,8 +31,13 @@ public interface RuntimeAssistantCapabilityClient {
      * {@code readOnly=true} (automatic evaluation): Control shows and runs only READ capabilities,
      * whatever the account could otherwise do.
      */
+    record Options(boolean hybrid, String embeddingModelInstanceId, String rerankModelInstanceId) {}
+
     record SearchRequest(String tenantId, String projectCode, String externalUserId, String query, Integer limit,
-                         Boolean readOnly) {
+                         Boolean readOnly, Options options) {
+        public SearchRequest(String tenantId, String projectCode, String externalUserId, String query, Integer limit, Boolean readOnly) {
+            this(tenantId, projectCode, externalUserId, query, limit, readOnly, null);
+        }
         public SearchRequest(String tenantId, String projectCode, String externalUserId, String query, Integer limit) {
             this(tenantId, projectCode, externalUserId, query, limit, null);
         }

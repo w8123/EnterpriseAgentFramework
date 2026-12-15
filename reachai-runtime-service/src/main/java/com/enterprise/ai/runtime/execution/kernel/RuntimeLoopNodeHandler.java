@@ -199,6 +199,12 @@ final class RuntimeLoopNodeHandler {
                     bodyResult = bodyExecutor.execute(
                             shape.graph(), shape.nodesById(), shape.bodyNodeIds(), shape.bodyEntry(), shape.bodyExit(),
                             iterationContext, sink, cancel);
+                    Map<String, Object> iterProgress = new LinkedHashMap<>();
+                    iterProgress.put("phase", "loop.iteration.completed");
+                    iterProgress.put("iterationIndex", iteration);
+                    iterProgress.put("total", items.size());
+                    iterProgress.put("status", bodyResult.success() ? "SUCCESS" : "FAILED");
+                    sink.onNodeProgress(node.getId(), "LOOP", iterProgress);
                 } finally {
                     sink.close();
                 }

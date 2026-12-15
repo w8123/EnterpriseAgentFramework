@@ -10,9 +10,7 @@ import lombok.Data;
 @Data
 public class BizIndexRequest {
 
-    private Long projectId;
     private String projectCode;
-    private String environment;
     private String tenantId;
 
     @NotBlank(message = "索引编码不能为空")
@@ -33,20 +31,11 @@ public class BizIndexRequest {
     @NotBlank(message = "字段定义不能为空")
     private String fieldSchema;
 
-    /** Embedding 模型标识（留空则使用系统默认） */
+    /** Embedding 模型标识 */
     private String embeddingModelInstanceId;
 
-    /** 向量维度（留空则使用系统默认） */
+    /** 向量维度（留空则按所选向量模型自动解析） */
     private Integer dimension;
-
-    /** 附件切分大小 */
-    private Integer chunkSize;
-
-    /** 附件切分重叠 */
-    private Integer chunkOverlap;
-
-    /** 附件切分策略 */
-    private String splitType;
 
     /** 备注 */
     private String remark;

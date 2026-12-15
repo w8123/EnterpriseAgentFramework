@@ -9,7 +9,6 @@ import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
 import com.enterprise.ai.capability.catalog.CapabilitySourceOwnership;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.enterprise.ai.capability.catalog.graph.CapabilityApiGraphGroupingService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -32,7 +31,6 @@ public class CapabilityCatalogGroupingService {
     private final ScanProjectToolMapper observations;
     private final CatalogGroupMemberMapper members;
     private final CatalogClassificationStateMapper states;
-    private final CapabilityApiGraphGroupingService graph;
     private final ObjectMapper json;
 
     public List<ScanModuleEntity> list(Long projectId) {
@@ -168,7 +166,7 @@ public class CapabilityCatalogGroupingService {
         if (!StringUtils.hasText(displayName) || displayName.trim().length() > 256) {
             throw new IllegalArgumentException("分组显示名不能为空且不能超过256字符");
         }
-        group.setDisplayName(displayName.trim()); modules.updateById(group); graph.rename(projectId, groupId, group.getDisplayName()); return group;
+        group.setDisplayName(displayName.trim()); modules.updateById(group); return group;
     }
 
     public void lockProject(Long projectId) { projects.lockCapabilityChanges(projectId); }

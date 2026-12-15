@@ -219,10 +219,9 @@ async function handleUploadChange(uploadFile: UploadFile) {
       autoCommit: false,
     })
     jobKind.value = 'upload'
-    const submitted = data as unknown as DocumentImportJob
-    setJob(submitted)
+    setJob(data)
     uploading.value = false
-    await trackJob(submitted)
+    await trackJob(data)
   } catch (error) {
     if (!isAbortError(error)) jobClientError.value = errorMessage(error, '上传失败')
   } finally {
@@ -240,9 +239,8 @@ async function handleReparse(row: FileInfo) {
   try {
     const { data } = await reparseFile(row.fileId)
     jobKind.value = 'reparse'
-    const submitted = data as unknown as DocumentImportJob
-    setJob(submitted)
-    await trackJob(submitted)
+    setJob(data)
+    await trackJob(data)
   } finally {
     reparsingId.value = null
   }
@@ -256,10 +254,9 @@ async function handleRetryJob() {
   stopPolling()
   try {
     const { data } = await retryDocumentImportJob(current.jobId)
-    const retried = data as unknown as DocumentImportJob
-    setJob(retried)
+    setJob(data)
     jobActionLoading.value = false
-    await trackJob(retried)
+    await trackJob(data)
   } catch (error) {
     if (!isAbortError(error)) jobClientError.value = errorMessage(error, '重试失败')
   } finally {
@@ -310,11 +307,10 @@ async function handleCommitJob() {
     storeJob(current.jobId)
     commitSent = true
     const { data } = await commitDocumentImportJob(current.jobId)
-    const submitted = data as unknown as DocumentImportJob
     if (job.value?.jobId !== current.jobId) return
-    setJob(submitted)
+    setJob(data)
     jobActionLoading.value = false
-    await trackJob(submitted, true)
+    await trackJob(data, true)
   } catch (error) {
     if (!isAbortError(error)) {
       if (commitSent) {
@@ -446,7 +442,7 @@ async function trackJob(current: DocumentImportJob, waitForCommit = false) {
 
 async function fetchJob(jobId: string, includePreview: boolean): Promise<DocumentImportJob> {
   const { data } = await getDocumentImportJob(jobId, includePreview)
-  return data as unknown as DocumentImportJob
+  return data
 }
 
 function setJob(current: DocumentImportJob) {

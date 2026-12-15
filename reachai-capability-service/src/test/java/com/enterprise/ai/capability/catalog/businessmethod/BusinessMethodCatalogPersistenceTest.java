@@ -97,8 +97,8 @@ class BusinessMethodCatalogPersistenceTest {
         jdbc.update("INSERT INTO capability_catalog_group_member(project_id,group_id,subject_type,subject_id) VALUES (7,4,'BUSINESS_METHOD',?)", grouped);
         jdbc.update("INSERT INTO capability_catalog_group_member(project_id,group_id,subject_type,subject_id) VALUES (7,5,'BUSINESS_METHOD',?)", grouped);
         var grouping = new CapabilityCatalogGroupingService(session.getMapper(ScanModuleMapper.class), session.getMapper(ScanProjectMapper.class),
-                session.getMapper(ScanProjectToolMapper.class), session.getMapper(CatalogGroupMemberMapper.class),org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationStateMapper.class),
-                mock(com.enterprise.ai.capability.catalog.graph.CapabilityApiGraphGroupingService.class), json);
+                session.getMapper(ScanProjectToolMapper.class), session.getMapper(CatalogGroupMemberMapper.class),
+                org.mockito.Mockito.mock(com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationStateMapper.class), json);
         var subjects = new CatalogSubjectResolver(session.getMapper(ScanProjectMapper.class), session.getMapper(ScanProjectToolMapper.class),
                 session.getMapper(BusinessMethodAssetMapper.class), store, session.getMapper(com.enterprise.ai.capability.catalog.httpapi.HttpApiAssetMapper.class),
                 session.getMapper(com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceBindingMapper.class),

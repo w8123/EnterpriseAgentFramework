@@ -65,7 +65,7 @@ describe('interaction business-method source identity', () => {
         nodeTypeOptions: [{
           type: 'INTERACTION',
           label: '智能交互',
-          enabledVariants: ['PRESENT_OUTPUT', 'COLLECT_INPUT', 'USER_CHOICE', 'CONFIRM_ACTION'],
+          enabledVariants: ['PRESENT_OUTPUT', 'COLLECT_INPUT', 'USER_CHOICE', 'CONFIRM_ACTION', 'REVIEW_EDIT'],
         } as never],
       },
       global: { plugins: [ElementPlus] },
@@ -123,6 +123,14 @@ describe('interaction business-method source identity', () => {
     await wrapper.vm.$nextTick()
     expect(firstField.options).toEqual([{ value: 'option_1', label: '选项 1' }])
     expect(wrapper.text()).toContain('枚举候选项（options）')
+
+    // Switch to REVIEW_EDIT -> component=FORM, blocking=true, readonly=false, defaults dataExpression='lastOutput' and exposes reject/edited ports
+    state.selectInteractionType('REVIEW_EDIT')
+    await wrapper.vm.$nextTick()
+    expect(nodeData.interactionConfig?.component).toBe('FORM')
+    expect(nodeData.interactionConfig?.behavior).toMatchObject({ blocking: true, readonly: false })
+    expect(nodeData.interactionConfig?.dataExpression).toBe('lastOutput')
+    expect((nodeData.outputs ?? []).map((p) => p.id)).toEqual(expect.arrayContaining(['ix_out.edited', 'submit', 'reject']))
 
     // Switch back to PRESENT_OUTPUT -> resets disallowed FORM to DETAIL and sets blocking=false, readonly=true, skippable=false
     state.selectInteractionType('PRESENT_OUTPUT')

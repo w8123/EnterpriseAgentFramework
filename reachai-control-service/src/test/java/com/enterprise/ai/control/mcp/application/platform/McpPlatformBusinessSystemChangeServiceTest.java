@@ -106,7 +106,6 @@ class McpPlatformBusinessSystemChangeServiceTest {
         project.put("environment", "prod"); project.put("owner", "张三"); project.put("visibility", "PROJECT"); project.put("baseUrl", baseUrl);
         project.put("contextPath", "/api"); project.put("specFile", "openapi.yaml"); project.put("openapiDocumentUploaded", true);
         project.put("authType", "none"); project.put("registryCredentialConfigured", credential);
-        project.put("scanSettings", Map.of("defaultFlags", Map.of("enabled", true)));
         return project;
     }
 }

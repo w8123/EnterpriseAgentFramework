@@ -69,7 +69,7 @@ describe('StudioNodeCard', () => {
     const kinds: CanvasNodeKind[] = [
       'start', 'end', 'userInput', 'interaction', 'pageAction', 'llm', 'tool', 'knowledge', 'condition',
       'variable', 'template', 'parameter', 'http', 'answer', 'code', 'classifier', 'aggregate', 'approval',
-      'loop', 'parallel', 'listOperator', 'subWorkflow', 'knowledgeWrite', 'documentExtract', 'mcp',
+      'loop', 'parallel', 'listOperator', 'subWorkflow', 'knowledgeWrite', 'documentExtract', 'mcp', 'skill',
     ]
     for (const kind of kinds) {
       const model = studioNodeCardModel(kind, 'n1', data({ kind }), {})

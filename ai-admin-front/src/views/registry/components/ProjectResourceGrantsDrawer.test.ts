@@ -52,8 +52,8 @@ describe('ProjectResourceGrantsDrawer', () => {
     })
     mocks.getKnowledge.mockResolvedValue({
       data: [
-        { id: 17, name: '售后政策', code: 'return-policy', status: 1, sourceType: 'LOCAL', accessMode: 'ALL_CALLERS' },
-        { id: 18, name: '私有库', code: 'private', status: 1, sourceType: 'LOCAL', accessMode: 'FILE_GRANTS' },
+        { id: 17, name: '售后政策', code: 'return-policy', status: 1, sourceType: 'LOCAL', scope: 'PROJECT', projectCode: 'orders' },
+        { id: 18, name: '外部库', code: 'external-kb', status: 1, sourceType: 'EXTERNAL', scope: 'WORKSPACE' },
       ],
     })
     mocks.saveGrants.mockResolvedValue({ data: {} })

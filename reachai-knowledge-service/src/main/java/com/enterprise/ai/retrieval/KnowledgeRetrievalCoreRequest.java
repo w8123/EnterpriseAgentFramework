@@ -6,7 +6,7 @@ import lombok.Data;
 import java.util.List;
 
 /**
- * Canonical production retrieval request shared by admin retrieval test and Runtime internal API.
+ * Canonical production retrieval request for Runtime internal API and project ingress.
  */
 @Data
 @Builder
@@ -24,11 +24,10 @@ public class KnowledgeRetrievalCoreRequest {
     /** RUNTIME / CONSOLE; written to knowledge_hit_log.source. */
     private String hitSource;
     private String traceId;
-    /** User attached to the hit log only; it must never be used to authorize file grants. */
-    private String auditUserId;
+    /** User attached to the hit log for audit attribution. */
     private String userId;
-    private List<String> accessibleFileIds;
-    private String fileIdFilterExpression;
     private List<KnowledgeMetadataFilter> metadataFilters;
     private String metadataFilterLogic;
+    private List<String> queries;
+    private Integer contextWindowChunks;
 }

@@ -9,19 +9,23 @@ RUN npm run build
 FROM node:20.12.2-bookworm-slim@sha256:72f2f046a5f8468db28730b990b37de63ce93fd1a72a40f531d6aa82afdf0d46 AS runtime
 
 ARG CODEX_VERSION=0.144.3
+ARG OPENCODE_VERSION=1.2.27
 LABEL org.opencontainers.image.title="ReachAI Managed Executor Worker" \
-      org.opencontainers.image.description="Isolated Codex app-server adapter and evidence collector" \
-      ai.reach.executor.codex-version="${CODEX_VERSION}"
+      org.opencontainers.image.description="Isolated Codex and OpenCode harness adapter and evidence collector" \
+      ai.reach.executor.codex-version="${CODEX_VERSION}" \
+      ai.reach.executor.opencode-version="${OPENCODE_VERSION}"
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git \
     && rm -rf /var/lib/apt/lists/* \
-    && npm install --global --ignore-scripts "@openai/codex@${CODEX_VERSION}" \
+    && npm install --global --ignore-scripts "@openai/codex@${CODEX_VERSION}" "opencode-ai@${OPENCODE_VERSION}" \
+    && opencode run --help | grep -q -- '--format' \
     && npm cache clean --force \
     && groupadd --gid 65532 reachai \
     && useradd --uid 65532 --gid 65532 --create-home --home-dir /home/reachai reachai
 
 WORKDIR /app
+RUN mkdir -p /app/.reachai-bootstrap
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts \
     && npm cache clean --force

@@ -41,6 +41,11 @@ public final class WorkflowTraceSanitizer {
     private static final Set<String> PAGE_ACTION_SUMMARY_KEYS = Set.of(
             "actionKey", "success", "status", "outcomeClass", "businessOutcome",
             "total", "empty");
+    private static final Set<String> SKILL_SUMMARY_KEYS = Set.of(
+            "skill", "version", "mode", "scriptPath", "stepCount", "rounds",
+            "maxIterations", "scriptCallCount", "outputFileCount", "sandboxBackend", "environmentId");
+    private static final Set<String> CODE_SUMMARY_KEYS = Set.of(
+            "language", "executionMode", "inputCount", "logCount", "sandboxBackend", "environmentId");
     private static final Set<String> SAFE_FINISH_KEYS = Set.of(
             "status", "code", "failureCode", "waiting", "planCount", "replanCount",
             "workflowCallCount", "toolCallCount", "guardDenyCount", "approvalCount",
@@ -314,6 +319,14 @@ public final class WorkflowTraceSanitizer {
             }
         } else if ("PAGE_ACTION".equals(nodeType)) {
             for (String key : PAGE_ACTION_SUMMARY_KEYS) {
+                putScalar(out, key, summary.get(key));
+            }
+        } else if ("SKILL".equals(nodeType)) {
+            for (String key : SKILL_SUMMARY_KEYS) {
+                putScalar(out, key, summary.get(key));
+            }
+        } else if ("CODE".equals(nodeType)) {
+            for (String key : CODE_SUMMARY_KEYS) {
                 putScalar(out, key, summary.get(key));
             }
         }

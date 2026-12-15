@@ -6,22 +6,21 @@ Knowledge 服务拥有知识库、文件、切片段落、解析工件与检索�
 
 | 设置 / 类型 | 语义与边界 |
 | --- | --- |
-| 本地知识库（`LOCAL`） | 平台托管文档上传、Docling / 文本解析、切片与 Milvus 向量索引，支持按文件名、文件类型、文件 ID、知识库编码、元素类型、章节路径与标题做 `AND` / `OR` 元数据过滤 |
+| 本地知识库（`LOCAL`） | 平台托管文档上传、Docling / 文本解析、切片与 Milvus 向量索引，支持按文件名、文件类型、文件 ID、知识库编码、元素类型、章节路径与标题做 `AND` / `OR` 元数据过滤；向量模型与物理集合维度在创建后锁定 |
 | 外部知识库（`EXTERNAL`） | 原生对接 **RAGFlow、腾讯 ima、Dify** 外部知识源（`external_provider`、`external_config` 与加密 `external_secret`），无需搬迁既有文档即可按统一证据结构供 Agent 与 Workflow 检索 |
-| `ALL_CALLERS` 范围 | 允许调用绑定该知识库的 Agent / Workflow 的已授权用户检索，无需逐文件授权 |
-| `FILE_GRANTS` 范围 | 保存逐文件授权记录；在平台账号与业务用户统一身份域迁移完成前，仅 `PLATFORM` 身份域受控支持平台级文件 ACL，业务项目域与裸用户 ID 保持 fail-closed，运行时、RAG 和语义查重默认只检索 `ALL_CALLERS` 知识库 |
+| 可见范围（`PROJECT` / `WORKSPACE` / `SHARED`） | 以知识库为单位隔离可见与写入范围：`PROJECT` 限定所属项目并支持同项目 Workflow `KNOWLEDGE_WRITE` 写入；`WORKSPACE` 在工作区内共享检索；`SHARED` 全局共享检索 |
 | 节点检索覆盖 | Workflow `KNOWLEDGE_RETRIEVAL` 节点显式参数优先，其次取知识库设置，最后取服务默认值 |
 | `REQUIRED` 证据策略 | 无命中是明确的业务结果，Workflow 走无证据分支、单步知识问答直接返回无依据说明，严禁模型无中生有猜测 |
 
 ### 设置修订与权限隔离
 
-设置页与平台 AI 工具共用 `settings-context` 读取整份设置及修订，再通过 `settings-if-unchanged` 原子保存基本信息、模型引用、检索范围与切分／检索参数（保存设置不自动重解析既有文件）：
+设置页与平台 AI 工具共用 `/api/knowledge/bases/{kbCode}/settings-context` 读取整份设置及修订，再通过 `settings-if-unchanged` 原子保存基本信息、可见范围与所属项目、重排模型引用及切分／检索参数（保存设置不自动重解析既有文件）：
 
-- Control 校验实际资源的读取与写入范围（`SHARED` / `WORKSPACE` / `PROJECT`），修改模型引用另需目标启用模型的读取权限与匹配类型；
-- Knowledge 在短事务行锁内核对修订、行 ID、业务编码和不可复用的物理集合身份，防止并发回写或删除重建后误用旧修订；
-- 旧版两段式写入口 `PUT /ai/knowledge/base` 与 `PUT /ai/knowledge/kb/{kbCode}/config` 均已关闭并返回 `409 KNOWLEDGE_SETTINGS_REVISION_REQUIRED`。
+- Control 校验当前与变更后资源的读取与写入范围（`SHARED` / `WORKSPACE` / `PROJECT`），存在活跃同项目 `KNOWLEDGE_WRITE` 引用时禁止移出原项目，修改重排模型引用另需目标启用模型的读取权限与匹配类型；
+- Knowledge 在短事务行锁内核对修订、行 ID、业务编码和不可复用的物理集合身份，并锁定 `embeddingModelInstanceId` 防止跨维度污染已有向量集合；
+- 切片正文在管理端或经平台 AI 审批改写后自动同步重建该切片向量，保证语义检索与正文一致。
 
-管理端与平台 AI 的目录、文件、切片、统计和命中分析共用 Control 授权边界：Knowledge 通过签名目录接口在同一可重复读事务内返回资源归属与内容，Control 按真实所属知识库校验权限后再过滤分页或转发切片改写/重向量化请求，不信任请求参数自报的项目或用户字段。Java 业务代码经 `ReachAiResources.search(...)` 的项目签名调用仅限已授权的本地 `ALL_CALLERS` 知识库，不开放逐文件授权、私有库或外部知识源。
+管理端与平台 AI 的知识库目录、文件、切片、统计、命中分析和检索测试统一收口在 Control `/api/knowledge/**`，并经统一 `KnowledgeInternalAuthFilter` 签名的 `/internal/knowledge/console/**` 访问 Knowledge；Runtime 执行检索亦经 `WORKFLOW_KNOWLEDGE_RETRIEVAL` 服务 HMAC 访问 `/internal/knowledge/retrieval/query`。Java 业务代码经 `ReachAiResources.search(...)` 的项目签名调用仅限已授权的本地知识库，不开放外部知识源。
 
 ## 解析、索引与回收
 
@@ -44,7 +43,7 @@ Control 的个人记忆、双层分组（个人层 / 项目层）与 outbox 是�
 
 ## 业务索引
 
-业务系统通过六语言 SDK 签名推送可检索的业务对象摘要（`indexUpsert` / `indexBatch` / `indexDelete`）。**索引文本仅用于发现候选对象，绝不作为数据授权依据**：Runtime 消费前必须携带当前已验证员工身份回调业务系统的 `businessIndexResolver` 实时回源读取真实记录，由宿主校验租户与行级权限并返回授权作用域；回源失败、版本失效或无权访问时绝不以历史索引文本兜底。公共契约维护在 [ai-runtime-contract](../ai-runtime-contract/) 与各语言 SDK 的业务索引模块中。
+业务系统通过六语言 SDK 签名推送结构化业务对象摘要（`indexUpsert` / `indexBatch` / `indexDelete`，统一走受项目凭证保护的 `/api/knowledge-ingress/projects/{projectCode}/biz-index/{indexCode}/**`）。业务索引支持绑定所属项目（`projectCode`），并在已有同步记录后锁定向量模型以保证集合维度一致。**索引文本仅用于发现候选对象，绝不作为数据授权依据**：Runtime 消费前必须携带当前已验证员工身份回调业务系统的 `businessIndexResolver` 实时回源读取真实记录，由宿主校验租户与行级权限并返回授权作用域；回源失败、版本失效或无权访问时绝不以历史索引文本兜底。公共契约维护在 [ai-runtime-contract](../ai-runtime-contract/) 与各语言 SDK 的业务索引模块中。
 
 ## 模型
 

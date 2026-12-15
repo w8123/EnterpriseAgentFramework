@@ -1,37 +1,34 @@
 package com.enterprise.ai.retrieval;
 
 import com.enterprise.ai.client.ModelServiceClient;
+import com.enterprise.ai.common.dto.ApiResult;
 import com.enterprise.ai.domain.entity.Chunk;
 import com.enterprise.ai.domain.entity.FileInfo;
 import com.enterprise.ai.domain.entity.KnowledgeBase;
 import com.enterprise.ai.embedding.EmbeddingService;
 import com.enterprise.ai.repository.ChunkRepository;
 import com.enterprise.ai.repository.FileInfoRepository;
-import com.enterprise.ai.repository.KnowledgeBaseRepository;
 import com.enterprise.ai.repository.KnowledgeBaseLookup;
+import com.enterprise.ai.repository.KnowledgeBaseRepository;
 import com.enterprise.ai.repository.KnowledgeHitLogRepository;
 import com.enterprise.ai.vector.VectorSearchRequest;
 import com.enterprise.ai.vector.VectorSearchResult;
 import com.enterprise.ai.vector.VectorService;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentMatchers;
+import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
-
-import com.enterprise.ai.common.dto.ApiResult;
-import org.mockito.ArgumentCaptor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -41,8 +38,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Real Core behavior tests through KnowledgeRetrievalCore + engine implementation.
- * Controller mock-forwarding alone is insufficient.
+ * Real Core behavior tests through KnowledgeRetrievalCore + DefaultKnowledgeRetrievalEngine.
  */
 class KnowledgeRetrievalCoreBehaviorTest {
 
@@ -64,13 +60,6 @@ class KnowledgeRetrievalCoreBehaviorTest {
         vectorService = mock(VectorService.class);
         modelServiceClient = mock(ModelServiceClient.class);
         hitLogRepository = mock(KnowledgeHitLogRepository.class);
-        // These existing cases isolate scoring/materialization. Real grant checks have database tests.
-        var authorization = mock(KnowledgeRetrievalAuthorization.class);
-        var grants = Map.of(1L, new com.enterprise.ai.security.FileAccessSnapshot.Grant(1L, "a".repeat(32), 1L, "b".repeat(32), 1L, "f1", "physical"),
-                2L, new com.enterprise.ai.security.FileAccessSnapshot.Grant(2L, "c".repeat(32), 2L, "d".repeat(32), 1L, "f2", "physical"));
-        when(authorization.capture(any())).thenReturn(new com.enterprise.ai.security.FileAccessSnapshot("u1", grants));
-        when(authorization.filter(any())).thenReturn("file_id in [\"f1\",\"f2\"]");
-        when(authorization.retain(any(), anyList())).thenAnswer(inv -> inv.getArgument(1));
         DefaultKnowledgeRetrievalEngine engine = new DefaultKnowledgeRetrievalEngine(
                 new KnowledgeBaseLookup(knowledgeBaseRepository),
                 fileInfoRepository,
@@ -78,9 +67,9 @@ class KnowledgeRetrievalCoreBehaviorTest {
                 hitLogRepository,
                 embeddingService,
                 modelServiceClient,
-                vectorService, authorization);
+                vectorService);
         org.springframework.test.util.ReflectionTestUtils.setField(engine, "vectorRetryDelayMs", 0L);
-        core = new KnowledgeRetrievalCore(engine, authorization);
+        core = new KnowledgeRetrievalCore(engine);
     }
 
     @Test
@@ -89,19 +78,19 @@ class KnowledgeRetrievalCoreBehaviorTest {
         when(knowledgeBaseRepository.selectList(any())).thenReturn(List.of(kb));
         when(embeddingService.embed(anyString(), anyString())).thenReturn(List.of(0.1f));
         when(vectorService.search(any())).thenReturn(List.of(result("orphan", 0.9f, "f1", "unpublished")));
-        when(chunkRepository.selectOne(any())).thenReturn(null);
+        when(chunkRepository.selectByKnowledgeBaseAndVectorIds(eq(kb.getId()), anyCollection())).thenReturn(List.of());
         var request = KnowledgeRetrievalCoreRequest.builder().query("text").userId("u1")
                 .knowledgeBaseCodes(List.of("kb_orphan")).searchMode("vector").topK(5)
                 .scoreThreshold(0.1f).rerankEnabled(false).recordHit(false).build();
         assertTrue(core.retrieve(request).getItems().isEmpty());
 
-        when(chunkRepository.selectOne(any())).thenReturn(null,
-                chunk(10L, kb.getId(), "f1", "unpublished", "different-vector"));
+        when(chunkRepository.selectByKnowledgeBaseAndVectorIds(eq(kb.getId()), anyCollection())).thenReturn(
+                List.of(chunk(10L, kb.getId(), "f1", "unpublished", "different-vector")));
         assertTrue(core.retrieve(request).getItems().isEmpty());
     }
 
     @Test
-    void vectorModeRespectsThresholdAndTopK() {
+    void vectorModeRespectsThresholdAndTopKWithSingleBatchChunkLookup() {
         KnowledgeBase kb = kb("kb_vec");
         when(knowledgeBaseRepository.selectList(any())).thenReturn(List.of(kb));
         when(embeddingService.embed(anyString(), anyString())).thenReturn(List.of(0.1f, 0.2f));
@@ -109,13 +98,9 @@ class KnowledgeRetrievalCoreBehaviorTest {
                 result("v1", 0.9f, "f1", "high"),
                 result("v2", 0.4f, "f1", "low"),
                 result("v3", 0.8f, "f1", "mid")));
-        Map<String, Chunk> byVector = Map.of(
-                "v1", chunk(1L, kb.getId(), "f1", "high", "v1"),
-                "v3", chunk(3L, kb.getId(), "f1", "mid", "v3"));
-        when(chunkRepository.selectOne(ArgumentMatchers.<LambdaQueryWrapper<Chunk>>any())).thenAnswer(inv -> {
-            // Prefer highest-score chunk materialization for this assertion.
-            return byVector.getOrDefault("v1", byVector.get("v3"));
-        });
+        when(chunkRepository.selectByKnowledgeBaseAndVectorIds(eq(kb.getId()), anyCollection())).thenReturn(List.of(
+                chunk(1L, kb.getId(), "f1", "high", "v1"),
+                chunk(3L, kb.getId(), "f1", "mid", "v3")));
         when(fileInfoRepository.selectList(any())).thenReturn(List.of(file("f1", "a.md")));
 
         KnowledgeRetrievalCoreResponse response = core.retrieve(KnowledgeRetrievalCoreRequest.builder()
@@ -130,20 +115,18 @@ class KnowledgeRetrievalCoreBehaviorTest {
                 .build());
 
         assertEquals(1, response.getItems().size());
-        assertTrue(response.getItems().get(0).getScore() >= 0.5f);
-        assertTrue(List.of("high", "mid").contains(response.getItems().get(0).getContent()));
+        assertEquals("high", response.getItems().get(0).getContent());
+        verify(chunkRepository, times(1)).selectByKnowledgeBaseAndVectorIds(eq(kb.getId()), anyCollection());
     }
 
     @Test
-    void keywordModeUsesContentMatchAndAclFileFilter() {
-        KnowledgeBase kb = kb("kb_kw");
-        when(knowledgeBaseRepository.selectList(any())).thenReturn(List.of(kb));
-        Chunk allowed = chunk(11L, kb.getId(), "f1", "refund policy text", "k1");
-        Chunk denied = chunk(12L, kb.getId(), "secret", "refund secret", "k2");
-        when(chunkRepository.selectList(any())).thenReturn(List.of(allowed, denied));
-        when(fileInfoRepository.selectList(any())).thenReturn(List.of(file("f1", "a.md")));
+    void pinnedKnowledgeBaseScopePreventsBusinessCodeReuseTakeover() {
+        KnowledgeBase oldKb = kb("kb_kw");
+        KnowledgeBase differentIdKb = kb("kb_kw");
+        differentIdKb.setId(oldKb.getId() + 999L);
+        when(knowledgeBaseRepository.selectList(any())).thenReturn(List.of(differentIdKb));
 
-        KnowledgeRetrievalCoreResponse response = core.retrieve(KnowledgeRetrievalCoreRequest.builder()
+        KnowledgeRetrievalCoreResponse response = core.retrievePinnedBases(KnowledgeRetrievalCoreRequest.builder()
                 .query("refund")
                 .knowledgeBaseCodes(List.of("kb_kw"))
                 .searchMode("keyword")
@@ -151,22 +134,22 @@ class KnowledgeRetrievalCoreBehaviorTest {
                 .scoreThreshold(0.1f)
                 .rerankEnabled(false)
                 .recordHit(false)
-                .accessibleFileIds(List.of("f1"))
-                .userId("u1")
-                .build());
+                .build(), Set.of(oldKb.getId()));
 
-        assertEquals(1, response.getItems().size());
-        assertEquals("f1", response.getItems().get(0).getFileId());
+        assertTrue(response.getItems().isEmpty());
+        verify(chunkRepository, never()).selectList(any());
     }
 
     @Test
-    void hybridDedupsSameChunkAndKeepsHigherSignal() {
+    void hybridDedupsSameChunkAndDoesNotFabricateFakeRerankScoreWhenModelUnavailable() {
         KnowledgeBase kb = kb("kb_hy");
+        kb.setRerankEnabled(true);
+        kb.setRerankModelInstanceId(null);
         when(knowledgeBaseRepository.selectList(any())).thenReturn(List.of(kb));
         when(embeddingService.embed(anyString(), anyString())).thenReturn(List.of(0.1f));
         when(vectorService.search(any())).thenReturn(List.of(result("v1", 0.7f, "f1", "same content")));
         Chunk chunk = chunk(21L, kb.getId(), "f1", "same content", "v1");
-        when(chunkRepository.selectOne(any())).thenReturn(chunk);
+        when(chunkRepository.selectByKnowledgeBaseAndVectorIds(eq(kb.getId()), anyCollection())).thenReturn(List.of(chunk));
         when(chunkRepository.selectList(any())).thenReturn(List.of(chunk));
         when(fileInfoRepository.selectList(any())).thenReturn(List.of(file("f1", "a.md")));
 
@@ -176,13 +159,14 @@ class KnowledgeRetrievalCoreBehaviorTest {
                 .searchMode("hybrid")
                 .topK(5)
                 .scoreThreshold(0.1f)
-                .rerankEnabled(false)
                 .recordHit(false)
                 .userId("u1")
                 .build());
 
         assertEquals(1, response.getItems().size());
         assertEquals("same content", response.getItems().get(0).getContent());
+        assertNull(response.getItems().get(0).getRerankScore());
+        assertEquals(0, response.getDiagnostics().get("rerankedCandidateCount"));
         assertEquals(1, response.getDiagnostics().get("vectorAcceptedCandidateCount"));
         assertEquals(1, response.getDiagnostics().get("keywordAcceptedCandidateCount"));
         assertEquals(2, response.getDiagnostics().get("preMergeCandidateCount"));
@@ -205,7 +189,7 @@ class KnowledgeRetrievalCoreBehaviorTest {
         when(embeddingService.embed(anyString(), anyString())).thenReturn(List.of(0.1f));
         when(vectorService.search(any())).thenReturn(List.of(result("v1", 0.52f, "f1", "质量问题由卖方承担")));
         Chunk chunk = chunk(31L, kb.getId(), "f1", "质量问题由卖方承担", "v1");
-        when(chunkRepository.selectOne(any())).thenReturn(chunk);
+        when(chunkRepository.selectByKnowledgeBaseAndVectorIds(eq(kb.getId()), anyCollection())).thenReturn(List.of(chunk));
         when(chunkRepository.selectList(any())).thenReturn(List.of());
         when(fileInfoRepository.selectList(any())).thenReturn(List.of(file("f1", "policy.md")));
 
@@ -232,12 +216,8 @@ class KnowledgeRetrievalCoreBehaviorTest {
         AtomicInteger embeds = new AtomicInteger();
         when(embeddingService.embed(anyString(), anyString())).thenAnswer(inv -> {
             embeds.incrementAndGet();
-            if ("kb_bad".equals(findKbCodeForModel(inv.getArgument(0)))) {
-                throw new RuntimeException("embedding down");
-            }
             return List.of(0.2f);
         });
-        // Simpler: fail vectorService for one collection
         when(vectorService.search(any(VectorSearchRequest.class))).thenAnswer(inv -> {
             VectorSearchRequest req = inv.getArgument(0);
             if ("physical_kb_bad".equals(req.getCollectionName())) {
@@ -259,7 +239,6 @@ class KnowledgeRetrievalCoreBehaviorTest {
                 .recordHit(false)
                 .userId("u1")
                 .build()));
-        // kb_ok once; kb_bad once plus one retry for a possibly cold dependency.
         verify(vectorService, times(3)).search(any(VectorSearchRequest.class));
     }
 
@@ -267,7 +246,6 @@ class KnowledgeRetrievalCoreBehaviorTest {
     void firstVectorRecallFailureAfterRestartIsRetriedOnce() {
         KnowledgeBase kb = kb("kb_cold");
         when(knowledgeBaseRepository.selectList(any())).thenReturn(List.of(kb));
-        when(knowledgeBaseRepository.selectOne(any())).thenReturn(kb);
         when(chunkRepository.incrementHitCount(any())).thenReturn(1);
         when(embeddingService.embed(anyString(), anyString())).thenReturn(List.of(0.1f));
         when(vectorService.search(any(VectorSearchRequest.class)))
@@ -325,7 +303,6 @@ class KnowledgeRetrievalCoreBehaviorTest {
 
         assertEquals(1, response.getItems().size());
         assertNull(response.getItems().get(0).getRerankScore());
-        assertTrue(response.getItems().stream().allMatch(item -> item.getRerankScore() == null));
         verify(modelServiceClient, never()).rerank(any(ModelServiceClient.RerankParam.class));
     }
 
@@ -341,11 +318,8 @@ class KnowledgeRetrievalCoreBehaviorTest {
                 result("v2", 0.90f, "f1", "second")));
         Chunk c1 = chunk(51L, kb.getId(), "f1", "first", "v1");
         Chunk c2 = chunk(52L, kb.getId(), "f1", "second", "v2");
-        when(chunkRepository.selectOne(ArgumentMatchers.<LambdaQueryWrapper<Chunk>>any())).thenAnswer(inv -> c1);
-        // keyword path unused; vector materialization uses selectOne — return matching by sequential calls
-        AtomicInteger lookups = new AtomicInteger();
-        when(chunkRepository.selectOne(ArgumentMatchers.<LambdaQueryWrapper<Chunk>>any())).thenAnswer(inv ->
-                lookups.getAndIncrement() == 0 ? c1 : c2);
+        when(chunkRepository.selectByKnowledgeBaseAndVectorIds(eq(kb.getId()), anyCollection()))
+                .thenReturn(List.of(c1, c2));
         when(fileInfoRepository.selectList(any())).thenReturn(List.of(file("f1", "a.md")));
         when(modelServiceClient.rerank(any())).thenReturn(ApiResult.ok(new ModelServiceClient.RerankResult(
                 "rerank-1",
@@ -374,21 +348,18 @@ class KnowledgeRetrievalCoreBehaviorTest {
     }
 
     @Test
-    void vectorRequestCarriesTopKThresholdAndAclFilter() {
+    void vectorRequestCarriesTopKAndPostFiltersByThreshold() {
         KnowledgeBase kb = kb("kb_filter");
         when(knowledgeBaseRepository.selectList(any())).thenReturn(List.of(kb));
         when(embeddingService.embed(anyString(), anyString())).thenReturn(List.of(0.1f));
-        // Vector layer has no scoreThreshold field; engine applies scoreThreshold=0.33 after search.
         when(vectorService.search(any(VectorSearchRequest.class))).thenReturn(List.of(
                 result("v-below", 0.32f, "f1", "below-threshold"),
                 result("v1", 0.33f, "f1", "threshold-hit"),
                 result("v-above", 0.90f, "f1", "above")));
         Chunk hit = chunk(61L, kb.getId(), "f1", "threshold-hit", "v1");
         Chunk above = chunk(62L, kb.getId(), "f1", "above", "v-above");
-        // Engine drops score < 0.33 before chunk materialization, so lookups are only for kept hits.
-        AtomicInteger lookups = new AtomicInteger();
-        when(chunkRepository.selectOne(ArgumentMatchers.<LambdaQueryWrapper<Chunk>>any())).thenAnswer(inv ->
-                lookups.getAndIncrement() == 0 ? hit : above);
+        when(chunkRepository.selectByKnowledgeBaseAndVectorIds(eq(kb.getId()), anyCollection()))
+                .thenReturn(List.of(hit, above));
         when(fileInfoRepository.selectList(any())).thenReturn(List.of());
 
         KnowledgeRetrievalCoreResponse response = core.retrieve(KnowledgeRetrievalCoreRequest.builder()
@@ -399,18 +370,14 @@ class KnowledgeRetrievalCoreBehaviorTest {
                 .scoreThreshold(0.33f)
                 .rerankEnabled(false)
                 .recordHit(false)
-                .accessibleFileIds(List.of("f1", "f2"))
-                .fileIdFilterExpression("file_id in [\"f1\",\"f2\"]")
                 .userId("u1")
                 .build());
 
         ArgumentCaptor<VectorSearchRequest> captor = ArgumentCaptor.forClass(VectorSearchRequest.class);
         verify(vectorService).search(captor.capture());
         VectorSearchRequest req = captor.getValue();
-        // Vector search topK is the requested topK (no overfetch). Keyword mode overfetches by topK*3.
         assertEquals(7, req.getTopK());
-        assertEquals("file_id in [\"f1\",\"f2\"]", req.getFilterExpression());
-        // Post-search threshold 0.33 drops 0.32; keeps 0.33 and 0.90; topK=7 does not truncate further.
+        assertNull(req.getFilterExpression());
         assertEquals(2, response.getItems().size());
         assertTrue(response.getItems().stream().noneMatch(item -> "below-threshold".equals(item.getContent())));
         assertEquals(0.33f, response.getItems().stream()
@@ -422,20 +389,14 @@ class KnowledgeRetrievalCoreBehaviorTest {
 
     private void stubChunkLookup(Long kbId, String vectorId, String fileId, String content, Long dbId) {
         Chunk chunk = chunk(dbId, kbId, fileId, content, vectorId);
-        when(chunkRepository.selectOne(ArgumentMatchers.<LambdaQueryWrapper<Chunk>>any())).thenAnswer(inv -> {
-            // Return matching chunk for any selectOne in this test scope.
-            return chunk;
-        });
-    }
-
-    private static String findKbCodeForModel(String modelId) {
-        return modelId;
+        when(chunkRepository.selectByKnowledgeBaseAndVectorIds(eq(kbId), anyCollection())).thenReturn(List.of(chunk));
     }
 
     private static KnowledgeBase kb(String code) {
         KnowledgeBase kb = new KnowledgeBase();
         kb.setId((long) Math.abs(code.hashCode() % 10_000) + 1L);
-        kb.setCode(code); kb.setVectorCollectionName("physical_" + code);
+        kb.setCode(code);
+        kb.setVectorCollectionName("physical_" + code);
         kb.setStatus(1);
         kb.setEmbeddingModelInstanceId("emb-" + code);
         kb.setVectorWeight(0.7f);

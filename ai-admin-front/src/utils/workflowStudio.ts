@@ -36,13 +36,13 @@ const GRAPH_NODE_FIELDS = new Set([
   'inputSchema', 'outputSchema', 'retry', 'errorPolicy', 'config',
 ])
 const GRAPH_EDGE_FIELDS = new Set([
-  'id', 'from', 'to', 'condition', 'sourceHandle', 'targetHandle', 'priority',
+  'id', 'from', 'to', 'condition', 'sourceHandle', 'targetHandle', 'priority', 'allowLoop', 'maxTraversals',
 ])
 const GRAPH_NODE_TYPES = new Set([
   'LLM', 'USER_INPUT', 'INTERACTION', 'PAGE_ACTION', 'TOOL',
   'IF_ELSE', 'VARIABLE_ASSIGN', 'TEMPLATE', 'ANSWER', 'CODE', 'INTENT_CLASSIFIER',
   'VARIABLE_AGGREGATOR', 'HUMAN_APPROVAL', 'LOOP', 'PARALLEL', 'LIST_OPERATOR', 'SUB_WORKFLOW', 'KNOWLEDGE_WRITE',
-  'DOCUMENT_EXTRACT', 'MCP_CALL', 'PARAMETER_EXTRACT', 'HTTP_REQUEST',
+  'FILE_INPUT', 'FILE_OUTPUT', 'DOCUMENT_EXTRACT', 'MCP_CALL', 'SKILL', 'PARAMETER_EXTRACT', 'HTTP_REQUEST',
   'KNOWLEDGE_RETRIEVAL',
 ])
 
@@ -118,7 +118,9 @@ function canvasSemantics(snapshot: CanvasSnapshot) {
     edges: snapshot.edges.map((edge) => ({ id: edge.id, source: edge.source, target: edge.target,
       sourceHandle: edge.sourceHandle || '', targetHandle: edge.targetHandle || '',
       condition: edge.condition || (typeof edge.label === 'string' ? edge.label : '') || 'always',
-      priority: edge.priority ?? null }))
+      priority: edge.priority ?? null,
+      allowLoop: edge.allowLoop === true,
+      maxTraversals: edge.allowLoop === true ? (edge.maxTraversals ?? 5) : null }))
       .sort((a, b) => a.id.localeCompare(b.id)),
   }
 }

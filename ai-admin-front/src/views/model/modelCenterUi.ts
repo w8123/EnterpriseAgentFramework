@@ -107,6 +107,7 @@ export interface FriendlyOptionFields {
   maxTokens?: number
   thinkingType?: 'enabled' | 'disabled'
   reasoningEffort?: 'high' | 'max'
+  fallbackInstanceIds?: string[]
   advancedJson: string
 }
 
@@ -527,6 +528,14 @@ export function splitFriendlyOptions(
 ): FriendlyOptionFields {
   const source = { ...(options || {}) }
   const result: FriendlyOptionFields = { advancedJson: '{}' }
+  if (Array.isArray(source.fallbackInstanceIds)) {
+    const cleaned = source.fallbackInstanceIds
+      .map((item) => String(item || '').trim())
+      .filter(Boolean)
+      .slice(0, 3)
+    if (cleaned.length) result.fallbackInstanceIds = cleaned
+    delete source.fallbackInstanceIds
+  }
   if (modelType === 'LLM') {
     if (typeof source.temperature === 'number') {
       result.temperature = source.temperature
@@ -580,6 +589,17 @@ export function mergeFriendlyOptions(
     if (shouldShowDeepSeekThinking(provider, modelName)) {
       if (fields.thinkingType) advanced.thinking = { type: fields.thinkingType }
       if (fields.reasoningEffort) advanced.reasoning_effort = fields.reasoningEffort
+    }
+  }
+
+  if (Array.isArray(fields.fallbackInstanceIds)) {
+    const uniqueFallbacks = Array.from(
+      new Set(fields.fallbackInstanceIds.map((item) => String(item || '').trim()).filter(Boolean)),
+    ).slice(0, 3)
+    if (uniqueFallbacks.length) {
+      advanced.fallbackInstanceIds = uniqueFallbacks
+    } else {
+      delete advanced.fallbackInstanceIds
     }
   }
 

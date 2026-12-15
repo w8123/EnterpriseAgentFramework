@@ -145,7 +145,7 @@
           <el-input v-model="config.outputAlias" placeholder="interaction_output" />
         </el-form-item>
         <el-form-item
-          v-if="['CONFIRM_ACTION', 'USER_CHOICE', 'COLLECT_INPUT'].includes(config.interactionType)"
+          v-if="['CONFIRM_ACTION', 'USER_CHOICE', 'COLLECT_INPUT', 'REVIEW_EDIT'].includes(config.interactionType)"
           class="interaction-span-2"
           label="提示文案"
         >
@@ -625,12 +625,15 @@ function selectInteractionType(value: InteractionNodeType) {
     config.value.presentation = { ...config.value.presentation, mode: 'text_and_card' }
   }
 
-  if (value === 'COLLECT_INPUT') {
+  if (value === 'COLLECT_INPUT' || value === 'REVIEW_EDIT') {
     config.value.component = 'FORM'
     config.value.behavior = {
       ...prevBehavior,
       blocking: true,
       readonly: false,
+    }
+    if (value === 'REVIEW_EDIT' && !config.value.dataExpression) {
+      config.value.dataExpression = 'lastOutput'
     }
     return
   }

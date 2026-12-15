@@ -2,13 +2,15 @@ package com.enterprise.ai.reach.spring;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.util.StringUtils;
 
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-public class ReachAiRegistryHeartbeatScheduler implements SmartLifecycle {
+public class ReachAiRegistryHeartbeatScheduler implements SmartLifecycle, DisposableBean {
 
     private static final Logger log = LoggerFactory.getLogger(ReachAiRegistryHeartbeatScheduler.class);
     private static final long MIN_HEARTBEAT_INTERVAL_MS = 5000L;
@@ -17,6 +19,7 @@ public class ReachAiRegistryHeartbeatScheduler implements SmartLifecycle {
     private final ReachAiRegistryClient registryClient;
     private final TaskScheduler taskScheduler;
     private final ReachAiDefinitionRegistration definitions;
+    private final AtomicBoolean offlineNotified = new AtomicBoolean(false);
     private volatile boolean running;
     private ScheduledFuture<?> future;
 
@@ -45,6 +48,7 @@ public class ReachAiRegistryHeartbeatScheduler implements SmartLifecycle {
             return;
         }
         long intervalMs = heartbeatIntervalMs();
+        this.offlineNotified.set(false);
         this.future = taskScheduler.scheduleWithFixedDelay(new Runnable() {
             @Override
             public void run() {
@@ -64,6 +68,29 @@ public class ReachAiRegistryHeartbeatScheduler implements SmartLifecycle {
         }
         this.future = null;
         this.running = false;
+        notifyOfflineIfRegistered();
+    }
+
+    @Override
+    public void destroy() {
+        stop();
+    }
+
+    private void notifyOfflineIfRegistered() {
+        if (properties == null || properties.getRegistry() == null || !properties.getRegistry().isEnabled()) {
+            return;
+        }
+        if (registryClient == null || !registryClient.isConfigured() || !registryClient.registrationConfirmed()) {
+            return;
+        }
+        if (!offlineNotified.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            registryClient.markOffline();
+        } catch (Exception ex) {
+            log.debug("[ReachAI Registry] markOffline ignored on shutdown: {}", ex.toString());
+        }
     }
 
     @Override

@@ -25,8 +25,19 @@
       </template>
     </PageHeader>
 
-    <LiquidGlassNotice source="wallpaper" title="拒绝优先：没有匹配到任何规则时，默认拒绝调用">
+    <LiquidGlassNotice v-if="!loadError" source="wallpaper" title="拒绝优先：没有匹配到任何规则时，默认拒绝调用">
       同一角色同时命中「允许」和「拒绝」时按拒绝处理。平台范围的规则对所有项目生效，项目规则只对所选项目生效。
+    </LiquidGlassNotice>
+    <LiquidGlassNotice
+      v-else
+      source="wallpaper"
+      :type="loadErrorForbidden ? 'warning' : 'error'"
+      :title="loadErrorForbidden ? '无权读取调用权限规则' : '调用权限规则加载失败'"
+      :description="loadError"
+    >
+      <template #actions>
+        <LiquidGlassButton size="small" :loading="loading" @click="reloadAll">重试</LiquidGlassButton>
+      </template>
     </LiquidGlassNotice>
 
     <div class="acl-body workbench-list-surface">
@@ -50,7 +61,7 @@
             @click="selectRole('')"
           >
             <span class="role-item__text"><span class="role-item__label">全部角色</span></span>
-            <span class="role-item__count">{{ totalCount }}</span>
+            <span class="role-item__count">{{ loadError && !selectedRole ? '–' : totalCount }}</span>
           </button>
           <button
             v-for="r in filteredRoles"
@@ -77,12 +88,13 @@
         v-model:page-size="pagination.size"
         class="rule-panel"
         :loading="loading"
+        :empty="Boolean(loadError)"
         :total="pagination.total"
         :page-sizes="[20, 50, 100]"
         pagination-label="调用权限规则分页"
         @change="reload"
       >
-          <el-table :data="rules" size="default" row-key="id">
+          <el-table v-if="!loadError" :data="rules" size="default" row-key="id">
             <el-table-column label="角色" min-width="130">
               <template #default="{ row }">
                 <div class="cell-stack" :title="row.roleCode">
@@ -141,6 +153,15 @@
               </template>
             </el-table-column>
           </el-table>
+          <template #empty>
+            <LiquidGlassEmptyState
+              compact
+              :title="loadErrorForbidden ? '当前账号无权查看调用权限规则' : '未能读取调用权限规则'"
+              :description="loadError || undefined"
+            >
+              <LiquidGlassButton type="primary" :loading="loading" @click="reloadAll">重试</LiquidGlassButton>
+            </LiquidGlassEmptyState>
+          </template>
       </LiquidGlassTable>
     </div>
 
@@ -264,6 +285,7 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import {
   LiquidGlassButton,
   LiquidGlassCard,
+  LiquidGlassEmptyState,
   LiquidGlassInput,
   LiquidGlassNotice,
   LiquidGlassPage,
@@ -304,6 +326,9 @@ const { can } = usePlatformCan()
 const canManageAcl = computed(() => can(PLATFORM_PERMISSION_TOOL_ACL_MANAGE))
 
 const loading = ref(false)
+const loadError = ref<string | null>(null)
+const loadErrorForbidden = ref(false)
+let reloadSeq = 0
 const saving = ref(false)
 const explaining = ref(false)
 const projectStore = useProjectStore()
@@ -358,7 +383,10 @@ watch([
   () => explainDialogOpen.value,
 ], invalidateExplain, { flush: 'sync' })
 
-onBeforeUnmount(invalidateExplain)
+onBeforeUnmount(() => {
+  reloadSeq += 1
+  invalidateExplain()
+})
 
 const filteredRoles = computed(() => {
   const f = roleFilter.value.trim().toLowerCase()
@@ -394,23 +422,47 @@ function decisionTag(d: ToolAclDecision) {
   return 'danger'
 }
 
+function isForbiddenError(err: unknown): boolean {
+  const candidate = err as { status?: unknown; code?: unknown; response?: { status?: unknown } } | null | undefined
+  return Number(candidate?.status) === 403 || Number(candidate?.code) === 403 || Number(candidate?.response?.status) === 403
+}
+
+function formatAclLoadError(err: unknown): string {
+  if (isForbiddenError(err)) {
+    return '当前账号无权查看调用权限规则，请联系管理员核对治理权限。'
+  }
+  const message = (err as { message?: string } | null | undefined)?.message?.trim()
+  return message ? `无法读取当前范围的调用权限规则（${message}），请重试。` : '无法读取当前范围的调用权限规则，请检查网络连接后重试。'
+}
+
 async function reload() {
+  const seq = ++reloadSeq
+  const roleSnapshot = selectedRole.value
   loading.value = true
+  loadError.value = null
+  loadErrorForbidden.value = false
   try {
     const { data } = await listToolAcl({
       current: pagination.current,
       size: pagination.size,
-      roleCode: selectedRole.value || undefined,
+      roleCode: roleSnapshot || undefined,
     })
+    if (seq !== reloadSeq) return
     rules.value = data?.records ?? []
     pagination.total = data?.total ?? 0
-    if (!selectedRole.value) {
+    if (!roleSnapshot) {
       totalCount.value = pagination.total
     }
-  } catch {
+  } catch (err) {
+    if (seq !== reloadSeq) return
     rules.value = []
+    pagination.total = 0
+    loadErrorForbidden.value = isForbiddenError(err)
+    loadError.value = formatAclLoadError(err)
   } finally {
-    loading.value = false
+    if (seq === reloadSeq) {
+      loading.value = false
+    }
   }
 }
 

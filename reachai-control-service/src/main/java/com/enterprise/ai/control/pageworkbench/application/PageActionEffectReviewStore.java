@@ -33,6 +33,15 @@ public class PageActionEffectReviewStore {
         generations.invalidateAction(actionId);
     }
 
+    public java.util.Map<Long, Review> discoveryReviews(String projectCode) {
+        var result = new java.util.HashMap<Long, Review>();
+        for (var row : reviews.currentForProject(projectCode)) {
+            if (result.put(row.getActionId(), view(row)) != null)
+                throw new IllegalStateException("Ambiguous page action approval");
+        }
+        return result;
+    }
+
     public Review latest(Long actionId) {
         var row = reviews.selectOne(Wrappers.<PageActionEffectReviewEntity>lambdaQuery()
                 .eq(PageActionEffectReviewEntity::getActionId, actionId)

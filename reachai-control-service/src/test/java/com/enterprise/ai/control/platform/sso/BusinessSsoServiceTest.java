@@ -190,10 +190,9 @@ class BusinessSsoServiceTest {
         assertThat(own.token()).isEqualTo("tok-own");
         assertThat(own.origins()).containsExactly("https://mall.example.com:443");
         assertThat(own.toString()).doesNotContain("tok-own");
-        // Another account, another system and the platform's evaluation account never get this token.
+        // Another account or another system never gets this token.
         assertThat(employeeTokens.resolve("default", "mall", "someone-else").token()).isNull();
         assertThat(employeeTokens.resolve("default", "other", "admin").mode()).isEqualTo("OFF");
-        assertThat(employeeTokens.resolve("default", "mall", "reachai-eval").mode()).isEqualTo("OFF");
 
         employeeTokens.expired("default", "mall", "admin");
         assertThat(employeeTokens.resolve("default", "mall", "admin").token()).isNull();

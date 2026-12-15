@@ -121,39 +121,6 @@ reachai:
     project-ingress:
       max-body-bytes: 10485760
 
-# ---- RAG 配置 ----
-rag:
-  default-top-k: 5
-  score-threshold: 0.5
-
-# ---- Pipeline 入库流水线配置 ----
-pipeline:
-  definitions:
-    default:
-      steps:
-        - FILE_PARSE
-        - TEXT_CLEAN
-        - CHUNK
-        - EMBEDDING
-        - VECTOR_STORE
-        - METADATA_PERSIST
-    kb_contract:
-      steps:
-        - FILE_PARSE
-        - TEXT_CLEAN
-        - CHUNK
-        - EMBEDDING
-        - VECTOR_STORE
-        - METADATA_PERSIST
-    kb_scan:
-      steps:
-        - FILE_PARSE
-        - TEXT_CLEAN
-        - CHUNK
-        - EMBEDDING
-        - VECTOR_STORE
-        - METADATA_PERSIST
-
 spring.servlet.multipart:
   max-file-size: 50MB
   max-request-size: 100MB

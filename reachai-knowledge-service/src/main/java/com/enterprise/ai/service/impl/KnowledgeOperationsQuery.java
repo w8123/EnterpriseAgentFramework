@@ -30,29 +30,65 @@ public class KnowledgeOperationsQuery {
         this.external = external;
     }
 
+    public KnowledgeBaseVO getByCode(String kbCode) {
+        KnowledgeBase kb = knowledgeBaseLookup.requireByCode(kbCode);
+        return toKnowledgeBaseVO(kb, countFiles(kb.getId()), countChunks(kb.getId()), sumHitCount(kb.getId()));
+    }
+
     public List<KnowledgeBaseVO> listAll() {
         List<KnowledgeBase> list = knowledgeBaseRepository.selectList(null);
-        return list.stream().map(kb -> {
-            KnowledgeBaseVO vo = new KnowledgeBaseVO();
-            BeanUtils.copyProperties(kb, vo);
-            Long count = fileInfoRepository.selectCount(
-                    new LambdaQueryWrapper<FileInfo>().eq(FileInfo::getKnowledgeBaseId, kb.getId()));
-            vo.setFileCount(count != null ? count.intValue() : 0);
-            Long chunkCount = chunkRepository.selectCount(
-                    new LambdaQueryWrapper<Chunk>().eq(Chunk::getKnowledgeBaseId, kb.getId()));
-            vo.setChunkCount(chunkCount != null ? chunkCount.intValue() : 0);
-            vo.setHitCount(sumHitCount(kb.getId()));
-            vo.setSourceType(com.enterprise.ai.domain.KnowledgeBaseSettings.isExternal(kb)
-                    ? com.enterprise.ai.domain.KnowledgeBaseSettings.SOURCE_EXTERNAL : com.enterprise.ai.domain.KnowledgeBaseSettings.SOURCE_LOCAL);
-            if (external != null && com.enterprise.ai.domain.KnowledgeBaseSettings.isExternal(kb)) {
-                try {
-                    vo.setExternal(external.view(kb));
-                } catch (RuntimeException broken) {
-                    vo.setExternal(null);
+        if (list == null || list.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> kbIds = list.stream().map(KnowledgeBase::getId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, Integer> fileCounts = new HashMap<>();
+        Map<Long, Integer> chunkCounts = new HashMap<>();
+        Map<Long, Integer> hitCounts = new HashMap<>();
+        if (!kbIds.isEmpty()) {
+            List<FileInfoRepository.KnowledgeBaseFileCount> files = fileInfoRepository.countByKnowledgeBaseIds(kbIds);
+            if (files != null) {
+                for (var row : files) {
+                    if (row != null && row.knowledgeBaseId() != null) {
+                        fileCounts.put(row.knowledgeBaseId(), row.fileCount() == null ? 0 : row.fileCount().intValue());
+                    }
                 }
             }
-            return vo;
-        }).collect(Collectors.toList());
+            List<ChunkRepository.KnowledgeBaseChunkAggregate> chunks = chunkRepository.aggregateByKnowledgeBaseIds(kbIds);
+            if (chunks != null) {
+                for (var row : chunks) {
+                    if (row != null && row.knowledgeBaseId() != null) {
+                        chunkCounts.put(row.knowledgeBaseId(), row.chunkCount() == null ? 0 : row.chunkCount().intValue());
+                        hitCounts.put(row.knowledgeBaseId(), row.hitCount() == null ? 0 : row.hitCount().intValue());
+                    }
+                }
+            }
+        }
+        return list.stream()
+                .map(kb -> toKnowledgeBaseVO(
+                        kb,
+                        fileCounts.getOrDefault(kb.getId(), 0),
+                        chunkCounts.getOrDefault(kb.getId(), 0),
+                        hitCounts.getOrDefault(kb.getId(), 0)))
+                .collect(Collectors.toList());
+    }
+
+    private KnowledgeBaseVO toKnowledgeBaseVO(KnowledgeBase kb, int fileCount, int chunkCount, int hitCount) {
+        KnowledgeBaseVO vo = new KnowledgeBaseVO();
+        BeanUtils.copyProperties(kb, vo);
+        vo.setFileCount(fileCount);
+        vo.setChunkCount(chunkCount);
+        vo.setHitCount(hitCount);
+        vo.setSourceType(com.enterprise.ai.domain.KnowledgeBaseSettings.isExternal(kb)
+                ? com.enterprise.ai.domain.KnowledgeBaseSettings.SOURCE_EXTERNAL
+                : com.enterprise.ai.domain.KnowledgeBaseSettings.SOURCE_LOCAL);
+        if (external != null && com.enterprise.ai.domain.KnowledgeBaseSettings.isExternal(kb)) {
+            try {
+                vo.setExternal(external.view(kb));
+            } catch (RuntimeException broken) {
+                vo.setExternal(null);
+            }
+        }
+        return vo;
     }
 
     public List<KnowledgeHitLogDTO> listHitLogs(String kbCode, Integer limit, Boolean lowConfidenceOnly, String source) {
@@ -73,12 +109,9 @@ public class KnowledgeOperationsQuery {
 
     public KnowledgeOpsDashboardVO getOpsDashboard(String kbCode) {
         KnowledgeBase kb = knowledgeBaseLookup.requireByCode(kbCode);
-        List<FileInfo> recentFiles = fileInfoRepository.selectList(new LambdaQueryWrapper<FileInfo>()
-                .eq(FileInfo::getKnowledgeBaseId, kb.getId())
-                .orderByDesc(FileInfo::getCreateTime)
-                .last("LIMIT 8"));
         List<ChunkVO> hotChunks = chunkRepository.selectList(new LambdaQueryWrapper<Chunk>()
                         .eq(Chunk::getKnowledgeBaseId, kb.getId())
+                        .gt(Chunk::getHitCount, 0)
                         .orderByDesc(Chunk::getHitCount)
                         .last("LIMIT 8"))
                 .stream().map(KnowledgeChunkProjection::toChunkVO).collect(Collectors.toList());
@@ -89,12 +122,8 @@ public class KnowledgeOperationsQuery {
                         .last("LIMIT 8"))
                 .stream().map(KnowledgeChunkProjection::toChunkVO).collect(Collectors.toList());
         return KnowledgeOpsDashboardVO.builder()
-                .stats(getStats(kbCode))
-                .recentFiles(recentFiles.stream().map(this::toPipelineFileStatus).collect(Collectors.toList()))
                 .hotChunks(hotChunks)
                 .zeroHitChunks(zeroHitChunks)
-                .recentHits(listHitLogs(kbCode, 8, false, null))
-                .lowConfidenceHits(listHitLogs(kbCode, 8, true, null))
                 .build();
     }
 
@@ -147,18 +176,6 @@ public class KnowledgeOperationsQuery {
                     .createTime(log.getCreateTime())
                     .build();
         }).collect(Collectors.toList());
-    }
-
-    private KnowledgeOpsDashboardVO.PipelineFileStatus toPipelineFileStatus(FileInfo file) {
-        // File metadata records an aggregate outcome, not individual pipeline events.
-        // Keep missing stage evidence empty instead of inventing five identical outcomes.
-        return KnowledgeOpsDashboardVO.PipelineFileStatus.builder()
-                .fileId(file.getFileId())
-                .fileName(file.getFileName())
-                .status(file.getStatus())
-                .chunkCount(file.getChunkCount())
-                .steps(List.of())
-                .build();
     }
 
     private int countFiles(Long kbId) {

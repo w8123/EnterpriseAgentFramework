@@ -53,6 +53,9 @@ public class McpPlatformProtocolService {
         catalog.addAll(McpPlatformModelSkillTools.TOOLS);
         catalog.addAll(McpPlatformRunAutomationEvalTools.TOOLS);
         catalog.addAll(McpPlatformWorkflowAgentTools.TOOLS);
+        catalog.addAll(McpPlatformPromptCheckpointStoreTools.TOOLS);
+        catalog.addAll(McpPlatformExtendedModelSkillTools.TOOLS);
+        catalog.addAll(McpPlatformExtendedWorkflowOpsTools.TOOLS);
         TOOLS = List.copyOf(catalog);
 
         Map<String, Tool> byName = new LinkedHashMap<>(TOOLS.size() * 2);
@@ -151,6 +154,27 @@ public class McpPlatformProtocolService {
     McpPlatformActivityReadPort activityReads;
     @Autowired(required = false)
     McpPlatformOnboardingCheckpointPort onboardingCheckpoint;
+    @Autowired(required = false)
+    McpPlatformPromptGovernanceService promptGovernance;
+    @Autowired(required = false)
+    McpPlatformExtendedModelSkillService extendedModelSkills;
+    @Autowired(required = false)
+    McpPlatformExtendedWorkflowOpsService extendedWorkflowOps;
+
+    McpPlatformExtendedModelSkillService requireExtendedModelSkills() {
+        if (extendedModelSkills == null) throw new IllegalStateException("扩展知识库、Skill 与模型工具不可用");
+        return extendedModelSkills;
+    }
+
+    McpPlatformExtendedWorkflowOpsService requireExtendedWorkflowOps() {
+        if (extendedWorkflowOps == null) throw new IllegalStateException("扩展工作流与运营治理工具不可用");
+        return extendedWorkflowOps;
+    }
+
+    McpPlatformPromptGovernanceService requirePromptGovernance() {
+        if (promptGovernance == null) throw new IllegalStateException("提示词与项目实体存储工具不可用");
+        return promptGovernance;
+    }
 
     McpPlatformOnboardingCheckpointPort requireOnboardingCheckpoint() {
         if (onboardingCheckpoint == null) throw new IllegalStateException("项目接入检查点工具不可用");
@@ -329,6 +353,15 @@ public class McpPlatformProtocolService {
         }
         if (McpPlatformGovernanceHubTools.supports(name)) {
             return McpPlatformGovernanceHubTools.dispatch(this, identity, name, arguments);
+        }
+        if (McpPlatformPromptCheckpointStoreTools.supports(name)) {
+            return McpPlatformPromptCheckpointStoreTools.dispatch(this, identity, name, arguments);
+        }
+        if (McpPlatformExtendedModelSkillTools.supports(name)) {
+            return McpPlatformExtendedModelSkillTools.dispatch(requireExtendedModelSkills(), identity, name, arguments);
+        }
+        if (McpPlatformExtendedWorkflowOpsTools.supports(name)) {
+            return McpPlatformExtendedWorkflowOpsTools.dispatch(requireExtendedWorkflowOps(), identity, name, arguments);
         }
         throw new McpDomainException("MCP_TOOL_NOT_VISIBLE", "unknown platform tool");
     }

@@ -5,6 +5,9 @@ import com.enterprise.ai.agent.registry.RegistryCredentialMapper;
 import com.enterprise.ai.agent.registry.RegistrySecurityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.http.HttpStatus;
 
 import java.util.List;
 
@@ -86,6 +89,29 @@ class CapabilityEmbedCredentialPolicyInternalServiceTest {
                         "http://localhost:5173")));
 
         assertEquals("embed origin is not allowed: http://localhost:5173", ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "agent-1, orders-bot, FORBIDDEN",
+            "orders-bot, agent-1, FORBIDDEN",
+            "agent-1, agent-1, OK",
+            "orders-bot, orders-bot, OK",
+            "other, orders-bot, FORBIDDEN"
+    })
+    void exchangeRequiresTheExactAllowedIdentifier(String allowed, String requested, HttpStatus expected) {
+        var security = mock(RegistrySecurityService.class);
+        var controller = new CapabilityEmbedCredentialPolicyInternalController(
+                new CapabilityEmbedCredentialPolicyInternalService(mock(RegistryCredentialMapper.class),
+                        new ObjectMapper(), security));
+        when(security.verifyRequired("erp", new RegistrySecurityService.RegistrySignatureHeaders(
+                "key", "1", "nonce", "signature"))).thenReturn(
+                credential("erp", "key", "[]", "[\"" + allowed + "\"]", 600));
+
+        var response = controller.verifyTokenExchange("key", null, "1", null, "nonce", null, "signature", null,
+                new CapabilityEmbedCredentialPolicyInternalController.EmbedTokenExchangeVerificationRequest(
+                        "erp", requested, "http://localhost"));
+        assertEquals(expected, response.getStatusCode());
     }
 
     private RegistryCredentialEntity credential(String projectCode,

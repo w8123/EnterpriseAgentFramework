@@ -120,8 +120,7 @@ public class EmployeeBusinessTokens {
     public Resolution resolve(String tenantId, String projectCode, String externalUserId) {
         String normalizedTenant = normalizeTenant(tenantId);
         String memKey = key(normalizedTenant, projectCode, externalUserId);
-        // The platform's own evaluation account has no business login; it only ever reads.
-        if (memKey == null || McpEmployeeProtocolService.PLATFORM_EVAL_USER.equals(externalUserId.trim())) {
+        if (memKey == null) {
             return Resolution.OFF;
         }
         String mode = BusinessSsoProvider.EMPLOYEE_TOKEN_OFF;
@@ -177,11 +176,7 @@ public class EmployeeBusinessTokens {
         String suffix = "\n" + trimmedUser;
         memoryTokens.keySet().removeIf(k -> k.startsWith(prefix) && k.endsWith(suffix));
         if (dbEnabled()) {
-            try {
-                mapper.deleteByTenantAndUser(normalizedTenant, trimmedUser);
-            } catch (DataAccessException unavailable) {
-                logDbFallbackOnce("revoke", unavailable);
-            }
+            mapper.deleteByTenantAndUser(normalizedTenant, trimmedUser);
         }
     }
 
@@ -237,24 +232,21 @@ public class EmployeeBusinessTokens {
     private Held loadHeld(String memKey) {
         if (dbEnabled()) {
             String hash = tokenKeyHash(memKey);
-            try {
-                EmployeeBusinessTokenEntity row = mapper.selectById(hash);
-                if (row != null) {
-                    try {
-                        String plaintext = cipher.decryptWithAad(row.getTokenCiphertext(),
-                                aad(hash, row.getProviderCode()));
-                        Instant expires = row.getExpiresAt() == null
-                                ? Instant.EPOCH : row.getExpiresAt().toInstant(ZoneOffset.UTC);
-                        return new Held(row.getProviderCode(), plaintext, expires);
-                    } catch (IllegalStateException tamperedOrRotated) {
-                        log.warn("[EmployeeToken] discarding unreadable token key={}", hash.substring(0, 8));
-                        mapper.deleteById(hash);
-                        return null;
-                    }
+            EmployeeBusinessTokenEntity row = mapper.selectById(hash);
+            if (row != null) {
+                try {
+                    String plaintext = cipher.decryptWithAad(row.getTokenCiphertext(),
+                            aad(hash, row.getProviderCode()));
+                    Instant expires = row.getExpiresAt() == null
+                            ? Instant.EPOCH : row.getExpiresAt().toInstant(ZoneOffset.UTC);
+                    return new Held(row.getProviderCode(), plaintext, expires);
+                } catch (IllegalStateException tamperedOrRotated) {
+                    log.warn("[EmployeeToken] discarding unreadable token key={}", hash.substring(0, 8));
+                    mapper.deleteById(hash);
+                    return null;
                 }
-            } catch (DataAccessException unavailable) {
-                logDbFallbackOnce("read", unavailable);
             }
+            return null;
         }
         return memoryTokens.get(memKey);
     }
@@ -262,11 +254,7 @@ public class EmployeeBusinessTokens {
     private void deleteToken(String memKey) {
         memoryTokens.remove(memKey);
         if (dbEnabled()) {
-            try {
-                mapper.deleteById(tokenKeyHash(memKey));
-            } catch (DataAccessException unavailable) {
-                logDbFallbackOnce("delete", unavailable);
-            }
+            mapper.deleteById(tokenKeyHash(memKey));
         }
     }
 

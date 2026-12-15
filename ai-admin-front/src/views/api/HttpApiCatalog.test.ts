@@ -11,8 +11,7 @@ const mocks = vi.hoisted(() => ({ list: vi.fn(), classifications: vi.fn(), scope
   modeActive: null as unknown as Ref<boolean>, modeRegister: vi.fn(),
   auth: null as unknown as { sessionId: string; principal: { permissionGrants: Array<{ permissionCode: string; scopeType: string; scopeValue: string }> } } }))
 vi.mock('@/api/httpApi', () => ({ listHttpApis: mocks.list }))
-// 接入进度自己读一遍接口数，这里测的是目录本身，所以换成空组件。
-vi.mock('./components/ProjectOnboardingGuide.vue', () => ({ default: { name: 'ProjectOnboardingGuide', render: () => null } }))
+vi.mock('./components/HttpApiDetailDialog.vue', () => ({ default: { name: 'HttpApiDetailDialog', props: ['modelValue', 'apiId'], emits: ['update:modelValue', 'updated'], render: () => null } }))
 vi.mock('@/api/semanticDoc', () => ({ getCatalogClassificationIndex: mocks.classifications }))
 vi.mock('@/views/capability/components/CatalogClassificationEditor.vue', async () => {
   const { ref, watch } = await import('vue')
@@ -81,7 +80,7 @@ describe('HTTP API catalog ownership and URL state', () => {
     const { wrapper, router } = await setup({ apiKeyword: '/committed', apiPage: '3', methodKeyword: '查询' })
     const input = wrapper.get('input[aria-label="搜索 API"]')
     await input.setValue('/draft')
-    for (const [label, value, field] of [['环境筛选', 'dev', 'environment'], ['HTTP 方法筛选', 'GET', 'method'], ['来源状态筛选', 'ACCEPTED', 'sourceStatus']] as const) {
+    for (const [label, value, field] of [['HTTP 方法筛选', 'GET', 'method'], ['来源状态筛选', 'ACCEPTED', 'sourceStatus']] as const) {
       const select = filterSelect(wrapper, label)
       select.vm.$emit('update:modelValue', value); select.vm.$emit('change', value)
       await flushPromises()
@@ -89,7 +88,7 @@ describe('HTTP API catalog ownership and URL state', () => {
       expect((input.element as HTMLInputElement).value).toBe('/draft')
     }
     filterSelect(wrapper, '业务分类筛选').vm.$emit('change', '4'); await flushPromises()
-    expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ groupId: 4, keyword: '/committed', environment: 'dev', method: 'GET', sourceStatus: 'ACCEPTED' }))
+    expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ groupId: 4, keyword: '/committed', method: 'GET', sourceStatus: 'ACCEPTED' }))
     expect(router.currentRoute.value.query).toMatchObject({ apiGroupId: '4', apiPage: '1', methodKeyword: '查询' })
     expect((input.element as HTMLInputElement).value).toBe('/draft')
     await router.replace({ path: HTTP_API_CATALOG_PATH, query: { ...router.currentRoute.value.query, apiPage: '3' } }); await flushPromises()
@@ -114,9 +113,9 @@ describe('HTTP API catalog ownership and URL state', () => {
 
   it.each(['', undefined])('clears dropdown URL fields immediately for clearable payload %s without committing keyword', async value => {
     ready.value = true
-    const { wrapper, router } = await setup({ apiGroupId: 'unclassified', apiEnvironment: 'dev', apiMethod: 'GET', apiSourceStatus: 'ACCEPTED', apiPage: '3', methodGroupId: '9', methodKeyword: '查询' })
+    const { wrapper, router } = await setup({ apiGroupId: 'unclassified', apiMethod: 'GET', apiSourceStatus: 'ACCEPTED', apiPage: '3', methodGroupId: '9', methodKeyword: '查询' })
     await wrapper.get('input[aria-label="搜索 API"]').setValue('/draft')
-    for (const [label, key, field] of [['业务分类筛选', 'apiGroupId', 'groupId'], ['环境筛选', 'apiEnvironment', 'environment'], ['HTTP 方法筛选', 'apiMethod', 'method'], ['来源状态筛选', 'apiSourceStatus', 'sourceStatus']] as const) {
+    for (const [label, key, field] of [['业务分类筛选', 'apiGroupId', 'groupId'], ['HTTP 方法筛选', 'apiMethod', 'method'], ['来源状态筛选', 'apiSourceStatus', 'sourceStatus']] as const) {
       const select = filterSelect(wrapper, label)
       select.vm.$emit('update:modelValue', value); select.vm.$emit('change', value); await flushPromises()
       expect(router.currentRoute.value.query[key]).toBeUndefined()
@@ -152,10 +151,10 @@ describe('HTTP API catalog ownership and URL state', () => {
     }
     assertFlat()
     expect(wrapper.findAll('.api-table .el-table__header th').map(item => item.text())).toContain('业务分类')
-    expect(wrapper.findAll('.api-table .el-table__header th').map(item => item.text())).not.toContain('连接 / 试调用')
-    expect(wrapper.get('.api-compact-summary').findAll('dt').map(item => item.text())).toEqual(['来源'])
+    expect(wrapper.findAll('.api-table .el-table__header th').map(item => item.text())).toEqual(['HTTP API', '业务分类', '来源', '状态', '操作'])
+    expect(wrapper.find('.api-compact-summary').exists()).toBe(false)
     expect(wrapper.findAllComponents(ElSelect).filter(select => select.element.closest('.business-capability-filter')).map(select => select.props('ariaLabel')))
-      .toEqual(['业务分类筛选，数量为项目全量', '环境筛选', 'HTTP 方法筛选', '来源状态筛选'])
+      .toEqual(['业务分类筛选，数量为项目全量', 'HTTP 方法筛选', '来源状态筛选'])
     expect(filterSelect(wrapper, '业务分类筛选').findAllComponents({ name: 'ElOption' }).map(option => option.props('label')))
       .toEqual(['全部能力（4）', '订单（2）', '物流（2）', '未分类（1）'])
     await router.replace({ path: HTTP_API_CATALOG_PATH, query: { ...router.currentRoute.value.query, apiPage: '2' } }); await flushPromises()
@@ -164,20 +163,18 @@ describe('HTTP API catalog ownership and URL state', () => {
     assertFlat()
   })
 
-  it('opens each classification detail from the list without navigating or reloading the API', async () => {
+  it('filters by classification on row category click and opens the in-place HTTP API detail dialog via apiDetail query', async () => {
     ready.value = true; mocks.list.mockResolvedValue(page([api()]))
     mocks.classifications.mockResolvedValue({ data: { projectId: 7, subjectType: 'HTTP_API', ungroupedCount: 0,
       groups: [group(4, '订单', 1), group(5, '查询', 1)], memberships: [{ subjectId: 70, groupIds: [4, 5] }] } })
     const { wrapper, router } = await setup()
-    const indexReads = mocks.classifications.mock.calls.length, listReads = mocks.list.mock.calls.length
-    for (const [id, label] of [[4, '订单'], [5, '查询']] as const) {
-      await wrapper.get(`button[aria-label="查看${label}分类详情"]`).trigger('click'); await flushPromises()
-      expect(wrapper.getComponent({ name: 'CatalogClassificationEditor' }).props())
-        .toMatchObject({ visible: true, mode: 'description', group: { id } })
-      expect(router.currentRoute.value.path).toBe(HTTP_API_CATALOG_PATH)
-      expect(mocks.classifications).toHaveBeenCalledTimes(indexReads)
-      expect(mocks.list).toHaveBeenCalledTimes(listReads)
-    }
+    await wrapper.get('button[aria-label="按订单分类筛选"]').trigger('click'); await flushPromises()
+    expect(router.currentRoute.value.query.apiGroupId).toBe('4')
+    expect(wrapper.getComponent({ name: 'HttpApiDetailDialog' }).props('modelValue')).toBe(false)
+    await wrapper.get('a.api-identity').trigger('click'); await flushPromises()
+    expect(router.currentRoute.value.path).toBe(HTTP_API_CATALOG_PATH)
+    expect(router.currentRoute.value.query.apiDetail).toBe('70')
+    expect(wrapper.getComponent({ name: 'HttpApiDetailDialog' }).props()).toMatchObject({ modelValue: true, apiId: 70 })
   })
 
   it('shows classification writes only in adjustment mode for project writers', async () => {
@@ -196,7 +193,7 @@ describe('HTTP API catalog ownership and URL state', () => {
     expect(wrapper.getComponent({ name: 'CatalogClassificationEditor' }).props('visible')).toBe(false)
     mocks.modeActive.value = true; await flushPromises()
     const adjustHeaders = wrapper.findAll('.api-table .el-table__header th').map(item => item.text())
-    for (const label of ['环境', '来源与接纳', '连接 / 试调用', '下一步']) expect(adjustHeaders).not.toContain(label)
+    for (const label of ['环境', '来源', '状态', '连接 / 试调用', '下一步']) expect(adjustHeaders).not.toContain(label)
     expect(adjustHeaders).toContain('当前归属')
     expect(adjustHeaders).toContain('归类')
     expect(wrapper.findAll('.catalog-category-link').map(button => button.text())).toEqual(['订单', '查询'])
@@ -214,7 +211,8 @@ describe('HTTP API catalog ownership and URL state', () => {
     mocks.auth.principal.permissionGrants = []; await flushPromises()
     expect(wrapper.find('button[aria-label="归类/orders"]').exists()).toBe(false)
     const restoredHeaders = wrapper.findAll('.api-table .el-table__header th').map(item => item.text())
-    for (const label of ['环境', '来源与接纳']) expect(restoredHeaders).toContain(label)
+    for (const label of ['来源', '状态']) expect(restoredHeaders).toContain(label)
+    expect(restoredHeaders).not.toContain('环境')
     expect(restoredHeaders).not.toContain('连接 / 试调用')
     expect(restoredHeaders).not.toContain('下一步')
     expect(wrapper.find('a.api-identity').exists()).toBe(true)
@@ -251,8 +249,6 @@ describe('HTTP API catalog ownership and URL state', () => {
     expect(wrapper.text()).toContain('没有符合当前条件的 API')
     expect(wrapper.find('.classification-section__toggle').exists()).toBe(false)
     const footerActions = () => filterSelect(wrapper, '业务分类筛选').findAllComponents({ name: 'ElButton' })
-    const description = () => footerActions().find(button => button.attributes('aria-label') === '查看空订单分类分类说明')!
-    expect(description().exists()).toBe(true)
     expect(footerActions().some(button => button.attributes('aria-label') === '重命名空订单分类分类')).toBe(false)
     const classificationFilter = filterSelect(wrapper, '业务分类筛选')
     const expanded = () => classificationFilter.get('[role="combobox"]').attributes('aria-expanded')
@@ -267,14 +263,6 @@ describe('HTTP API catalog ownership and URL state', () => {
       expect(document.activeElement?.getAttribute('aria-label')).toBe('业务分类筛选，数量为项目全量')
       expect(expanded()).toBe('false')
     }
-    await classificationFilter.get('.el-select__wrapper').trigger('click'); await flushPromises()
-    expect(expanded()).toBe('true')
-    await description().trigger('click'); await flushPromises()
-    expect(expanded()).toBe('false')
-    expect(wrapper.getComponent({ name: 'CatalogClassificationEditor' }).props())
-      .toMatchObject({ visible: true, mode: 'description', group: { id: 4 } })
-    await closeEditor()
-    assertClassificationFocus()
     mocks.modeActive.value = true; await flushPromises()
     expect(options()).toEqual(['全部能力（0）', '空订单分类（0）', '另一个空分类（0）', '未分类（0）'])
     await classificationFilter.get('.el-select__wrapper').trigger('click'); await flushPromises()
@@ -286,7 +274,7 @@ describe('HTTP API catalog ownership and URL state', () => {
     await closeEditor()
     assertClassificationFocus()
     await classificationFilter.get('.el-select__wrapper').trigger('click'); await flushPromises()
-    await description().trigger('click'); await flushPromises()
+    await footerActions().find(button => button.attributes('aria-label') === '重命名空订单分类分类')!.trigger('click'); await flushPromises()
     mocks.classifications.mockImplementation((id: number) => Promise.resolve({ data: { projectId: id,
       subjectType: 'HTTP_API', groups: [], memberships: [], ungroupedCount: 0 } }))
     projectId.value = 8; context.value = 'account-a|project:8'; await flushPromises()
@@ -327,8 +315,8 @@ describe('HTTP API catalog ownership and URL state', () => {
     wrapper.getComponent({ name: 'CatalogClassificationEditor' }).vm.$emit('updated'); await flushPromises()
     expect(mocks.list).toHaveBeenCalledTimes(2)
     expect(wrapper.get('.catalog-category-link').text()).toBe('字典查询')
-    expect(wrapper.find('button[aria-label="查看订单分类详情"]').exists()).toBe(false)
-    expect(wrapper.find('button[aria-label="查看字典查询分类详情"]').exists()).toBe(true)
+    expect(wrapper.find('button[aria-label="按订单分类筛选"]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="按字典查询分类筛选"]').exists()).toBe(true)
     mocks.classifications.mockResolvedValue({ data: { projectId: 7, subjectType: 'HTTP_API',
       groups: [group(4, '字典查询', 0)], memberships: [{ subjectId: 70, groupIds: [] }], ungroupedCount: 1 } })
     wrapper.getComponent({ name: 'CatalogClassificationEditor' }).vm.$emit('updated'); await flushPromises()
@@ -461,7 +449,8 @@ describe('HTTP API catalog ownership and URL state', () => {
     expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: '/payments', current: 1 }))
     expect(router.currentRoute.value.query).toMatchObject({ projectId: '7', methodKeyword: '查询', apiKeyword: '/payments' })
     const link = wrapper.get('a.api-identity')
-    expect(link.attributes('href')).toContain(`${HTTP_API_CATALOG_PATH}/70`)
+    expect(link.attributes('href')).toContain(`${HTTP_API_CATALOG_PATH}?`)
+    expect(link.attributes('href')).toContain('apiDetail=70')
     expect(link.attributes('href')).toContain('apiKeyword=/payments')
     expect(link.attributes('href')).toContain('methodKeyword=')
   })
@@ -497,26 +486,24 @@ describe('HTTP API catalog ownership and URL state', () => {
     expect(wrapper.getComponent({ name: 'ElPagination' }).props('total')).toBe(1)
   })
 
-  it('keeps server pagination totals while environment and HTTP method filters apply immediately', async () => {
+  it('keeps server pagination totals while HTTP method filter applies immediately', async () => {
     ready.value = true
     mocks.list.mockResolvedValue({ data: { records: [api()], total: 37, current: 2, size: 20, pages: 2 } })
-    const { wrapper } = await setup({ apiEnvironment: 'dev', apiMethod: 'GET', apiPage: '2' })
+    const { wrapper } = await setup({ apiMethod: 'GET', apiPage: '2' })
     const pagination = () => wrapper.getComponent({ name: 'ElPagination' })
     expect(pagination().props('total')).toBe(37)
     expect(pagination().props('currentPage')).toBe(2)
     expect(wrapper.get('.liquid-glass-table__total').text()).toContain('37')
-    expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ current: 2, environment: 'dev', method: 'GET' }))
+    expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ current: 2, method: 'GET' }))
     await wrapper.get('input[aria-label="搜索 API"]').setValue('/draft-only')
     expect(mocks.list).toHaveBeenCalledTimes(1)
     expect(pagination().props('total')).toBe(37)
-    for (const label of ['环境筛选', 'HTTP 方法筛选']) {
-      const select = filterSelect(wrapper, label)
-      select.vm.$emit('update:modelValue', ''); select.vm.$emit('change', '')
-      await flushPromises()
-    }
+    const select = filterSelect(wrapper, 'HTTP 方法筛选')
+    select.vm.$emit('update:modelValue', ''); select.vm.$emit('change', '')
+    await flushPromises()
     expect(pagination().props('total')).toBe(37)
     expect(pagination().props('currentPage')).toBe(1)
     expect((wrapper.get('input[aria-label="搜索 API"]').element as HTMLInputElement).value).toBe('/draft-only')
-    expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ current: 1, environment: undefined, method: undefined }))
+    expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ current: 1, method: undefined }))
   })
 })

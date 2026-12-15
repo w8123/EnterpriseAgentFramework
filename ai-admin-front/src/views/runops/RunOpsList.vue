@@ -28,6 +28,24 @@
       </template>
     </PageHeader>
 
+    <LiquidGlassNotice
+      v-if="loadError"
+      source="wallpaper"
+      type="error"
+      title="运行监控数据加载异常"
+      :description="loadError"
+    >
+      <template #actions>
+        <LiquidGlassButton
+          size="small"
+          :loading="loading || diagnosticsLoading"
+          @click="refreshAll"
+        >
+          重新加载
+        </LiquidGlassButton>
+      </template>
+    </LiquidGlassNotice>
+
     <LiquidGlassCard source="wallpaper" class="filter-card" aria-label="筛选运行记录">
       <LiquidGlassFilterBar
         :loading="loading || diagnosticsLoading"
@@ -130,10 +148,12 @@
               <LiquidGlassNav source="backdrop" class="diagnostics-nav" aria-label="运行概况视图">
                 <button type="button" :aria-pressed="diagnosticView === 'failures'" aria-controls="runops-diagnostics-content" @click="openDiagnostics('failures')">
                   失败原因
-                  <span :class="{ 'diagnostic-count--danger': diagnostics.failureClusters.length > 0 }">{{ diagnostics.failureClusters.length }}</span>
+                  <span :class="{ 'diagnostic-count--danger': !diagnosticsLoadError && diagnostics.failureClusters.length > 0 }">
+                    {{ diagnosticsLoadError ? '—' : diagnostics.failureClusters.length }}
+                  </span>
                 </button>
                 <button type="button" :aria-pressed="diagnosticView === 'versions'" aria-controls="runops-diagnostics-content" @click="openDiagnostics('versions')">
-                  版本运行情况 <span>{{ diagnostics.versionComparisons.length }}</span>
+                  版本运行情况 <span>{{ diagnosticsLoadError ? '—' : diagnostics.versionComparisons.length }}</span>
                 </button>
               </LiquidGlassNav>
             </div>
@@ -150,6 +170,17 @@
           </div>
         </template>
         <div id="runops-diagnostics-content" v-show="showDiagnostics" class="table-panel diagnostics-panel">
+          <LiquidGlassEmptyState
+            v-if="diagnosticsLoadError && !diagnosticsLoading"
+            compact
+            title="运行概况数据加载失败"
+            :description="diagnosticsLoadError"
+          >
+            <LiquidGlassButton size="small" type="primary" :loading="diagnosticsLoading" @click="loadDiagnostics">
+              重新加载
+            </LiquidGlassButton>
+          </LiquidGlassEmptyState>
+          <template v-else>
           <el-table
             v-if="diagnosticView === 'failures' && diagnostics.failureClusters.length"
             class="runops-table"
@@ -259,6 +290,7 @@
             :image-size="48"
             description="当前筛选下暂无版本运行数据"
           />
+          </template>
         </div>
       </LiquidGlassTable>
 
@@ -267,19 +299,29 @@
       v-model:page-size="pageSize"
       class="runs-card"
       :loading="loading"
-      :total="filteredRuns.length"
+      :total="runsLoadError ? 0 : filteredRuns.length"
       :page-sizes="[10, 20, 50]"
       pagination-label="运行记录分页"
     >
       <template #toolbar>
         <div class="card-header">
           <h2>运行记录</h2>
-          <span class="card-header__meta">当前匹配 {{ filteredRuns.length }} 条</span>
+          <span class="card-header__meta">{{ runsLoadError ? '数据未就绪' : `当前匹配 ${filteredRuns.length} 条` }}</span>
         </div>
       </template>
       <div class="table-panel runs-panel">
+          <LiquidGlassEmptyState
+            v-if="runsLoadError && !loading"
+            compact
+            title="运行记录加载失败"
+            :description="runsLoadError"
+          >
+            <LiquidGlassButton size="small" type="primary" :loading="loading" @click="refreshAll">
+              重新加载
+            </LiquidGlassButton>
+          </LiquidGlassEmptyState>
           <el-table
-            v-if="filteredRuns.length"
+            v-else-if="filteredRuns.length"
             class="runops-table runs-table"
             :data="pagedRuns"
             height="100%"
@@ -418,7 +460,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowDown, ArrowUp, Refresh, Search } from '@element-plus/icons-vue'
@@ -443,9 +485,11 @@ import type { MetricStripItem } from '@/components/common/glassWorkbench'
 import {
   LiquidGlassButton,
   LiquidGlassCard,
+  LiquidGlassEmptyState,
   LiquidGlassFilterBar,
   LiquidGlassInput,
   LiquidGlassNav,
+  LiquidGlassNotice,
   LiquidGlassPage,
   LiquidGlassSelect,
   LiquidGlassTable,
@@ -484,6 +528,16 @@ const readableRunOpsProjects = computed(() => platformProjectPermissionScopes(
 ))
 const loading = ref(false)
 const diagnosticsLoading = ref(false)
+const runsLoadError = ref<string | null>(null)
+const diagnosticsLoadError = ref<string | null>(null)
+const loadError = computed(() => {
+  if (runsLoadError.value && diagnosticsLoadError.value) {
+    return `${runsLoadError.value}；${diagnosticsLoadError.value}`
+  }
+  return runsLoadError.value || diagnosticsLoadError.value
+})
+let runsReqSeq = 0
+let diagnosticsReqSeq = 0
 const showMoreFilters = ref(false)
 const showDiagnostics = ref(true)
 const diagnosticView = ref<'failures' | 'versions'>('failures')
@@ -553,6 +607,14 @@ const advancedFilterCount = computed(() => {
 })
 
 const kpis = computed<MetricStripItem[]>(() => {
+  if (runsLoadError.value) {
+    return [
+      { key: 'runs', label: '运行数', value: '—', hint: '数据加载异常', tone: 'danger' },
+      { key: 'failed', label: '失败数', value: '—', hint: '数据加载异常', tone: 'danger' },
+      { key: 'waiting', label: '等待审批', value: '—', hint: '数据加载异常', tone: 'warning' },
+      { key: 'latency', label: '平均耗时', value: '—', hint: '数据加载异常' },
+    ]
+  }
   const total = filteredRuns.value.length
   const failed = filteredRuns.value.filter((run) => ['FAILED', 'TIMED_OUT'].includes(run.status)).length
   const waiting = filteredRuns.value.filter((run) => run.status === 'SUSPENDED').length
@@ -567,41 +629,85 @@ const kpis = computed<MetricStripItem[]>(() => {
   ]
 })
 
+function isForbiddenError(err: unknown): boolean {
+  const candidate = err as { status?: unknown; code?: unknown; response?: { status?: unknown } } | null | undefined
+  return Number(candidate?.status) === 403 || Number(candidate?.code) === 403 || Number(candidate?.response?.status) === 403
+}
+
 async function loadRuns() {
-  if (!canUseRunOpsRead(requestParams.value.projectCode || null)) {
+  const params = { ...requestParams.value }
+  if (!canUseRunOpsRead(params.projectCode || null)) {
+    runsReqSeq += 1
+    loading.value = false
+    runsLoadError.value = null
     runs.value = []
     return
   }
+  const seq = ++runsReqSeq
+  runsLoadError.value = null
   loading.value = true
   try {
-    const { data } = await getRecentRunOps(requestParams.value)
-    runs.value = data ?? []
-  } catch {
-    ElMessage.error('加载运行记录失败')
+    const { data } = await getRecentRunOps(params)
+    if (seq !== runsReqSeq) return
+    runs.value = Array.isArray(data) ? data : []
+  } catch (err) {
+    if (seq !== runsReqSeq) return
+    runs.value = []
+    runsLoadError.value = isForbiddenError(err)
+      ? '当前账号无权查看该项目的运行记录'
+      : (err instanceof Error && err.message.trim()
+          ? `运行记录加载失败（${err.message.trim()}）`
+          : '运行记录加载失败，请检查服务状态后重新加载')
   } finally {
-    loading.value = false
+    if (seq === runsReqSeq) {
+      loading.value = false
+    }
   }
 }
 
 async function loadDiagnostics() {
-  if (!canUseRunOpsRead(requestParams.value.projectCode || null)) {
+  const params = { ...requestParams.value }
+  if (!canUseRunOpsRead(params.projectCode || null)) {
+    diagnosticsReqSeq += 1
+    diagnosticsLoading.value = false
+    diagnosticsLoadError.value = null
     diagnostics.value = { failureClusters: [], versionComparisons: [] }
     return
   }
+  const seq = ++diagnosticsReqSeq
+  diagnosticsLoadError.value = null
   diagnosticsLoading.value = true
   try {
-    const { data } = await getRunOpsDiagnostics(requestParams.value)
+    const { data } = await getRunOpsDiagnostics(params)
+    if (seq !== diagnosticsReqSeq) return
     diagnostics.value = data ?? { failureClusters: [], versionComparisons: [] }
-  } catch {
-    ElMessage.error('加载运行概况数据失败')
+  } catch (err) {
+    if (seq !== diagnosticsReqSeq) return
+    diagnostics.value = { failureClusters: [], versionComparisons: [] }
+    diagnosticsLoadError.value = isForbiddenError(err)
+      ? '当前账号无权查看该项目的运行概况数据'
+      : (err instanceof Error && err.message.trim()
+          ? `运行概况加载失败（${err.message.trim()}）`
+          : '运行概况数据加载失败，请检查服务状态后重新加载')
   } finally {
-    diagnosticsLoading.value = false
+    if (seq === diagnosticsReqSeq) {
+      diagnosticsLoading.value = false
+    }
   }
 }
 
-async function refreshAll() {
-  await Promise.all([loadRuns(), loadDiagnostics()])
+async function loadAll() {
+  await Promise.allSettled([loadRuns(), loadDiagnostics()])
 }
+
+async function refreshAll() {
+  await loadAll()
+}
+
+onBeforeUnmount(() => {
+  runsReqSeq += 1
+  diagnosticsReqSeq += 1
+})
 
 function applyFilters() {
   const requestedProjectCode = draftFilters.projectCode.trim()

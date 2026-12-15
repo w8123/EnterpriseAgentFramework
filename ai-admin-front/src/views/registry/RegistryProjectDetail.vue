@@ -684,7 +684,7 @@
                   {{ editForm.specContent ? `待保存：${editForm.specFile}` : (project?.openapiDocumentUploaded ? `已上传：${project?.specFile || 'openapi.yaml'}` : '未上传，支持 .json / .yaml / .yml，最大 5MB') }}
                 </span>
               </div>
-              <div class="form-hint">更换文档并保存后，到「同步与发现」里重新导入即可更新接口。</div>
+              <div class="form-hint">更换文档并保存后，到「业务能力目录」点击「重新扫描文档」即可更新接口。</div>
             </el-form-item>
           </template>
         </section>

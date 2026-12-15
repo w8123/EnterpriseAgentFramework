@@ -22,6 +22,9 @@
 | `control_mcp_platform_upload` | `reachai-control-service` | - | `/mcp/platform/uploads` 平台 AI 连接临时文件暂存（上限 20 MB、1 小时 TTL、按连接隔离与原子单次消费） |
 | `control_project_retrofit_record` | `reachai-control-service` | - | 项目 AI 改造记录：外部 AI 编程工具汇报的改造方案、排除边界、验证摘要与涉及能力快照；能力接纳与开放状态实时回源核对 |
 | `control_project_onboarding_checkpoint` | `reachai-control-service` | - | 项目接入工作台模块级检查点：保存工程技术栈摘要、业务模块卡片、双端选择确认、敏感接口处理决定、工作记录与最近心跳时间，用于跨窗口/断线续接 |
+| `control_prompt_template` | `reachai-control-service` | - | 项目级独立版本化提示词目录与环境标签指针（`production` / `staging` / `canary`） |
+| `control_prompt_version` | `reachai-control-service` | - | 不可变提示词版本快照、变量 JSON Schema 契约与 SHA-256 内容摘要 |
+| `control_project_entity_store` | `reachai-control-service` | - | 项目隔离的通用业务实体存储（`ReachStore`：多级命名空间、结构化 JSON 载荷、可选 TTL 与语义检索向量） |
 | `control_a2a_publication` | `reachai-control-service` | - | A2A Hub local Agent publication aggregate and current immutable revision |
 | `control_a2a_publication_revision` | `reachai-control-service` | - | Immutable A2A 1.0 Agent Card publication snapshot and conformance evidence |
 | `control_a2a_remote_agent` | `reachai-control-service` | - | Stable remote Agent catalog identity, trust and health state |
@@ -77,7 +80,7 @@
 | `runtime_tool_result_artifact` | `reachai-runtime-service` | - | Session-scoped encrypted large Tool output with bounded read and ciphertext TTL scrubbing; not personal memory |
 | `runtime_trace_span` | `reachai-runtime-service` | - | Runtime generic trace span child event |
 | `runtime_http_egress_host` | `reachai-runtime-service` | - | Workflow HTTP 出站目标的项目级主机批准记录 |
-| `runtime_project_eval_setting` | `reachai-runtime-service` | - | 项目评测账号、调度和只读直达流程自动启用设置 |
+| `runtime_project_eval_setting` | `reachai-runtime-service` | - | 项目级只读直达流程自动启用设置（流程进化） |
 | `runtime_agent_workflow_credential` | `reachai-runtime-service` | - | Workflow credential vault metadata |
 | `runtime_agent` | `reachai-runtime-service` | - | Runtime agent catalog and project-owned SDK definition revision and digest |
 | `runtime_agent_config_version` | `reachai-runtime-service` | - | Versioned Agent Supervisor configuration |
@@ -110,13 +113,9 @@
 | `runtime_workflow_draft_submission` | `reachai-runtime-service` | - | Workflow task draft submission fingerprints and last applied revisions; no raw request or credentials |
 | `runtime_workflow_capability_reference` | `reachai-runtime-service` | - | Transactional Workflow reverse references and index coverage |
 | `runtime_workflow_resource_binding` | `reachai-runtime-service` | - | Workflow to PAGE and other stable resource bindings |
-| `capability_api_graph_edge` | `reachai-capability-service` | - | Capability API graph edge |
-| `capability_api_graph_layout` | `reachai-capability-service` | - | Capability API graph layout |
-| `capability_api_graph_node` | `reachai-capability-service` | - | Capability API graph node |
 | `capability_catalog_group_member` | `reachai-capability-service` | - | Typed owner catalog grouping; no asset contract |
 | `capability_catalog_classification_state` | `reachai-capability-service` | - | Persistent owner classification revision and manual empty selection; no asset contract |
 | `knowledge_business_index` | `reachai-knowledge-service` | - | Knowledge business index |
-| `knowledge_business_index_attachment` | `reachai-knowledge-service` | - | Knowledge business index attachment |
 | `knowledge_business_index_record` | `reachai-knowledge-service` | - | Knowledge business index record |
 | `capability_apply_record` | `reachai-capability-service` | - | Capability review apply history |
 | `capability_diff_item` | `reachai-capability-service` | - | Capability diff item |
@@ -172,6 +171,8 @@
 | `runtime_interaction_event` | `reachai-runtime-service` | - | Runtime interaction event |
 | `runtime_interaction_session` | `reachai-runtime-service` | - | Runtime interaction session |
 | `runtime_project_workflow_execution` | `reachai-runtime-service` | - | Runtime project workflow executions, cross-instance idempotency keys, businessKey index, and OTLP trace snapshots |
+| `runtime_workflow_checkpoint` | `reachai-runtime-service` | - | Runtime step-level workflow checkpoints for dynamic breakpoints (`interruptBefore` / `interruptAfter`), crash recovery, and Time-Travel state patching/forking |
+| `runtime_execution_feedback` | `reachai-runtime-service` | - | Runtime execution-level user, developer, and CI evaluation feedback/score records |
 | `runtime_workflow_conversation` | `reachai-runtime-service` | - | Runtime multi-turn workflow conversation variables (`conversation.*`) and bounded turn history scoped by `(scope_key, workflow_id, conversation_id)` |
 | `knowledge_base` | `reachai-knowledge-service` | - | Knowledge base |
 | `knowledge_hit_log` | `reachai-knowledge-service` | - | Knowledge retrieval hit log |
@@ -206,8 +207,6 @@
 | `capability_scan_module` | `reachai-capability-service` | - | Capability scan module |
 | `capability_scan_project` | `reachai-capability-service` | - | Capability project identity; non-null project_code is unique across registration and catalog writes |
 | `capability_scan_project_tool` | `reachai-capability-service` | - | Capability scan project tool |
-| `capability_semantic_doc` | `reachai-capability-service` | - | Typed owner adjunct prose; contract/accepted-state basis and microsecond edit revision, no execution contract |
 | `control_tool_acl` | `reachai-control-service` | - | Control tool ACL |
 | `runtime_tool_call_log` | `reachai-runtime-service` | - | Runtime Tool call audit |
 | `capability_tool_definition` | `reachai-capability-service` | - | Runtime Tool projection for governed Capability/API execution; not a product asset |
-| `knowledge_user_file_permission` | `reachai-knowledge-service` | - | Knowledge file permission; file retirement revokes grants in the same transaction, subsequent reads use current database rows |

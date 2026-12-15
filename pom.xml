@@ -36,7 +36,7 @@
         <spring-cloud.version>2025.0.3</spring-cloud.version>
 
         <!-- AgentScope -->
-        <agentscope.version>2.0.0</agentscope.version>
+        <agentscope.version>2.0.5</agentscope.version>
 
         <!-- Data layer (MySQL 8.0+ required) -->
         <mysql-connector-j.version>9.7.0</mysql-connector-j.version>

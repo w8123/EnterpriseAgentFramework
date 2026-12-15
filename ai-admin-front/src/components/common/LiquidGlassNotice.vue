@@ -34,6 +34,9 @@ const role = computed(() => (props.type === 'error' || props.type === 'warning' 
   flex: 0 0 auto;
   align-items: flex-start;
   gap: 10px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 10px 14px;
   border-radius: var(--radius-lg);
 }

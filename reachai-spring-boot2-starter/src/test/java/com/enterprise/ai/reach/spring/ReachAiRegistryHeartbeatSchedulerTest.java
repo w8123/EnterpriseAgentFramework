@@ -63,6 +63,31 @@ class ReachAiRegistryHeartbeatSchedulerTest {
 
         assertEquals(2, transport.registrationAttempts);
         assertEquals(1, transport.successfulHeartbeats);
+
+        heartbeatScheduler.destroy();
+        assertEquals(1, transport.offlineNotifications);
+        heartbeatScheduler.destroy();
+        assertEquals(1, transport.offlineNotifications);
+    }
+
+    @Test
+    void destroyDoesNotMarkOfflineWhenRegistrationNeverConfirmedOrDisabled() {
+        ReachAiRegistryProperties properties = configuredProperties();
+        RegistrationRequiredTransport transport = new RegistrationRequiredTransport();
+        ReachAiRegistryClient client = new ReachAiRegistryClient(
+                properties, new ReachCapabilityBeanScanner(new Object[0]), transport);
+        RecordingTaskScheduler scheduler = new RecordingTaskScheduler();
+
+        ReachAiRegistryHeartbeatScheduler heartbeatScheduler =
+                new ReachAiRegistryHeartbeatScheduler(properties, client, scheduler);
+        heartbeatScheduler.start();
+        heartbeatScheduler.destroy();
+
+        assertEquals(0, transport.offlineNotifications);
+
+        properties.getRegistry().setEnabled(false);
+        heartbeatScheduler.destroy();
+        assertEquals(0, transport.offlineNotifications);
     }
 
     private ReachAiRegistryProperties configuredProperties() {
@@ -97,6 +122,7 @@ class ReachAiRegistryHeartbeatSchedulerTest {
     private static class RegistrationRequiredTransport implements ReachAiRegistryTransport {
         private int registrationAttempts;
         private int successfulHeartbeats;
+        private int offlineNotifications;
         private boolean registered;
 
         @Override
@@ -116,6 +142,10 @@ class ReachAiRegistryHeartbeatSchedulerTest {
                 }
                 successfulHeartbeats++;
                 return "{}";
+            }
+            if (url.contains("/instances/offline")) {
+                offlineNotifications++;
+                return "";
             }
             return "{}";
         }

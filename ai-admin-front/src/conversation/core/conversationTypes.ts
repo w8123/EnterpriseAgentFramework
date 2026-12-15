@@ -209,6 +209,8 @@ export interface ConversationSnapshot {
 
 export interface ConversationTurnInput {
   message?: string
+  /** Explicit request for this turn only. Never inferred from text or session state. */
+  managedExecutorRequested?: boolean
   values?: Record<string, unknown>
   interactionId?: string
   uiSubmit?: {

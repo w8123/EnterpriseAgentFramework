@@ -3,7 +3,7 @@
 #   .\dev.ps1 up [-Build] [-NoFront]   启动 MySQL（Docker）、5 个服务和管理端
 #   .\dev.ps1 down [-All]              停止服务；-All 连 Docker 里的 MySQL 一起停
 #   .\dev.ps1 status                   查看各服务状态
-#   .\dev.ps1 logs <model|knowledge|capability|runtime|control|front>
+#   .\dev.ps1 logs <model|knowledge|capability|runtime|control|sandbox|front>
 #
 # 第一次运行会从 reachai.env.example 生成 reachai.env，并随机生成数据库密码。
 # 空库自动建表、密钥自动生成，都由服务启动时自己完成，这个脚本只负责按顺序拉起进程。
@@ -23,7 +23,20 @@ $State = Join-Path $Root '.reachai'
 $Logs = Join-Path $State 'logs'
 $Pids = Join-Path $State 'run'
 $Services = @('model', 'knowledge', 'capability', 'runtime', 'control')
-$Ports = @{ model = 18601; knowledge = 18602; control = 18603; runtime = 18604; capability = 18605; front = 5200 }
+$Ports = @{ model = 18601; knowledge = 18602; control = 18603; runtime = 18604; capability = 18605; sandbox = 18608; front = 5200 }
+
+function Uses-LocalSidecarSandbox($Values) {
+    $backend = if ($Values['REACHAI_SKILL_SANDBOX_BACKEND']) { $Values['REACHAI_SKILL_SANDBOX_BACKEND'].Trim().ToLower() } else { '' }
+    if ($backend -ne 'sidecar' -and $backend -ne 'http' -and $backend -ne 'sidecar-http') { return $false }
+    $url = if ($Values['REACHAI_SKILL_SANDBOX_URL']) { $Values['REACHAI_SKILL_SANDBOX_URL'].Trim() } else { 'http://localhost:18608' }
+    return $url -match '^http://(127\.0\.0\.1|localhost)(:(\d+))?(/|$)'
+}
+
+function Local-SandboxPort($Values) {
+    $url = if ($Values['REACHAI_SKILL_SANDBOX_URL']) { $Values['REACHAI_SKILL_SANDBOX_URL'].Trim() } else { 'http://localhost:18608' }
+    if ($url -match '^http://(127\.0\.0\.1|localhost):(\d+)(/|$)') { return [int]$Matches[2] }
+    return 18608
+}
 
 function Say([string]$Text) { Write-Host $Text }
 function Fail([string]$Text) { Write-Host $Text -ForegroundColor Red; exit 1 }
@@ -151,12 +164,28 @@ function Running([string]$Service) {
     return [bool](Get-Process -Id ([int](Get-Content $file)) -ErrorAction SilentlyContinue)
 }
 
-function Start-ReachAiService([string]$Service) {
+function Start-ReachAiService([string]$Service, $Values) {
     if (Running $Service) { Say "  $Service 已在运行"; return }
     if (Port-Open $Ports[$Service]) { Fail "端口 $($Ports[$Service]) 已被占用，$Service 无法启动。请先停掉占用它的程序" }
     $options = @(if ($env:REACHAI_JAVA_OPTS) { $env:REACHAI_JAVA_OPTS -split '\s+' } else { '-Xmx512m' })
-    $process = Start-Process java -ArgumentList ($options + @('-jar', "`"$(Jar-Of $Service)`"")) -WindowStyle Hidden -PassThru `
-        -RedirectStandardOutput (Join-Path $Logs "$Service.log") -RedirectStandardError (Join-Path $Logs "$Service.err.log")
+    $java = if ($Values['REACHAI_DEV_JAVA_HOME']) { Join-Path $Values['REACHAI_DEV_JAVA_HOME'] 'bin\java.exe' } else { 'java' }
+    $saved = @{}
+    try {
+        # 仅显式启用时，让本项目的数据源配置优先于其他项目留下的用户环境变量。
+        if ($Values['REACHAI_DEV_USE_FILE_DATA_SOURCES'] -eq 'true') {
+            foreach ($key in $Values.Keys) {
+                if ($key -notmatch '^(AI_MYSQL_(HOST|PORT|DATABASE|USER|PASSWORD|URL)|MILVUS_(HOST|PORT|USERNAME|PASSWORD)|RUNTIME_SESSION_MEMORY_(REDIS_URI|STATE_STORE))$') { continue }
+                if (Test-Path -LiteralPath "Env:$key") {
+                    $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+                    Remove-Item -LiteralPath "Env:$key"
+                }
+            }
+        }
+        $process = Start-Process $java -ArgumentList ($options + @('-jar', "`"$(Jar-Of $Service)`"")) -WindowStyle Hidden -PassThru `
+            -RedirectStandardOutput (Join-Path $Logs "$Service.log") -RedirectStandardError (Join-Path $Logs "$Service.err.log")
+    } finally {
+        foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process') }
+    }
     Set-Content (Pid-File $Service) $process.Id
 }
 
@@ -174,6 +203,40 @@ function Wait-Healthy([string]$Service) {
         Start-Sleep -Seconds 2
     }
     Say "  $Service 已就绪（端口 $($Ports[$Service])）"
+}
+
+function Start-Sandbox($Values) {
+    if (-not (Uses-LocalSidecarSandbox $Values)) { return }
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Say '没有找到 Node.js，跳过本机 sandbox-worker'; return }
+    $port = Local-SandboxPort $Values
+    $Ports['sandbox'] = $port
+    if (Running 'sandbox') {
+        $recordedPid = [int](Get-Content (Pid-File 'sandbox'))
+        if (Port-OwnedBy $port $recordedPid) { Say "  sandbox 已在运行（端口 $port）"; return }
+    }
+    if (Port-Open $port) { Say "  sandbox 端口 $port 已有服务监听，直接复用"; return }
+    $cacheDir = Join-Path $State 'sandbox-cache'
+    $workDir = Join-Path $State 'sandbox-runs'
+    New-Item -ItemType Directory -Force $cacheDir, $workDir | Out-Null
+    $env:REACHAI_SANDBOX_HOST = '127.0.0.1'
+    $env:REACHAI_SANDBOX_PORT = "$port"
+    $env:REACHAI_SANDBOX_SECRET = if ($Values['REACHAI_SANDBOX_SECRET']) { $Values['REACHAI_SANDBOX_SECRET'] } elseif ($Values['REACHAI_SKILL_SANDBOX_SECRET']) { $Values['REACHAI_SKILL_SANDBOX_SECRET'] } else { '' }
+    $env:REACHAI_SANDBOX_ALLOWED_RUNTIMES = if ($Values['REACHAI_SKILL_SANDBOX_ALLOWED_RUNTIMES']) { $Values['REACHAI_SKILL_SANDBOX_ALLOWED_RUNTIMES'] } else { 'python,node,shell' }
+    $env:REACHAI_SANDBOX_MAX_CONCURRENCY = if ($Values['REACHAI_SANDBOX_MAX_CONCURRENCY']) { $Values['REACHAI_SANDBOX_MAX_CONCURRENCY'] } else { '8' }
+    $env:REACHAI_SANDBOX_CACHE_DIR = $cacheDir
+    $env:REACHAI_SANDBOX_WORK_DIR = $workDir
+    $process = Start-Process node -ArgumentList @('src/cli.mjs') -WorkingDirectory (Join-Path $Root 'sandbox-worker') `
+        -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $Logs 'sandbox.log') -RedirectStandardError (Join-Path $Logs 'sandbox.err.log')
+    Set-Content (Pid-File 'sandbox') $process.Id
+    $waited = 0
+    while ($true) {
+        try { Invoke-WebRequest "http://127.0.0.1:$port/healthz" -UseBasicParsing -TimeoutSec 2 | Out-Null; break } catch { }
+        if (-not (Running 'sandbox')) { Say 'sandbox 启动失败，日志最后几行：'; Get-Content (Join-Path $Logs 'sandbox.err.log') -Tail 30; exit 1 }
+        $waited += 1
+        if ($waited -gt 30) { Fail 'sandbox 30 秒内没有就绪，请查看 .reachai\logs\sandbox.log' }
+        Start-Sleep -Seconds 1
+    }
+    Say "  sandbox 已就绪（端口 $port）"
 }
 
 function Start-Front {
@@ -213,7 +276,8 @@ function Up {
     Ensure-Mysql $values
     Ensure-Build
     Say '启动服务...'
-    foreach ($service in $Services) { Start-ReachAiService $service }
+    Start-Sandbox $values
+    foreach ($service in $Services) { Start-ReachAiService $service $values }
     foreach ($service in $Services) { Wait-Healthy $service }
     Start-Front
     Say ''
@@ -222,7 +286,7 @@ function Up {
 }
 
 function Down {
-    foreach ($service in @('front') + $Services) {
+    foreach ($service in @('front', 'sandbox') + $Services) {
         if (Running $service) {
             Stop-Process -Id ([int](Get-Content (Pid-File $service))) -Force -ErrorAction SilentlyContinue
             Say "已停止 $service"
@@ -233,15 +297,19 @@ function Down {
 }
 
 function Status {
-    foreach ($service in $Services + @('front')) {
+    $cfgValues = if (Test-Path $Config) { Read-Config } else { @{} }
+    $extra = if (Uses-LocalSidecarSandbox $cfgValues) { $Ports['sandbox'] = (Local-SandboxPort $cfgValues); @('sandbox', 'front') } else { @('front') }
+    foreach ($service in $Services + $extra) {
         $state = '未运行'
         if (Running $service) {
             $state = '启动中或异常'
             if ($service -eq 'front') {
                 if (Port-OwnedBy $Ports['front'] ([int](Get-Content (Pid-File 'front')))) { $state = '运行中' }
                 elseif (Port-Open $Ports['front']) { $state = '进程与端口不一致' }
+            } elseif ($service -eq 'sandbox') {
+                try { Invoke-WebRequest "http://127.0.0.1:$($Ports['sandbox'])/healthz" -UseBasicParsing -TimeoutSec 2 | Out-Null; $state = '运行中' } catch { }
             } else { try { Invoke-WebRequest (Health-Url $service) -UseBasicParsing -TimeoutSec 2 | Out-Null; $state = '运行中' } catch { } }
-        } elseif ($service -eq 'front' -and (Port-Open $Ports['front'])) {
+        } elseif (($service -eq 'front' -or $service -eq 'sandbox') -and (Port-Open $Ports[$service])) {
             $state = '端口有服务（非脚本进程）'
         }
         Say ('  {0,-11} {1,-6} {2}' -f $service, $Ports[$service], $state)

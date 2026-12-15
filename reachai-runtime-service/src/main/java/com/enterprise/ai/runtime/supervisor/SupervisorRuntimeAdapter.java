@@ -3,6 +3,7 @@ package com.enterprise.ai.runtime.supervisor;
 import com.enterprise.ai.runtime.execution.RuntimeSupervisorApprovalPort.PolicyApprovalGrant;
 import com.enterprise.ai.runtime.execution.RuntimeAgentExecutionEventSink;
 import com.enterprise.ai.runtime.execution.TrustedPersonalMemoryContext;
+import com.enterprise.ai.runtime.execution.EmbedPageContext;
 import com.enterprise.ai.runtime.execution.RuntimeAgentExecutionCancellation;
 import com.enterprise.ai.runtime.agent.RuntimeAgentConfigSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeAgentSkillBindingSnapshot;
@@ -41,7 +42,19 @@ public interface SupervisorRuntimeAdapter {
                              TrustedPersonalMemoryContext personalMemory,
                              List<RuntimeAgentSkillBindingSnapshot> skills,
                              List<RemoteAgentBinding> remoteAgents,
-                             RuntimeEvalExecutionContext evalContext) {
+                             RuntimeEvalExecutionContext evalContext,
+                             EmbedPageContext page) {
+
+        public SupervisorRequest(RuntimeAgentView agent, RuntimeAgentConfigSnapshot config,
+                                 List<RuntimeAgentWorkflowToolSnapshot> workflowTools, Map<String, Object> input,
+                                 PolicyApprovalGrant approvalGrant, RuntimeAgentExecutionEventSink eventSink,
+                                 RuntimeAgentExecutionCancellation cancellation, WorkflowExecutionIdentity identity,
+                                 List<RuntimeResolvedWorkflowTarget> resolvedTargets, TrustedPersonalMemoryContext personalMemory,
+                                 List<RuntimeAgentSkillBindingSnapshot> skills, List<RemoteAgentBinding> remoteAgents,
+                                 RuntimeEvalExecutionContext evalContext) {
+            this(agent, config, workflowTools, input, approvalGrant, eventSink, cancellation, identity,
+                    resolvedTargets, personalMemory, skills, remoteAgents, evalContext, EmbedPageContext.EMPTY);
+        }
 
         public SupervisorRequest {
             workflowTools = workflowTools == null ? List.of() : List.copyOf(workflowTools);
@@ -51,13 +64,14 @@ public interface SupervisorRuntimeAdapter {
             personalMemory = personalMemory == null ? TrustedPersonalMemoryContext.empty() : personalMemory;
             skills = skills == null ? List.of() : List.copyOf(skills);
             remoteAgents = remoteAgents == null ? List.of() : List.copyOf(remoteAgents);
+            page = page == null ? EmbedPageContext.EMPTY : page;
             evalContext = evalContext == null ? RuntimeEvalExecutionContext.none() : evalContext;
         }
 
         /** Replace turn input while retaining the published bindings and trusted execution context. */
         public SupervisorRequest withInput(Map<String, Object> nextInput) {
             return new SupervisorRequest(agent, config, workflowTools, nextInput, approvalGrant, eventSink,
-                    cancellation, identity, resolvedTargets, personalMemory, skills, remoteAgents, evalContext);
+                    cancellation, identity, resolvedTargets, personalMemory, skills, remoteAgents, evalContext, page);
         }
 
         public SupervisorRequest(RuntimeAgentView agent,

@@ -85,7 +85,7 @@ public interface ManagedExecutionMapper extends BaseMapper<ManagedExecutionEntit
             WHERE execution_id = #{executionId}
               AND status = 'QUEUED'
               AND worker_token_digest = #{tokenDigest}
-              AND sandbox_ref IS NULL
+              AND (sandbox_ref IS NULL OR sandbox_ref = #{sandboxRef})
             """)
     int recordSandboxDispatched(@Param("executionId") String executionId,
                                 @Param("tokenDigest") String tokenDigest,
@@ -126,8 +126,34 @@ public interface ManagedExecutionMapper extends BaseMapper<ManagedExecutionEntit
               AND lease_owner IS NULL
               AND worker_token_digest IS NOT NULL
               AND worker_token_expires_at <= #{now}
+              AND provision_attempt_count < provision_max_attempts
             """)
     int recoverExpiredProvisioningTokens(@Param("now") LocalDateTime now);
+
+    @Select("""
+            SELECT id
+            FROM runtime_managed_execution
+            WHERE status = 'QUEUED' AND lease_owner IS NULL
+              AND provision_attempt_count >= provision_max_attempts
+              AND (worker_token_digest IS NULL OR worker_token_expires_at <= #{now})
+            ORDER BY id
+            LIMIT 100
+            """)
+    List<Long> findExhaustedProvisioningIds(@Param("now") LocalDateTime now);
+
+    @Update("""
+            UPDATE runtime_managed_execution
+            SET status = 'FAILED',
+                error_code = 'MANAGED_EXECUTION_PROVISION_FAILED',
+                error_message = 'Worker did not claim the execution before the final dispatch expired',
+                worker_token_digest = NULL, worker_token_expires_at = NULL,
+                completed_at = #{now}, cleanup_status = 'PENDING', cleanup_available_at = #{now},
+                version = version + 1, updated_at = #{now}
+            WHERE id = #{id} AND status = 'QUEUED' AND lease_owner IS NULL
+              AND provision_attempt_count >= provision_max_attempts
+              AND (worker_token_digest IS NULL OR worker_token_expires_at <= #{now})
+            """)
+    int failExhaustedProvisioning(@Param("id") Long id, @Param("now") LocalDateTime now);
 
     @Update("""
             UPDATE runtime_managed_execution

@@ -31,6 +31,12 @@ public class ManagedExecutionRunProjector {
         LocalDateTime createdAt = execution.getCreatedAt() == null ? LocalDateTime.now() : execution.getCreatedAt();
         writer.sync(RuntimeManagedRunProjectionWriter.Projection.builder()
                 .executionId(execution.getExecutionId()).sourceType(execution.getSourceType())
+                .runtimeType(switch (String.valueOf(execution.getExecutorProvider())) {
+                    case "OPENCODE" -> "OPENCODE_HARNESS";
+                    case "DEEPSEEK_HARNESS" -> "DEEPSEEK_HARNESS";
+                    case "ANTIGRAVITY" -> "ANTIGRAVITY_HARNESS";
+                    default -> "CODEX_HARNESS";
+                })
                 .projectCode(execution.getProjectCode()).tenantId(execution.getTenantId())
                 .requestedByUserId(execution.getRequestedByUserId())
                 .status(projection.status()).suspensionReason(projection.suspensionReason())

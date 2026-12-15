@@ -512,6 +512,10 @@ const traceDialogVisible = ref(false)
 const suiteDialogVisible = ref(false)
 const editingVersion = ref(false)
 let pollTimer: number | undefined
+let isUnmounted = false
+let pollEpoch = 0
+let datasetReqSeq = 0
+let experimentReqSeq = 0
 
 const defaultWorkflowItems: EvalOpsDatasetItemInput[] = [
   {
@@ -700,14 +704,18 @@ async function loadExperiments() {
 }
 
 async function selectDataset(datasetId: number) {
+  const seq = ++datasetReqSeq
   selectedDatasetId.value = datasetId
   const { data } = await getEvalOpsDataset(datasetId)
+  if (isUnmounted || seq !== datasetReqSeq || selectedDatasetId.value !== datasetId) return
   datasetDetail.value = data
 }
 
 async function selectExperiment(experimentId: number) {
   stopPolling()
+  const seq = ++experimentReqSeq
   const { data } = await getEvalOpsExperiment(experimentId)
+  if (isUnmounted || seq !== experimentReqSeq) return
   currentExperiment.value = data
   if (!isTerminal(data.experiment.status)) schedulePoll()
 }
@@ -829,6 +837,7 @@ async function saveDataset() {
         source: 'MANUAL',
         items,
       })
+      datasetReqSeq += 1
       selectedDatasetId.value = data.dataset.id
       datasetDetail.value = data
       await loadDatasets()
@@ -909,8 +918,11 @@ async function startExperiment() {
         requireNoNewFailures: true,
       },
     })
+    if (isUnmounted) return
+    experimentReqSeq += 1
     currentExperiment.value = data
     await loadExperiments()
+    if (isUnmounted) return
     schedulePoll()
     ElMessage.success(`实验 #${data.experiment.id} 已持久化入队`)
   } catch (error) {
@@ -921,18 +933,23 @@ async function startExperiment() {
 }
 
 async function refreshExperiment() {
+  if (isUnmounted) return
   const id = currentExperiment.value?.experiment.id
   if (!id) return
+  const seq = ++experimentReqSeq
   refreshingExperiment.value = true
   try {
     const { data } = await getEvalOpsExperiment(id)
+    if (isUnmounted || seq !== experimentReqSeq || currentExperiment.value?.experiment.id !== id) return
     currentExperiment.value = data
     if (isTerminal(data.experiment.status)) {
       stopPolling()
       await loadExperiments()
     }
   } finally {
-    refreshingExperiment.value = false
+    if (!isUnmounted && seq === experimentReqSeq) {
+      refreshingExperiment.value = false
+    }
   }
 }
 
@@ -943,28 +960,42 @@ async function cancelExperiment() {
     await ElMessageBox.confirm('未执行任务将取消；已租约执行的只读任务会安全收尾。是否继续？', '取消实验', {
       type: 'warning',
     })
+    if (isUnmounted) return
+    const seq = ++experimentReqSeq
     const { data } = await cancelEvalOpsExperiment(id)
+    if (isUnmounted || seq !== experimentReqSeq) return
     currentExperiment.value = data
     await loadExperiments()
     if (isTerminal(data.experiment.status)) stopPolling()
   } catch (error) {
+    if (isUnmounted) return
     if (error !== 'cancel' && error !== 'close') ElMessage.error(errorMessage(error, '取消实验失败'))
   }
 }
 
 function schedulePoll() {
   stopPolling()
-  if (!currentExperiment.value || isTerminal(currentExperiment.value.experiment.status)) return
+  if (isUnmounted || !currentExperiment.value || isTerminal(currentExperiment.value.experiment.status)) return
+  const myPollEpoch = pollEpoch
   pollTimer = window.setTimeout(async () => {
+    if (isUnmounted || myPollEpoch !== pollEpoch) return
     try {
       await refreshExperiment()
     } finally {
-      if (currentExperiment.value && !isTerminal(currentExperiment.value.experiment.status)) schedulePoll()
+      if (
+        !isUnmounted
+        && myPollEpoch === pollEpoch
+        && currentExperiment.value
+        && !isTerminal(currentExperiment.value.experiment.status)
+      ) {
+        schedulePoll()
+      }
     }
   }, 2000)
 }
 
 function stopPolling() {
+  pollEpoch += 1
   if (pollTimer !== undefined) window.clearTimeout(pollTimer)
   pollTimer = undefined
 }
@@ -1049,18 +1080,29 @@ onMounted(async () => {
   loading.value = true
   try {
     await Promise.all([loadTargetAndVersions(), loadEvaluatorSuites()])
+    if (isUnmounted) return
     await Promise.all([loadDatasets(), loadExperiments()])
+    if (isUnmounted) return
     const requestedExperimentId = Number(route.query.experimentId)
     const initialExperiment = experiments.value.find(item => item.id === requestedExperimentId) ?? experiments.value[0]
     if (initialExperiment) await selectExperiment(initialExperiment.id)
   } catch (error) {
-    ElMessage.error(errorMessage(error, 'EvalOps 数据加载失败'))
+    if (!isUnmounted) {
+      ElMessage.error(errorMessage(error, 'EvalOps 数据加载失败'))
+    }
   } finally {
-    loading.value = false
+    if (!isUnmounted) {
+      loading.value = false
+    }
   }
 })
 
-onBeforeUnmount(stopPolling)
+onBeforeUnmount(() => {
+  isUnmounted = true
+  datasetReqSeq += 1
+  experimentReqSeq += 1
+  stopPolling()
+})
 </script>
 
 <style scoped lang="scss">

@@ -24,7 +24,16 @@ public class RuntimeSdkAgentRegistrationService {
 
     public record Batch(Long projectId, List<Definition> agents) {}
     public record Definition(String code, Long revision, String name, String description, String instructions,
-                             String model, String modelAlias, String managedExecutor, List<String> workflows, List<SkillBindingRequest> skills) {}
+                             String model, String modelAlias, String managedExecutor, List<String> workflows,
+                             List<SkillBindingRequest> skills, List<String> handoffAgents,
+                             Map<String, Object> middleware) {
+        public Definition(String code, Long revision, String name, String description, String instructions,
+                          String model, String modelAlias, String managedExecutor, List<String> workflows,
+                          List<SkillBindingRequest> skills) {
+            this(code, revision, name, description, instructions, model, modelAlias, managedExecutor,
+                    workflows, skills, List.of(), null);
+        }
+    }
     public record Receipt(String code, String agentId, long revision, String status) {}
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -92,6 +101,12 @@ public class RuntimeSdkAgentRegistrationService {
                     "sandboxProfile", "ANALYZE_READONLY", "acceptanceProfile", "PROJECT_DEFAULT",
                     "maxWallTimeSeconds", 900, "approvalTimeoutSeconds", 300, "maxDelegationsPerRun", 1));
         }
+        if (definition.handoffAgents() != null && !definition.handoffAgents().isEmpty()) {
+            releaseConfig.put("handoffAgents", definition.handoffAgents());
+        }
+        if (definition.middleware() != null && !definition.middleware().isEmpty()) {
+            releaseConfig.put("middleware", definition.middleware());
+        }
         String config = serialize(releaseConfig);
         configs.writeDraft(agent.getId(), new AgentConfigDraftRequest("AGENTSCOPE", definition.instructions(),
                 definition.model(), null, null, null, null, null, null, null, "STANDARD", "ALLOW_LIST",
@@ -117,9 +132,23 @@ public class RuntimeSdkAgentRegistrationService {
         }
         String description = item.description() == null ? "" : item.description().trim();
         if (description.length() > 512) throw new IllegalArgumentException("Invalid Agent description");
+        var handoffs = item.handoffAgents() == null ? List.<String>of() : item.handoffAgents();
+        var uniqueHandoffs = new LinkedHashSet<String>();
+        for (String h : handoffs) {
+            if (h == null || h.isBlank() || !CODE.matcher(h.trim()).matches() || !uniqueHandoffs.add(h.trim())) {
+                throw new IllegalArgumentException("Invalid or duplicate handoff Agent code: " + h);
+            }
+        }
+        if (uniqueHandoffs.size() > 16) {
+            throw new IllegalArgumentException("An Agent can declare at most 16 handoff target Agents");
+        }
+        Map<String, Object> mw = item.middleware() == null || item.middleware().isEmpty()
+                ? null : new LinkedHashMap<>(item.middleware());
         return new Definition(item.code(), item.revision(), required(item.name(), 128, "name"), description,
                 required(item.instructions(), 32768, "instructions"), required(item.model(), 64, "model"),
-                required(item.modelAlias(), 128, "model alias"), item.managedExecutor(), List.copyOf(unique), item.skills() == null ? List.of() : List.copyOf(item.skills()));
+                required(item.modelAlias(), 128, "model alias"), item.managedExecutor(), List.copyOf(unique),
+                item.skills() == null ? List.of() : List.copyOf(item.skills()),
+                List.copyOf(uniqueHandoffs), mw);
     }
 
     private String digest(Definition definition) {
@@ -128,7 +157,9 @@ public class RuntimeSdkAgentRegistrationService {
                 s.contentTreeSha256(), s.visibility(), Objects.toString(s.projectCode(), ""))).toList();
         String canonical = serialize(List.of(definition.code(), definition.name(), definition.description(),
                 definition.instructions(), definition.model(), definition.modelAlias(), Objects.toString(definition.managedExecutor(), ""),
-                definition.workflows(), skills));
+                definition.workflows(), skills,
+                definition.handoffAgents() == null ? List.of() : definition.handoffAgents(),
+                definition.middleware() == null ? Map.of() : definition.middleware()));
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(canonical.getBytes(java.nio.charset.StandardCharsets.UTF_8)));

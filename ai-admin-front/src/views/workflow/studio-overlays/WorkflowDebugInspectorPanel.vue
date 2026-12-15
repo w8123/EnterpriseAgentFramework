@@ -117,6 +117,19 @@
               耗时占比 {{ stepMetricsFor(step)!.sharePct }}%
             </span>
           </div>
+          <div
+            v-if="formatStepSandboxBadges(step).length"
+            class="debug-step-metrics-strip"
+            data-testid="debug-step-sandbox-badges"
+          >
+            <span
+              v-for="badge in formatStepSandboxBadges(step)"
+              :key="badge"
+              class="step-metric-chip"
+            >
+              {{ badge }}
+            </span>
+          </div>
           <LiquidGlassTabs v-model="activeInlineStepTab">
             <el-tab-pane label="输出" name="output">
               <div v-if="step.uiRequest || waitingOutput(step)" class="debug-waiting-card">
@@ -307,6 +320,7 @@ import {
   extractStepLogs,
   extractStructuredOutput,
   formatDebugNodeType,
+  formatStepSandboxBadges,
   formatStepTokens,
   hasContent,
   isStructuredPayload,

@@ -6,7 +6,7 @@
 
 先明确目标环境、制品、配置、数据库与数据归属。新库可以执行 [sql/initV2.sql](../sql/initV2.sql)，也可以让服务首次启动时自动建表（连接到空库时按内置的 initV2.sql 初始化，`REACHAI_BOOTSTRAP_SCHEMA_INIT=false` 关闭）；已有库按 [SQL 说明](../sql/README.md)选择适用升级；不在已有库重跑初始化。结构变更需核对备份、DDL 隐式提交和恢复路径，执行后回读表、列、索引、种子与中文。
 
-配置写在 `reachai.env`（模板见仓库根目录 [reachai.env.example](../reachai.env.example)）或同名环境变量。非 Kubernetes 环境首次在空库上启动时，会在 `REACHAI_HOME`（默认 `reachai.env` 旁边的 `.reachai`，否则 `~/.reachai`）生成 `secrets.properties`，五个服务必须读同一个目录，并且要和数据库一起备份；Kubernetes 不会自动生成，必须从 Secret 注入。禁用正式环境不需要的本地登录与 bootstrap。内部签名、模型凭据、工作流凭据、存储身份和会话策略分别管理；不把开发专用值投入生产。
+配置写在 `reachai.env`（本地源码开发模板见仓库根目录 [reachai.env.example](../reachai.env.example)，容器化生产部署模板见 [deploy/reachai.env.example](../deploy/reachai.env.example)）或同名环境变量。非 Kubernetes 环境首次在空库上启动时，会在 `REACHAI_HOME`（默认 `reachai.env` 旁边的 `.reachai`，否则 `~/.reachai`）生成 `secrets.properties`，五个服务必须读同一个目录，并且要和数据库一起备份；Kubernetes 不会自动生成，必须从 Secret 注入。禁用正式环境不需要的本地登录与 bootstrap。内部签名、模型凭据、工作流凭据、存储身份和会话策略分别管理；不把开发专用值投入生产。
 
 平台 AI 业务方法和 HTTP API 写入审核另需为 Control 配置 `REACHAI_PLATFORM_AI_APPROVAL_KEY_ID` 和 `REACHAI_PLATFORM_AI_APPROVAL_KEY_BASE64`；后者是安全生成的 32 字节密钥的 Base64，须通过密钥管理注入并妥善备份，不自动生成或写入仓库。多实例必须使用同一密钥与标识；更换或丢失密钥会使尚未消费的审批无法解密，须重新申请。未配置时写入审批不可用。已有库先按 SQL 说明准备连接与审批表；上线后用真实账号核验审核、吊销、过期、来源或凭据漂移、并发消费及结果未知的查询。
 
@@ -34,9 +34,9 @@ node scripts/check-physical-service-smoke.mjs
 | MCP / A2A | 实际协议客户端、固定发布、作用域拒绝、吊销、暂停、信任、取消与审计；不能只测管理接口 |
 | 评测 | 同一目标版本、数据集版本、评分、发布门禁及 Trace；夹具与真实执行分别说明 |
 
-内嵌助手有一套可重复执行的走查评测：`node scripts/assistant-eval.mjs` 会登录业务系统，在各业务页面向助手提出 [assistant-walkthrough-v1.json](evals/assistant-walkthrough-v1.json) 里的问题，按预期词和禁用词判定回答，并记录每个任务的耗时，报告写到 `eval-reports/`。地址和账号用 `EVAL_BASE_URL`、`EVAL_USERNAME`、`EVAL_PASSWORD` 指定。每个任务都会真实调用模型；发版后跑一次并和上一次报告对比通过率与耗时，token 用量在「用量与成本 → 推理与流程」查看。
+内嵌助手有一套可重复执行的走查评测：`node scripts/assistant-eval.mjs` 会登录业务系统，在各业务页面向助手提出 [assistant-walkthrough-v1.json](evals/assistant-walkthrough-v1.json) 里的问题，按预期词和禁用词判定回答，并记录每个任务的耗时，报告写到 `eval-reports/`。地址和账号用 `EVAL_BASE_URL`、`EVAL_USERNAME`、`EVAL_PASSWORD` 指定。每个任务都会真实调用模型；发版后跑一次并和上一次报告对比通过率与耗时，token 用量在「AI 使用情况 → 费用 → 推理与流程」查看。
 
-此外，「AI 使用情况 · 自动优化」支持按业务系统配置每日（或手动）真实数据自动评测：需执行 [upgrade-20261112-project-eval.sql](../sql/upgrade-20261112-project-eval.sql) 并启用 Runtime `reachai.runtime.eval.worker-enabled=true`（并发度 `reachai.runtime.eval.worker-concurrency` 默认 3）。Control 与 Runtime 双侧强制仅调用只读能力；无嵌入登录的系统可使用内置只读评测身份 `reachai-eval` 先读取一页真实样本出题并校验回答中的数据命中与末次调用状态。开启 Java Starter 或 PHP SDK 的主动感知（`reachai.activity.enabled`）前需执行 [upgrade-20261109-activity-perception.sql](../sql/upgrade-20261109-activity-perception.sql) 与 [upgrade-20261206-audit-hardening.sql](../sql/upgrade-20261206-audit-hardening.sql)，核对敏感查询参数脱敏与租户隔离。
+开启 Java Starter 或 PHP SDK 的主动感知（`reachai.activity.enabled`）前需执行 [upgrade-20261109-activity-perception.sql](../sql/upgrade-20261109-activity-perception.sql) 与 [upgrade-20261206-audit-hardening.sql](../sql/upgrade-20261206-audit-hardening.sql)，核对敏感查询参数脱敏与租户隔离。
 
 `BUILD SUCCESS`、HTTP 200 和 health UP 不能单独证明以上业务结果。需要逐 token 输出的入口检查浏览器 Network 的实际增量，不只看 Content-Type。
 
@@ -54,7 +54,39 @@ node scripts/check-physical-service-smoke.mjs
 
 ## 自动化、评测与托管执行开关
 
-Runtime 的 `REACHAI_AUTOMATION_ENABLED`、`REACHAI_EVAL_WORKER_ENABLED`、`REACHAI_MANAGED_EXECUTOR_ENABLED` 与 `REACHAI_MANAGED_EXECUTOR_AUTO_ROUTE_ENABLED` 各自控制能力，默认值与其他上限以服务 `application.yml` 为准。开启自动路由前先完成影子评测；配置版本不能绕过全局开关。
+Skill 脚本与 Workflow 轻量 Python 分别选择执行后端，启用 Compose 的 `sandbox` profile 不会自动切换已有代码节点。配置示例见 [部署模板](../deploy/reachai.env.example)。确认 Worker 实际执行成功，不能仅以健康检查通过作为验收。
+
+[沙箱管理](admin/operations.md#在管理台管理沙箱)的策略与环境版本保存在 Runtime 的 `RUNTIME_SKILL_SANDBOX_ADMIN_DIR` 下，Compose 默认挂载到 `/app/data/runtime-skill-sandbox-admin`。按单实例运行，重启后保留配置，最近任务和排队状态只在本实例内存中。`sidecar` 模式默认使用预装全部 20 项内置组件的 `reachai-sandbox-full` 镜像（可通过 `REACHAI_SANDBOX_IMAGE_SUFFIX=-office` 切换轻量办公镜像，或用 `REACHAI_SANDBOX_IMAGE` 指定自定义镜像），额外 Sidecar 节点可通过 `REACHAI_SKILL_SANDBOX_WORKERS_JSON` 预置（例如 `{"office":{"url":"http://office-worker:18608","allowedRuntimes":"python"}}`）；`opensandbox` 模式对接 Alibaba OpenSandbox Lifecycle 与 `execd` 接口，自动预置全量/办公/基础镜像模板，并支持通过 `REACHAI_SKILL_SANDBOX_WORKERS_JSON` 与 `REACHAI_OPENSANDBOX_ALLOWED_IMAGE_PREFIXES` 治理企业多镜像按需拉起与回收。一个节点上的多个环境共用物理并发容量。OpenSandbox 控制面在线只表示服务可连接。Runtime 按模板和镜像引用缓存实测结果，有效期 15 分钟，重启后清空。发布前须检测，实际使用时缺少有效结果会重新探测。仓库标签可能被覆盖，建议使用带 SHA256 摘要的地址。
+
+### 沙箱镜像离线导入
+
+仅适用于 OpenSandbox。Control 默认关闭导入。准备一个 Control 可写、OpenSandbox 执行节点可拉取的内部镜像仓库。
+
+- 在 Control 运行环境内安装 Skopeo，将 `REACHAI_SANDBOX_IMPORT_SKOPEO` 设为可执行文件的绝对路径，例如 `/usr/bin/skopeo`。容器部署时需在 Control 容器内提供该工具。
+- OpenSandbox 使用内网自签名证书时，在 Runtime 设置 `REACHAI_OPENSANDBOX_CA_FILE` 为可读的 PEM 证书文件路径。配置后仅沙箱客户端使用该文件中的信任根，控制面与执行端的地址都要与证书匹配。更换证书后重启 Runtime。
+- 将 `REACHAI_SANDBOX_IMPORT_REPOSITORY` 设为固定仓库路径，例如 `registry.example.com/team/sandbox`，不含协议、标签或摘要。将 `registry.example.com/team/` 加入 Runtime 的 `REACHAI_OPENSANDBOX_ALLOWED_IMAGE_PREFIXES`。为 Control 配置 Skopeo 的仓库凭据和证书，另为 OpenSandbox 配置拉取权限。
+- 仅全局平台管理员可导入。每个 Control 实例同时处理一个单镜像归档，文件上限 4 GiB。预留临时磁盘空间，按需调整外层代理的请求体上限和超时。Skopeo 复制超时为 10 分钟。导入通过唯一标签写入仓库并返回目标摘要，平台不构建镜像，不需要 Docker 套接字。中断后先检查仓库，再决定是否重试。
+- 镜像要支持 `tail`、POSIX Shell 和基本命令，提供可写的 `/workspace`。在[沙箱管理](admin/operations.md#在管理台管理沙箱)中检测。失败时检查拉取权限、平台架构和 execd 连通性。
+
+Agent 自主编写代码和 Workflow 独立代码执行共用 [动态代码环境](../sandbox-worker/README.md#独立代码执行)。该能力默认关闭。Worker 就绪且允许执行已审核的 Skill 脚本，不代表它可以执行动态代码。
+
+### 执行器版本与托管任务
+
+Control 和 Runtime 指向同一受保护的本机目录 `REACHAI_EXECUTOR_HOME`，仅适用于单 Runtime。运维在根目录维护 UTF-8 的 `releases.json`。每条记录包含 `provider`、`version`、`sha256`，示例中的摘要须替换为经独立核对的 Linux 可执行文件 SHA-256 小写十六进制值。
+
+```json
+[{"provider":"CODEX","version":"1.2.3","sha256":"<64 位小写十六进制摘要>"}]
+```
+
+支持 `CODEX`、`OPENCODE`、`DEEPSEEK_HARNESS` 和 `ANTIGRAVITY` 的独立单文件版本。将不超过 512 MiB 的文件放到 `inbox/<sha256>`，或使用[管理台离线导入](admin/operations.md#独立升级执行器)。检查更新只刷新清单。Control 需要收件目录写权限，可信清单由运维管理。保留要回滚的版本和对应文件。检测使用临时禁网沙箱和固定到摘要的镜像，依赖 POSIX Shell、sha256sum 和可执行的临时目录。安装、启用和停用都不会重建镜像。
+
+独立版本调度仅供 `REACHAI_MANAGED_EXECUTOR_SANDBOX_BACKEND=opensandbox`。使用默认 OpenSandbox Worker，并把审核过的完整镜像引用（含摘要）加入 `REACHAI_MANAGED_EXECUTOR_APPROVED_IMAGES`。镜像需预装 Node.js 20、Git、CA 证书及编译好的 [Worker](../managed-executor-worker/README.md)，入口文件为 `/app/dist/src/remote-cli.js`。普通 Python 或 Node 镜像仅用于版本测试。Runtime 在任务入队时锁定版本，启动时复查文件和环境。停用、移除可信清单条目或变更环境会阻止旧任务使用失效的版本。
+
+仅为已授权项目配置 `REACHAI_MANAGED_EXECUTOR_ALLOWED_PROJECTS`、规格、允许的执行器、非零并发、产物存储、固定提交的 HTTPS 仓库和验收命令。此后端不注入私有仓库凭据。使用 `REACHAI_MANAGED_EXECUTOR_RUNTIME_BASE_URL` 和 `REACHAI_MANAGED_EXECUTOR_MODEL_RELAY_BASE_URL` 配置 HTTPS 地址，并在 `REACHAI_MANAGED_EXECUTOR_EGRESS` 逐一列出仓库、Runtime 和模型代理的主机名（逗号分隔）。须由沙箱网关支持对应出站策略。禁网环境只做离线检测，保持托管调度关闭。个人登录态不进入共享镜像。
+
+Agent 委派的 `managedExecutor.executorProvider` 缺省为 `CODEX`。试验 OpenCode 时须在 Runtime 显式配置 `REACHAI_MANAGED_EXECUTOR_ALLOWED_PROVIDERS=CODEX,OPENCODE`，并在 Agent 版本中选择 `OPENCODE`，再发布。版本选择不替代项目、资源规格或全局开关。切换托管后端前先停止新任务并确认旧后端无在途任务和待回收资源，详见[支持范围](status.md)。
+
+Runtime 的 `REACHAI_AUTOMATION_ENABLED`、`REACHAI_EVAL_WORKER_ENABLED`、`REACHAI_MANAGED_EXECUTOR_ENABLED` 与 `REACHAI_MANAGED_EXECUTOR_AUTO_ROUTE_ENABLED` 各自控制能力，默认值与其他上限以服务 `application.yml` 为准。开启自动路由前，使用[手动委派用例](evals/managed-executor-explicit-routing-v1.json)和[智能委派用例](evals/managed-executor-auto-route-shadow-v1.json)分别对相应配置做影子评测。真实智能委派需要同时启用托管执行器、平台自动路由和已发布版本的智能委派。只关闭自动路由会退回手动模式，关闭托管执行器会停用两种方式。
 
 可复用评测数据位于 [evals/](evals/)。Managed Executor 影子评测不得产生真实执行、Job、审批或 Artifact；正例召回、误路由和调用次数按待开放场景设置明确门禁。
 

@@ -1,218 +1,104 @@
 <template>
-  <nav v-if="!isNew" class="config-section-nav" aria-label="配置分区">
-    <strong class="config-section-nav__title">配置</strong>
-    <button type="button" :class="{ 'is-active': activeConfigSection === 'basic' }" @click="showConfigSection('basic')">
-      <span class="config-section-nav__icon"><el-icon><Cpu /></el-icon></span>
-      <span class="config-section-nav__label">基本信息</span>
-      <span class="config-section-nav__count is-ready"><el-icon><Check /></el-icon></span>
-    </button>
-    <button type="button" :class="{ 'is-active': activeConfigSection === 'decision' }" @click="showConfigSection('decision')">
-      <span class="config-section-nav__icon"><el-icon><ChatDotRound /></el-icon></span>
-      <span class="config-section-nav__label">对话与决策</span>
-      <span class="config-section-nav__count is-ready"><el-icon><Check /></el-icon></span>
-    </button>
-    <button type="button" :class="{ 'is-active': activeConfigSection === 'workflows' }" @click="showConfigSection('workflows')">
-      <span class="config-section-nav__icon"><el-icon><Document /></el-icon></span>
-      <span class="config-section-nav__label">可调用 Workflow</span>
-      <span class="config-section-nav__count">{{ generalWorkflowEntries.length }}</span>
-    </button>
-    <button type="button" :class="{ 'is-active': activeConfigSection === 'knowledge' }" @click="showConfigSection('knowledge')">
-      <span class="config-section-nav__icon"><el-icon><Reading /></el-icon></span>
-      <span class="config-section-nav__label">知识库</span>
-      <span class="config-section-nav__count">{{ knowledgeTools.length }}</span>
-    </button>
-    <button type="button" :class="{ 'is-active': activeConfigSection === 'remote' }" @click="showConfigSection('remote')">
-      <span class="config-section-nav__icon"><el-icon><Connection /></el-icon></span>
-      <span class="config-section-nav__label">Agent 协作</span>
-      <span class="config-section-nav__count">{{ remoteAgentBindings.length }}</span>
-    </button>
-    <button type="button" :class="{ 'is-active': activeConfigSection === 'skills' }" @click="showConfigSection('skills')">
-      <span class="config-section-nav__icon"><el-icon><Guide /></el-icon></span>
-      <span class="config-section-nav__label">Skill</span>
-      <span class="config-section-nav__count">{{ skillBindings.length }}</span>
-    </button>
-    <button type="button" :class="{ 'is-active': activeConfigSection === 'memory' }" @click="showConfigSection('memory')">
-      <span class="config-section-nav__icon"><el-icon><Collection /></el-icon></span>
-      <span class="config-section-nav__label">记忆</span>
-      <span class="config-section-nav__count" :class="{ 'is-ready': memoryPolicy.personalMemoryRead || memoryPolicy.personalMemoryWrite !== 'OFF' }">{{ memorySummaryLabel }}</span>
-    </button>
-    <div v-if="draftConfig" class="config-section-nav__footer">
-      <span><strong>草稿 v{{ draftConfig.versionNo }}</strong><small>待发布</small></span>
-      <button type="button" @click="showVersionSection">查看版本</button>
+  <div class="agent-nav">
+    <div ref="rail" class="rail" @keydown="navigate">
+      <LiquidGlassNav source="wallpaper" aria-label="智能体配置">
+        <button v-for="item in tabs" :id="'tab-' + item.key" :key="item.key" type="button"
+          :class="{ 'is-active': item.key === activeConfigSection }"
+          :aria-pressed="item.key === activeConfigSection" :title="item.label"
+          :data-testid="'agent-nav-' + item.key" @click="showConfigSection(item.key)">
+          <el-icon><component :is="item.icon" /></el-icon>
+          {{ item.label }}
+          <small v-if="'count' in item && item.count" :class="{ stale: item.key === 'workflows' && staleWorkflowTools.length }">{{ item.count }}</small>
+        </button>
+      </LiquidGlassNav>
     </div>
-  </nav>
+    <el-dropdown trigger="click">
+      <LiquidGlassButton source="wallpaper" :icon="Operation">全部配置</LiquidGlassButton>
+      <template #dropdown>
+        <el-dropdown-menu>
+          <el-dropdown-item v-if="isNew || canWriteAgent" @click="showConfigSection('basic')">基本信息</el-dropdown-item>
+          <el-dropdown-item v-for="item in tabs" :key="item.key" @click="showConfigSection(item.key)" :icon="item.icon">{{ item.label }}</el-dropdown-item>
+          <el-dropdown-item divided @click="advancedSettingsVisible = true">高级运行设置</el-dropdown-item>
+        </el-dropdown-menu>
+      </template>
+    </el-dropdown>
+    <el-dropdown v-if="canWriteAgent" trigger="click">
+      <LiquidGlassButton source="wallpaper" :icon="Plus" type="primary">添加能力</LiquidGlassButton>
+      <template #dropdown>
+        <el-dropdown-menu>
+          <el-dropdown-item @click="showConfigSection('business')">业务能力检索</el-dropdown-item>
+          <el-dropdown-item @click="showConfigSection('workflows'); openWorkflowPicker()">添加 Workflow</el-dropdown-item>
+          <el-dropdown-item :disabled="isNew" @click="showConfigSection('knowledge'); openKnowledgePicker()">添加知识库</el-dropdown-item>
+          <el-dropdown-item v-if="canBindSkills" @click="showConfigSection('skills'); openSkillPicker()">添加 Skill</el-dropdown-item>
+          <el-dropdown-item :disabled="isNew" @click="showConfigSection('remote'); openA2aBindingDialog()">添加协作 Agent</el-dropdown-item>
+        </el-dropdown-menu>
+      </template>
+    </el-dropdown>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { ChatDotRound, Check, Connection, Cpu, Document, Collection, Guide, Reading } from '@element-plus/icons-vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { Box, ChatDotRound, Coin, Grid, Link, Lock, Opportunity, Operation, Plus, Promotion, Reading, Share, User } from '@element-plus/icons-vue'
+import { LiquidGlassButton, LiquidGlassNav } from '@/components/common/liquid-glass'
 import { useAgentEditorContext } from './useAgentEditor'
 
-const {
-  isNew,
-  activeConfigSection,
-  generalWorkflowEntries,
-  knowledgeTools,
-  remoteAgentBindings,
-  skillBindings,
-  memoryPolicy,
-  memorySummaryLabel,
-  draftConfig,
-  showConfigSection,
-  showVersionSection,
-} = useAgentEditorContext()
+const { activeConfigSection, showConfigSection, generalWorkflowEntries, knowledgeTools, skillBindings,
+  remoteAgentBindings, handoffAgents, staleWorkflowTools, canWriteAgent, canBindSkills, isNew,
+  openWorkflowPicker, openSkillPicker, openKnowledgePicker, openA2aBindingDialog, advancedSettingsVisible } = useAgentEditorContext()
+
+const tabs = computed(() => [
+  { key: 'decision', label: '对话与决策', icon: ChatDotRound },
+  { key: 'business', label: '能力检索', icon: Grid },
+  { key: 'workflows', label: '流程调用', icon: Share, count: generalWorkflowEntries.value.length },
+  { key: 'knowledge', label: '知识问答', icon: Reading, count: knowledgeTools.value.length },
+  { key: 'skills', label: '技能绑定', icon: Link, count: skillBindings.value.length },
+  { key: 'remote', label: '协作', icon: User, count: remoteAgentBindings.value.length + handoffAgents.value.length },
+  { key: 'sandbox', label: '沙箱', icon: Box },
+  { key: 'executor', label: '任务委派', icon: Promotion },
+  { key: 'memory', label: '记忆', icon: Coin },
+  { key: 'middleware', label: '钩子与护栏', icon: Lock },
+  { key: 'suggestions', label: '沉淀建议', icon: Opportunity },
+] as const)
+
+const rail = ref<HTMLElement>()
+function reveal() {
+  const bar = rail.value?.querySelector('.liquid-glass-nav__items')
+  const target = bar?.querySelector('button.is-active')?.getBoundingClientRect()
+  if (!bar || !target) return
+  const bounds = bar.getBoundingClientRect()
+  if (target.left < bounds.left || target.right > bounds.right) bar.scrollLeft += (target.left + target.right - bounds.left - bounds.right) / 2
+}
+function navigate(e: KeyboardEvent) {
+  const buttons = Array.from(rail.value!.querySelectorAll('button'))
+  const index = buttons.indexOf(e.target as HTMLButtonElement)
+  const n = buttons.length
+  const next = ({ ArrowLeft: (index+n-1)%n, ArrowRight: (index+1)%n, Home: 0, End: n-1 } as Record<string, number>)[e.key]
+  if (index < 0 || next === undefined) return
+  e.preventDefault()
+  buttons[next]?.click()
+  buttons[next]?.focus({ preventScroll: true })
+}
+let observer: ResizeObserver | undefined
+onMounted(() => {
+  if (rail.value && typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(reveal)
+    observer.observe(rail.value)
+  }
+})
+onUnmounted(() => observer?.disconnect())
+watch(activeConfigSection, reveal, { flush: 'post' })
 </script>
 
-<style scoped lang="scss">
-.config-section-nav {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  display: grid;
-  gap: 5px;
-  align-self: start;
-  padding: 8px;
-  border: 1px solid var(--border-divider);
-  border-radius: var(--radius-lg);
-  background: var(--surface-glass-panel);
-  box-shadow: var(--shadow-panel);
-}
-
-.config-section-nav__title {
-  padding: 7px 10px 11px;
-  border-bottom: 1px solid var(--border-divider);
-  color: var(--text-primary);
-  font-size: 13px;
-  line-height: 20px;
-}
-
-.config-section-nav > button {
-  display: grid;
-  min-width: 0;
-  min-height: 50px;
-  grid-template-columns: 32px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 9px;
-  padding: 5px 8px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-  text-align: left;
-  transition: color var(--motion-duration-fast) ease, background var(--motion-duration-fast) ease;
-}
-
-.config-section-nav > button:hover {
-  color: var(--brand-active);
-  background: var(--surface-glass-inset);
-}
-
-.config-section-nav > button.is-active {
-  color: var(--brand-active);
-  background: var(--brand-selected-bg);
-  font-weight: 700;
-}
-
-.config-section-nav__icon {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  place-items: center;
-  border: 1px solid var(--border-divider);
-  border-radius: 9px;
-  color: var(--text-secondary);
-  background: var(--surface-solid-control);
-  transition: color var(--motion-duration-fast) ease, background var(--motion-duration-fast) ease;
-}
-
-.config-section-nav > button.is-active .config-section-nav__icon {
-  border-color: transparent;
-  color: var(--text-inverse);
-  background: var(--brand-primary);
-  box-shadow: var(--shadow-active);
-}
-
-.config-section-nav__label {
-  overflow: hidden;
-  font-size: 13px;
-  line-height: 20px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.config-section-nav__count {
-  display: grid;
-  min-width: 22px;
-  height: 22px;
-  padding: 0 6px;
-  place-items: center;
-  border-radius: 999px;
-  color: var(--text-secondary);
-  background: var(--surface-glass-inset);
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.config-section-nav__count.is-ready {
-  color: var(--status-success);
-}
-
-.config-section-nav__footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 6px;
-  padding: 10px;
-  border: 1px solid var(--border-divider);
-  border-radius: 10px;
-  background: var(--surface-glass-inset);
-}
-
-.config-section-nav__footer span,
-.config-section-nav__footer strong,
-.config-section-nav__footer small {
-  display: block;
-}
-
-.config-section-nav__footer strong {
-  color: var(--text-primary);
-  font-size: 12px;
-}
-
-.config-section-nav__footer small {
-  margin-top: 2px;
-  color: var(--text-muted);
-  font-size: 10px;
-}
-
-.config-section-nav__footer button {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--brand-active);
-  font-size: 11px;
-  font-weight: 650;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-@media (max-width: 960px) {
-  .config-section-nav {
-      position: static;
-      display: flex;
-      overflow-x: auto;
-    }
-
-  .config-section-nav > button {
-      flex: 0 0 auto;
-      min-width: 150px;
-      white-space: nowrap;
-    }
-
-  .config-section-nav__title,
-    .config-section-nav__footer {
-      display: none;
-    }
-}
+<style scoped>
+.agent-nav { display:flex; align-items:center; gap:10px; min-width:0; flex:none; container-type:inline-size; }
+.rail { min-width:0; margin-right:auto; }
+.rail :deep(.liquid-glass-nav__items) { flex-wrap:nowrap; gap:1px; overflow-x:auto; scrollbar-width:thin; }
+.rail .liquid-glass-nav button { flex:none; white-space:nowrap; padding:5px 11px; gap:6px; min-height:36px; }
+small { border-radius:6px; background:var(--brand-selected-bg); padding:1px 5px; font-size:11px; position:relative; }
+.stale::after { content:''; position:absolute; right:-2px; top:-1px; width:6px; height:6px; border-radius:50%; background:var(--el-color-warning); }
+@container (max-width:1360px) { .rail .liquid-glass-nav button { padding-inline:7px; gap:4px; } }
+@container (max-width:1210px) { .rail .el-icon { display:none; } }
+@container (max-width:1030px) { .rail .liquid-glass-nav button { padding-inline:5px; } }
+@media(max-width:1050px) { .agent-nav { flex-wrap:wrap; gap:6px; } .rail { width:100%; } }
 </style>

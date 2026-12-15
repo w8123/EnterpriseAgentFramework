@@ -9,6 +9,8 @@ import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionType;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionUiRequestFactory;
 import com.enterprise.ai.runtime.execution.kernel.EdgeConditions;
 import com.enterprise.ai.runtime.execution.kernel.RuntimeDagFanOutCoordinator;
+import com.enterprise.ai.runtime.execution.kernel.RuntimeGraphSpecExecutionEngine;
+import com.enterprise.ai.runtime.execution.kernel.RuntimeStateReducerSupport;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayDeque;
@@ -288,17 +290,25 @@ final class RuntimeWorkflowGraphValidator {
     private void validateGraphStructure(String entry,
                                         Map<String, GraphSpec.Node> byId,
                                         List<GraphSpec.Edge> edges,
+                                        Set<String> exitNodeIds,
                                         RuntimeWorkflowReleaseValidationResult.Builder report) {
         Set<String> allBodyNodes = new LinkedHashSet<>();
+        Set<String> allParallelBranchNodes = new LinkedHashSet<>();
         for (GraphSpec.Node node : byId.values()) {
-            if ("LOOP".equals(AgentGraphNodeType.normalize(node.getType()))) {
+            String normalizedType = AgentGraphNodeType.normalize(node.getType());
+            if ("LOOP".equals(normalizedType)) {
                 allBodyNodes.addAll(GraphSpecLoopConfig.from(node).bodyNodeIds());
+            } else if ("PARALLEL".equals(normalizedType)) {
+                allParallelBranchNodes.addAll(GraphSpecParallelPlan.from(node, byId, edges).allBranchNodeIds());
             }
         }
-        Map<String, List<String>> adjacency = new LinkedHashMap<>();
+        Map<String, List<String>> fullAdjacency = new LinkedHashMap<>();
+        Map<String, List<String>> acyclicAdjacency = new LinkedHashMap<>();
         for (String nodeId : byId.keySet()) {
-            adjacency.put(nodeId, new ArrayList<>());
+            fullAdjacency.put(nodeId, new ArrayList<>());
+            acyclicAdjacency.put(nodeId, new ArrayList<>());
         }
+        List<GraphSpec.Edge> loopEdges = new ArrayList<>();
         for (GraphSpec.Edge edge : edges) {
             if (edge == null || !StringUtils.hasText(edge.getFrom()) || !StringUtils.hasText(edge.getTo())) {
                 continue;
@@ -308,12 +318,31 @@ final class RuntimeWorkflowGraphValidator {
             if (!byId.containsKey(from)) {
                 continue;
             }
+            boolean allowLoop = Boolean.TRUE.equals(edge.getAllowLoop());
+            if (allowLoop) {
+                if (allBodyNodes.contains(from) || allBodyNodes.contains(to)) {
+                    report.error("GRAPH_LOOP_BODY_CYCLE", from,
+                            "LOOP body must be a DAG; allowLoop edges are not allowed inside LOOP bodies");
+                    continue;
+                }
+                if (allParallelBranchNodes.contains(from) || allParallelBranchNodes.contains(to)) {
+                    report.error("GRAPH_PARALLEL_LOOP_EDGE_FORBIDDEN", from,
+                            "PARALLEL branch cannot contain allowLoop back-edges: " + from + " -> " + to);
+                    continue;
+                }
+                if (byId.containsKey(to)) {
+                    loopEdges.add(edge);
+                    fullAdjacency.computeIfAbsent(from, key -> new ArrayList<>()).add(to);
+                }
+                continue;
+            }
             // Body-internal edges are owned by LOOP executor; exclude from main-graph cycle checks.
             if (allBodyNodes.contains(from) && allBodyNodes.contains(to)) {
                 continue;
             }
             if (byId.containsKey(to)) {
-                adjacency.computeIfAbsent(from, key -> new ArrayList<>()).add(to);
+                fullAdjacency.computeIfAbsent(from, key -> new ArrayList<>()).add(to);
+                acyclicAdjacency.computeIfAbsent(from, key -> new ArrayList<>()).add(to);
             }
         }
         for (GraphSpec.Node node : byId.values()) {
@@ -325,8 +354,9 @@ final class RuntimeWorkflowGraphValidator {
                     && "FALLBACK".equalsIgnoreCase(firstText(text(policy.getStrategy()), ""))
                     && StringUtils.hasText(policy.getFallbackNodeId())
                     && byId.containsKey(policy.getFallbackNodeId().trim())) {
-                adjacency.computeIfAbsent(node.getId(), key -> new ArrayList<>())
-                        .add(policy.getFallbackNodeId().trim());
+                String fb = policy.getFallbackNodeId().trim();
+                fullAdjacency.computeIfAbsent(node.getId(), key -> new ArrayList<>()).add(fb);
+                acyclicAdjacency.computeIfAbsent(node.getId(), key -> new ArrayList<>()).add(fb);
             }
         }
 
@@ -338,7 +368,7 @@ final class RuntimeWorkflowGraphValidator {
             if (!reachable.add(current)) {
                 continue;
             }
-            for (String next : adjacency.getOrDefault(current, List.of())) {
+            for (String next : fullAdjacency.getOrDefault(current, List.of())) {
                 if (!reachable.contains(next)) {
                     queue.addLast(next);
                 }
@@ -353,9 +383,27 @@ final class RuntimeWorkflowGraphValidator {
 
         Set<String> stack = new HashSet<>();
         Set<String> visited = new HashSet<>();
-        if (hasCycle(entry, adjacency, visited, stack)) {
+        if (hasCycle(entry, acyclicAdjacency, visited, stack)) {
             report.error("GRAPH_CYCLE_UNSUPPORTED", entry,
-                    "Unsupported arbitrary cycle detected outside LOOP body ownership");
+                    "Unsupported arbitrary cycle detected outside LOOP body ownership (set allowLoop=true for controlled back-edges)");
+        }
+
+        for (GraphSpec.Edge loopEdge : loopEdges) {
+            String from = loopEdge.getFrom().trim();
+            String to = loopEdge.getTo().trim();
+            Set<String> fromLoopTarget = reachableFrom(to, fullAdjacency);
+            boolean hasExit = false;
+            for (String exitId : exitNodeIds) {
+                if (fromLoopTarget.contains(exitId)) {
+                    hasExit = true;
+                    break;
+                }
+            }
+            if (!hasExit) {
+                report.error("GRAPH_CYCLE_NO_EXIT", from,
+                        "Controlled allowLoop edge has no reachable escape path to an exit node: "
+                                + from + " -> " + to);
+            }
         }
 
         boolean hasAnswerPath = byId.values().stream()
@@ -422,7 +470,8 @@ final class RuntimeWorkflowGraphValidator {
         }
         Map<String, List<String>> adjacency = new LinkedHashMap<>();
         for (GraphSpec.Edge edge : edges) {
-            if (edge == null || !StringUtils.hasText(edge.getFrom()) || !StringUtils.hasText(edge.getTo())) {
+            if (edge == null || Boolean.TRUE.equals(edge.getAllowLoop())
+                    || !StringUtils.hasText(edge.getFrom()) || !StringUtils.hasText(edge.getTo())) {
                 continue;
             }
             String from = edge.getFrom().trim();
@@ -440,7 +489,8 @@ final class RuntimeWorkflowGraphValidator {
             }
             List<GraphSpec.Edge> matching = new ArrayList<>();
             for (GraphSpec.Edge edge : edges) {
-                if (edge == null || !source.getId().equals(text(edge.getFrom())) || !StringUtils.hasText(edge.getTo())) {
+                if (edge == null || Boolean.TRUE.equals(edge.getAllowLoop())
+                        || !source.getId().equals(text(edge.getFrom())) || !StringUtils.hasText(edge.getTo())) {
                     continue;
                 }
                 String condition = text(edge.getCondition());
@@ -712,11 +762,50 @@ final class RuntimeWorkflowGraphValidator {
                 report.error("GRAPH_EXIT_HAS_OUTGOING_EDGE", edge.getFrom(),
                         "GraphSpec exit node cannot have an outgoing edge: " + edge.getFrom());
             }
+            if (Boolean.TRUE.equals(edge.getAllowLoop())) {
+                Integer maxTrav = edge.getMaxTraversals();
+                if (maxTrav != null && (maxTrav < 1 || maxTrav > RuntimeGraphSpecExecutionEngine.HARD_MAX_LOOP_EDGE_TRAVERSALS)) {
+                    report.error("GRAPH_EDGE_LOOP_LIMIT_INVALID", edge.getFrom(),
+                            "allowLoop edge maxTraversals must be between 1 and "
+                                    + RuntimeGraphSpecExecutionEngine.HARD_MAX_LOOP_EDGE_TRAVERSALS);
+                }
+            } else if (edge.getMaxTraversals() != null) {
+                report.error("GRAPH_EDGE_LOOP_LIMIT_INVALID", edge.getFrom(),
+                        "Edge maxTraversals requires allowLoop=true");
+            }
         }
 
+        validateStateSchema(graph, report);
         validateEdgeConditions(byId, edges, report);
         if (entry != null && byId.containsKey(entry)) {
-            validateGraphStructure(entry, byId, edges, report);
+            validateGraphStructure(entry, byId, edges, exitNodeIds, report);
+        }
+    }
+
+    private void validateStateSchema(GraphSpec graph, RuntimeWorkflowReleaseValidationResult.Builder report) {
+        if (graph == null || graph.getStateSchema() == null || graph.getStateSchema().isEmpty()) {
+            return;
+        }
+        Map<String, Object> schema = graph.getStateSchema();
+        if (schema.get("reducers") instanceof Map<?, ?> reducers) {
+            reducers.forEach((k, v) -> {
+                String strategy = v == null ? null : String.valueOf(v);
+                if (!RuntimeStateReducerSupport.isSupportedReducer(strategy)) {
+                    report.error("GRAPH_STATE_REDUCER_INVALID", null,
+                            "Unsupported stateSchema reducer for field '" + k + "': " + v);
+                }
+            });
+        }
+        if (schema.get("properties") instanceof Map<?, ?> props) {
+            props.forEach((k, v) -> {
+                if (v instanceof Map<?, ?> propSpec && propSpec.containsKey("reducer") && propSpec.get("reducer") != null) {
+                    String strategy = String.valueOf(propSpec.get("reducer"));
+                    if (!RuntimeStateReducerSupport.isSupportedReducer(strategy)) {
+                        report.error("GRAPH_STATE_REDUCER_INVALID", null,
+                                "Unsupported stateSchema property reducer for field '" + k + "': " + strategy);
+                    }
+                }
+            });
         }
     }
 }

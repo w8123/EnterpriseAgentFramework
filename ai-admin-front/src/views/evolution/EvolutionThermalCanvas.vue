@@ -31,11 +31,26 @@ interface Ripple {
   progress: number
 }
 
+interface ThemePalette {
+  isDark: boolean
+  brandRgb: [number, number, number]
+  hoverRgb: [number, number, number]
+  dangerRgb: [number, number, number]
+  warnRgb: [number, number, number]
+  okRgb: [number, number, number]
+  infoRgb: [number, number, number]
+  inkPrimary: string
+  inkSecondary: string
+  inkMuted: string
+}
+
 const animatedLatencies = new Map<string, number>()
 let hitZones: HitZone[] = []
 let ripples: Ripple[] = []
 let rafId = 0
 let resizeObserver: ResizeObserver | null = null
+let themeObserver: MutationObserver | null = null
+let cachedPalette: ThemePalette | null = null
 let cw = 600
 let ch = 360
 let dpr = 1
@@ -46,10 +61,41 @@ function prefersReducedMotion(): boolean {
     && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-function readToken(name: string, fallback: string): string {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return fallback
-  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-  return value || fallback
+function readThemePalette(): ThemePalette {
+  const isDark = theme.value === 'dark'
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return {
+      isDark,
+      brandRgb: [99, 102, 241],
+      hoverRgb: [139, 92, 246],
+      dangerRgb: [225, 29, 72],
+      warnRgb: [217, 119, 6],
+      okRgb: [15, 138, 95],
+      infoRgb: [14, 165, 233],
+      inkPrimary: isDark ? '#f1f5f9' : '#172033',
+      inkSecondary: isDark ? '#cbd5e1' : '#3e4a5c',
+      inkMuted: isDark ? '#94a3b8' : '#657185',
+    }
+  }
+  const styles = getComputedStyle(document.documentElement)
+  const readToken = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback
+  return {
+    isDark,
+    brandRgb: parseHexToRgb(readToken('--brand-primary', '#6366f1'), [99, 102, 241]),
+    hoverRgb: parseHexToRgb(readToken('--brand-hover', '#8b5cf6'), [139, 92, 246]),
+    dangerRgb: parseHexToRgb(readToken('--status-danger', '#e11d48'), [225, 29, 72]),
+    warnRgb: parseHexToRgb(readToken('--status-warning', '#d97706'), [217, 119, 6]),
+    okRgb: parseHexToRgb(readToken('--status-success', '#0f8a5f'), [15, 138, 95]),
+    infoRgb: parseHexToRgb(readToken('--status-info', '#0ea5e9'), [14, 165, 233]),
+    inkPrimary: readToken('--text-primary', isDark ? '#f1f5f9' : '#172033'),
+    inkSecondary: readToken('--text-secondary', isDark ? '#cbd5e1' : '#3e4a5c'),
+    inkMuted: readToken('--text-muted', isDark ? '#94a3b8' : '#657185'),
+  }
+}
+
+function refreshThemePalette(): ThemePalette {
+  cachedPalette = readThemePalette()
+  return cachedPalette
 }
 
 function parseHexToRgb(color: string, fallback: [number, number, number]): [number, number, number] {
@@ -112,16 +158,19 @@ function drawFrame(now: number) {
   if (!ctx) return
 
   const t = now * 0.001
-  const isDark = theme.value === 'dark'
-  const brandRgb = parseHexToRgb(readToken('--brand-primary', '#6366f1'), [99, 102, 241])
-  const hoverRgb = parseHexToRgb(readToken('--brand-hover', '#8b5cf6'), [139, 92, 246])
-  const dangerRgb = parseHexToRgb(readToken('--status-danger', '#e11d48'), [225, 29, 72])
-  const warnRgb = parseHexToRgb(readToken('--status-warning', '#d97706'), [217, 119, 6])
-  const okRgb = parseHexToRgb(readToken('--status-success', '#0f8a5f'), [15, 138, 95])
-  const infoRgb = parseHexToRgb(readToken('--status-info', '#0ea5e9'), [14, 165, 233])
-  const inkPrimary = readToken('--text-primary', isDark ? '#f1f5f9' : '#172033')
-  const inkSecondary = readToken('--text-secondary', isDark ? '#cbd5e1' : '#3e4a5c')
-  const inkMuted = readToken('--text-muted', isDark ? '#94a3b8' : '#657185')
+  const palette = cachedPalette ?? refreshThemePalette()
+  const {
+    isDark,
+    brandRgb,
+    hoverRgb,
+    dangerRgb,
+    warnRgb,
+    okRgb,
+    infoRgb,
+    inkPrimary,
+    inkSecondary,
+    inkMuted,
+  } = palette
 
   ctx.save()
   ctx.scale(dpr, dpr)
@@ -324,16 +373,46 @@ function handleCanvasClick(event: MouseEvent) {
   if (best) emit('select', best.id)
 }
 
+function stopLoop() {
+  if (rafId) {
+    cancelAnimationFrame(rafId)
+    rafId = 0
+  }
+}
+
+function tick(now: number) {
+  rafId = 0
+  if (typeof document !== 'undefined' && document.hidden) {
+    return
+  }
+  drawFrame(now)
+  if (!prefersReducedMotion()) {
+    rafId = requestAnimationFrame(tick)
+  }
+}
+
 function startLoop() {
+  if (typeof document !== 'undefined' && document.hidden) {
+    stopLoop()
+    return
+  }
   if (prefersReducedMotion()) {
+    stopLoop()
     drawFrame(performance.now())
     return
   }
-  const tick = (now: number) => {
-    if (!document.hidden) drawFrame(now)
+  if (!rafId) {
     rafId = requestAnimationFrame(tick)
   }
-  rafId = requestAnimationFrame(tick)
+}
+
+function handleVisibilityChange() {
+  if (typeof document !== 'undefined' && document.hidden) {
+    stopLoop()
+  } else {
+    refreshThemePalette()
+    startLoop()
+  }
 }
 
 watch(
@@ -345,22 +424,46 @@ watch(
   },
 )
 
-watch([() => props.hotspots, () => props.selectedId, theme, brand], () => {
+watch([theme, brand], () => {
+  refreshThemePalette()
+  drawFrame(performance.now())
+})
+
+watch([() => props.hotspots, () => props.selectedId], () => {
   drawFrame(performance.now())
 })
 
 onMounted(() => {
+  refreshThemePalette()
   resizeCanvas()
   if (typeof ResizeObserver !== 'undefined' && containerRef.value) {
     resizeObserver = new ResizeObserver(() => resizeCanvas())
     resizeObserver.observe(containerRef.value)
   }
+  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+    themeObserver = new MutationObserver(() => {
+      refreshThemePalette()
+    })
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'data-theme', 'data-brand', 'style'],
+    })
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+  }
   startLoop()
 })
 
 onBeforeUnmount(() => {
-  if (rafId) cancelAnimationFrame(rafId)
+  stopLoop()
   resizeObserver?.disconnect()
+  resizeObserver = null
+  themeObserver?.disconnect()
+  themeObserver = null
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }
 })
 </script>
 

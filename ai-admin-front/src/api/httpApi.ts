@@ -118,26 +118,3 @@ export function saveManualHttpApiBatch(projectId: number, apis: unknown[]) {
   return controlRequest.post<ManualHttpApiBatchResult>(`/api/scan-projects/${projectId}/manual-http-apis/batch`, { apis },
     { errorFeedback: 'local', timeout: 120000 })
 }
-
-/** 把已接纳的 HTTP API 包装成「调用一次接口」的流程，之后可以加入员工发布，员工和助手才能用。 */
-export interface HttpApiFlowResult {
-  apiId: number
-  workflowId: string | null
-  workflowKeySlug: string | null
-  workflowName: string | null
-  workflowStatus: string | null
-  created: boolean
-  error: string | null
-}
-
-export function generateHttpApiFlows(body: { projectId: number; projectCode: string;
-  apis: { apiId: number; title?: string }[]; publish: boolean; publishedBy?: string }) {
-  return controlRequest.post<HttpApiFlowResult[]>('/api/workflows/http-api-flows', body,
-    { errorFeedback: 'local', timeout: 600000 })
-}
-
-/** 用这个系统助手的模型给 API 起中文名（只给建议），返回 { apiId: 名称 }。 */
-export function suggestHttpApiFlowNames(body: { projectId: number; projectCode: string; apiIds: number[] }) {
-  return controlRequest.post<Record<string, string>>('/api/workflows/http-api-flows/names', body,
-    { errorFeedback: 'local', timeout: 180000 })
-}

@@ -236,6 +236,37 @@ class ReachAiRegistryClientTest {
                 new FailingTransport());
 
         assertDoesNotThrow(client::registerAndSync);
+        assertDoesNotThrow(client::markOffline);
+    }
+
+    @Test
+    void markOfflinePostsInstanceIdWithSignedHeadersAndResetsConfirmation() {
+        ReachAiRegistryProperties properties = new ReachAiRegistryProperties();
+        properties.getRegistry().setUrl("https://reachai.example.com/");
+        properties.getRegistry().setAppKey("demo-key");
+        properties.getRegistry().setAppSecret("demo-secret");
+        properties.getProject().setCode("demo");
+        properties.getProject().setInstanceId("inst-java-1");
+
+        RecordingTransport transport = new RecordingTransport();
+        ReachAiRegistryClient client = new ReachAiRegistryClient(
+                properties,
+                new ReachCapabilityBeanScanner(new Object[0]),
+                transport);
+
+        client.registerAndSync();
+        assertTrue(client.registrationConfirmed());
+
+        client.markOffline();
+
+        assertFalse(client.registrationConfirmed());
+        assertEquals(3, transport.requests.size());
+        RecordingTransport.Request offline = transport.requests.get(2);
+        assertEquals("POST", offline.method);
+        assertEquals("https://reachai.example.com/api/registry/projects/demo/instances/offline", offline.url);
+        assertEquals("demo-key", offline.headers.get("X-ReachAI-App-Key"));
+        assertNotNull(offline.headers.get("X-ReachAI-Signature"));
+        assertEquals("inst-java-1", offline.body.get("instanceId"));
     }
 
     @Test

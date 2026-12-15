@@ -9,6 +9,9 @@ import com.enterprise.ai.runtime.execution.context.WorkflowVariableNamespaces;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
 import com.enterprise.ai.runtime.execution.policy.RuntimeEvalExecutionContext;
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
+import com.enterprise.ai.runtime.sandbox.OfficeReports;
+import com.enterprise.ai.runtime.sandbox.OfficeReportRenderer;
+import com.enterprise.ai.runtime.sandbox.OfficeWorkspaceStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.util.StringUtils;
 
@@ -23,6 +26,7 @@ final class RuntimeIntegrationNodeHandlers {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(RuntimeIntegrationNodeHandlers.class);
     static final int MAX_SUB_WORKFLOW_DEPTH = 3;
     static final String SUB_WORKFLOW_STACK_KEY = "__subWorkflowStack";
+    static final String SUB_WORKFLOW_SUSPENDED_KEY = "__subWorkflowSuspended";
     private static final String TRUSTED_IDENTITY_CONTEXT_KEY = RuntimeTrustedExecutionContexts.IDENTITY_CONTEXT_KEY;
     private static final String TRUSTED_EVAL_CONTEXT_KEY = RuntimeTrustedExecutionContexts.EVAL_CONTEXT_KEY;
 
@@ -31,6 +35,7 @@ final class RuntimeIntegrationNodeHandlers {
     interface ChildGraphRunner {
         RuntimeGraphSpecExecutionResult run(String graphSpecJson,
                                             Map<String, Object> request,
+                                            String entryOverride,
                                             RuntimeGraphSpecExecutionCancellation cancellation,
                                             WorkflowExecutionIdentity identity,
                                             RuntimeEvalExecutionContext evalContext);
@@ -41,6 +46,7 @@ final class RuntimeIntegrationNodeHandlers {
     private final ChildGraphRunner childRunner;
     private RuntimeSubWorkflowPort subWorkflowPort;
     private RuntimeKnowledgeWriteClient knowledgeWriteClient;
+    private OfficeWorkspaceStore officeStore;
 
     RuntimeIntegrationNodeHandlers(RuntimeNodeValueResolver nodeValueResolver,
                                    ObjectMapper objectMapper,
@@ -104,15 +110,59 @@ final class RuntimeIntegrationNodeHandlers {
             return failure("RUNTIME_GRAPH_SUB_WORKFLOW_NOT_FOUND",
                     "子流程版本不可用：" + firstText(ex.getMessage(), "未找到"), node.getId(), "SUB_WORKFLOW");
         }
-        Map<String, Object> inputs = new LinkedHashMap<>();
-        Object rawInputs = merged.get("inputs");
-        if (rawInputs instanceof Map<?, ?> map) {
-            map.forEach((key, value) -> inputs.put(String.valueOf(key), nodeValueResolver.renderInputValue(value, context)));
+        boolean allowPause = Boolean.TRUE.equals(merged.get("allowPause"))
+                || "true".equalsIgnoreCase(text(merged.get("allowPause")));
+        List<String> childStack = new ArrayList<>(stack);
+        childStack.add(workflowId);
+
+        Map<String, Object> suspended = allowPause ? mapValue(context.get(SUB_WORKFLOW_SUSPENDED_KEY)) : null;
+        Map<String, Object> parentResume = allowPause
+                ? mapValue(context.get(WorkflowInteractionCodes.RESUME_CONTEXT_KEY)) : null;
+        String parentResumeNode = parentResume == null ? null : text(parentResume.get("nodeId"));
+        boolean resumingChild = suspended != null
+                && parentResume != null
+                && (!StringUtils.hasText(parentResumeNode) || node.getId().equals(parentResumeNode))
+                && node.getId().equals(text(suspended.get("parentNodeId")))
+                && workflowId.equals(text(suspended.get("workflowId")))
+                && java.util.Objects.equals(versionId, parseLong(text(suspended.get("versionId"))))
+                && StringUtils.hasText(text(suspended.get("childWaitingNodeId")));
+
+        Map<String, Object> request;
+        String childEntryOverride = null;
+        if (resumingChild) {
+            context.remove(SUB_WORKFLOW_SUSPENDED_KEY);
+            context.remove(WorkflowInteractionCodes.RESUME_CONTEXT_KEY);
+            context.remove(WorkflowInteractionCodes.PENDING_INTERACTION_ID_KEY);
+            context.remove(WorkflowInteractionCodes.PENDING_INTERACTION_NODE_KEY);
+            Map<String, Object> savedChild = mapValue(suspended.get("childCheckpoint"));
+            request = RuntimeGraphSpecExecutionEngine.restoreCheckpointScope(
+                    savedChild == null ? Map.of() : savedChild);
+            String childWaitingNodeId = text(suspended.get("childWaitingNodeId"));
+            String childInteractionId = firstText(
+                    text(suspended.get("childInteractionId")),
+                    text(parentResume.get("interactionId")));
+            if (StringUtils.hasText(childInteractionId)) {
+                request.put(WorkflowInteractionCodes.PENDING_INTERACTION_ID_KEY, childInteractionId);
+            }
+            request.put(WorkflowInteractionCodes.PENDING_INTERACTION_NODE_KEY, childWaitingNodeId);
+            Map<String, Object> childResume = new LinkedHashMap<>(parentResume);
+            childResume.put("nodeId", childWaitingNodeId);
+            if (StringUtils.hasText(childInteractionId)) {
+                childResume.put("interactionId", childInteractionId);
+            }
+            request.put(WorkflowInteractionCodes.RESUME_CONTEXT_KEY, childResume);
+            childEntryOverride = childWaitingNodeId;
+        } else {
+            Map<String, Object> inputs = new LinkedHashMap<>();
+            Object rawInputs = merged.get("inputs");
+            if (rawInputs instanceof Map<?, ?> map) {
+                map.forEach((key, value) -> inputs.put(String.valueOf(key), nodeValueResolver.renderInputValue(value, context)));
+            }
+            request = new LinkedHashMap<>(inputs);
+            request.put("params", new LinkedHashMap<>(inputs));
+            String message = text(inputs.get("message"));
+            request.put("message", message == null ? "" : message);
         }
-        Map<String, Object> request = new LinkedHashMap<>(inputs);
-        request.put("params", new LinkedHashMap<>(inputs));
-        String message = text(inputs.get("message"));
-        request.put("message", message == null ? "" : message);
         String effectiveWorkflowId = firstText(text(context.get("workflowId")), workflowId);
         if (StringUtils.hasText(effectiveWorkflowId)) {
             request.put("workflowId", effectiveWorkflowId);
@@ -120,13 +170,14 @@ final class RuntimeIntegrationNodeHandlers {
         if (context.get(WorkflowVariableNamespaces.SYS_ROOT) instanceof Map<?, ?> sys) {
             request.put(WorkflowVariableNamespaces.SYS_ROOT, new LinkedHashMap<>((Map<String, Object>) sys));
         }
-        List<String> childStack = new ArrayList<>(stack);
-        childStack.add(workflowId);
         request.put(SUB_WORKFLOW_STACK_KEY, childStack);
-        request.put(RuntimeInvocationScope.KEY, RuntimeInvocationScope.from(context).child("sub:" + node.getId()));
+        if (!request.containsKey(RuntimeInvocationScope.KEY)) {
+            request.put(RuntimeInvocationScope.KEY, RuntimeInvocationScope.from(context).child("sub:" + node.getId()));
+        }
         Object identity = context.get(TRUSTED_IDENTITY_CONTEXT_KEY);
         Object eval = context.get(TRUSTED_EVAL_CONTEXT_KEY);
-        RuntimeGraphSpecExecutionResult child = childRunner.run(childGraph, request, execution.cancellation(),
+        RuntimeGraphSpecExecutionResult child = childRunner.run(childGraph, request, childEntryOverride,
+                execution.cancellation(),
                 identity instanceof WorkflowExecutionIdentity trusted ? trusted : WorkflowExecutionIdentity.untrustedDebug(),
                 eval instanceof RuntimeEvalExecutionContext evalContext ? evalContext : RuntimeEvalExecutionContext.none());
         Map<String, Object> metadata = new LinkedHashMap<>();
@@ -156,9 +207,36 @@ final class RuntimeIntegrationNodeHandlers {
                     node.getId(), "SUB_WORKFLOW", List.of(), metadata);
         }
         if (child.isWaitingUser() || WorkflowInteractionCodes.WAITING.equals(child.code())) {
-            return new RuntimeGraphSpecExecutionResult(false, "RUNTIME_GRAPH_SUB_WORKFLOW_WAITING",
-                    "子流程需要人工确认或输入，不能在子流程里暂停；请直接调用该工作流", node.getId(), "SUB_WORKFLOW",
-                    List.of(), metadata);
+            if (!allowPause) {
+                return new RuntimeGraphSpecExecutionResult(false, "RUNTIME_GRAPH_SUB_WORKFLOW_WAITING",
+                        "子流程需要人工确认或输入，不能在子流程里暂停；请直接调用该工作流", node.getId(), "SUB_WORKFLOW",
+                        List.of(), metadata);
+            }
+            Map<String, Object> suspendedState = new LinkedHashMap<>();
+            suspendedState.put("parentNodeId", node.getId());
+            suspendedState.put("workflowId", workflowId);
+            suspendedState.put("versionId", versionId);
+            suspendedState.put("childWaitingNodeId", child.nodeId());
+            suspendedState.put("childInteractionId", firstText(child.interactionId(), ""));
+            suspendedState.put("childCheckpoint", child.resumeCheckpoint() == null ? Map.of() : child.resumeCheckpoint());
+            context.put(SUB_WORKFLOW_SUSPENDED_KEY, suspendedState);
+            if (StringUtils.hasText(child.interactionId())) {
+                context.put(WorkflowInteractionCodes.PENDING_INTERACTION_ID_KEY, child.interactionId());
+            }
+            context.put(WorkflowInteractionCodes.PENDING_INTERACTION_NODE_KEY, node.getId());
+            if (child.metadata() != null) {
+                for (String k : List.of("uiRequest", "interactionId", "interactionType", "status",
+                        "validationErrors", "missing", "__workflowApproval")) {
+                    if (child.metadata().containsKey(k)) {
+                        metadata.put(k, child.metadata().get(k));
+                    }
+                }
+            }
+            metadata.put("status", "WAITING_USER");
+            metadata.put("subWorkflowWaitingNodeId", child.nodeId());
+            return new RuntimeGraphSpecExecutionResult(false, WorkflowInteractionCodes.WAITING,
+                    firstText(child.answer(), "子流程等待交互确认"), node.getId(), "SUB_WORKFLOW",
+                    List.of(step("execute-node", node.getId())), metadata);
         }
         if (!child.success()) {
             if (child.metadata() != null && Boolean.TRUE.equals(child.metadata().get("nonRecoverableWrite"))) {
@@ -179,6 +257,59 @@ final class RuntimeIntegrationNodeHandlers {
         step.put("detail", node.getId());
         return new RuntimeGraphSpecExecutionResult(true, "RUNTIME_GRAPH_EXECUTED", child.answer(), node.getId(),
                 "SUB_WORKFLOW", List.of(step), metadata);
+    }
+
+    void setOfficeWorkspaceStore(OfficeWorkspaceStore store) {
+        officeStore = store;
+    }
+
+    RuntimeGraphSpecExecutionResult executeFileOutput(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
+        String type = "FILE_OUTPUT";
+        var context = execution.variables();
+        if (RuntimeTrustedExecutionContexts.evaluation(context).isEvaluation()) {
+            return failure("RUNTIME_GRAPH_FILE_OUTPUT_EVALUATION", "评测不发布文件", node.getId(), type);
+        }
+        Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
+        Map<String, Object> nested = mapValue(config.get("fileConfig"));
+        Map<String, Object> merged = new LinkedHashMap<>(nested == null ? Map.of() : nested);
+        config.forEach((key, value) -> { if (value != null) merged.put(key, value); });
+        String name = text(merged.get("fileName"));
+        String expression = text(merged.get("sourceExpression"));
+        if (officeStore == null) {
+            return failure("RUNTIME_GRAPH_FILE_STORE_UNAVAILABLE", "未启用办公文件存储", node.getId(), type);
+        }
+        try {
+            var owner = OfficeReports.scope(RuntimeTrustedExecutionContexts.identity(context));
+            OfficeReports.validateName(name);
+            Object source = StringUtils.hasText(expression) ? nodeValueResolver.resolveContextValue(expression, context) : null;
+            if (source == null) return failure("RUNTIME_GRAPH_FILE_EMPTY", "报表来源为空", node.getId(), type);
+            var file = OfficeReportRenderer.render(objectMapper, name, source);
+            var run = RuntimeInvocationScope.from(context);
+            if (execution.cancellation().isCancelled()) {
+                return failure("RUNTIME_GRAPH_CANCELLED", "已取消文件发布", node.getId(), type);
+            }
+            var artifact = officeStore.publish(owner, List.of(file), "workflow", run.runId(), List.of()).get(0);
+            Map<String, Object> output = new LinkedHashMap<>();
+            output.put("id", artifact.id());
+            output.put("name", artifact.name());
+            output.put("kind", artifact.kind());
+            output.put("version", artifact.version());
+            output.put("sha256", artifact.sha256());
+            output.put("size", artifact.size());
+            output.put("expiresAt", artifact.expiresAt());
+            output.put("text", textOf(source));
+            var metadata = Map.<String, Object>of("nodeId", node.getId(), "nodeType", type,
+                    "structuredOutput", output, "nonRecoverableWrite", true,
+                    "traceSummary", Map.of("artifactId", artifact.id(), "size", artifact.size()));
+            return new RuntimeGraphSpecExecutionResult(true, "RUNTIME_GRAPH_EXECUTED",
+                    "报表已生成：" + artifact.name(), node.getId(), type, List.of(step("execute-node", node.getId())), metadata);
+        } catch (IllegalArgumentException invalid) {
+            return failure("RUNTIME_GRAPH_FILE_OUTPUT_INVALID", "请确认员工身份、报表名称、数据类型和文件配额", node.getId(), type);
+        } catch (IllegalStateException unavailable) {
+            return new RuntimeGraphSpecExecutionResult(false, "RUNTIME_GRAPH_FILE_STORE_UNAVAILABLE",
+                    "文件交付未确认，请先检查报表箱", node.getId(), type, List.of(),
+                    Map.of("nonRecoverableWrite", true, "dispatchStage", "UNKNOWN"));
+        }
     }
 
     public void setKnowledgeWriteClient(RuntimeKnowledgeWriteClient knowledgeWriteClient) {

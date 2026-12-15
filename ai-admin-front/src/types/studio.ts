@@ -22,8 +22,11 @@ export type CanvasNodeKind =
   | 'listOperator'
   | 'subWorkflow'
   | 'knowledgeWrite'
+  | 'fileInput'
+  | 'fileOutput'
   | 'documentExtract'
   | 'mcp'
+  | 'skill'
 
 export type FieldType = 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array' | 'file' | 'select' | 'enum' | 'multi_select'
 export type ParameterExtractMode = 'expression' | 'llm'
@@ -146,6 +149,7 @@ export interface LlmNodeConfig {
   outputFormat?: 'text' | 'json'
   structuredOutput?: boolean
   strictJsonSchema?: boolean
+  schemaRepairRetries?: number
   outputSchema?: StudioFieldSchema[]
   visionEnabled?: boolean
   visionInputs?: string[]
@@ -199,6 +203,12 @@ export interface KnowledgeNodeConfig {
   evidencePolicy: 'REQUIRED' | 'OPTIONAL'
   metadataFilters?: KnowledgeMetadataFilter[]
   metadataFilterLogic?: 'AND' | 'OR'
+  /** Parent-Document / neighbor section expansion window (0..3 adjacent chunks). */
+  contextWindowChunks?: number
+  /** Multi-Query Reciprocal Rank Fusion query rewrite toggle. */
+  queryRewriteEnabled?: boolean
+  maxRewriteQueries?: number
+  queryRewriteModelInstanceId?: string
 }
 
 export interface HttpNodeConfig {
@@ -341,6 +351,8 @@ export interface AnswerNodeConfig {
   continueAfterAnswer?: boolean
 }
 
+export type CodeExecutionMode = 'LIGHT' | 'SANDBOX' | 'MANAGED'
+
 export interface CodeNodeConfig {
   /** javascript/python: sandboxed main(inputs); expression: each output is a variable path or template. */
   language: 'javascript' | 'python' | 'expression'
@@ -350,6 +362,37 @@ export interface CodeNodeConfig {
   /** javascript/python: declared output field -> type label; expression: output field -> expression. */
   outputs: Record<string, string>
   timeoutMs?: number
+  /** LIGHT runs in lightweight runtime; SANDBOX runs in isolated platform sandbox environment. */
+  executionMode?: CodeExecutionMode
+  executorProvider?: string
+  objective?: string
+  /** Target sandbox environment id; empty string means automatic matching. */
+  environmentId?: string
+}
+
+export type SkillExecutionMode = 'SCRIPT' | 'AI'
+
+export interface SkillNodeConfig {
+  skillId: number
+  skillVersionId: number
+  mode: SkillExecutionMode
+  scriptPath: string
+  /** Target sandbox environment id; empty string means automatic matching. */
+  environmentId: string
+  inputs: Record<string, string>
+  prompt: string
+  modelInstanceId?: number
+  maxIterations: number
+}
+
+/** UI-only catalog display & contract metadata; never emitted as trusted GraphSpec snapshot. */
+export interface SkillNodeMeta {
+  publisher?: string
+  name?: string
+  displayName?: string
+  version?: string
+  hasScripts?: boolean
+  packageManifest?: Record<string, unknown> | null
 }
 
 export type ListOperationType = 'filter' | 'sort' | 'unique' | 'limit' | 'offset' | 'pluck'
@@ -374,6 +417,8 @@ export interface SubWorkflowNodeConfig {
   versionId?: number
   versionLabel?: string
   inputs: Record<string, string>
+  /** When true, blocking INTERACTION / HUMAN_APPROVAL inside the child workflow suspends and resumes cleanly. */
+  allowPause?: boolean
 }
 
 export interface IntentClassConfig {
@@ -467,7 +512,19 @@ export interface LoopNodeConfig {
 }
 
 export interface ParallelNodeConfig {
-  /** Branches running at once (1–4). */
+  /** STATIC runs multiple wired branches; DYNAMIC_MAP fans out a single template branch over a runtime list. */
+  mode?: 'STATIC' | 'DYNAMIC_MAP'
+  /** DYNAMIC_MAP: runtime list expression (e.g. params.topics). */
+  itemsExpression?: string
+  /** DYNAMIC_MAP: element variable bound to var.<itemAlias> (default 'item'). */
+  itemAlias?: string
+  /** DYNAMIC_MAP: index variable bound to var.<indexAlias> (default 'index'). */
+  indexAlias?: string
+  /** DYNAMIC_MAP: upper bound on runtime fan-out items (1–64, default 32). */
+  maxItems?: number
+  /** DYNAMIC_MAP: explicit downstream join node id (optional when auto-detected). */
+  joinNodeId?: string
+  /** Branches running at once (1–4 for STATIC, 1–8 for DYNAMIC_MAP). */
   maxConcurrency: number
   /** FAIL_FAST fails the node when any branch fails; CONTINUE goes on with the successful branches. */
   failureMode: 'FAIL_FAST' | 'CONTINUE'
@@ -479,6 +536,11 @@ export interface KnowledgeWriteNodeConfig {
   contentExpression: string
   tags: string[]
   mode: 'draft' | 'publish'
+}
+
+export interface WorkflowFileConfig {
+  sourceExpression: string
+  fileName?: string
 }
 
 export interface DocumentExtractNodeConfig {
@@ -496,6 +558,7 @@ export interface McpNodeConfig {
   timeoutMs?: number
   headers?: Record<string, string>
   inputMapping: Record<string, string>
+  retryAllowNonIdempotent?: boolean
 }
 
 export interface ConditionNodeConfig {
@@ -564,8 +627,11 @@ export interface CanvasNodeData {
   /** Runtime decoration only: id of LOOP that owns this body node. */
   loopOwnerId?: string
   knowledgeWriteConfig?: KnowledgeWriteNodeConfig
+  fileConfig?: WorkflowFileConfig
   documentExtractConfig?: DocumentExtractNodeConfig
   mcpConfig?: McpNodeConfig
+  skillConfig?: SkillNodeConfig
+  skillMeta?: SkillNodeMeta
   toolConfig?: ToolNodeConfig
   assignments?: Record<string, unknown>
   variableOperations?: VariableAssignOperation[]
@@ -591,6 +657,8 @@ export interface CanvasEdge {
   sourceHandle?: string
   targetHandle?: string
   priority?: number
+  allowLoop?: boolean
+  maxTraversals?: number
   type?: string
   class?: string
   animated?: boolean

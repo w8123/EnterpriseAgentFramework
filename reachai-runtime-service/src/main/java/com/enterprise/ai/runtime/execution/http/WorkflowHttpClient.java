@@ -189,7 +189,8 @@ public class WorkflowHttpClient {
             // Validate outbound target egress before invoking any external credential login or Control token RPC.
             String callerProjectCode = request.identity() == null ? null : request.identity().projectCode();
             ResolvedTarget initialTarget = resolveAndValidate(appendQuery(request.url(), queryParams), false, callerProjectCode);
-            CredentialInjection credential = injectCredential(headers, queryParams, request, loginKey);
+            boolean safeRead = "GET".equals(method) || "HEAD".equals(method);
+            CredentialInjection credential = injectCredential(headers, queryParams, request, safeRead, loginKey);
             String url = appendQuery(request.url(), queryParams);
             ResolvedTarget target = new ResolvedTarget(URI.create(url), initialTarget.address());
 
@@ -328,6 +329,7 @@ public class WorkflowHttpClient {
     private CredentialInjection injectCredential(Map<String, String> headers,
                                                  Map<String, String> queryParams,
                                                  HttpExecutionRequest request,
+                                                 boolean safeRead,
                                                  String[] loginKey) {
         if (!StringUtils.hasText(request.credentialRef())) {
             return CredentialInjection.none();
@@ -357,7 +359,7 @@ public class WorkflowHttpClient {
         String type = WorkflowCredentialTypes.normalizeType(credential.type());
         Set<String> sensitive = WorkflowCredentialTypes.sensitiveHeaderNames(secret, type);
         Map<String, Object> login = WorkflowCredentialTypes.login(secret);
-        String ownToken = employeeToken(identity, request.url(), type);
+        String ownToken = employeeToken(identity, request.url(), type, safeRead);
         if (ownToken != null) loginKey[1] = "own";
         String loginToken = null;
         if (login != null && ownToken == null) {
@@ -418,7 +420,7 @@ public class WorkflowHttpClient {
      * project's shared credential. Only for a verified employee, only for a system whose login entry turned
      * it on, and only towards the addresses that entry itself talks to.
      */
-    private String employeeToken(WorkflowExecutionIdentity identity, String url, String type) {
+    private String employeeToken(WorkflowExecutionIdentity identity, String url, String type, boolean safeRead) {
         if (employeeTokens == null || identity == null || !identity.userTrusted()
                 || !(identity.source() == WorkflowExecutionIdentity.Source.MCP_EMPLOYEE
                 || identity.source() == WorkflowExecutionIdentity.Source.AUTOMATION_EMPLOYEE
@@ -427,10 +429,18 @@ public class WorkflowHttpClient {
             return null;
         }
         EmployeeBusinessTokenSource.Resolution own = employeeTokens.resolve(identity);
-        if (own == null || EmployeeBusinessTokenSource.OFF.equals(own.mode()) || !own.origins().contains(origin(url))) {
+        if (own == null || EmployeeBusinessTokenSource.OFF.equals(own.mode())) {
             return null;
         }
         boolean required = EmployeeBusinessTokenSource.REQUIRED.equals(own.mode());
+        boolean preferred = EmployeeBusinessTokenSource.PREFERRED.equals(own.mode());
+        if (!own.origins().contains(origin(url))) {
+            if (required) {
+                throw new WorkflowHttpExecutionException("RUNTIME_HTTP_EMPLOYEE_TOKEN_ORIGIN_MISMATCH",
+                        "这个系统要求只用员工自己的令牌调用，但目标接口地址与业务认证源不在同一源（scheme://host:port），已拒绝回退项目共用凭据");
+            }
+            return null;
+        }
         if (!WorkflowCredentialTypes.BEARER.equals(type) && !WorkflowCredentialTypes.API_KEY_HEADER.equals(type)) {
             if (required) {
                 throw new WorkflowHttpExecutionException("RUNTIME_HTTP_EMPLOYEE_TOKEN_UNSUPPORTED",
@@ -438,7 +448,7 @@ public class WorkflowHttpClient {
             }
             return null;
         }
-        if (own.token() == null && required) {
+        if (own.token() == null && (required || (preferred && !safeRead))) {
             throw new WorkflowHttpExecutionException("RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED",
                     "这个系统要求用你自己的业务账号调用，但你还没登录或登录已过期："
                             + "请打开 ReachAI 登录页，用业务系统账号重新登录一次后再试");

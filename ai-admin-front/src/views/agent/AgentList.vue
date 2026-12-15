@@ -286,7 +286,7 @@
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import { formatDateTime } from '@/utils/dateTime'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type TableInstance } from 'element-plus'
 import { Connection, Cpu, Plus, Search } from '@element-plus/icons-vue'
 import type { Agent, AgentStatistics } from '@/types/workflow'
@@ -388,7 +388,8 @@ const agentStatisticsStatus = ref<AgentDataStatus>('idle')
 const loading = computed(() => agentListStatus.value === 'loading')
 const listError = computed(() => agentListStatus.value === 'error')
 const statisticsError = computed(() => agentStatisticsStatus.value === 'error')
-const filterKeyword = ref('')
+const agentQuery = useRoute()?.query?.agent
+const filterKeyword = ref(typeof agentQuery === 'string' ? agentQuery : '')
 const filterEnabled = ref<boolean | ''>('')
 const viewMode = ref<'table' | 'card'>('table')
 const currentPage = ref(1)

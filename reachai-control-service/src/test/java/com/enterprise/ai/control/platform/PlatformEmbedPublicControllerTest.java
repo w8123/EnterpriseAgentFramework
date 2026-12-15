@@ -663,6 +663,7 @@ class PlatformEmbedPublicControllerTest {
         assertEquals("embed-1", response.getBody().getData().sessionId());
         verify(trustedExecutionClient).executeTrusted(argThat(body -> body != null && "orders-bot".equals(body.get("agentId")) && "embed-1".equals(body.get("sessionId")) && "查订单".equals(body.get("message")) && "EMBED_CHAT".equals(body.get("intentHint"))), eq("EMBED_SESSION"), any(), eq("user-1"), any());
         verify(trustedExecutionClient).executeTrusted(argThat(body -> body != null
+                        && !body.containsKey("managedExecutorRequested")
                         && "Alice".equals(body.get("userName"))
                         && List.of("operator").equals(body.get("roles"))
                         && "dept-1".equals(body.get("deptId"))
@@ -793,7 +794,8 @@ class PlatformEmbedPublicControllerTest {
         ResponseEntity<StreamingResponseBody> response = controller.streamMessage(
                 "embed-1",
                 "Bearer " + token,
-                new PlatformEmbedPublicController.EmbedChatMessageRequest("查订单"));
+                new PlatformEmbedPublicController.EmbedChatMessageRequest("查订单", null,
+                        com.fasterxml.jackson.databind.node.BooleanNode.TRUE));
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         response.getBody().writeTo(output);
 
@@ -802,7 +804,8 @@ class PlatformEmbedPublicControllerTest {
         assertEquals("no-cache", response.getHeaders().getCacheControl());
         assertEquals("no", response.getHeaders().getFirst("X-Accel-Buffering"));
         verify(embedStreamRelay).streamMessage(eq(session), argThat(body -> {
-            if (!"orders-bot".equals(body.get("agentId"))
+            if (!Boolean.TRUE.equals(body.get("managedExecutorRequested"))
+                    || !"orders-bot".equals(body.get("agentId"))
                     || !"embed-1".equals(body.get("sessionId"))
                     || !"查订单".equals(body.get("message"))
                     || !"EMBED_CHAT".equals(body.get("intentHint"))

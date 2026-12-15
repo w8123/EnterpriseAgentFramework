@@ -48,9 +48,9 @@ import com.enterprise.ai.runtime.trace.RuntimeTraceRootService;
 import com.enterprise.ai.runtime.trace.RuntimeTraceSpanMapper;
 import com.enterprise.ai.runtime.trace.RuntimeToolCallLogMapper;
 import com.enterprise.ai.runtime.trace.RuntimeTraceQueryService;
-import com.enterprise.ai.text.tooling.scanner.manifest.HttpApiOperation;
-import com.enterprise.ai.text.tooling.scanner.manifest.ProjectMetadata;
-import com.enterprise.ai.text.tooling.scanner.openapi.OpenApiToolManifestScanner;
+import com.enterprise.ai.capability.catalog.scan.openapi.HttpApiOperation;
+import com.enterprise.ai.capability.catalog.scan.openapi.OpenApiToolManifestScanner;
+import com.enterprise.ai.capability.catalog.scan.openapi.ProjectMetadata;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -129,9 +129,9 @@ public final class HttpApiBrowserFixtureHost {
 
         Fixture(int port) throws Exception {
             db = new RuntimeQueryTestDatabase(List.of("capability_scan_project", "capability_scan_module", "capability_catalog_group_member", "capability_http_api_asset",
-                    "capability_scan_project_tool", "capability_catalog_classification_state", "capability_semantic_doc",
+                    "capability_scan_project_tool", "capability_catalog_classification_state",
                     "capability_business_method_asset", "capability_business_method_revision", "capability_snapshot",
-                    "capability_diff_item", "capability_api_graph_node",
+                    "capability_diff_item",
                     "capability_http_api_source_binding", "capability_http_api_inventory_state",
                     "capability_http_api_inventory_member", "capability_http_api_acceptance",
                     "runtime_agent_workflow_credential", "runtime_http_api_connection", "runtime_http_api_project_connection", "runtime_run",
@@ -142,12 +142,10 @@ public final class HttpApiBrowserFixtureHost {
                     com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolMapper.class,
                     com.enterprise.ai.capability.catalog.enrichment.CatalogGroupMemberMapper.class,
                     com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationStateMapper.class,
-                    com.enterprise.ai.agent.capability.catalog.semantic.SemanticDocMapper.class,
                     com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetMapper.class,
                     com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodRevisionMapper.class,
                     com.enterprise.ai.agent.registry.CapabilitySnapshotMapper.class,
                     com.enterprise.ai.agent.registry.CapabilityDiffItemMapper.class,
-                    com.enterprise.ai.agent.capability.catalog.graph.ApiGraphNodeMapper.class,
                     HttpApiInventoryStateMapper.class, HttpApiInventoryMemberMapper.class,
                     HttpApiAcceptanceMapper.class, RuntimeWorkflowCredentialMapper.class,
                     RuntimeHttpApiConnectionMapper.class, RuntimeHttpApiProjectConnectionMapper.class, RuntimeRunMapper.class,
@@ -163,31 +161,13 @@ public final class HttpApiBrowserFixtureHost {
                     db.mapper(com.enterprise.ai.agent.capability.catalog.scan.ScanModuleMapper.class), db.mapper(ScanProjectMapper.class),
                     db.mapper(com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolMapper.class),
                     db.mapper(com.enterprise.ai.capability.catalog.enrichment.CatalogGroupMemberMapper.class),
-                    db.mapper(com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationStateMapper.class),
-                    new com.enterprise.ai.capability.catalog.graph.CapabilityApiGraphGroupingService(
-                            db.mapper(com.enterprise.ai.agent.capability.catalog.graph.ApiGraphNodeMapper.class)), JSON));
+                    db.mapper(com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationStateMapper.class), JSON));
             assetService = new HttpApiAssetService(assets, bindings,
                     new HttpApiContractCanonicalizer(JSON), grouping);
             sourceBindings = bindings;
             catalog = new HttpApiCatalogService(assets, bindings, db.mapper(HttpApiInventoryStateMapper.class),
                     db.mapper(HttpApiInventoryMemberMapper.class), db.mapper(HttpApiAcceptanceMapper.class),
                     db.mapper(ScanProjectMapper.class), JSON, new HttpApiContractCanonicalizer(JSON));
-            var methodStore = new com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetStore(
-                    db.mapper(com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetMapper.class),
-                    db.mapper(com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodRevisionMapper.class),
-                    db.mapper(com.enterprise.ai.agent.registry.CapabilitySnapshotMapper.class),
-                    db.mapper(com.enterprise.ai.agent.registry.CapabilityDiffItemMapper.class),
-                    new com.enterprise.ai.capability.registry.CapabilityChangePolicy(JSON), JSON);
-            var subjects = new com.enterprise.ai.capability.catalog.enrichment.CatalogSubjectResolver(
-                    db.mapper(ScanProjectMapper.class), db.mapper(com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolMapper.class),
-                    db.mapper(com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetMapper.class), methodStore,
-                    assets, bindings, catalog, grouping, JSON);
-            var documents = transactional(new com.enterprise.ai.capability.catalog.semantic.CapabilitySemanticDocumentStore(
-                    db.mapper(com.enterprise.ai.agent.capability.catalog.semantic.SemanticDocMapper.class),
-                    db.mapper(ScanProjectMapper.class), subjects, grouping));
-            var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
-            beans.registerSingleton("semanticDocuments", documents);
-            catalog.setAdoption(beans.getBeanProvider(com.enterprise.ai.capability.catalog.semantic.CapabilitySemanticDocumentStore.class));
             apiId = importOpenApi(assetService, bindings);
             credentials = new RuntimeWorkflowCredentialService(db.mapper(RuntimeWorkflowCredentialMapper.class),
                     new RuntimeWorkflowCredentialCipher("isolated-bmapi-3b1-browser-secret"), JSON);
@@ -394,14 +374,8 @@ public final class HttpApiBrowserFixtureHost {
                     if ("GET".equals(method) && path.equals(scanBase)) {
                         write(exchange, 200, projectView()); return;
                     }
-                    if ("GET".equals(method) && (path.equals(scanBase + "/tools")
-                            || path.equals(scanBase + "/modules")
-                            || path.equals(scanBase + "/semantic-docs"))) {
+                    if ("GET".equals(method) && path.equals(scanBase + "/modules")) {
                         write(exchange, 200, List.of()); return;
-                    }
-                    if ("GET".equals(method) && (path.equals(scanBase + "/semantic/status")
-                            || path.equals(scanBase + "/sensitive-data/status"))) {
-                        write(exchange, 200, null); return;
                     }
                 }
                 if ("GET".equals(method) && "/api/apis".equals(path)) {

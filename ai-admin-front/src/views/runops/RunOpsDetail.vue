@@ -38,11 +38,20 @@
         >
           打开工作流编排
         </LiquidGlassButton>
+        <LiquidGlassButton
+          v-if="summary?.runType === 'WORKFLOW' && summary.projectCode"
+          source="wallpaper"
+          data-testid="open-time-travel-btn"
+          @click="timeTravelDrawerVisible = true"
+        >
+          检查点与时间旅行
+        </LiquidGlassButton>
         <el-dropdown trigger="click" @command="handleMoreCommand">
           <LiquidGlassButton source="wallpaper" circle :icon="MoreFilled" aria-label="更多运行操作" />
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item command="context">运行上下文</el-dropdown-item>
+              <el-dropdown-item v-if="summary?.projectCode" command="time-travel">检查点与时间旅行</el-dropdown-item>
               <el-dropdown-item v-if="canOfferWorkflowCandidate(summary?.runType)" command="candidate">
                 Workflow 候选资格
                 <span class="menu-state">
@@ -387,6 +396,13 @@
       :agent-id="summary.agentId"
       :session-id="summary.entryType === 'EMBED' ? summary.sessionId : null"
     />
+    <WorkflowTimeTravelDrawer
+      v-if="timeTravelDrawerVisible"
+      v-model="timeTravelDrawerVisible"
+      :project-code="summary?.projectCode || null"
+      :initial-execution-id="workflowExecutionId"
+      :can-operate="canOperateRun || canWriteProjectWorkflow"
+    />
   </WorkbenchPage>
 </template>
 
@@ -403,6 +419,7 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import WorkbenchPage from '@/components/common/WorkbenchPage.vue'
 import RunOpsInvestigationWorkbench from './components/RunOpsInvestigationWorkbench.vue'
 import AddToEvalDialog from './components/AddToEvalDialog.vue'
+import WorkflowTimeTravelDrawer from './components/WorkflowTimeTravelDrawer.vue'
 import SkillCaptureDialog from '@/views/skill/components/SkillCaptureDialog.vue'
 import { toolCallFailed, toolCallStatus } from './toolCallOutcome'
 import { HTTP_API_WRITE_UNCONFIRMED_GUIDANCE, runHasUnconfirmedHttpApiWrite } from './httpApiWriteOutcome'
@@ -443,7 +460,7 @@ import { platformSessionUser } from '@/auth/platformSession'
 import { runErrorHint } from './conversationView'
 
 type DiagnosticTone = 'success' | 'danger' | 'warning' | 'primary' | 'info'
-type RunOpsMoreCommand = 'context' | 'candidate' | 'compare'
+type RunOpsMoreCommand = 'context' | 'candidate' | 'compare' | 'time-travel'
 
 interface FailureFocus {
   kindLabel: string
@@ -488,6 +505,16 @@ const investigationWorkbenchRef = ref<InstanceType<typeof RunOpsInvestigationWor
 const summary = computed(() => detail.value?.summary)
 const runResultUnconfirmed = computed(() => runHasUnconfirmedHttpApiWrite(detail.value))
 const addToEvalVisible = ref(false)
+const timeTravelDrawerVisible = ref(false)
+const workflowExecutionId = computed(() => {
+  const fromSummary = summary.value?.metadata?.executionId
+  if (typeof fromSummary === 'string' && fromSummary.trim()) return fromSummary.trim()
+  for (const sp of detail.value?.spans || []) {
+    const candidate = sp.metadata?.executionId
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim()
+  }
+  return ''
+})
 const canAddToEval = computed(() => Boolean(
   summary.value?.runType === 'AGENT'
   && summary.value.agentId
@@ -749,6 +776,10 @@ function openCandidateDialog() {
 function handleMoreCommand(command: RunOpsMoreCommand) {
   if (command === 'context') {
     contextDrawerVisible.value = true
+    return
+  }
+  if (command === 'time-travel') {
+    timeTravelDrawerVisible.value = true
     return
   }
   if (command === 'candidate') {

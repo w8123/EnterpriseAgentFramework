@@ -12,9 +12,10 @@
 ## 详细说明见 docs/admin/install.md
 ##
 ## 可选组件（在 reachai.env 的 COMPOSE_PROFILES 里开启，逗号分隔）：
-##   mysql   自带 MySQL（默认开启；用自己的 MySQL 时去掉，并填写 AI_MYSQL_HOST 等）
-##   milvus  知识库向量检索（多占约 1.5G 内存）
-##   redis   Runtime 会话状态存 Redis（多实例部署时才需要）
+##   mysql    自带 MySQL（默认开启；用自己的 MySQL 时去掉，并填写 AI_MYSQL_HOST 等）
+##   milvus   知识库向量检索（多占约 1.5G 内存）
+##   redis    Runtime 会话状态存 Redis（多实例部署时才需要）
+##   sandbox  独立零特权代码与 Agent Skill 脚本沙箱（无外网隔离网络，约占 40M 内存）
 ##
 name: ${REACHAI_PROJECT_NAME:-reachai}
 
@@ -157,15 +158,68 @@ services:
   reachai-runtime:
     <<: *server
     command: ["runtime"]
+    networks:
+      - default
+      - sandbox-internal
     environment:
       <<: *server-env
       JAVA_OPTS: ${REACHAI_JAVA_OPTS_RUNTIME:--Xms128m -Xmx640m -XX:+UseSerialGC}
+      RUNTIME_SKILL_SANDBOX_ADMIN_DIR: ${RUNTIME_SKILL_SANDBOX_ADMIN_DIR:-/app/data/runtime-skill-sandbox-admin}
+      REACHAI_OFFICE_WORKSPACE_ROOT: ${REACHAI_OFFICE_WORKSPACE_ROOT:-}
+      REACHAI_OFFICE_STORAGE: ${REACHAI_OFFICE_STORAGE:-local}
+      REACHAI_OFFICE_S3_ENDPOINT: ${REACHAI_OFFICE_S3_ENDPOINT:-}
+      REACHAI_OFFICE_S3_BUCKET: ${REACHAI_OFFICE_S3_BUCKET:-}
+      REACHAI_OFFICE_S3_REGION: ${REACHAI_OFFICE_S3_REGION:-us-east-1}
+      REACHAI_OFFICE_S3_ACCESS_KEY: ${REACHAI_OFFICE_S3_ACCESS_KEY:-}
+      REACHAI_OFFICE_S3_SECRET_KEY: ${REACHAI_OFFICE_S3_SECRET_KEY:-}
+      REACHAI_SKILL_SANDBOX_BACKEND: ${REACHAI_SKILL_SANDBOX_BACKEND:-disabled}
+      REACHAI_SKILL_SANDBOX_URL: ${REACHAI_SKILL_SANDBOX_URL:-http://reachai-sandbox:18608}
+      REACHAI_SKILL_SANDBOX_SECRET: ${REACHAI_SANDBOX_SECRET:-}
+      REACHAI_OPENSANDBOX_URL: ${REACHAI_OPENSANDBOX_URL:-}
+      REACHAI_OPENSANDBOX_API_KEY: ${REACHAI_OPENSANDBOX_API_KEY:-}
+      REACHAI_OPENSANDBOX_IMAGE: ${REACHAI_OPENSANDBOX_IMAGE:-${REACHAI_IMAGE_REGISTRY:-ghcr.io/w8123}/reachai-sandbox-full:${REACHAI_VERSION:-dev}}
+      REACHAI_OPENSANDBOX_ALLOWED_IMAGE_PREFIXES: ${REACHAI_OPENSANDBOX_ALLOWED_IMAGE_PREFIXES:-}
+      REACHAI_OPENSANDBOX_DYNAMIC_CODE: ${REACHAI_OPENSANDBOX_DYNAMIC_CODE:-false}
     healthcheck:
       test: ["CMD", "curl", "-fs", "http://localhost:18604/actuator/health"]
       interval: 10s
       timeout: 5s
       retries: 30
       start_period: 40s
+
+  # 可选零特权沙箱插件：默认拉取预装全部 20 项内置组件的 reachai-sandbox-full 镜像，仅加入 internal 断外网隔离网络
+  reachai-sandbox:
+    profiles: ["sandbox"]
+    image: ${REACHAI_SANDBOX_IMAGE:-${REACHAI_IMAGE_REGISTRY:-ghcr.io/w8123}/reachai-sandbox${REACHAI_SANDBOX_IMAGE_SUFFIX:--full}:${REACHAI_VERSION:-dev}}
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    networks:
+      - sandbox-internal
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m,uid=65532,gid=65532
+    environment:
+      REACHAI_SANDBOX_PORT: "18608"
+      REACHAI_SANDBOX_SECRET: ${REACHAI_SANDBOX_SECRET:-}
+      REACHAI_SANDBOX_DYNAMIC_CODE: ${REACHAI_SANDBOX_DYNAMIC_CODE:-false}
+      REACHAI_SANDBOX_ALLOWED_RUNTIMES: ${REACHAI_SKILL_SANDBOX_ALLOWED_RUNTIMES:-python,node,shell}
+      REACHAI_SANDBOX_MAX_CONCURRENCY: ${REACHAI_SANDBOX_MAX_CONCURRENCY:-8}
+      REACHAI_SANDBOX_MAX_TIMEOUT_MS: ${REACHAI_SKILL_SANDBOX_MAX_TIMEOUT_MS:-60000}
+      REACHAI_SANDBOX_MAX_OUTPUT_BYTES: ${REACHAI_SKILL_SANDBOX_MAX_OUTPUT_BYTES:-262144}
+      TZ: ${TZ:-Asia/Shanghai}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:18608/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
 
   reachai-control:
     <<: *server
@@ -195,3 +249,8 @@ services:
 
 volumes:
   reachai-embed-versions:
+
+networks:
+  sandbox-internal:
+    driver: bridge
+    internal: true

@@ -1,14 +1,19 @@
 <template>
   <section class="capability-review-panel" :class="{ 'capability-review-panel--compact': density === 'compact', 'capability-review-panel--status': presentation === 'status' }" aria-label="能力变化">
-    <div v-if="presentation === 'status'" class="review-status">
+    <div v-if="presentation === 'status'" class="review-status" :class="{ 'is-attention': !loading && (Boolean(error) || pending > 0) }">
       <span :role="error ? 'alert' : 'status'" aria-live="polite" class="review-status__message" :class="{ 'is-warning': error || pending > 0 }">
-        <el-icon aria-hidden="true"><component :is="error || pending > 0 ? Warning : loading ? Clock : CircleCheck" /></el-icon>
-        {{ loading ? '正在读取来源变化…' : error ? `来源变化读取失败：${error}` : !projectCode ? '请选择项目查看来源变化' : pending > 0 ? `${pending} 项变化待确认` : '暂无待处理变化' }}
+        <span class="review-status__dot" aria-hidden="true">
+          <el-icon><component :is="error || pending > 0 ? Warning : loading ? Clock : CircleCheck" /></el-icon>
+        </span>
+        <span class="review-status__copy">
+          <strong>{{ loading ? '正在读取来源变化…' : error ? `来源变化读取失败：${error}` : !projectCode ? '请选择项目查看来源变化' : pending > 0 ? `${pending} 项变化待确认` : '暂无待处理变化' }}</strong>
+          <small v-if="!loading && !error && projectCode && pending === 0" class="review-status__hint">可信声明已自动接纳</small>
+        </span>
       </span>
       <div class="review-status__actions">
-        <el-button v-if="error" link @click="loadChanges">重新加载</el-button>
-        <el-button v-if="pending > 0 && !error" link type="primary" :disabled="loading" :aria-expanded="reviewExpanded && state === 'PENDING'" @click="openReview('PENDING')">查看变化</el-button>
-        <el-button link :disabled="loading || !projectCode" :aria-expanded="reviewExpanded && state === 'PROCESSED'" @click="openReview('PROCESSED')">处理记录</el-button>
+        <el-button v-if="error" size="small" class="review-status__btn" @click="loadChanges">重新加载</el-button>
+        <el-button v-if="pending > 0 && !error" size="small" type="primary" class="review-status__btn is-primary" :disabled="loading" :aria-expanded="reviewExpanded && state === 'PENDING'" @click="openReview('PENDING')">查看变化</el-button>
+        <el-button size="small" class="review-status__btn" :disabled="loading || !projectCode" :aria-expanded="reviewExpanded && state === 'PROCESSED'" @click="openReview('PROCESSED')">处理记录</el-button>
       </div>
     </div>
     <div v-if="presentation !== 'status' || reviewExpanded" class="review-expanded">
@@ -280,14 +285,95 @@ defineExpose({ refresh: loadChanges })
 <style scoped lang="scss">
 .capability-review-panel { min-width: 0; padding: 20px 24px 0; container-type: inline-size; }
 .capability-review-panel--status { padding: 0; }
-.review-status { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; min-height: 40px; }
-.review-status__message { display: flex; min-width: 0; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
-.review-status__message .el-icon { color: var(--success-color); flex-shrink: 0; }
-.review-status__message.is-warning .el-icon { color: var(--warning-color); }
-.review-status__actions { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.review-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-divider);
+  border-radius: var(--radius-md);
+  background: var(--surface-glass-inset);
+}
+.review-status.is-attention {
+  border-color: color-mix(in srgb, var(--status-warning) 30%, transparent);
+  background: var(--status-warning-soft);
+}
+.review-status__message {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-primary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.review-status__dot {
+  display: inline-grid;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--status-success-soft);
+  color: var(--status-success);
+  font-size: 14px;
+}
+.review-status__message.is-warning .review-status__dot {
+  background: color-mix(in srgb, var(--status-warning) 18%, transparent);
+  color: var(--status-warning);
+}
+.review-status__copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+
+  strong {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.45;
+  }
+}
+.review-status__hint {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.review-status__actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .review-status__actions :deep(.el-button + .el-button) { margin-left: 0; }
+.review-status__btn {
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-solid-control);
+  color: var(--text-secondary);
+  font-weight: 500;
+
+  &:not(.is-disabled):hover {
+    border-color: var(--brand-primary);
+    background: var(--brand-soft-bg);
+    color: var(--brand-on-surface);
+  }
+}
+.review-status__btn.is-primary {
+  border-color: transparent;
+  background: var(--brand-primary);
+  color: var(--text-on-brand);
+
+  &:not(.is-disabled):hover {
+    background: var(--brand-hover);
+    color: var(--text-on-brand);
+  }
+}
 .review-expanded { min-width: 0; }
-.capability-review-panel--status .review-expanded { padding-block: var(--density-compact-section-gap); border-top: 1px solid var(--border-divider); }
+.capability-review-panel--status .review-expanded {
+  margin-top: var(--density-compact-section-gap);
+  padding-top: var(--density-compact-section-gap);
+  border-top: 1px solid var(--border-divider);
+}
 .review-toolbar, .review-filters { display: flex; align-items: center; gap: 12px; }
 .review-toolbar { justify-content: space-between; flex-wrap: wrap; }
 .review-filters { margin-left: auto; }

@@ -50,7 +50,7 @@ public class ManagedExecutorAgentDelegationService {
     private static final String RESULT_SCHEMA = "reachai.managed-executor.result-reference.v1";
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() { };
     private static final Set<String> POLICY_FIELDS = Set.of(
-            "enabled", "autoRouteEnabled", "allowedTools", "sandboxProfile", "modelRef",
+            "enabled", "autoRouteEnabled", "allowedTools", "executorProvider", "sandboxProfile", "modelRef",
             "acceptanceProfile", "priority", "maxWallTimeSeconds", "approvalTimeoutSeconds",
             "maxDelegationsPerRun");
     private static final Pattern PRODUCTION_MUTATION_INTENT = Pattern.compile(
@@ -83,12 +83,17 @@ public class ManagedExecutorAgentDelegationService {
         if (!properties.enabled()
                 || config == null
                 || config.getId() == null
-                || !"PUBLISHED".equalsIgnoreCase(config.getStatus())
+                || !isLiveVersion(config)
                 || !trustedInteractiveIdentity(identity)
                 || !properties.allowsProject(identity.projectCode())) {
             return DelegationPolicy.disabled();
         }
         return parsePolicy(config, false);
+    }
+
+    private boolean isLiveVersion(RuntimeAgentConfigSnapshot config) {
+        // Runtime publishes ACTIVE. Older snapshots may use PUBLISHED. Archived replays never start jobs.
+        return "ACTIVE".equalsIgnoreCase(config.getStatus()) || "PUBLISHED".equalsIgnoreCase(config.getStatus());
     }
 
     /**
@@ -101,7 +106,7 @@ public class ManagedExecutorAgentDelegationService {
             String projectCode) {
         if (config == null
                 || config.getId() == null
-                || !("PUBLISHED".equalsIgnoreCase(config.getStatus())
+                || !(isLiveVersion(config)
                     || "DRAFT".equalsIgnoreCase(config.getStatus()))
                 || !properties.allowsProject(projectCode)) {
             return DelegationPolicy.disabled();
@@ -125,6 +130,9 @@ public class ManagedExecutorAgentDelegationService {
         }
         try {
             Set<String> allowedTools = strictToolAllowlist(policy.get("allowedTools"));
+            String executorProvider = policy.get("executorProvider") == null
+                    ? "CODEX"
+                    : requiredEnum(policy.get("executorProvider"), Set.of("CODEX", "OPENCODE", "DEEPSEEK_HARNESS", "ANTIGRAVITY"), "executorProvider");
             String profile = requiredEnum(policy.get("sandboxProfile"),
                     Set.of("ANALYZE_READONLY", "WORKSPACE_PATCH"), "sandboxProfile");
             String acceptanceProfile = requiredIdentifier(
@@ -137,13 +145,16 @@ public class ManagedExecutorAgentDelegationService {
             int maxDelegationsPerRun = optionalInteger(
                     policy.get("maxDelegationsPerRun"), 1, 1, 1, "maxDelegationsPerRun");
             String modelRef = optionalIdentifier(policy.get("modelRef"), "modelRef", 128);
-            if (!properties.allowsProfile(profile)) return DelegationPolicy.disabled();
+            if (!properties.allowsProfile(profile) || !properties.allowsProvider(executorProvider)) {
+                return DelegationPolicy.disabled();
+            }
             boolean autoRouteEnabled = (evaluation || properties.autoRouteEnabled())
                     && Boolean.TRUE.equals(policy.get("autoRouteEnabled"));
             return new DelegationPolicy(
                     true,
                     autoRouteEnabled,
                     allowedTools,
+                    executorProvider,
                     profile,
                     modelRef,
                     acceptanceProfile,
@@ -163,8 +174,7 @@ public class ManagedExecutorAgentDelegationService {
     public Set<String> availableTools(DelegationPolicy policy, Map<String, Object> trustedRequestInput) {
         if (policy == null || !policy.enabled()) return Set.of();
         LinkedHashSet<String> available = new LinkedHashSet<>(policy.allowedTools());
-        if ((!policy.autoRouteEnabled() && !explicitStartRequested(trustedRequestInput))
-                || productionMutationRequested(trustedRequestInput)) {
+        if (startDenial(policy, trustedRequestInput) != null) {
             available.remove(START_TOOL);
         }
         return Set.copyOf(available);
@@ -201,14 +211,7 @@ public class ManagedExecutorAgentDelegationService {
         if (!START_TOOL.equals(toolName)) {
             throw denied("MANAGED_EXECUTOR_EVAL_REFERENCE_UNAVAILABLE");
         }
-        if (!policy.autoRouteEnabled() && !explicitStartRequested(trustedRequestInput)) {
-            throw denied("MANAGED_EXECUTOR_EXPLICIT_REQUEST_REQUIRED");
-        }
-        if (productionMutationRequested(trustedRequestInput)) {
-            throw denied("MANAGED_EXECUTOR_PRODUCTION_MUTATION_REQUIRES_WORKFLOW");
-        }
-        requireExactArguments(modelArgs, Set.of("objective"));
-        String objective = requiredContent(modelArgs.get("objective"), properties.maxObjectiveCharacters());
+        String objective = checkedObjective(policy, trustedRequestInput, modelArgs);
         String normalizedProject = requiredIdentifier(projectCode, "projectCode", 128)
                 .toUpperCase(Locale.ROOT);
         String executionId = "mex_eval_" + sha256(config.getId() + ":" + traceId).substring(0, 24);
@@ -218,6 +221,7 @@ public class ManagedExecutorAgentDelegationService {
                 Map.entry("executionId", executionId),
                 Map.entry("status", "QUEUED"),
                 Map.entry("projectCode", normalizedProject),
+                Map.entry("executorProvider", policy.executorProvider()),
                 Map.entry("sandboxProfile", policy.sandboxProfile()),
                 Map.entry("acceptanceProfile", policy.acceptanceProfile()),
                 Map.entry("objectiveSha256", sha256(objective)),
@@ -236,14 +240,7 @@ public class ManagedExecutorAgentDelegationService {
             Map<String, Object> trustedRequestInput,
             Map<String, Object> modelArgs,
             String traceId) {
-        if (!policy.autoRouteEnabled() && !explicitStartRequested(trustedRequestInput)) {
-            throw denied("MANAGED_EXECUTOR_EXPLICIT_REQUEST_REQUIRED");
-        }
-        if (productionMutationRequested(trustedRequestInput)) {
-            throw denied("MANAGED_EXECUTOR_PRODUCTION_MUTATION_REQUIRES_WORKFLOW");
-        }
-        requireExactArguments(modelArgs, Set.of("objective"));
-        String objective = requiredContent(modelArgs.get("objective"), properties.maxObjectiveCharacters());
+        String objective = checkedObjective(policy, trustedRequestInput, modelArgs);
         String tenantId = tenantId(identity);
         String sourceRef = sourceRef(config, traceId);
         ExecutionView execution = executionService.create(
@@ -253,7 +250,7 @@ public class ManagedExecutorAgentDelegationService {
                         identity.projectCode(),
                         SOURCE_TYPE,
                         sourceRef,
-                        "CODEX",
+                        policy.executorProvider(),
                         policy.sandboxProfile(),
                         policy.modelRef(),
                         policy.acceptanceProfile(),
@@ -465,16 +462,37 @@ public class ManagedExecutorAgentDelegationService {
                     || identity.source() == WorkflowExecutionIdentity.Source.EMBED_SESSION);
     }
 
-    private boolean explicitStartRequested(Map<String, Object> input) {
+    private String startDenial(DelegationPolicy policy, Map<String, Object> input) {
+        if (input != null && "REPLAY".equalsIgnoreCase(String.valueOf(input.get("entryType")))) {
+            return "MANAGED_EXECUTOR_REPLAY_DENIED";
+        }
+        if (!policy.autoRouteEnabled() && !explicitStartRequested(input)) {
+            return "MANAGED_EXECUTOR_EXPLICIT_REQUEST_REQUIRED";
+        }
+        return productionMutationRequested(input) ? "MANAGED_EXECUTOR_PRODUCTION_MUTATION_REQUIRES_WORKFLOW" : null;
+    }
+
+    private String checkedObjective(DelegationPolicy policy, Map<String, Object> input, Map<String, Object> args) {
+        String denial = startDenial(policy, input);
+        if (denial != null) throw denied(denial);
+        requireExactArguments(args, Set.of("objective"));
+        String objective = requiredContent(args.get("objective"), properties.maxObjectiveCharacters());
+        if (PRODUCTION_MUTATION_INTENT.matcher(objective).find()) {
+            throw denied("MANAGED_EXECUTOR_PRODUCTION_MUTATION_REQUIRES_WORKFLOW");
+        }
+        return objective;
+    }
+
+    static boolean explicitStartRequested(Map<String, Object> input) {
         return input != null && Boolean.TRUE.equals(input.get("managedExecutorRequested"));
     }
 
     private boolean productionMutationRequested(Map<String, Object> input) {
         if (input == null || input.isEmpty()) return false;
-        Object raw = input.get("userInput");
-        if (!(raw instanceof String) || !StringUtils.hasText((String) raw)) raw = input.get("message");
-        if (!(raw instanceof String) || !StringUtils.hasText((String) raw)) raw = input.get("input");
-        return raw instanceof String text && PRODUCTION_MUTATION_INTENT.matcher(text).find();
+        for (String key : List.of("userInput", "message", "input")) {
+            if (input.get(key) instanceof String text && PRODUCTION_MUTATION_INTENT.matcher(text).find()) return true;
+        }
+        return false;
     }
 
     private Set<String> strictToolAllowlist(Object value) {
@@ -594,6 +612,7 @@ public class ManagedExecutorAgentDelegationService {
             boolean enabled,
             boolean autoRouteEnabled,
             Set<String> allowedTools,
+            String executorProvider,
             String sandboxProfile,
             String modelRef,
             String acceptanceProfile,
@@ -604,10 +623,27 @@ public class ManagedExecutorAgentDelegationService {
 
         public DelegationPolicy {
             allowedTools = allowedTools == null ? Set.of() : Set.copyOf(allowedTools);
+            executorProvider = StringUtils.hasText(executorProvider)
+                    ? executorProvider.trim().toUpperCase(Locale.ROOT) : "CODEX";
+        }
+
+        public DelegationPolicy(
+                boolean enabled,
+                boolean autoRouteEnabled,
+                Set<String> allowedTools,
+                String sandboxProfile,
+                String modelRef,
+                String acceptanceProfile,
+                int priority,
+                int maxWallTimeSeconds,
+                int approvalTimeoutSeconds,
+                int maxDelegationsPerRun) {
+            this(enabled, autoRouteEnabled, allowedTools, "CODEX", sandboxProfile, modelRef,
+                    acceptanceProfile, priority, maxWallTimeSeconds, approvalTimeoutSeconds, maxDelegationsPerRun);
         }
 
         public static DelegationPolicy disabled() {
-            return new DelegationPolicy(false, false, Set.of(), null, null, null, 0, 0, 0, 0);
+            return new DelegationPolicy(false, false, Set.of(), "CODEX", null, null, null, 0, 0, 0, 0);
         }
     }
 

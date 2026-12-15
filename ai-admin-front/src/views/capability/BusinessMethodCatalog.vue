@@ -25,187 +25,172 @@
     />
 
     <template v-else>
-      <div v-if="businessScopeReady && currentProject" class="method-catalog-actions">
-        <span class="method-catalog-actions-label">{{ currentProject.name }}</span>
-        <el-button
-          v-if="!sidebarProjectId && pageProjectScope?.isActive?.value"
-          link
-          type="primary"
-          @click="pageProjectScope.selectScope(currentProject.id)"
-        >
-          进入项目范围
-        </el-button>
-        <AiHandoffButton
-          scenario="business-method-try"
-          :context="{ projectCode: currentProject.projectCode }"
-          missing-hint="当前项目还没有设置项目编码。"
-        />
-      </div>
-
       <BusinessCapabilityCatalogList
         :current-page="currentPage"
-      :page-size="pageSize"
-      :loading="loading"
-      :composing="composing"
-      :empty="listState === 'ready' && methods.length === 0"
-      :total="listState === 'ready' ? total : 0"
-      :has-filters="hasActiveFilters"
-      :empty-description="hasActiveFilters ? '没有符合当前条件的业务方法' : `${catalogCopy.title}还是空的`"
-      empty-hint="请先在当前项目声明业务方法并完成 SDK 同步；已接纳的声明会自动出现在这里。"
-      @query="applyFilters"
-      @page-change="query.changePage"
-      @size-change="query.changeSize"
-    >
-      <template #filters>
-        <LiquidGlassInput
-          v-model="query.draft.keyword"
-          class="filter-control is-keyword"
-          :prefix-icon="Search"
-          placeholder="搜索业务方法名称、稳定标识或说明"
-          aria-label="搜索业务方法"
-          clearable
-          @compositionstart="composing = true"
-          @compositionend="composing = false"
-          @clear="applyFilters"
-        />
-        <LiquidGlassSelect
-          v-if="showProjectFilter"
-          :model-value="projectFilterValue"
-          class="filter-control is-project"
-          aria-label="项目筛选"
-          placeholder="全部项目"
-          filterable
-          @change="selectProject($event || '')"
-        >
-          <el-option value="" label="全部项目" />
-          <el-option v-for="project in readableProjects" :key="project.id"
-            :value="String(project.id)" :label="project.name" />
-          <el-option v-if="invalidProjectFilter" :value="projectFilterValue"
-            label="所选项目不可用" disabled />
-        </LiquidGlassSelect>
-        <PageProjectScopeSelect
-          v-else-if="pageProjectScope?.isActive?.value"
-          class="filter-control is-project-scope"
-        />
-        <LiquidGlassSelect
-          :model-value="query.filters.value.groupId"
-          class="filter-control is-classification"
-          :placeholder="allCatalogProjects ? '选择项目后按分类筛选' : '业务分类'"
-          aria-label="业务分类筛选，数量为项目全量"
-          :loading="classification.loading.value"
-          :disabled="allCatalogProjects || invalidProjectFilter || classification.loading.value || !classification.index.value"
-          clearable
-          @change="selectClassification($event || '')"
-        >
-          <template v-if="classification.index.value">
-            <el-option value="" :label="`全部能力（${classification.index.value.memberships.length}）`" />
-            <el-option v-for="group in classificationFilterGroups" :key="group.id" :value="String(group.id)"
-              :label="`${group.displayName || group.name}（${group.memberCount}）`" />
-            <el-option value="unclassified" :label="`未分类（${classification.index.value.ungroupedCount}）`" />
-          </template>
-          <el-option v-if="classificationSelectionUnavailable" :value="query.filters.value.groupId"
-            :label="query.filters.value.groupId === 'unclassified' ? '未分类（待更新）' : classification.index.value ? '所选分类已不可用' : '所选分类待更新'" disabled />
-        </LiquidGlassSelect>
-        <LiquidGlassSelect
-          v-model="query.draft.enabled"
-          class="filter-control is-status"
-          placeholder="启用状态"
-          aria-label="启用状态筛选"
-          clearable
-          @change="query.applyField('enabled')"
-        >
-          <el-option label="已启用" value="true" />
-          <el-option label="已停用" value="false" />
-        </LiquidGlassSelect>
-      </template>
-
-      <CatalogClassificationSections :rows="methods" :identity="methodIdentity" :index="classification.index.value"
-        :loading="classification.loading.value" :error="classification.error.value" :selected="query.filters.value.groupId"
-        :all-projects="allCatalogProjects" :can-write="canWriteClassification" :adjusting="adjustingClassification" :search-key="classificationSearchKey" layout="flat" :show-navigation="false" @select="selectClassification"
-        @retry="classification.refresh" @edit="openClassificationEditor" @assign="assignManyClassifications" @create="createClassification">
-      <template #default="{ rows: pageRows, isSelected, toggleRow }">
-      <el-table
-        v-if="methods.length"
-        :data="pageRows"
-        row-key="assetId"
-        class="capability-table"
-        :class="{ 'capability-table--adjusting': adjustingClassification }"
-        @row-click="handleMethodRowClick"
+        :page-size="pageSize"
+        :loading="loading"
+        :composing="composing"
+        :empty="listState === 'ready' && methods.length === 0"
+        :total="listState === 'ready' ? total : 0"
+        :has-filters="hasActiveFilters"
+        :empty-description="hasActiveFilters ? '没有符合当前条件的业务方法' : `${catalogCopy.title}还是空的`"
+        empty-hint="请先在当前项目声明业务方法并完成 SDK 同步；已接纳的声明会自动出现在这里。"
+        @query="applyFilters"
+        @page-change="query.changePage"
+        @size-change="query.changeSize"
       >
-        <el-table-column v-if="adjustingClassification" width="56" align="center">
-          <template #default="{ row }"><span @click.stop><el-checkbox :model-value="isSelected(row)"
-            :aria-label="`选择${capabilityDisplayName(row)}`" @change="toggleRow(row, !!$event)" /></span></template>
-        </el-table-column>
-        <el-table-column :label="'业务方法'" min-width="280">
-          <template #default="{ row }">
-            <div class="capability-cell catalog-asset-cell">
-              <span class="catalog-asset-icon" aria-hidden="true">ƒ</span>
-              <div class="capability-cell__copy">
-                <div class="catalog-asset-heading">
-                  <el-button v-if="!adjustingClassification" link class="capability-cell__name" @click.stop="openMethodDetail(row)">
-                    {{ capabilityDisplayName(row) }}
-                  </el-button>
-                  <strong v-else class="capability-cell__name-static">{{ capabilityDisplayName(row) }}</strong>
-                  <small v-if="!adjustingClassification && !showProjectFilter" class="catalog-method-meta">
-                    {{ capabilitySourceLabel(row.source, row.sourceLocation) }}
-                  </small>
-                </div>
-                <span class="catalog-asset-description">{{ capabilityDescription(row) }}</span>
+        <template #filters>
+          <LiquidGlassInput
+            v-model="query.draft.keyword"
+            class="filter-control is-keyword"
+            :prefix-icon="Search"
+            placeholder="搜索业务方法名称、稳定标识或说明"
+            aria-label="搜索业务方法"
+            clearable
+            @compositionstart="composing = true"
+            @compositionend="composing = false"
+            @clear="applyFilters"
+          />
+          <LiquidGlassSelect
+            v-if="showProjectFilter"
+            :model-value="projectFilterValue"
+            class="filter-control is-project"
+            aria-label="项目筛选"
+            placeholder="全部项目"
+            filterable
+            @change="selectProject($event || '')"
+          >
+            <el-option value="" label="全部项目" />
+            <el-option v-for="project in readableProjects" :key="project.id"
+              :value="String(project.id)" :label="project.name" />
+            <el-option v-if="invalidProjectFilter" :value="projectFilterValue"
+              label="所选项目不可用" disabled />
+          </LiquidGlassSelect>
+          <LiquidGlassSelect
+            ref="classificationFilterRef"
+            :model-value="query.filters.value.groupId"
+            class="filter-control is-classification"
+            :placeholder="allCatalogProjects ? '选择项目后按分类筛选' : '业务分类'"
+            aria-label="业务分类筛选，数量为项目全量"
+            :loading="classification.loading.value"
+            :disabled="allCatalogProjects || invalidProjectFilter || classification.loading.value || !classification.index.value"
+            clearable
+            @change="selectClassification($event || '')"
+          >
+            <template v-if="classification.index.value">
+              <el-option value="" :label="`全部能力（${classification.index.value.memberships.length}）`" />
+              <el-option v-for="group in classificationFilterGroups" :key="group.id" :value="String(group.id)"
+                :label="`${group.displayName || group.name}（${group.memberCount}）`" />
+              <el-option value="unclassified" :label="`未分类（${classification.index.value.ungroupedCount}）`" />
+            </template>
+            <el-option v-if="classificationSelectionUnavailable" :value="query.filters.value.groupId"
+              :label="query.filters.value.groupId === 'unclassified' ? '未分类（待更新）' : classification.index.value ? '所选分类已不可用' : '所选分类待更新'" disabled />
+            <template v-if="selectedClassificationGroup && adjustingClassification" #footer>
+              <div class="classification-filter-actions">
+                <el-button text size="small" :aria-label="`重命名${selectedClassificationGroup.displayName || selectedClassificationGroup.name}分类`"
+                  @click="openSelectedClassificationRename">重命名分类</el-button>
               </div>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column :label="adjustingClassification ? '当前归属' : '业务分类'" min-width="170" width="220">
-          <template #default="{ row }">
-            <div v-if="rowClassifications(row)?.length" class="catalog-category-cell">
-              <el-button v-for="group in rowClassifications(row)" :key="group.id" class="catalog-category-link"
-                :aria-label="`查看${group.displayName}分类详情`" :aria-busy="classificationDetailLoading === `${row.projectId}:${group.id}`"
-                :disabled="!!classificationDetailLoading"
-                @click.stop="openRowClassification(row, group)">{{ group.displayName }}</el-button>
-            </div>
-            <span v-else class="catalog-category-empty">{{ rowClassifications(row) ? '未分类' : '分类待更新' }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="!adjustingClassification" label="操作性质" width="112">
-          <template #default="{ row }">
-            <StatusTag
-              :label="capabilitySideEffectLabel(row.sideEffect)"
-              :tone="capabilitySideEffectTone(row.sideEffect)"
-              class="catalog-side-effect"
-            />
-          </template>
-        </el-table-column>
-        <el-table-column v-if="!adjustingClassification" label="状态" width="132">
-          <template #default="{ row }">
-            <el-tooltip :content="`${businessMethodReadiness(row).title}：${businessMethodReadiness(row).description}`" :trigger="['hover', 'focus']" placement="top">
-            <button type="button" class="catalog-method-status"
-              :aria-label="`${businessMethodReadiness(row).label}：${businessMethodReadiness(row).title}。${businessMethodReadiness(row).description}`" @click.stop>
-            <StatusTag
-              :label="businessMethodReadiness(row).label"
-              :tone="businessMethodReadiness(row).tone"
-            />
-            </button>
-            </el-tooltip>
-          </template>
-        </el-table-column>
-        <el-table-column :label="adjustingClassification ? '归类' : '操作'" width="102" fixed="right" align="center">
-          <template #default="{ row }">
-            <span class="catalog-row-actions" @click.stop>
-              <el-button v-if="!adjustingClassification" class="catalog-row-action"
-                :aria-label="`查看${capabilityDisplayName(row)}`" @click="openMethodDetail(row)">查看<el-icon aria-hidden="true"><ArrowRight /></el-icon></el-button>
-              <el-button v-if="adjustingClassification" class="catalog-row-action" :aria-label="`归类${capabilityDisplayName(row)}`" @click="assignClassification(row)">归类</el-button>
-            </span>
-          </template>
-        </el-table-column>
-      </el-table>
-      </template>
-      </CatalogClassificationSections>
+            </template>
+          </LiquidGlassSelect>
+          <LiquidGlassSelect
+            v-model="query.draft.enabled"
+            class="filter-control is-status"
+            placeholder="启用状态"
+            aria-label="启用状态筛选"
+            clearable
+            @change="query.applyField('enabled')"
+          >
+            <el-option label="已启用" value="true" />
+            <el-option label="已停用" value="false" />
+          </LiquidGlassSelect>
+        </template>
 
-      <template #empty-actions>
-        <el-button type="primary" @click="router.push('/registry/projects')">接入业务项目</el-button>
-        <el-button v-if="currentProject" @click="openProject">查看项目接入与同步</el-button>
-      </template>
-    </BusinessCapabilityCatalogList>
+        <CatalogClassificationSections :rows="methods" :identity="methodIdentity" :index="classification.index.value"
+          :loading="classification.loading.value" :error="classification.error.value" :selected="query.filters.value.groupId"
+          :all-projects="allCatalogProjects" :can-write="canWriteClassification" :adjusting="adjustingClassification" :search-key="classificationSearchKey" layout="flat" :show-navigation="false" @select="selectClassification"
+          @retry="classification.refresh" @edit="openClassificationEditor" @assign="assignManyClassifications" @create="createClassification">
+          <template #default="{ rows: pageRows, isSelected, toggleRow }">
+            <el-table
+              v-if="methods.length"
+              :data="pageRows"
+              row-key="assetId"
+              class="capability-table"
+              :class="{ 'capability-table--adjusting': adjustingClassification }"
+              @row-click="handleMethodRowClick"
+            >
+              <el-table-column v-if="adjustingClassification" width="56" align="center">
+                <template #default="{ row }"><span @click.stop><el-checkbox :model-value="isSelected(row)"
+                  :aria-label="`选择${capabilityDisplayName(row)}`" @change="toggleRow(row, !!$event)" /></span></template>
+              </el-table-column>
+              <el-table-column :label="'业务方法'" min-width="280">
+                <template #default="{ row }">
+                  <div class="capability-cell catalog-asset-cell">
+                    <span class="catalog-asset-icon" aria-hidden="true">ƒ</span>
+                    <div class="capability-cell__copy">
+                      <div class="catalog-asset-heading">
+                        <el-button v-if="!adjustingClassification" link class="capability-cell__name" @click.stop="openMethodDetail(row)">
+                          {{ capabilityDisplayName(row) }}
+                        </el-button>
+                        <strong v-else class="capability-cell__name-static">{{ capabilityDisplayName(row) }}</strong>
+                        <small v-if="!adjustingClassification && !showProjectFilter" class="catalog-method-meta">
+                          {{ capabilitySourceLabel(row.source, row.sourceLocation) }}
+                        </small>
+                      </div>
+                      <span class="catalog-asset-description">{{ capabilityDescription(row) }}</span>
+                    </div>
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column :label="adjustingClassification ? '当前归属' : '业务分类'" min-width="170" width="220">
+                <template #default="{ row }">
+                  <div v-if="rowClassifications(row)?.length" class="catalog-category-cell">
+                    <el-button v-for="group in rowClassifications(row)" :key="group.id" class="catalog-category-link"
+                      :aria-label="`按${group.displayName}分类筛选`"
+                      @click.stop="filterByRowClassification(row, group)">{{ group.displayName }}</el-button>
+                  </div>
+                  <span v-else class="catalog-category-empty">{{ rowClassifications(row) ? '未分类' : '分类待更新' }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column v-if="!adjustingClassification" label="操作性质" width="112">
+                <template #default="{ row }">
+                  <StatusTag
+                    :label="capabilitySideEffectLabel(row.sideEffect)"
+                    :tone="capabilitySideEffectTone(row.sideEffect)"
+                    class="catalog-side-effect"
+                  />
+                </template>
+              </el-table-column>
+              <el-table-column v-if="!adjustingClassification" label="状态" width="132">
+                <template #default="{ row }">
+                  <el-tooltip :content="`${businessMethodReadiness(row).title}：${businessMethodReadiness(row).description}`" :trigger="['hover', 'focus']" placement="top">
+                    <button type="button" class="catalog-method-status"
+                      :aria-label="`${businessMethodReadiness(row).label}：${businessMethodReadiness(row).title}。${businessMethodReadiness(row).description}`" @click.stop>
+                      <StatusTag
+                        :label="businessMethodReadiness(row).label"
+                        :tone="businessMethodReadiness(row).tone"
+                      />
+                    </button>
+                  </el-tooltip>
+                </template>
+              </el-table-column>
+              <el-table-column :label="adjustingClassification ? '归类' : '操作'" width="102" fixed="right" align="center">
+                <template #default="{ row }">
+                  <span class="catalog-row-actions" @click.stop>
+                    <el-button v-if="!adjustingClassification" class="catalog-row-action"
+                      :aria-label="`查看${capabilityDisplayName(row)}`" @click="openMethodDetail(row)">查看<el-icon aria-hidden="true"><ArrowRight /></el-icon></el-button>
+                    <el-button v-if="adjustingClassification" class="catalog-row-action" :aria-label="`归类${capabilityDisplayName(row)}`" @click="assignClassification(row)">归类</el-button>
+                  </span>
+                </template>
+              </el-table-column>
+            </el-table>
+          </template>
+        </CatalogClassificationSections>
+
+        <template #empty-actions>
+          <el-button type="primary" @click="router.push('/registry/projects')">接入业务项目</el-button>
+          <el-button v-if="currentProject" @click="openProject">查看项目详情</el-button>
+        </template>
+      </BusinessCapabilityCatalogList>
     </template>
 
     <BusinessMethodDetailDialog
@@ -223,11 +208,10 @@
 </template>
 
 <script setup lang="ts">
-import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { LiquidGlassInput, LiquidGlassSelect, LiquidGlassNotice } from '@/components/common/liquid-glass'
-import { ElMessage } from 'element-plus'
+import { ElMessage, type ElSelect } from 'element-plus'
 import { ArrowRight, Search } from '@element-plus/icons-vue'
 import BusinessCapabilityCatalogList from './components/BusinessCapabilityCatalogList.vue'
 import BusinessMethodDetailDialog from './components/BusinessMethodDetailDialog.vue'
@@ -235,14 +219,14 @@ import CatalogClassificationSections from './components/CatalogClassificationSec
 import CatalogClassificationEditor from './components/CatalogClassificationEditor.vue'
 import { useCatalogClassification } from './components/useCatalogClassification'
 import { useCatalogClassificationMode } from './composables/useCatalogClassificationMode'
+import { useCapabilityWorkbenchActions } from './composables/useCapabilityWorkbenchActions'
 import type { CatalogClassificationGroup, CatalogClassificationSubjectType } from '@/types/semanticDoc'
 import { classificationMemberships, classificationNavigationGroups } from './components/catalogClassification'
 import { businessMethodReadiness } from './businessMethodDetail'
-import PageProjectScopeSelect from '@/components/common/PageProjectScopeSelect.vue'
 import ProjectScopeState, { type ProjectScopeStateStatus } from '@/components/common/ProjectScopeState.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
 import { getBusinessMethod, getBusinessMethods } from '@/api/businessMethod'
-import { BUSINESS_CAPABILITY_SCOPE_QUERY_KEYS, catalogQueryMatchesProject, projectCapabilityWorkspaceLocation } from './businessCapabilityRoutes'
+import { BUSINESS_CAPABILITY_SCOPE_QUERY_KEYS, catalogQueryMatchesProject } from './businessCapabilityRoutes'
 import { useCatalogQuery } from '@/composables/useCatalogQuery'
 import { usePageProjectScope } from '@/composables/usePageProjectScope'
 import { useProjectStore } from '@/store/project'
@@ -262,6 +246,7 @@ const route = useRoute()
 let linkedDetailSequence = 0
 const projectStore = useProjectStore()
 const pageProjectScope = usePageProjectScope()
+const workbenchActions = useCapabilityWorkbenchActions()
 const query = useCatalogQuery('method', ['keyword', 'enabled', 'groupId', 'projectId'])
 type LoadState = 'loading' | 'ready' | 'error'
 const catalogCopy = { title: '业务方法' }
@@ -315,8 +300,6 @@ const classificationScopeReady = computed(() => businessScopeReady.value && !inv
 const classification = useCatalogClassification(scopeProjectId, classificationScopeReady, 'BUSINESS_METHOD')
 const searchSubmissionRevision = ref(0)
 const classificationSearchKey = computed(() => JSON.stringify([query.filters.value, searchSubmissionRevision.value]))
-let disposed = false
-const ownerPath = route.path
 const canWriteClassification = computed(() => !!sidebarProjectId.value && !!currentProject.value?.projectCode
   && hasPlatformResourcePermission(platformSessionUser.value?.permissionGrants, PLATFORM_PERMISSION_WRITE, 'PROJECT', null, currentProject.value.projectCode))
 const classificationMode = useCatalogClassificationMode()
@@ -327,6 +310,9 @@ const classificationFilterGroups = computed(() => classificationNavigationGroups
 const classificationSelectionUnavailable = computed(() => !!query.filters.value.groupId
   && (!classification.index.value || (query.filters.value.groupId !== 'unclassified'
     && !classificationFilterGroups.value.some(group => String(group.id) === query.filters.value.groupId))))
+const selectedClassificationGroup = computed(() => classification.index.value?.groups
+  .find(group => String(group.id) === query.filters.value.groupId))
+const classificationFilterRef = ref<InstanceType<typeof ElSelect> | null>(null)
 const classificationEditorRef = ref<InstanceType<typeof CatalogClassificationEditor> | null>(null)
 const unregisterClassificationMode = classificationMode?.register(canWriteClassification, async () => {
   if (!classificationEditorVisible.value) return true
@@ -334,9 +320,8 @@ const unregisterClassificationMode = classificationMode?.register(canWriteClassi
 })
 const classificationEditorSubjects = ref<{ subjectType: CatalogClassificationSubjectType; subjectId: number; title: string }[]>([])
 const classificationEditorVisible = ref(false)
-const classificationEditorMode = ref<'description' | 'rename' | 'assign' | 'create'>('description')
+const classificationEditorMode = ref<'rename' | 'assign' | 'create'>('rename')
 const classificationEditorGroup = ref<CatalogClassificationGroup | null>(null)
-const classificationDetailLoading = ref('')
 const classificationEditorSubject = ref<{ subjectType: CatalogClassificationSubjectType; subjectId: number; title: string } | null>(null)
 const currentPage = query.page
 const pageSize = query.size
@@ -383,7 +368,10 @@ watch(detailContextKey, () => {
 const catalogLoadKey = computed(() => businessScopeReady.value && !catalogNormalizationPending.value
   ? JSON.stringify([detailContextKey.value, query.requestKey.value, catalogReadRevision.value]) : null)
 watch(catalogLoadKey, key => { if (key) void loadMethods() }, { immediate: true, flush: 'post' })
-onBeforeUnmount(() => { unregisterClassificationMode?.(); disposed = true; linkedDetailSequence += 1; invalidatePendingCatalogRequests() })
+watch(() => workbenchActions?.refreshRevision.value, revision => {
+  if (revision && businessScopeReady.value) void refreshClassifiedCatalog()
+})
+onBeforeUnmount(() => { unregisterClassificationMode?.(); linkedDetailSequence += 1; invalidatePendingCatalogRequests() })
 watch([() => route.query.methodDetail, () => route.query.methodAssetId, () => route.query.subjectKey,
   () => route.query.subjectId, () => route.query.subjectType, scopeProjectId, businessScopeReady, platformSessionId], async () => {
   const current = ++linkedDetailSequence
@@ -485,36 +473,33 @@ function rowClassifications(row: BusinessMethodInfo): Array<{ id: number; displa
   if (!index || index.projectId !== row.projectId || !index.memberships.some(member => member.subjectId === row.assetId)) return null
   return classificationMemberships(index, row.assetId).map(group => ({ id: group.id, displayName: group.displayName || group.name }))
 }
-async function openRowClassification(row: BusinessMethodInfo, group: { id: number; displayName: string }) {
-  if (classificationDetailLoading.value) return
+function filterByRowClassification(row: BusinessMethodInfo, group: { id: number; displayName: string }) {
   if (scopeProjectId.value !== row.projectId) {
     const next = { ...route.query }
     for (const key of BUSINESS_CAPABILITY_SCOPE_QUERY_KEYS) delete next[key]
     delete next.scope
-    void router.push({ path: route.path, query: { ...next, projectId: String(row.projectId),
-      projectCode: row.projectCode, classificationId: String(group.id) }, hash: route.hash })
+    void router.push({
+      path: route.path,
+      query: { ...next, projectId: String(row.projectId), projectCode: row.projectCode, methodGroupId: String(group.id) },
+      hash: route.hash,
+    })
     return
   }
-  const key = `${row.projectId}:${group.id}`
-  const session = platformSessionId.value
-  classificationDetailLoading.value = key
-  try {
-    if (!classification.index.value?.groups.some(item => item.id === group.id)) await classification.refresh()
-    if (disposed || route.path !== ownerPath || session !== platformSessionId.value || scopeProjectId.value !== row.projectId) return
-    const ownerGroup = classification.index.value?.groups.find(item => item.id === group.id && item.projectId === row.projectId)
-    if (!ownerGroup) {
-      ElMessage.warning('分类详情暂不可用，请重试分类')
-      return
-    }
-    openClassificationEditor(ownerGroup, 'description')
-  } finally { if (classificationDetailLoading.value === key) classificationDetailLoading.value = '' }
+  selectClassification(String(group.id))
 }
 function selectClassification(value: string) {
   void query.applyField('groupId', value)
 }
-function openClassificationEditor(group: CatalogClassificationGroup, mode: 'description' | 'rename') {
-  if (!scopeProjectId.value || group.projectId !== scopeProjectId.value || (mode === 'rename' && !adjustingClassification.value)) return
-  classificationEditorSubjects.value = []; classificationEditorGroup.value = group; classificationEditorSubject.value = null; classificationEditorMode.value = mode; classificationEditorVisible.value = true
+function openSelectedClassificationRename() {
+  const group = selectedClassificationGroup.value
+  if (!group) return
+  classificationFilterRef.value?.blur()
+  openClassificationEditor(group, 'rename')
+}
+function openClassificationEditor(group: CatalogClassificationGroup, mode: 'rename') {
+  if (!scopeProjectId.value || group.projectId !== scopeProjectId.value || !adjustingClassification.value) return
+  classificationEditorSubjects.value = []; classificationEditorGroup.value = group; classificationEditorSubject.value = null
+  classificationEditorMode.value = mode; classificationEditorVisible.value = true
 }
 function createClassification() {
   if (!adjustingClassification.value || !scopeProjectId.value || !classification.index.value) return
@@ -546,16 +531,21 @@ watch([() => route.query.classificationAction, () => route.query.classificationI
   if (!businessScopeReady.value || !scopeProjectId.value || !classification.index.value) return
   const hasAction = route.query.classificationAction !== undefined
   const group = classification.index.value.groups.find(item => String(item.id) === route.query.classificationId)
-  if (!hasAction && group) openClassificationEditor(group, 'description')
-  else if (!hasAction && route.query.classificationId === undefined) return
-  const next = { ...route.query }; delete next.classificationAction; delete next.classificationId
+  if (!hasAction && route.query.classificationId === undefined) return
+  const next = { ...route.query }
+  delete next.classificationAction
+  delete next.classificationId
+  if (!hasAction && group) {
+    query.draft.groupId = String(group.id)
+    next.methodGroupId = String(group.id)
+  }
   void router.replace({ path: route.path, query: next, hash: route.hash })
 }, { immediate: true })
 
 function activeProjectId() { return scopeProjectId.value ?? undefined }
 function openProject() {
-  const project = currentProject.value
-  void router.push(project ? projectCapabilityWorkspaceLocation(project, 'sources', 'java-methods') : '/registry/projects')
+  const code = currentProject.value?.projectCode?.trim()
+  void router.push(code ? { name: 'RegistryProjectDetail', params: { projectCode: code } } : '/registry/projects')
 }
 
 function invalidatePendingCatalogRequests() {
@@ -594,16 +584,14 @@ function catalogLoadError(error: unknown) {
 async function retryBusinessScope() {
   await pageProjectScope?.retryScope()
 }
-
 </script>
 
 <style scoped lang="scss">
 .capability-catalog-page { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; gap: var(--layout-page-gap); }
-.method-catalog-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
-.method-catalog-actions-label { margin-right: auto; color: var(--text-secondary); font-size: 13px; }
-.method-catalog-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .catalog-load-alert { margin: 0; }
 .catalog-load-diagnostic { margin: 0 0 6px; color: var(--text-secondary); font-size: 12px; }
+.classification-filter-actions { display: grid; gap: 4px; }
+.classification-filter-actions :deep(.el-button) { justify-content: flex-start; margin: 0; }
 
 .capability-table :deep(.el-table__row) { cursor: pointer; }
 .capability-table--adjusting :deep(.el-table__row) { cursor: default; }

@@ -59,9 +59,6 @@ public class ScanProjectToolEntity {
     /** Java 侧 @ReachCapability 声明的原始结构化元数据 JSON。 */
     private String capabilityMetadataJson;
 
-    /** LLM 敏感数据扫描结果 JSON，见 {@link com.enterprise.ai.capability.catalog.scan.CapabilitySensitiveDataStored} */
-    private String sensitiveDataJson;
-
     private Boolean enabled;
 
     /** 已生成运行时调用投影时非空，对应 {@code capability_tool_definition.id}。 */

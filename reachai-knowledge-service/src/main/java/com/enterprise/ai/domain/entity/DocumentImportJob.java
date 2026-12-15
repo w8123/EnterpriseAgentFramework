@@ -53,7 +53,6 @@ public class DocumentImportJob {
     private String chunkStrategy;
     private Integer chunkSize;
     private Integer chunkOverlap;
-    private String extraParamsJson;
     private Integer autoCommit;
     private Integer attemptCount;
     private Integer maxAttempts;

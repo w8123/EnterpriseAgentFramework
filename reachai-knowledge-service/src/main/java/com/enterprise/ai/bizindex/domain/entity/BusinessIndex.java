@@ -16,11 +16,9 @@ public class BusinessIndex {
     @TableId(type = IdType.AUTO)
     private Long id;
 
-    /** Enterprise scope. Agent-reference eligibility requires tenant and project. */
-    private Long projectId;
-    private String projectCode;
-    private String environment;
     private String tenantId;
+
+    private String projectCode;
 
     /** 索引编码，唯一标识，同时作为 Milvus Collection 名称 */
     private String indexCode;
@@ -42,18 +40,6 @@ public class BusinessIndex {
 
     /** 向量维度 */
     private Integer dimension;
-
-    /** 附件切分大小（字符数） */
-    private Integer chunkSize;
-
-    /** 附件切分重叠（字符数） */
-    private Integer chunkOverlap;
-
-    /** 附件切分策略: FIXED / PARAGRAPH / SEMANTIC */
-    private String splitType;
-
-    /** 状态: ACTIVE / INACTIVE */
-    private String status;
 
     /** 备注 */
     private String remark;

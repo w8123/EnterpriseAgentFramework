@@ -144,7 +144,7 @@ class PlatformMcpCodexCompatibilityTest {
                 .when(knowledgeCatalog).read(any(), eq(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.Operation.FILE_CHUNKS), eq(Map.of("fileId", "fixture-file")));
         var knowledgeSettings = (com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeSettingsPort)
                 org.springframework.test.util.ReflectionTestUtils.getField(platform, "knowledgeSettings");
-        var settingsChanges = Map.<String, Object>of("topK", 9, "accessMode", "ALL_CALLERS");
+        var settingsChanges = Map.<String, Object>of("topK", 9, "splitType", "PARAGRAPH");
         var settingsPreview = com.enterprise.ai.control.mcp.application.platform.KnowledgeSettingsApprovalFixture.preview("fixture-kb", "a".repeat(64), settingsChanges);
         doReturn(org.springframework.http.ResponseEntity.ok(settingsPreview)).when(knowledgeSettings).context(any(), eq("fixture-kb"));
         doReturn(org.springframework.http.ResponseEntity.ok(settingsPreview)).when(knowledgeSettings).preview(any(), eq("fixture-kb"), eq("a".repeat(64)), eq(settingsChanges));

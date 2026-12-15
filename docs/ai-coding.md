@@ -74,7 +74,7 @@ AI Coding 将接入和改造目标交给外部编码工具，并在平台中保�
 
 ## Managed Executor
 
-托管执行将任务排队、租约、审批、取消、Artifact 和事件留在 Runtime 控制面；Worker 调用 Codex app-server，在受限制的 Workspace / 沙箱内工作。Control 负责产品任务投影和用户权限，两套状态不能混为“已验收”。
+Runtime 管理任务排队、租约、审批、取消、Artifact 和事件。Control 负责产品任务投影和用户权限。托管 Worker 支持 Codex app-server 和 OpenCode JSON 事件流。Docker 和 Kubernetes 使用固定的 Worker 镜像，OpenSandbox 可为单个任务加载独立的执行器版本，见[执行器版本与托管任务](operations.md#执行器版本与托管任务)。AI Coding 托管入口仍只支持 Codex。
 
 执行配置必须明确 Profile、网络、凭据 Broker、资源、时限与留存；无人值守环境不继承用户电脑或平台主密钥。部署与攻击测试按[运维](operations.md)完成，冻结方向不因源码存在而自动放量。
 

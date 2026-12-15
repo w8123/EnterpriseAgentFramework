@@ -1,5 +1,7 @@
 package com.enterprise.ai.control.agentskill;
 
+import com.enterprise.ai.common.sandbox.SkillRuntimeManifest;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -162,6 +164,12 @@ public class AgentSkillPackageInspector {
                 .filter(file -> file.kind() == FileKind.SCRIPT)
                 .map(FileEntry::path)
                 .toList();
+        JsonNode sandbox;
+        try {
+            sandbox = SkillRuntimeManifest.read(files.get(SkillRuntimeManifest.FILE), scriptFiles);
+        } catch (IllegalArgumentException invalid) {
+            throw AgentSkillException.invalidPackage(invalid.getMessage());
+        }
         CodexHostMetadataInspection codexHostMetadata = inspectCodexHostMetadata(files);
         List<String> warnings = new ArrayList<>();
         if (!scriptFiles.isEmpty()) {
@@ -201,6 +209,7 @@ public class AgentSkillPackageInspector {
                 manifestFiles,
                 scriptFiles,
                 extensionFields,
+                sandbox,
                 codexHostMetadata,
                 List.copyOf(warnings));
     }
@@ -1022,6 +1031,7 @@ public class AgentSkillPackageInspector {
             List<FileEntry> files,
             List<String> scriptFiles,
             List<String> extensionFields,
+            JsonNode sandbox,
             CodexHostMetadataInspection codexHostMetadata,
             List<String> warnings) {
 
@@ -1037,6 +1047,7 @@ public class AgentSkillPackageInspector {
             value.put("sourceSha256", sourceSha256);
             value.put("contentTreeSha256", contentTreeSha256);
             value.put("files", files);
+            if (sandbox != null) value.put("sandbox", sandbox);
             return value;
         }
 

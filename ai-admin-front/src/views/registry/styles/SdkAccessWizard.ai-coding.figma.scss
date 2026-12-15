@@ -859,6 +859,7 @@
     color: var(--status-danger);
   }
 
+  .ai-heartbeat-panel[data-state='loading'] &,
   .ai-heartbeat-panel[data-state='unavailable'] & {
     color: var(--status-warning);
   }
@@ -906,6 +907,7 @@
     }
   }
 
+  &[data-state='loading'],
   &[data-state='unavailable'] {
     background: var(--status-warning-soft);
     color: var(--status-warning);

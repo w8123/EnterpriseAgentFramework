@@ -202,7 +202,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, shallowRef, useId } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowDown, Collection, Delete, Document, Download, EditPen, FolderOpened, Lock, Memo, MoreFilled, Plus, RefreshRight, Search, Star, User, Warning } from '@element-plus/icons-vue'
 import AppDialog from '@/components/common/AppDialog.vue'
@@ -240,7 +240,14 @@ const page = reactive<PersonalMemoryPage>({ items: [], total: 0, limit: 100, off
 const selection = reactive<{ scope: string | null; groupId: number | null }>({ scope: null, groupId: null })
 const keyword = ref('')
 const searchedKeyword = ref('')
-const loading = ref(true)
+const initialBooting = ref(true)
+const treeLoadingCount = ref(0)
+const listLoadingCount = ref(0)
+let treeReqSeq = 0
+let listReqSeq = 0
+let activeTreeLoadingSeq = 0
+let activeListLoadingSeq = 0
+const loading = computed(() => initialBooting.value || treeLoadingCount.value > 0 || listLoadingCount.value > 0)
 const error = ref('')
 const loadError = ref('')
 const saving = ref(false)
@@ -289,43 +296,77 @@ function messageOf(failure: unknown) {
   return failure instanceof Error && failure.message ? failure.message : '操作失败，请稍后重试'
 }
 
-async function loadTree() {
-  const data = await guarded(() => api.tree())
-  if (!data) {
-    loadError.value = error.value
-    return false
+async function loadTree(): Promise<'ok' | 'failed' | 'stale'> {
+  const seq = ++treeReqSeq
+  if (activeTreeLoadingSeq === 0) {
+    treeLoadingCount.value += 1
   }
-  loadError.value = ''
-  Object.assign(tree, data)
-  emit('changed', data.total)
-  if (selection.scope && !selectedLayer.value) select(null, null, false)
-  else if (selection.groupId && !selectedGroup.value) select(selection.scope, null, false)
-  return true
+  activeTreeLoadingSeq = seq
+  try {
+    const data = await api.tree()
+    if (seq !== treeReqSeq) return 'stale'
+    error.value = ''
+    loadError.value = ''
+    Object.assign(tree, data)
+    emit('changed', data.total)
+    if (selection.scope && !selectedLayer.value) select(null, null, false)
+    else if (selection.groupId && !selectedGroup.value) select(selection.scope, null, false)
+    return 'ok'
+  } catch (failure) {
+    if (seq !== treeReqSeq) return 'stale'
+    const msg = messageOf(failure)
+    error.value = msg
+    loadError.value = msg
+    return 'failed'
+  } finally {
+    if (seq === activeTreeLoadingSeq) {
+      activeTreeLoadingSeq = 0
+      treeLoadingCount.value = Math.max(0, treeLoadingCount.value - 1)
+    }
+  }
 }
 
 async function loadMemories() {
-  loading.value = true
+  const seq = ++listReqSeq
+  const requestedScope = selection.scope
+  const requestedGroupId = selection.groupId
   const query = keyword.value.trim()
-  const data = await guarded(() => api.list({
-    scope: selection.scope || undefined,
-    groupId: selection.groupId ?? undefined,
-    keyword: query || undefined,
-    limit: 100,
-  }))
-  if (data) {
+  if (activeListLoadingSeq === 0) {
+    listLoadingCount.value += 1
+  }
+  activeListLoadingSeq = seq
+  initialBooting.value = false
+  try {
+    const data = await api.list({
+      scope: requestedScope || undefined,
+      groupId: requestedGroupId ?? undefined,
+      keyword: query || undefined,
+      limit: 100,
+    })
+    if (seq !== listReqSeq) return
+    error.value = ''
     Object.assign(page, data)
     searchedKeyword.value = query
     loadError.value = ''
-  } else {
-    loadError.value = error.value
+  } catch (failure) {
+    if (seq !== listReqSeq) return
+    const msg = messageOf(failure)
+    error.value = msg
+    loadError.value = msg
+  } finally {
+    if (seq === activeListLoadingSeq) {
+      activeListLoadingSeq = 0
+      listLoadingCount.value = Math.max(0, listLoadingCount.value - 1)
+    }
   }
-  loading.value = false
 }
 
 async function reload() {
-  loading.value = true
-  if (!await loadTree()) {
-    loading.value = false
+  const treeOutcome = await loadTree()
+  if (treeOutcome !== 'ok') {
+    if (treeOutcome === 'failed') {
+      initialBooting.value = false
+    }
     return
   }
   await loadMemories()
@@ -515,6 +556,15 @@ function formatTime(value?: string | null) {
 }
 
 onMounted(reload)
+onBeforeUnmount(() => {
+  treeReqSeq += 1
+  listReqSeq += 1
+  activeTreeLoadingSeq = 0
+  activeListLoadingSeq = 0
+  treeLoadingCount.value = 0
+  listLoadingCount.value = 0
+  initialBooting.value = false
+})
 
 defineExpose({ reload })
 </script>

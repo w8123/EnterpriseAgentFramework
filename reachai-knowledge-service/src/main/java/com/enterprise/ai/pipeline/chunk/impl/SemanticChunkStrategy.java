@@ -9,17 +9,8 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 /**
- * 语义感知切分策略（预留扩展）。
- *
- * <p>当前实现：基于句子边界的智能切分（按句号、问号、感叹号断句），
- * 在 chunkSize 范围内尽量保持语义完整性。</p>
- *
- * <p>未来可增强为：
- * <ul>
- *   <li>基于 Embedding 余弦相似度判断语义边界</li>
- *   <li>基于标题层级结构切分</li>
- *   <li>结合 NLP 分句模型</li>
- * </ul></p>
+ * 语义感知切分策略：优先按句子边界合并到 chunkSize 内；
+ * 当单个无标点长句超过 chunkSize 时，按带 overlap 的滑动窗口回退切分，避免产生超长失控片段。
  */
 @Slf4j
 @Component
@@ -33,27 +24,60 @@ public class SemanticChunkStrategy implements ChunkStrategy {
         if (text == null || text.isEmpty()) {
             return chunks;
         }
+        int effectiveSize = Math.max(chunkSize, 1);
+        int effectiveOverlap = Math.max(0, Math.min(overlap, effectiveSize - 1));
+        int step = Math.max(effectiveSize - effectiveOverlap, 1);
 
-        // 先按句子拆分
         List<String> sentences = splitBySentence(text);
         StringBuilder buffer = new StringBuilder();
 
         for (String sentence : sentences) {
-            if (buffer.length() + sentence.length() > chunkSize && !buffer.isEmpty()) {
-                chunks.add(buffer.toString().trim());
+            if (sentence.isEmpty()) {
+                continue;
+            }
+            if (sentence.length() > effectiveSize) {
+                if (!buffer.isEmpty()) {
+                    String flushed = buffer.toString().trim();
+                    if (!flushed.isEmpty()) {
+                        chunks.add(flushed);
+                    }
+                    buffer.setLength(0);
+                }
+                for (int i = 0; i < sentence.length(); i += step) {
+                    int end = Math.min(i + effectiveSize, sentence.length());
+                    String slice = sentence.substring(i, end).trim();
+                    if (!slice.isEmpty()) {
+                        chunks.add(slice);
+                    }
+                    if (end >= sentence.length()) {
+                        break;
+                    }
+                }
+                continue;
+            }
 
-                // 保留 overlap：从 buffer 末尾回退 overlap 字符作为下一个 chunk 的开头
+            if (buffer.length() + sentence.length() > effectiveSize && !buffer.isEmpty()) {
                 String bufferStr = buffer.toString();
+                String flushed = bufferStr.trim();
+                if (!flushed.isEmpty()) {
+                    chunks.add(flushed);
+                }
                 buffer.setLength(0);
-                if (overlap > 0 && bufferStr.length() > overlap) {
-                    buffer.append(bufferStr.substring(bufferStr.length() - overlap));
+                if (effectiveOverlap > 0 && bufferStr.length() > effectiveOverlap) {
+                    buffer.append(bufferStr.substring(bufferStr.length() - effectiveOverlap));
+                }
+                if (buffer.length() + sentence.length() > effectiveSize) {
+                    buffer.setLength(0);
                 }
             }
             buffer.append(sentence);
         }
 
         if (!buffer.isEmpty()) {
-            chunks.add(buffer.toString().trim());
+            String tail = buffer.toString().trim();
+            if (!tail.isEmpty()) {
+                chunks.add(tail);
+            }
         }
 
         return chunks;

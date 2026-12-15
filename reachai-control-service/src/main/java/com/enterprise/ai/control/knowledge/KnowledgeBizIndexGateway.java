@@ -33,6 +33,7 @@ import java.util.UUID;
 @org.springframework.stereotype.Component
 public class KnowledgeBizIndexGateway {
 
+    static final String CONSOLE_INTERNAL_ROOT = "/internal/knowledge/console";
     static final String INTERNAL_ROOT = "/internal/knowledge/console/biz-index";
     static final String DOCUMENT_IMPORT_INTERNAL_ROOT = "/internal/knowledge/console/document-import";
     static final String CATALOG_INTERNAL_ROOT = "/internal/knowledge/console/catalog";
@@ -131,67 +132,6 @@ public class KnowledgeBizIndexGateway {
                 ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofByteArray(payload);
         return send(method, path, signed, publisher, contentType, DEFAULT_TIMEOUT);
-    }
-
-    GatewayResponse exchangeMultipart(String internalPath,
-                                      String tenantId,
-                                      String actorId,
-                                      String dataJson,
-                                      List<MultipartFile> attachments) {
-        String path = requireInternalPath(internalPath);
-        String boundary = "ReachAI-" + UUID.randomUUID();
-        Path bodyFile = null;
-        try {
-            Files.createDirectories(temporaryDirectory);
-            bodyFile = Files.createTempFile(temporaryDirectory, "reachai-knowledge-proxy-", ".multipart");
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            try (OutputStream fileOutput = Files.newOutputStream(bodyFile);
-                 BoundedOutputStream bounded = new BoundedOutputStream(fileOutput, maxRequestBytes);
-                 DigestOutputStream output = new DigestOutputStream(bounded, digest)) {
-                writePartHeader(output, boundary, "data", null, "application/json; charset=UTF-8");
-                output.write(requiredDataJson(dataJson).getBytes(StandardCharsets.UTF_8));
-                output.write("\r\n".getBytes(StandardCharsets.US_ASCII));
-                if (attachments != null) {
-                    for (MultipartFile attachment : attachments) {
-                        if (attachment == null || attachment.isEmpty()) {
-                            continue;
-                        }
-                        writePartHeader(output, boundary, "attachments",
-                                safeFilename(attachment.getOriginalFilename()),
-                                safeContentType(attachment.getContentType()));
-                        try (InputStream input = attachment.getInputStream()) {
-                            input.transferTo(output);
-                        }
-                        output.write("\r\n".getBytes(StandardCharsets.US_ASCII));
-                    }
-                }
-                output.write(("--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII));
-            }
-            String bodySha256 = HexFormat.of().formatHex(digest.digest());
-            Map<String, String> signed = signer.signBodyDigest(
-                    "POST",
-                    path,
-                    InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION,
-                    tenantId,
-                    actorId,
-                    bodySha256);
-            return send("POST", path, signed, HttpRequest.BodyPublishers.ofFile(bodyFile),
-                    "multipart/form-data; boundary=" + boundary, DEFAULT_TIMEOUT);
-        } catch (BoundedOutputStream.LimitExceededException tooLarge) {
-            throw tooLarge();
-        } catch (ResponseStatusException expected) {
-            throw expected;
-        } catch (Exception failure) {
-            throw unavailable("Knowledge business-index multipart request failed", failure);
-        } finally {
-            if (bodyFile != null) {
-                try {
-                    Files.deleteIfExists(bodyFile);
-                } catch (IOException ignored) {
-                    // The request already completed; an ops sweep can remove a file locked by a failed client.
-                }
-            }
-        }
     }
 
     /** Streams one document upload and its signed form fields without buffering it in heap. */
@@ -314,13 +254,6 @@ public class KnowledgeBizIndexGateway {
         output.write(header.toString().getBytes(StandardCharsets.US_ASCII));
     }
 
-    private static String requiredDataJson(String value) {
-        if (!StringUtils.hasText(value)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "business-index data part is required");
-        }
-        return value;
-    }
-
     private static String safeFilename(String value) {
         String filename = StringUtils.hasText(value) ? value.trim() : "attachment.bin";
         filename = filename.replace('\\', '/');
@@ -349,9 +282,7 @@ public class KnowledgeBizIndexGateway {
 
     private static String requireInternalPath(String value) {
         String path = value == null ? "" : value.trim();
-        if (!(matchesInternalRoot(path, INTERNAL_ROOT)
-                || matchesInternalRoot(path, DOCUMENT_IMPORT_INTERNAL_ROOT)
-                || matchesInternalRoot(path, CATALOG_INTERNAL_ROOT))
+        if (!matchesInternalRoot(path, CONSOLE_INTERNAL_ROOT)
                 || path.contains("?") || path.contains("#") || path.contains("..")) {
             throw new IllegalArgumentException("invalid Knowledge console internal path");
         }
@@ -373,17 +304,14 @@ public class KnowledgeBizIndexGateway {
 
     private static String requireAllowedInternalPath(String value) {
         String path = value == null ? "" : value.trim();
-        if (INTERNAL_ROOT.equals(path) || path.startsWith(INTERNAL_ROOT + "/")) {
-            return requireInternalPath(path);
-        }
-        if (matchesInternalRoot(path, DOCUMENT_IMPORT_INTERNAL_ROOT) || matchesInternalRoot(path, CATALOG_INTERNAL_ROOT)) {
+        if (matchesInternalRoot(path, CONSOLE_INTERNAL_ROOT)) {
             return requireInternalPath(path);
         }
         if (path.startsWith(PROJECT_INTERNAL_ROOT + "/")
                 && !path.contains("?") && !path.contains("#") && !path.contains("..")) {
             return path;
         }
-        throw new IllegalArgumentException("invalid Knowledge business-index internal path");
+        throw new IllegalArgumentException("invalid Knowledge internal path");
     }
 
     private static boolean matchesInternalRoot(String path, String root) {

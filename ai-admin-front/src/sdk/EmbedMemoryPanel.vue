@@ -28,7 +28,7 @@
     <div v-if="error" class="eaf-memory__error" role="alert">{{ error }}</div>
 
     <div class="eaf-memory__body">
-      <p v-if="!loading && !memories.items.length" class="eaf-memory__empty">{{ t.emptyMemories }}</p>
+      <p v-if="!loading && !error && !memories.items.length" class="eaf-memory__empty">{{ t.emptyMemories }}</p>
       <article v-for="item in memories.items" :key="item.id" class="eaf-memory__item">
         <div class="eaf-memory__text">
           <span class="eaf-memory__tag">{{ placeLabel(item) }}</span>
@@ -58,7 +58,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
 interface MemoryItem {
   id: number
@@ -120,6 +120,7 @@ const scopeFilter = ref('')
 const knownLayers = ref<Array<{ scope: string; name: string }>>([])
 const memories = reactive<Page<MemoryItem>>({ items: [], total: 0 })
 const layerOptions = computed(() => knownLayers.value)
+let loadReqSeq = 0
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = await props.getToken()
@@ -147,13 +148,16 @@ async function guarded(action: () => Promise<void>) {
 }
 
 async function loadMemories() {
+  const seq = ++loadReqSeq
+  const requestedScope = scopeFilter.value
   const query = new URLSearchParams({ limit: '100' })
-  if (scopeFilter.value) query.set('scope', scopeFilter.value)
+  if (requestedScope) query.set('scope', requestedScope)
   const page = await call<Page<MemoryItem>>(`?${query}`)
+  if (seq !== loadReqSeq) return
   memories.items = page.items
   memories.total = page.total
   // Layers are learnt from what the unfiltered list shows, so a filtered view keeps every tab.
-  if (!scopeFilter.value) {
+  if (!requestedScope) {
     const layers = new Map<string, string>()
     page.items.forEach((item) => {
       if (item.scope) layers.set(item.scope, item.layer === 'PERSONAL' ? t.value.personal : (item.layerName || item.scope))
@@ -164,9 +168,20 @@ async function loadMemories() {
 }
 
 async function reload() {
+  const expectedSeq = loadReqSeq + 1
   loading.value = true
-  await guarded(loadMemories)
-  loading.value = false
+  error.value = ''
+  try {
+    await loadMemories()
+  } catch (failure) {
+    if (loadReqSeq === expectedSeq) {
+      error.value = failure instanceof Error && failure.message ? failure.message : t.value.failed
+    }
+  } finally {
+    if (loadReqSeq === expectedSeq) {
+      loading.value = false
+    }
+  }
 }
 
 async function selectScope(scope: string) {
@@ -209,6 +224,9 @@ function formatTime(value?: string | null) {
 }
 
 onMounted(reload)
+onBeforeUnmount(() => {
+  loadReqSeq += 1
+})
 
 defineExpose({ reload })
 </script>

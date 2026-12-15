@@ -253,7 +253,7 @@ public class RuntimeMcpToolExecutionService {
             }
             case "ANSWER" -> value = result.answer();
             case "LLM" -> value = metadata.containsKey("structuredOutput") ? metadata.get("structuredOutput") : result.answer();
-            case "CODE", "TEMPLATE", "PARAMETER_EXTRACT", "DOCUMENT_EXTRACT" -> {
+            case "CODE", "SKILL", "TEMPLATE", "PARAMETER_EXTRACT", "DOCUMENT_EXTRACT", "FILE_INPUT" -> {
                 if (!metadata.containsKey("structuredOutput")) return ExecutionOutcome.failure(mismatch, null, null, nodeCount);
                 value = metadata.get("structuredOutput");
             }

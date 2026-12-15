@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -45,6 +45,33 @@ test('claims, streams events, uploads the five-file evidence bundle, and complet
     assert.equal(runtime.completion?.artifacts.length, 5);
     assert.ok(runtime.heartbeats >= 1);
   });
+});
+
+test('staged Codex uses a fresh private home bound to the approved relay', async () => {
+  const previous = process.env.REACHAI_EXECUTOR_BINARY;
+  process.env.REACHAI_EXECUTOR_BINARY = '/tmp/reachai-bin/executor';
+  try {
+    await withRemoteWorkspace(async (config) => {
+      const result = await runRemoteWorker({
+        ...config, expectedProvider: 'CODEX', modelRelayBaseUrl: 'https://relay.example/v1',
+      }, {
+        createRuntimeClient: () => new FakeRuntime(),
+        executeJob: async (job, options) => {
+          assert.equal(job.codexBinary, '/tmp/reachai-bin/executor');
+          assert.equal(options.codexHome, path.join(config.stateDirectory, 'codex-home'));
+          const content = await readFile(path.join(options.codexHome!, 'config.toml'), 'utf8');
+          validateManagedCodexConfiguration(content, 'relay.example', 443);
+          assert.match(content, /https:\/\/relay\.example\/v1/);
+          await writeSuccessfulEvidence(job.outputDirectory);
+          return successfulResult();
+        },
+      });
+      assert.equal(result.status, 'SUCCEEDED');
+    });
+  } finally {
+    if (previous === undefined) delete process.env.REACHAI_EXECUTOR_BINARY;
+    else process.env.REACHAI_EXECUTOR_BINARY = previous;
+  }
 });
 
 test('turns a Runtime cancel command into an abort and terminal CANCELLED completion', async () => {

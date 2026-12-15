@@ -52,7 +52,7 @@ public class PageActionEffectReviewService {
                                   String actionKey, ReviewCommand command) {
         requirePublisher(actor, projectCode);
         if (command == null || !command.responsibilityAccepted()
-                || command.effect() == null || !Set.of("PAGE_LOCAL_DRAFT", "PERSISTENT").contains(command.effect())
+                || command.effect() == null || !Set.of("PAGE_LOCAL_DRAFT", "PAGE_READ", "PERSISTENT").contains(command.effect())
                 || !StringUtils.hasText(command.expectedCatalogHash())
                 || command.expectedRevision() == null || command.expectedRevision() < 0
                 || !StringUtils.hasText(command.implementationVersion())
@@ -71,6 +71,8 @@ public class PageActionEffectReviewService {
         if ("PAGE_LOCAL_DRAFT".equals(command.effect())) validateTrustedDraft(locked.page().projectCode(),
                 locked.page().pageKey(), locked.action().actionKey(), locked.action().title(), locked.page().routePattern(),
                 command.implementationVersion().trim(), command.targetAlias().trim(), locked.action().inputSchema());
+        if ("PAGE_READ".equals(command.effect()) && !readable(locked.action(), locked.page()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "read review requires a read action, static route and scalar inputs");
         long currentRevision = reviews.generation(locked.action().id(), locked.page().id());
         if (currentRevision != command.expectedRevision()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "effect review changed; refresh before approval");
@@ -135,7 +137,7 @@ public class PageActionEffectReviewService {
                 || !Objects.equals(row.getCatalogHash(), PageActionContractFingerprint.of(locked.action(), locked.page(), objectMapper))
                 || !validVersion(row.getImplementationVersion())
                 || !StringUtils.hasText(row.getTargetAlias()) || row.getTargetAlias().trim().length() < 2
-                || row.getEffect() == null || !Set.of("PAGE_LOCAL_DRAFT", "PERSISTENT").contains(row.getEffect())) return Optional.empty();
+                || row.getEffect() == null || !Set.of("PAGE_LOCAL_DRAFT", "PAGE_READ", "PERSISTENT").contains(row.getEffect())) return Optional.empty();
         try {
             var raw = objectMapper.readTree(row.getFieldLabelsJson());
             if (raw == null || !raw.isObject()) return Optional.empty();
@@ -149,6 +151,20 @@ public class PageActionEffectReviewService {
             validateFieldLabels(locked.action().inputSchema(), labels, row.getEffect());
         } catch (Exception invalid) { return Optional.empty(); }
         return Optional.of(view(row, locked, true));
+    }
+
+    static boolean readable(com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ActionView action,
+                            com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageView page) {
+        var schema = action.inputSchema();
+        return Boolean.FALSE.equals(PageActionRiskFloor.requiresConfirmation(action.riskLevel()))
+                && TrustedPageDraftInputContract.staticRoute(page.routePattern())
+                && schema != null && "object".equals(schema.path("type").asText())
+                && (TrustedPageDraftInputContract.validSchema(schema)
+                    || ((!schema.has("properties") || (schema.path("properties").isObject() && schema.path("properties").isEmpty()))
+                        && (!schema.has("required") || (schema.path("required").isArray() && schema.path("required").isEmpty()))
+                        && (!schema.has("additionalProperties") || (schema.path("additionalProperties").isBoolean()
+                            && !schema.path("additionalProperties").booleanValue()))
+                        && schema.path("minProperties").asInt(0) == 0));
     }
 
     private Map<String, String> validateFieldLabels(com.fasterxml.jackson.databind.JsonNode schema,

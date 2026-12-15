@@ -2,14 +2,11 @@ package com.enterprise.ai.control.mcp.application.platform;
 
 import com.enterprise.ai.common.capability.ConsoleCapabilityInvocationContracts;
 import com.enterprise.ai.common.capability.HttpApiConsoleContracts;
-import com.enterprise.ai.common.capability.WorkflowReadOnlyTrialPolicy;
-import com.enterprise.ai.control.governance.ControlToolAclPlatformOperations;
 import com.enterprise.ai.control.identity.PlatformAiApprovalService;
 import com.enterprise.ai.control.identity.PlatformAiConnectionService.ConnectionIdentity;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.mcp.application.port.*;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformCatalogResourcePort.Area;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.HttpStatus;
@@ -26,7 +23,7 @@ import java.util.stream.Collectors;
 
 import static com.enterprise.ai.control.mcp.application.platform.McpPlatformToolSupport.*;
 
-/** Project catalog, business systems, business methods, HTTP APIs, API market, and API graph Platform MCP tools. */
+/** Project catalog, business systems, business methods, HTTP APIs, and API market Platform MCP tools. */
 final class McpPlatformCapabilityTools {
 
     static final List<Tool> TOOLS = List.of(
@@ -36,30 +33,12 @@ final class McpPlatformCapabilityTools {
                     PlatformPermissions.PLATFORM_READ, Map.of("projectId", integer("业务系统编号"),
                     "operation", Map.of("type", "string", "enum", List.of("DELETE", "RESCAN"), "description", "准备进行的操作")),
                     List.of("projectId", "operation")),
-            new Tool("reachai_business_system_tools", "列出业务系统扫描出的接口与工具；默认摘要视图。",
-                    PlatformPermissions.PLATFORM_READ, Map.of("projectId", integer("业务系统编号"),
-                    "view", Map.of("type", "string", "enum", List.of("summary", "full"), "description", "视图")), List.of("projectId")),
-            new Tool("reachai_business_system_tool_get", "读取业务系统中一个扫描接口的来源详情。",
-                    PlatformPermissions.PLATFORM_READ, Map.of("projectId", integer("业务系统编号"), "scanToolId", integer("扫描接口编号")),
-                    List.of("projectId", "scanToolId")),
-            new Tool("reachai_business_system_sources", "分页查看业务系统的扫描来源，可按关键词或模块筛选。",
-                    PlatformPermissions.PLATFORM_READ, Map.of("projectId", integer("业务系统编号"), "current", integer("页码，从 1 开始"),
-                    "size", integer("每页数量，1–100"), "keyword", text("搜索词"), "moduleId", integer("模块编号"),
-                    "ungrouped", Map.of("type", "boolean", "description", "只看未分组来源")), List.of("projectId")),
-            new Tool("reachai_business_system_sensitive_status", "查看业务系统敏感数据扫描的进度与结果摘要。",
-                    PlatformPermissions.PLATFORM_READ, Map.of("projectId", integer("业务系统编号"), "taskId", text("可选的扫描任务标识")),
-                    List.of("projectId")),
             new Tool("reachai_business_system_rescan", "重新扫描一个业务系统，刷新扫描出的接口。先用 reachai_business_system_operation_blockers 查看阻塞项；被引用阻塞时返回 BUSINESS_SYSTEM_OPERATION_BLOCKED。结果未知时重新读取业务系统，不直接再次扫描。",
-                    PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("业务系统编号")), List.of("projectId"), false),
-            new Tool("reachai_business_system_reconcile_tools", "按最新扫描结果对齐业务系统的工具清单，与页面上的「对齐工具」相同。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("业务系统编号")), List.of("projectId"), false),
             new Tool("reachai_business_system_sdk_access_check", "检查业务系统的 SDK 接入是否就绪，并记录检查结果。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("业务系统编号")), List.of("projectId"), false),
-            new Tool("reachai_business_system_sdk_sync_scan", "让业务系统里的 SDK 重新上报接口，与页面上的「SDK 扫描」相同。结果未知时重新读取业务系统，不直接再次触发。",
+            new Tool("reachai_business_system_sdk_sync_scan", "让业务系统里的 SDK 重新上报接口，与页面上的「同步 SDK」相同。结果未知时重新读取业务系统，不直接再次触发。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("业务系统编号")), List.of("projectId"), false),
-            new Tool("reachai_business_system_tool_rescan_from_source", "按来源重新扫描业务系统中的单个接口；扫描结果已过期时返回 BUSINESS_SYSTEM_OPERATION_BLOCKED，先重新读取接口。",
-                    PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("业务系统编号"), "scanToolId", integer("扫描接口编号")),
-                    List.of("projectId", "scanToolId"), false),
             new Tool("reachai_http_apis_upload", "把你在业务系统代码里找到的 HTTP 接口上传到 ReachAI 项目（一次最多 200 个）。"
                     + "先用 reachai_projects_list 找到项目编号；只传结构，不要传域名、Token、密码或示例值。"
                     + "同一方法加路径再次上传会覆盖，不会重复。上传后是「待接纳」，人在业务能力页面接纳后才能调用。返回每一项的成功或失败原因。",
@@ -89,17 +68,13 @@ final class McpPlatformCapabilityTools {
                                             Map.entry("businessGroups", Map.of("type", "array", "maxItems", 30, "items", Map.of("type", "string", "maxLength", 64),
                                                     "description", "业务分类，比如 Controller 所属模块")))))),
                     List.of("projectId", "apis"), false),
-            new Tool("reachai_business_system_sensitive_scan", "用指定模型启动业务系统的敏感数据扫描（会消耗模型调用）；已有扫描在运行时返回 BUSINESS_SYSTEM_OPERATION_BLOCKED。用 reachai_business_system_sensitive_status 查看进度。",
-                    PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("业务系统编号"), "modelInstanceId", text("模型实例标识")),
-                    List.of("projectId", "modelInstanceId"), false),
-            new Tool("reachai_business_system_request_change", "申请本人审核一次业务系统配置修改：新建、修改基本信息、修改扫描设置或删除。冻结当前配置与要写入的内容；申请不会改变业务系统。修改时未传的字段保持原值；OpenAPI 文档上传暂不开放。",
-                    PlatformPermissions.PLATFORM_WRITE, Map.of("operation", Map.of("type", "string", "enum", List.of("CREATE", "UPDATE", "SCAN_SETTINGS", "DELETE"), "description", "操作"),
+            new Tool("reachai_business_system_request_change", "申请本人审核一次业务系统配置修改：新建、修改基本信息或删除。冻结当前配置与要写入的内容；申请不会改变业务系统。修改时未传的字段保持原值；OpenAPI 文档上传暂不开放。",
+                    PlatformPermissions.PLATFORM_WRITE, Map.of("operation", Map.of("type", "string", "enum", List.of("CREATE", "UPDATE", "DELETE"), "description", "操作"),
                     "projectId", integer("业务系统编号；新建时不传"),
                     "fields", Map.of("type", "object", "additionalProperties", false, "description", "新建或修改的基本信息",
                             "properties", Map.of("name", text("名称"), "projectCode", text("项目编码"), "projectKind", text("类型"),
                                     "environment", text("环境"), "owner", text("负责人"), "visibility", text("可见范围"),
                                     "baseUrl", text("服务地址"), "contextPath", text("上下文路径"))),
-                    "scanSettings", Map.of("type", "object", "description", "完整的扫描设置，先用 reachai_business_system_get 读取当前值再修改"),
                     "invocationId", text("本次申请的小写 UUID")), List.of("operation", "invocationId"), false),
             new Tool("reachai_business_system_request_credential", "申请本人审核一次业务系统注册凭据（AppKey/AppSecret）替换。审核单只显示 AppKey 和密钥指纹，不保存密钥；执行时须由同一连接再次提供同一个 AppSecret。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("业务系统编号"), "appKey", text("AppKey"),
@@ -137,16 +112,6 @@ final class McpPlatformCapabilityTools {
                     "subjectType", Map.of("type", "string", "enum", List.of("BUSINESS_METHOD", "HTTP_API"), "description", "能力类型"),
                     "subjectIds", Map.of("type", "array", "items", Map.of("type", "integer"), "maxItems", 200, "description", "能力编号")),
                     List.of("projectId", "subjectType")),
-            new Tool("reachai_business_capability_subject", "读取一个能力（项目、分组、业务方法、HTTP API 或源码观察）的补充信息或语义文档；语义文档带 updateTime，修改时作为 expectedUpdatedAt。",
-                    PlatformPermissions.PLATFORM_READ, Map.of("projectId", integer("项目编号"),
-                    "subjectType", Map.of("type", "string", "enum", List.of("PROJECT", "GROUP", "BUSINESS_METHOD", "HTTP_API", "SOURCE_OBSERVATION"), "description", "能力类型"),
-                    "subjectId", integer("能力编号"),
-                    "view", Map.of("type", "string", "enum", List.of("ENRICHMENT", "SEMANTIC"), "description", "补充信息或语义文档")),
-                    List.of("projectId", "subjectType", "subjectId", "view")),
-            new Tool("reachai_business_capability_semantic_docs", "列出项目已有的语义文档。", PlatformPermissions.PLATFORM_READ,
-                    Map.of("projectId", integer("项目编号")), List.of("projectId")),
-            new Tool("reachai_business_capability_semantic_status", "查看项目批量生成语义文档的任务进度。", PlatformPermissions.PLATFORM_READ,
-                    Map.of("projectId", integer("项目编号"), "taskId", text("任务标识，不填为最近一次")), List.of("projectId")),
             new Tool("reachai_business_capability_group_save", "新建或重命名一个业务能力分组。新建结果未知时先列出分组，不要直接重试。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("项目编号"), "groupId", integer("要重命名的分组编号，新建时不填"),
                     "displayName", text("分组名称")), List.of("projectId", "displayName"), false),
@@ -159,46 +124,6 @@ final class McpPlatformCapabilityTools {
                     "groupIds", Map.of("type", "array", "items", Map.of("type", "integer"), "maxItems", 50, "description", "已有分组编号"),
                     "newNames", Map.of("type", "array", "items", Map.of("type", "string"), "maxItems", 20, "description", "要新建的分组名称")),
                     List.of("projectId", "subjectType", "subjects"), false),
-            new Tool("reachai_business_capability_semantic_generate", "用指定模型生成语义文档：传 subjectType 和 subjectId 只生成这一个，否则为整个项目启动批量任务。只填补还没有内容的文档，不覆盖已有文档；要改已有文档用 reachai_business_capability_semantic_edit。",
-                    PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("项目编号"), "modelInstanceId", text("模型实例标识"),
-                    "subjectType", Map.of("type", "string", "enum", List.of("PROJECT", "GROUP", "BUSINESS_METHOD", "HTTP_API", "SOURCE_OBSERVATION"), "description", "能力类型"),
-                    "subjectId", integer("能力编号")), List.of("projectId", "modelInstanceId"), false),
-            new Tool("reachai_business_capability_semantic_edit", "改写一个能力的语义文档；必须带读取时的 updateTime，期间被别人改过则拒绝。",
-                    PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("项目编号"),
-                    "subjectType", Map.of("type", "string", "enum", List.of("PROJECT", "GROUP", "BUSINESS_METHOD", "HTTP_API", "SOURCE_OBSERVATION"), "description", "能力类型"),
-                    "subjectId", integer("能力编号"), "contentMd", text("新的 Markdown 内容"), "expectedUpdatedAt", text("读取到的 updateTime")),
-                    List.of("projectId", "subjectType", "subjectId", "contentMd", "expectedUpdatedAt"), false),
-            new Tool("reachai_api_graph_read", "读取项目的 API 关系图：完整快照、待确认或其他状态的关系候选，或某个能力的参数来源提示。",
-                    PlatformPermissions.PLATFORM_READ, Map.of("projectId", integer("项目编号"),
-                    "view", Map.of("type", "string", "enum", List.of("SNAPSHOT", "CANDIDATES", "PARAM_HINTS"), "description", "要看什么"),
-                    "status", text("CANDIDATES 时的关系状态，默认 CANDIDATE"), "minConfidence", Map.of("type", "number", "description", "CANDIDATES 时的最低置信度"),
-                    "subjectType", Map.of("type", "string", "enum", List.of("BUSINESS_METHOD", "HTTP_API", "SOURCE_OBSERVATION"), "description", "PARAM_HINTS 时的能力类型"),
-                    "subjectId", integer("PARAM_HINTS 时的能力编号")), List.of("projectId", "view")),
-            new Tool("reachai_api_graph_infer", "推断或同步关系图：MODEL_REF 按模型引用推断候选，REQUEST_RESPONSE 按请求响应字段推断候选，REBUILD 按最新能力同步节点（保留已有关系，失效的标为失效证据）。",
-                    PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("项目编号"),
-                    "mode", Map.of("type", "string", "enum", List.of("MODEL_REF", "REQUEST_RESPONSE", "REBUILD"), "description", "方式")),
-                    List.of("projectId", "mode"), false),
-            new Tool("reachai_api_graph_candidate_review", "确认或拒绝一条关系候选，确认人记为当前账号。",
-                    PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("项目编号"), "edgeId", integer("关系编号"),
-                    "decision", Map.of("type", "string", "enum", List.of("CONFIRM", "REJECT"), "description", "决定"),
-                    "reason", text("拒绝原因")), List.of("projectId", "edgeId", "decision"), false),
-            new Tool("reachai_api_graph_edge_save", "手工新增或更新两个节点之间的一条关系。",
-                    PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("项目编号"), "sourceNodeId", integer("起点节点编号"),
-                    "targetNodeId", integer("终点节点编号"), "kind", text("关系类型"), "note", text("说明")),
-                    List.of("projectId", "sourceNodeId", "targetNodeId", "kind"), false),
-            new Tool("reachai_api_graph_layout_save", "保存关系图节点位置。",
-                    PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("项目编号"),
-                    "positions", Map.of("type", "array", "maxItems", 500, "description", "节点位置",
-                            "items", Map.of("type", "object", "additionalProperties", false, "required", List.of("nodeId", "x", "y"),
-                                    "properties", Map.of("nodeId", integer("节点编号"), "x", Map.of("type", "number"), "y", Map.of("type", "number"))))),
-                    List.of("projectId", "positions"), false),
-            new Tool("reachai_api_graph_request_change", "申请本人审核一次关系图修改：REGENERATE 清空并重新生成整个关系图（会丢掉人工确认的关系和布局），DELETE_EDGE 永久删除一条关系。",
-                    PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("项目编号"),
-                    "operation", Map.of("type", "string", "enum", List.of("REGENERATE", "DELETE_EDGE"), "description", "操作"),
-                    "edgeId", integer("DELETE_EDGE 时的关系编号"), "invocationId", text("本次申请的小写 UUID")),
-                    List.of("projectId", "operation", "invocationId"), false),
-            new Tool("reachai_api_graph_execute_approved_change", "执行本人已批准的一次关系图修改；关系图已变化时拒绝。结果未知时查询原审批并重新读取，不新建申请重试。",
-                    PlatformPermissions.PLATFORM_WRITE, Map.of("approvalId", text("已批准的审批标识")), List.of("approvalId"), false),
             new Tool("reachai_http_api_accept", "把一个观察到的 HTTP API 接纳进能力目录；必须带 reachai_http_api_get 读到的来源修订，期间来源变化则拒绝。接纳后调用仍需各自确认和工具权限。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("apiId", integer("HTTP API 编号"), "expectedSourceSetRevision", text("读取到的来源修订（64 位十六进制）")),
                     List.of("apiId", "expectedSourceSetRevision"), false),
@@ -291,287 +216,171 @@ final class McpPlatformCapabilityTools {
         PlatformAuthenticatedSession actor = identity.session();
         return switch (name) {
             case "reachai_api_market_entries" -> {
-                    Map<String, String> query = new LinkedHashMap<>();
-                    query.put("current", String.valueOf(boundedInt(arguments, "current", 1, 1_000_000)));
-                    query.put("size", String.valueOf(boundedInt(arguments, "size", 20, 100)));
-                    for (String field : List.of("keyword", "category", "authType", "verificationStatus", "specStatus", "source")) {
-                        String value = optionalText(arguments, field);
-                        if (value != null) query.put(field, value);
-                    }
-                    Boolean specAvailable = optionalBoolean(arguments, "specAvailable");
-                    if (specAvailable != null) query.put("specAvailable", String.valueOf(specAvailable));
-                    yield ctx.apiMarket.read(identity, McpPlatformApiMarketPort.Read.ENTRIES, null, query);
+                Map<String, String> query = new LinkedHashMap<>();
+                query.put("current", String.valueOf(boundedInt(arguments, "current", 1, 1_000_000)));
+                query.put("size", String.valueOf(boundedInt(arguments, "size", 20, 100)));
+                for (String field : List.of("keyword", "category", "authType", "verificationStatus", "specStatus", "source")) {
+                    String value = optionalText(arguments, field);
+                    if (value != null) query.put(field, value);
                 }
+                Boolean specAvailable = optionalBoolean(arguments, "specAvailable");
+                if (specAvailable != null) query.put("specAvailable", String.valueOf(specAvailable));
+                yield ctx.apiMarket.read(identity, McpPlatformApiMarketPort.Read.ENTRIES, null, query);
+            }
             case "reachai_api_market_entry" -> ctx.apiMarket.read(identity, McpPlatformApiMarketPort.Read.ENTRY, requiredText(arguments, "entryKey"), Map.of());
             case "reachai_api_market_overview" -> ctx.apiMarket.read(identity,
-                        McpPlatformApiMarketPort.Read.valueOf(enumText(arguments, "kind", Set.of("STATS", "CATEGORIES", "SOURCES"))), null, Map.of());
+                    McpPlatformApiMarketPort.Read.valueOf(enumText(arguments, "kind", Set.of("STATS", "CATEGORIES", "SOURCES"))), null, Map.of());
             case "reachai_api_market_integrations" -> {
-                    Map<String, String> query = new LinkedHashMap<>();
-                    query.put("projectId", String.valueOf(requiredLong(arguments, "projectId")));
-                    String status = optionalText(arguments, "status");
-                    if (status != null) query.put("status", status);
-                    yield ctx.apiMarket.read(identity, McpPlatformApiMarketPort.Read.INTEGRATIONS, null, query);
-                }
+                Map<String, String> query = new LinkedHashMap<>();
+                query.put("projectId", String.valueOf(requiredLong(arguments, "projectId")));
+                String status = optionalText(arguments, "status");
+                if (status != null) query.put("status", status);
+                yield ctx.apiMarket.read(identity, McpPlatformApiMarketPort.Read.INTEGRATIONS, null, query);
+            }
             case "reachai_api_market_integration_get" -> ctx.apiMarket.read(identity, McpPlatformApiMarketPort.Read.INTEGRATION,
-                        String.valueOf(requiredLong(arguments, "integrationId")), Map.of());
+                    String.valueOf(requiredLong(arguments, "integrationId")), Map.of());
             case "reachai_api_market_select" -> {
-                    Map<String, Object> body = new LinkedHashMap<>();
-                    body.put("projectId", requiredLong(arguments, "projectId"));
-                    body.put("projectCode", requiredText(arguments, "projectCode"));
-                    Long versionId = optionalLong(arguments, "versionId");
-                    if (versionId != null) body.put("versionId", versionId);
-                    if (arguments.containsKey("operationIds")) body.put("operationIds", stringList(arguments, "operationIds", 100));
-                    if (arguments.containsKey("environment")) body.put("environment", enumText(arguments, "environment", Set.of("DEVELOPMENT", "TEST", "STAGING", "PRODUCTION")));
-                    String note = optionalText(arguments, "note");
-                    if (note != null) body.put("note", note);
-                    yield ctx.apiMarket.select(identity, requiredText(arguments, "entryKey"), body);
-                }
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("projectId", requiredLong(arguments, "projectId"));
+                body.put("projectCode", requiredText(arguments, "projectCode"));
+                Long versionId = optionalLong(arguments, "versionId");
+                if (versionId != null) body.put("versionId", versionId);
+                if (arguments.containsKey("operationIds")) body.put("operationIds", stringList(arguments, "operationIds", 100));
+                if (arguments.containsKey("environment")) body.put("environment", enumText(arguments, "environment", Set.of("DEVELOPMENT", "TEST", "STAGING", "PRODUCTION")));
+                String note = optionalText(arguments, "note");
+                if (note != null) body.put("note", note);
+                yield ctx.apiMarket.select(identity, requiredText(arguments, "entryKey"), body);
+            }
             case "reachai_api_market_integration_disable" -> {
-                    Map<String, Object> body = new LinkedHashMap<>();
-                    body.put("status", enumText(arguments, "status", Set.of("BROKEN", "DISABLED")));
-                    String note = optionalText(arguments, "note");
-                    if (note != null) body.put("note", note);
-                    yield ctx.apiMarket.updateStatus(identity, requiredLong(arguments, "integrationId"), body);
-                }
-            case "reachai_business_capability_groups" -> ctx.catalogResources.read(identity, Area.BUSINESS_CAPABILITIES,
-                        requiredLong(arguments, "projectId"), "/groups", Map.of());
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("status", enumText(arguments, "status", Set.of("BROKEN", "DISABLED")));
+                String note = optionalText(arguments, "note");
+                if (note != null) body.put("note", note);
+                yield ctx.apiMarket.updateStatus(identity, requiredLong(arguments, "integrationId"), body);
+            }
+            case "reachai_business_capability_groups" -> ctx.catalogResources.read(identity,
+                    requiredLong(arguments, "projectId"), "/groups", Map.of());
             case "reachai_business_capability_classification" -> {
-                    String type = enumText(arguments, "subjectType", Set.of("BUSINESS_METHOD", "HTTP_API"));
-                    List<Long> ids = longList(arguments, "subjectIds", 200);
-                    yield ids.isEmpty()
-                            ? ctx.catalogResources.read(identity, Area.BUSINESS_CAPABILITIES, requiredLong(arguments, "projectId"), "/classification/" + type, Map.of())
-                            : ctx.catalogResources.read(identity, Area.BUSINESS_CAPABILITIES, requiredLong(arguments, "projectId"), "/classification/" + type + "/assignments",
-                                    Map.of("subjectIds", ids.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(","))));
-                }
-            case "reachai_business_capability_subject" -> ctx.catalogResources.read(identity, Area.BUSINESS_CAPABILITIES, requiredLong(arguments, "projectId"),
-                        catalogSubject(arguments) + ("SEMANTIC".equals(enumText(arguments, "view", Set.of("ENRICHMENT", "SEMANTIC"))) ? "/semantic" : "/enrichment"), Map.of());
-            case "reachai_business_capability_semantic_docs" -> ctx.catalogResources.read(identity, Area.BUSINESS_CAPABILITIES,
-                        requiredLong(arguments, "projectId"), "/semantic-docs", Map.of());
-            case "reachai_business_capability_semantic_status" -> {
-                    String taskId = optionalText(arguments, "taskId");
-                    yield ctx.catalogResources.read(identity, Area.BUSINESS_CAPABILITIES, requiredLong(arguments, "projectId"), "/semantic/status",
-                            taskId == null ? Map.of() : Map.of("taskId", taskId));
-                }
+                String type = enumText(arguments, "subjectType", Set.of("BUSINESS_METHOD", "HTTP_API"));
+                List<Long> ids = longList(arguments, "subjectIds", 200);
+                yield ids.isEmpty()
+                        ? ctx.catalogResources.read(identity, requiredLong(arguments, "projectId"), "/classification/" + type, Map.of())
+                        : ctx.catalogResources.read(identity, requiredLong(arguments, "projectId"), "/classification/" + type + "/assignments",
+                                Map.of("subjectIds", ids.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(","))));
+            }
             case "reachai_business_capability_group_save" -> {
-                    Long groupId = optionalLong(arguments, "groupId");
-                    if (groupId != null && groupId <= 0) throw new IllegalArgumentException("groupId is invalid");
-                    yield ctx.catalogResources.write(identity, Area.BUSINESS_CAPABILITIES, groupId == null ? "POST" : "PUT", requiredLong(arguments, "projectId"),
-                            groupId == null ? "/groups" : "/groups/" + groupId, Map.of(), Map.of("displayName", requiredText(arguments, "displayName")));
-                }
+                Long groupId = optionalLong(arguments, "groupId");
+                if (groupId != null && groupId <= 0) throw new IllegalArgumentException("groupId is invalid");
+                yield ctx.catalogResources.write(identity, groupId == null ? "POST" : "PUT", requiredLong(arguments, "projectId"),
+                        groupId == null ? "/groups" : "/groups/" + groupId, Map.of(), Map.of("displayName", requiredText(arguments, "displayName")));
+            }
             case "reachai_business_capability_classification_replace" -> {
-                    String type = enumText(arguments, "subjectType", Set.of("BUSINESS_METHOD", "HTTP_API"));
-                    if (!(arguments.get("subjects") instanceof List<?> rows) || rows.isEmpty() || rows.size() > 200) {
+                String type = enumText(arguments, "subjectType", Set.of("BUSINESS_METHOD", "HTTP_API"));
+                if (!(arguments.get("subjects") instanceof List<?> rows) || rows.isEmpty() || rows.size() > 200) {
+                    throw new IllegalArgumentException("subjects is invalid");
+                }
+                List<Map<String, Object>> subjects = new ArrayList<>();
+                for (Object row : rows) {
+                    if (!(row instanceof Map<?, ?> item) || !Set.of("subjectId", "expectedRevision").equals(item.keySet())
+                            || !(item.get("subjectId") instanceof Number id) || !(item.get("expectedRevision") instanceof Number revision)) {
                         throw new IllegalArgumentException("subjects is invalid");
                     }
-                    List<Map<String, Object>> subjects = new ArrayList<>();
-                    for (Object row : rows) {
-                        if (!(row instanceof Map<?, ?> item) || !Set.of("subjectId", "expectedRevision").equals(item.keySet())
-                                || !(item.get("subjectId") instanceof Number id) || !(item.get("expectedRevision") instanceof Number revision)) {
-                            throw new IllegalArgumentException("subjects is invalid");
-                        }
-                        subjects.add(Map.of("subjectId", id.longValue(), "expectedRevision", revision.longValue()));
-                    }
-                    Map<String, Object> body = new LinkedHashMap<>();
-                    body.put("subjects", subjects);
-                    body.put("groupIds", longList(arguments, "groupIds", 50));
-                    body.put("newNames", arguments.containsKey("newNames") ? stringList(arguments, "newNames", 20) : List.of());
-                    yield ctx.catalogResources.write(identity, Area.BUSINESS_CAPABILITIES, "PUT", requiredLong(arguments, "projectId"),
-                            "/classification/" + type, Map.of(), body);
+                    subjects.add(Map.of("subjectId", id.longValue(), "expectedRevision", revision.longValue()));
                 }
-            case "reachai_business_capability_semantic_generate" -> {
-                    Map<String, String> query = Map.of("force", "false", "modelInstanceId", requiredText(arguments, "modelInstanceId"));
-                    boolean single = arguments.containsKey("subjectType") || arguments.containsKey("subjectId");
-                    yield ctx.catalogResources.write(identity, Area.BUSINESS_CAPABILITIES, "POST", requiredLong(arguments, "projectId"),
-                            single ? catalogSubject(arguments) + "/semantic/generate" : "/semantic/generate", query, null);
-                }
-            case "reachai_business_capability_semantic_edit" -> ctx.catalogResources.write(identity, Area.BUSINESS_CAPABILITIES, "PUT",
-                        requiredLong(arguments, "projectId"), catalogSubject(arguments) + "/semantic", Map.of(),
-                        Map.of("contentMd", requiredText(arguments, "contentMd"), "expectedUpdatedAt", requiredText(arguments, "expectedUpdatedAt")));
-            case "reachai_api_graph_read" -> {
-                    long projectId = requiredLong(arguments, "projectId");
-                    yield switch (enumText(arguments, "view", Set.of("SNAPSHOT", "CANDIDATES", "PARAM_HINTS"))) {
-                        case "SNAPSHOT" -> ctx.catalogResources.read(identity, Area.API_GRAPH, projectId, "/snapshot", Map.of());
-                        case "CANDIDATES" -> {
-                            Map<String, String> query = new LinkedHashMap<>();
-                            String status = optionalText(arguments, "status");
-                            if (status != null) query.put("status", status);
-                            if (arguments.get("minConfidence") instanceof Number confidence) query.put("minConfidence", String.valueOf(confidence.doubleValue()));
-                            else if (arguments.get("minConfidence") != null) throw new IllegalArgumentException("minConfidence is invalid");
-                            yield ctx.catalogResources.read(identity, Area.API_GRAPH, projectId, "/candidates", query);
-                        }
-                        default -> {
-                            String type = enumText(arguments, "subjectType", Set.of("BUSINESS_METHOD", "HTTP_API", "SOURCE_OBSERVATION"));
-                            yield ctx.catalogResources.read(identity, Area.API_GRAPH, projectId,
-                                    "/subjects/" + type + "/" + positiveLong(arguments, "subjectId") + "/param-hints", Map.of());
-                        }
-                    };
-                }
-            case "reachai_api_graph_infer" -> ctx.catalogResources.write(identity, Area.API_GRAPH, "POST", requiredLong(arguments, "projectId"),
-                        switch (enumText(arguments, "mode", Set.of("MODEL_REF", "REQUEST_RESPONSE", "REBUILD"))) {
-                            case "MODEL_REF" -> "/infer";
-                            case "REQUEST_RESPONSE" -> "/infer/request-response";
-                            default -> "/rebuild";
-                        }, Map.of(), null);
-            case "reachai_api_graph_candidate_review" -> {
-                    boolean confirm = "CONFIRM".equals(enumText(arguments, "decision", Set.of("CONFIRM", "REJECT")));
-                    Map<String, Object> body = new LinkedHashMap<>();
-                    if (confirm) body.put("confirmedBy", actor.user().getUsername());
-                    else {
-                        String reason = optionalText(arguments, "reason");
-                        if (reason != null) body.put("rejectReason", reason);
-                    }
-                    yield ctx.catalogResources.write(identity, Area.API_GRAPH, "POST", requiredLong(arguments, "projectId"),
-                            "/candidates/" + positiveLong(arguments, "edgeId") + (confirm ? "/confirm" : "/reject"), Map.of(), body);
-                }
-            case "reachai_api_graph_edge_save" -> {
-                    Map<String, Object> body = new LinkedHashMap<>();
-                    body.put("sourceNodeId", positiveLong(arguments, "sourceNodeId"));
-                    body.put("targetNodeId", positiveLong(arguments, "targetNodeId"));
-                    body.put("kind", requiredText(arguments, "kind"));
-                    String note = optionalText(arguments, "note");
-                    if (note != null) body.put("note", note);
-                    yield ctx.catalogResources.write(identity, Area.API_GRAPH, "POST", requiredLong(arguments, "projectId"), "/edges", Map.of(), body);
-                }
-            case "reachai_api_graph_layout_save" -> {
-                    if (!(arguments.get("positions") instanceof List<?> rows) || rows.isEmpty() || rows.size() > 500) {
-                        throw new IllegalArgumentException("positions is invalid");
-                    }
-                    List<Map<String, Object>> positions = new ArrayList<>();
-                    for (Object row : rows) {
-                        if (!(row instanceof Map<?, ?> item) || !Set.of("nodeId", "x", "y").equals(item.keySet()) || !(item.get("nodeId") instanceof Number node)
-                                || node.longValue() <= 0 || !(item.get("x") instanceof Number x) || !(item.get("y") instanceof Number y)
-                                || !Double.isFinite(x.doubleValue()) || !Double.isFinite(y.doubleValue())) {
-                            throw new IllegalArgumentException("positions is invalid");
-                        }
-                        positions.add(Map.of("nodeId", node.longValue(), "x", x.doubleValue(), "y", y.doubleValue()));
-                    }
-                    yield ctx.catalogResources.write(identity, Area.API_GRAPH, "PUT", requiredLong(arguments, "projectId"), "/layout", Map.of(),
-                            Map.of("positions", positions));
-                }
-            case "reachai_api_graph_request_change" -> ctx.catalogResources.request(identity,
-                        McpPlatformCatalogResourceService.GraphChange.valueOf(enumText(arguments, "operation", Set.of("REGENERATE", "DELETE_EDGE"))),
-                        requiredLong(arguments, "projectId"), optionalLong(arguments, "edgeId"), invocationId(arguments));
-            case "reachai_api_graph_execute_approved_change" -> ctx.catalogResources.execute(identity, requiredText(arguments, "approvalId"));
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("subjects", subjects);
+                body.put("groupIds", longList(arguments, "groupIds", 50));
+                body.put("newNames", arguments.containsKey("newNames") ? stringList(arguments, "newNames", 20) : List.of());
+                yield ctx.catalogResources.write(identity, "PUT", requiredLong(arguments, "projectId"),
+                        "/classification/" + type, Map.of(), body);
+            }
             case "reachai_http_api_accept" -> ctx.httpApiAccept.accept(identity, positiveLong(arguments, "apiId"), requiredText(arguments, "expectedSourceSetRevision"));
             case "reachai_projects_list" -> ctx.projects.listProjects(actor,
-                        nonNegativeInt(arguments, "offset", 0), boundedInt(arguments, "limit", 50, 100));
+                    nonNegativeInt(arguments, "offset", 0), boundedInt(arguments, "limit", 50, 100));
             case "reachai_business_methods_list" -> ctx.capabilities.listBusinessMethods(actor,
-                        requiredLong(arguments, "projectId"), boundedInt(arguments, "page", 1, 1_000_000),
-                        boundedInt(arguments, "size", 20, 100), optionalText(arguments, "keyword"),
-                        optionalBoolean(arguments, "enabled"));
+                    requiredLong(arguments, "projectId"), boundedInt(arguments, "page", 1, 1_000_000),
+                    boundedInt(arguments, "size", 20, 100), optionalText(arguments, "keyword"),
+                    optionalBoolean(arguments, "enabled"));
             case "reachai_tools_list" -> ctx.capabilities.listTools(actor, optionalLong(arguments, "projectId"),
-                        boundedInt(arguments, "page", 1, 1_000_000), boundedInt(arguments, "size", 20, 100), optionalText(arguments, "keyword"),
-                        optionalText(arguments, "source"), optionalBoolean(arguments, "enabled"));
+                    boundedInt(arguments, "page", 1, 1_000_000), boundedInt(arguments, "size", 20, 100), optionalText(arguments, "keyword"),
+                    optionalText(arguments, "source"), optionalBoolean(arguments, "enabled"));
             case "reachai_business_method_get" -> ctx.capabilities.getBusinessMethod(actor,
-                        requiredText(arguments, "qualifiedName"));
+                    requiredText(arguments, "qualifiedName"));
             case "reachai_business_method_invocation_context" -> ctx.invocations.context(actor,
-                        requiredText(arguments, "qualifiedName"));
+                    requiredText(arguments, "qualifiedName"));
             case "reachai_business_method_invoke_read_only" -> ctx.invocations.invokeReadOnly(actor,
-                        requiredText(arguments, "qualifiedName"), invocationBody(arguments));
+                    requiredText(arguments, "qualifiedName"), invocationBody(arguments));
             case "reachai_business_method_invocation_get" -> ctx.invocations.get(actor,
-                        requiredText(arguments, "invocationId"));
+                    requiredText(arguments, "invocationId"));
             case "reachai_business_method_request_write" -> requestBusinessWrite(ctx, identity, arguments);
             case "reachai_business_method_execute_approved" -> executeBusinessWrite(ctx, identity,
-                        requiredText(arguments, "approvalId"));
+                    requiredText(arguments, "approvalId"));
             case "reachai_http_apis_list" -> ctx.capabilities.listHttpApis(actor,
-                        requiredLong(arguments, "projectId"), boundedInt(arguments, "page", 1, 1_000_000),
-                        boundedInt(arguments, "size", 20, 100), optionalText(arguments, "keyword"),
-                        optionalText(arguments, "method"), optionalText(arguments, "sourceStatus"));
+                    requiredLong(arguments, "projectId"), boundedInt(arguments, "page", 1, 1_000_000),
+                    boundedInt(arguments, "size", 20, 100), optionalText(arguments, "keyword"),
+                    optionalText(arguments, "method"), optionalText(arguments, "sourceStatus"));
             case "reachai_http_api_get" -> ctx.capabilities.getHttpApi(actor, requiredLong(arguments, "apiId"));
             case "reachai_http_api_references" -> ctx.capabilities.httpApiReferences(actor, requiredLong(arguments, "apiId"));
             case "reachai_capability_references" -> ctx.capabilities.capabilityReferences(actor, requiredText(arguments, "projectCode"),
-                        requiredText(arguments, "name"));
+                    requiredText(arguments, "name"));
             case "reachai_capability_changes" -> ctx.capabilities.capabilityChanges(actor, requiredText(arguments, "projectCode"),
-                        Objects.requireNonNullElse(optionalText(arguments, "state"), "PENDING"), Objects.requireNonNullElse(optionalText(arguments, "keyword"), ""),
-                        boundedInt(arguments, "page", 1, 1_000_000), boundedInt(arguments, "size", 20, 100));
+                    Objects.requireNonNullElse(optionalText(arguments, "state"), "PENDING"), Objects.requireNonNullElse(optionalText(arguments, "keyword"), ""),
+                    boundedInt(arguments, "page", 1, 1_000_000), boundedInt(arguments, "size", 20, 100));
             case "reachai_capability_change_request_review" -> ctx.capabilityReviews.request(identity, requiredText(arguments, "projectCode"),
-                        requiredLong(arguments, "diffItemId"), McpPlatformCapabilityReviewPort.Action.valueOf(enumText(arguments, "action", Set.of("APPLY", "IGNORE", "ROLLBACK"))),
-                        optionalText(arguments, "note"), invocationId(arguments));
+                    requiredLong(arguments, "diffItemId"), McpPlatformCapabilityReviewPort.Action.valueOf(enumText(arguments, "action", Set.of("APPLY", "IGNORE", "ROLLBACK"))),
+                    optionalText(arguments, "note"), invocationId(arguments));
             case "reachai_capability_change_execute_approved_review" -> ctx.capabilityReviews.execute(identity, requiredText(arguments, "approvalId"));
             case "reachai_http_api_connection_get" -> ctx.invocations.httpConnection(actor, requiredLong(arguments, "apiId"));
             case "reachai_http_api_connection_request_change" -> ctx.httpConnections.request(identity,
-                        McpPlatformHttpConnectionPort.Change.valueOf(enumText(arguments, "operation", Set.of("SAVE_OVERRIDE", "SAVE_PROJECT_DEFAULT", "REMOVE_OVERRIDE"))),
-                        requiredLong(arguments, "apiId"), objectArgument(arguments, "fields"), invocationId(arguments));
+                    McpPlatformHttpConnectionPort.Change.valueOf(enumText(arguments, "operation", Set.of("SAVE_OVERRIDE", "SAVE_PROJECT_DEFAULT", "REMOVE_OVERRIDE"))),
+                    requiredLong(arguments, "apiId"), objectArgument(arguments, "fields"), invocationId(arguments));
             case "reachai_http_api_connection_execute_approved_change" -> ctx.httpConnections.execute(identity, requiredText(arguments, "approvalId"));
             case "reachai_http_api_invoke_read_only" -> ctx.invocations.invokeHttpReadOnly(actor,
-                        requiredLong(arguments, "apiId"), httpInvocationBody(arguments));
+                    requiredLong(arguments, "apiId"), httpInvocationBody(arguments));
             case "reachai_http_api_request_write" -> requestHttpWrite(ctx, identity, arguments);
             case "reachai_http_api_execute_approved" -> executeHttpWrite(ctx, identity, requiredText(arguments, "approvalId"));
             case "reachai_http_api_invocation_get" -> ctx.invocations.getHttpInvocation(actor,
-                        requiredText(arguments, "invocationId"), requiredText(arguments, "projectCode"));
+                    requiredText(arguments, "invocationId"), requiredText(arguments, "projectCode"));
             case "reachai_business_system_get" -> ctx.businessSystems.read(actor, McpPlatformBusinessSystemReadPort.Operation.PROJECT,
-                        requiredLong(arguments, "projectId"), null, Map.of());
+                    requiredLong(arguments, "projectId"), null, Map.of());
             case "reachai_business_system_operation_blockers" -> ctx.businessSystems.read(actor, McpPlatformBusinessSystemReadPort.Operation.OPERATION_BLOCKERS,
-                        requiredLong(arguments, "projectId"), null, Map.of("operation", enumText(arguments, "operation", Set.of("DELETE", "RESCAN"))));
-            case "reachai_business_system_tools" -> ctx.businessSystems.read(actor, McpPlatformBusinessSystemReadPort.Operation.TOOLS,
-                        requiredLong(arguments, "projectId"), null, Map.of("view", optionalText(arguments, "view") == null ? "summary"
-                                : enumText(arguments, "view", Set.of("summary", "full"))));
-            case "reachai_business_system_tool_get" -> ctx.businessSystems.read(actor, McpPlatformBusinessSystemReadPort.Operation.TOOL,
-                        requiredLong(arguments, "projectId"), requiredLong(arguments, "scanToolId"), Map.of());
-            case "reachai_business_system_sources" -> {
-                    var query = new LinkedHashMap<String, String>();
-                    query.put("current", String.valueOf(Math.max(1, nonNegativeInt(arguments, "current", 1))));
-                    query.put("size", String.valueOf(Math.max(1, boundedInt(arguments, "size", 20, 100))));
-                    if (optionalText(arguments, "keyword") != null) query.put("keyword", optionalText(arguments, "keyword"));
-                    if (optionalLong(arguments, "moduleId") != null) query.put("moduleId", String.valueOf(optionalLong(arguments, "moduleId")));
-                    if (optionalBoolean(arguments, "ungrouped") != null) query.put("ungrouped", String.valueOf(optionalBoolean(arguments, "ungrouped")));
-                    yield ctx.businessSystems.read(actor, McpPlatformBusinessSystemReadPort.Operation.SOURCES, requiredLong(arguments, "projectId"), null, query);
-                }
-            case "reachai_business_system_sensitive_status" -> ctx.businessSystems.read(actor, McpPlatformBusinessSystemReadPort.Operation.SENSITIVE_DATA_STATUS,
-                        requiredLong(arguments, "projectId"), null, optionalText(arguments, "taskId") == null ? Map.of()
-                                : Map.of("taskId", optionalText(arguments, "taskId")));
-            case "reachai_business_system_rescan", "reachai_business_system_reconcile_tools", "reachai_business_system_sdk_access_check",
-                     "reachai_business_system_sdk_sync_scan" -> ctx.businessSystems.act(actor, switch (name) {
-                            case "reachai_business_system_rescan" -> McpPlatformBusinessSystemReadPort.Action.RESCAN;
-                            case "reachai_business_system_reconcile_tools" -> McpPlatformBusinessSystemReadPort.Action.RECONCILE_TOOLS;
-                            case "reachai_business_system_sdk_sync_scan" -> McpPlatformBusinessSystemReadPort.Action.SDK_SYNC_SCAN;
-                            default -> McpPlatformBusinessSystemReadPort.Action.SDK_ACCESS_CHECK;
-                        }, requiredLong(arguments, "projectId"), null, Map.of());
-            case "reachai_business_system_tool_rescan_from_source" -> ctx.businessSystems.act(actor,
-                        McpPlatformBusinessSystemReadPort.Action.TOOL_RESCAN_FROM_SOURCE, requiredLong(arguments, "projectId"),
-                        requiredLong(arguments, "scanToolId"), Map.of());
+                    requiredLong(arguments, "projectId"), null, Map.of("operation", enumText(arguments, "operation", Set.of("DELETE", "RESCAN"))));
+            case "reachai_business_system_rescan", "reachai_business_system_sdk_access_check",
+                    "reachai_business_system_sdk_sync_scan" -> ctx.businessSystems.act(actor, switch (name) {
+                        case "reachai_business_system_rescan" -> McpPlatformBusinessSystemReadPort.Action.RESCAN;
+                        case "reachai_business_system_sdk_sync_scan" -> McpPlatformBusinessSystemReadPort.Action.SDK_SYNC_SCAN;
+                        default -> McpPlatformBusinessSystemReadPort.Action.SDK_ACCESS_CHECK;
+                    }, requiredLong(arguments, "projectId"), null, Map.of());
             case "reachai_http_apis_upload" -> {
-                    Object apis = arguments.get("apis");
-                    if (!(apis instanceof List<?> list) || list.isEmpty() || list.size() > 200) {
-                        throw new IllegalArgumentException("apis 需要 1 到 200 个接口");
-                    }
-                    List<Map<String, Object>> items = new ArrayList<>();
-                    for (Object raw : list) {
-                        if (!(raw instanceof Map<?, ?> item)) throw new IllegalArgumentException("apis 的每一项必须是对象");
-                        Map<String, Object> copy = new LinkedHashMap<>();
-                        for (String key : List.of("httpMethod", "path", "sideEffect", "parameters", "requestBody", "responseType",
-                                "authentication", "businessGroups")) {
-                            if (item.containsKey(key)) copy.put(key, item.get(key));
-                        }
-                        if (!item.keySet().stream().allMatch(copy::containsKey)) throw new IllegalArgumentException("apis 含有不支持的字段");
-                        copy.put("origin", "mcp");
-                        items.add(copy);
-                    }
-                    yield ctx.businessSystems.uploadHttpApis(actor, requiredLong(arguments, "projectId"), items);
+                Object apis = arguments.get("apis");
+                if (!(apis instanceof List<?> list) || list.isEmpty() || list.size() > 200) {
+                    throw new IllegalArgumentException("apis 需要 1 到 200 个接口");
                 }
-            case "reachai_business_system_sensitive_scan" -> ctx.businessSystems.act(actor,
-                        McpPlatformBusinessSystemReadPort.Action.SENSITIVE_DATA_SCAN, requiredLong(arguments, "projectId"), null,
-                        Map.of("modelInstanceId", requiredText(arguments, "modelInstanceId")));
+                List<Map<String, Object>> items = new ArrayList<>();
+                for (Object raw : list) {
+                    if (!(raw instanceof Map<?, ?> item)) throw new IllegalArgumentException("apis 的每一项必须是对象");
+                    Map<String, Object> copy = new LinkedHashMap<>();
+                    for (String key : List.of("httpMethod", "path", "sideEffect", "parameters", "requestBody", "responseType",
+                            "authentication", "businessGroups")) {
+                        if (item.containsKey(key)) copy.put(key, item.get(key));
+                    }
+                    if (!item.keySet().stream().allMatch(copy::containsKey)) throw new IllegalArgumentException("apis 含有不支持的字段");
+                    copy.put("origin", "mcp");
+                    items.add(copy);
+                }
+                yield ctx.businessSystems.uploadHttpApis(actor, requiredLong(arguments, "projectId"), items);
+            }
             case "reachai_business_system_request_change" -> {
-                    var change = McpPlatformBusinessSystemReadPort.Change.valueOf(enumText(arguments, "operation", Set.of("CREATE", "UPDATE", "SCAN_SETTINGS", "DELETE")));
-                    Map<String, Object> input = switch (change) {
-                        case CREATE, UPDATE -> objectArgument(arguments, "fields");
-                        case SCAN_SETTINGS -> objectArgument(arguments, "scanSettings") == null ? null : Map.of("scanSettings", objectArgument(arguments, "scanSettings"));
-                        default -> objectArgument(arguments, "fields");
-                    };
-                    yield ctx.businessSystemChanges.request(identity, change, optionalLong(arguments, "projectId"), input, invocationId(arguments));
-                }
+                var change = McpPlatformBusinessSystemReadPort.Change.valueOf(enumText(arguments, "operation", Set.of("CREATE", "UPDATE", "DELETE")));
+                Map<String, Object> input = objectArgument(arguments, "fields");
+                yield ctx.businessSystemChanges.request(identity, change, optionalLong(arguments, "projectId"), input, invocationId(arguments));
+            }
             case "reachai_business_system_request_credential" -> ctx.businessSystemChanges.requestCredential(identity,
-                        requiredLong(arguments, "projectId"), requiredText(arguments, "appKey"), requiredText(arguments, "appSecret"), invocationId(arguments));
+                    requiredLong(arguments, "projectId"), requiredText(arguments, "appKey"), requiredText(arguments, "appSecret"), invocationId(arguments));
             case "reachai_business_system_execute_approved_change" -> ctx.businessSystemChanges.execute(identity,
-                        requiredText(arguments, "approvalId"), optionalText(arguments, "appSecret"));
+                    requiredText(arguments, "approvalId"), optionalText(arguments, "appSecret"));
             default -> throw new McpDomainException("MCP_TOOL_NOT_VISIBLE", "unknown platform tool");
         };
-    }
-
-    private static String catalogSubject(Map<String, Object> arguments) {
-        return "/subjects/" + enumText(arguments, "subjectType", Set.of("PROJECT", "GROUP", "BUSINESS_METHOD", "HTTP_API", "SOURCE_OBSERVATION"))
-                + "/" + positiveLong(arguments, "subjectId");
     }
 
     private static Map<String, Object> invocationBody(Map<String, Object> args) {

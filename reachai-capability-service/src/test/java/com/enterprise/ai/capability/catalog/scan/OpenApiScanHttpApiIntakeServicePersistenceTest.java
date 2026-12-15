@@ -21,10 +21,10 @@ import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceBindingEntity;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceBindingMapper;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceBindingStatus;
 import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceKind;
-import com.enterprise.ai.text.tooling.scanner.manifest.HttpApiOperation;
-import com.enterprise.ai.text.tooling.scanner.manifest.ProjectMetadata;
-import com.enterprise.ai.text.tooling.scanner.manifest.ToolManifest;
-import com.enterprise.ai.text.tooling.scanner.openapi.OpenApiToolManifestScanner;
+import com.enterprise.ai.capability.catalog.scan.openapi.HttpApiOperation;
+import com.enterprise.ai.capability.catalog.scan.openapi.OpenApiToolManifestScanner;
+import com.enterprise.ai.capability.catalog.scan.openapi.ProjectMetadata;
+import com.enterprise.ai.capability.catalog.scan.openapi.ToolManifest;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -65,7 +65,6 @@ class OpenApiScanHttpApiIntakeServicePersistenceTest {
     private HttpApiInventoryMemberMapper members;
     private HttpApiAssetService assetService;
     private ScannerHttpApiIntakeService openApiIntake;
-    private ScannerHttpApiSingleSourceIntakeService single;
     private TransactionTemplate tx;
 
     @BeforeEach
@@ -100,48 +99,8 @@ class OpenApiScanHttpApiIntakeServicePersistenceTest {
                 new HttpApiInventoryStateService(inventories, members));
         openApiIntake = new ScannerHttpApiIntakeService(inventoryIntake,
                 new ScannerHttpApiContractAdapter());
-        single = new ScannerHttpApiSingleSourceIntakeService(openApiIntake, bindings, assets);
         tx = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
-    }
-
-    @Test
-    void actualNestedOpenApiSingleRefreshUpdatesFormalContractButNeverCreatesGuessedBinding(@TempDir Path root)
-            throws Exception {
-        ScanProjectEntity project = project(41L, "orders", "prod", "/saved-context");
-        var initialManifest = scanOpenApiParity(root, "integer");
-        var initial = scannerData(initialManifest.httpApis().get(0));
-        var full = openApiIntake.prepare(HttpApiSourceKind.OPENAPI_SCAN, project, List.of(initial), true);
-        tx.execute(status -> openApiIntake.observe(full));
-        var before = binding(full.scope(), HttpApiSourceKind.OPENAPI_SCAN, initial.sourceKey());
-        var tool = initialManifest.tools().get(0);
-        var observation = new ScanProjectToolEntity();
-        observation.setProjectId(project.getId()); observation.setSource("scanner"); observation.setAssetType("HTTP_API");
-        observation.setContextPath(project.getContextPath()); observation.setHttpMethod(tool.method());
-        observation.setEndpointPath(tool.path()); observation.setSourceLocation(tool.source().location());
-        assertEquals(observation.getSourceLocation(), initial.sourceLocation(),
-                "uploaded documents carry only their file name, so both views share one location");
-        assertTrue(initial.sourceLocation().startsWith("openapi.yaml#"));
-        assertTrue(ScannerHttpApiSourceIdentity.matches(HttpApiSourceKind.OPENAPI_SCAN,
-                observation.getSourceLocation(), initial.sourceLocation()));
-        var drift = scannerData(scanOpenApiParity(root, "string").httpApis().get(0));
-        var summary = tx.execute(status -> single.observe(single.prepare(HttpApiSourceKind.OPENAPI_SCAN,
-                project, observation, List.of(drift))));
-        assertEquals(1, summary.observed());
-        assertEquals(0, summary.removed());
-        assertNotEquals(before.getSourceContractHash(), bindings.selectById(before.getId()).getSourceContractHash());
-        assertEquals(before.getAssetId(), bindings.selectById(before.getId()).getAssetId());
-
-        // A same-basename spec in another directory is a second candidate, even for the same route.
-        var collision = new CapabilityScannerClient.HttpApiData("openapi:other-spec", "other/openapi.yaml#"
-                + initial.sourceLocation().split("#", 2)[1], "other-r1", drift.httpMethod(), drift.contextPath(),
-                drift.endpointPath(), drift.consumes(), drift.produces(), drift.mappingConditions(), drift.parameters(),
-                drift.requestBody(), drift.responses(), drift.authenticationState(), drift.authenticationSchemes(),
-                drift.requiredHeaderNames(), drift.sideEffect());
-        var ambiguous = single.prepare(HttpApiSourceKind.OPENAPI_SCAN, project, observation, List.of(drift, collision));
-        assertEquals(0, tx.execute(status -> single.observe(ambiguous)).observed());
-        assertEquals(1L, bindings.selectCount(null), "ambiguous display evidence cannot invent a new source identity");
-        assertNotEquals(inventory(full.scope()).getInventoryToken(), member(before.getId()).getInventoryToken());
     }
 
     @Test

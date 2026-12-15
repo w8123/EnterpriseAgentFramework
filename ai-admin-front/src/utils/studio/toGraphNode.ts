@@ -1,5 +1,5 @@
 import type { AgentForm, WorkflowGraphNode } from '@/types/agent'
-import type { CanvasNode } from '@/types/studio'
+import type { CanvasNode, SkillNodeConfig } from '@/types/studio'
 import {
   canvasKindValue,
   defaultAggregateConfig,
@@ -18,6 +18,7 @@ import {
   defaultLlmMessages,
   defaultLoopConfig,
   defaultMcpConfig,
+  defaultSkillConfig,
   defaultPageActionConfig,
   defaultParameterConfig,
   defaultToolConfig,
@@ -130,6 +131,13 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
   }
   if (node.data.kind === 'llm') {
     const llm = node.data.llmConfig || defaultLlmConfig(base)
+    const schemaRepairRetries =
+      typeof llm.schemaRepairRetries === 'number' && Number.isFinite(llm.schemaRepairRetries)
+        ? Math.max(0, Math.min(2, Math.round(llm.schemaRepairRetries)))
+        : undefined
+    const normalizedLlm = schemaRepairRetries !== undefined
+      ? { ...llm, schemaRepairRetries }
+      : llm
     return {
       id: node.id,
       type: 'LLM',
@@ -146,13 +154,14 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         outputFormat: llm.outputFormat || 'text',
         structuredOutput: llm.structuredOutput === true || llm.outputFormat === 'json',
         strictJsonSchema: llm.strictJsonSchema !== false,
+        ...(schemaRepairRetries !== undefined ? { schemaRepairRetries } : {}),
         outputSchema: llm.outputSchema || [],
         visionEnabled: llm.visionEnabled === true,
         visionInputs: llm.visionInputs || [],
         ...(llm.memoryEnabled === true ? { memoryEnabled: true, memoryWindowSize: Math.max(1, Math.min(20, Number(llm.memoryWindowSize || 6))) } : {}),
         ...(llm.agentTools?.length ? { agentTools: llm.agentTools, ...(llm.maxToolIterations ? { maxToolIterations: llm.maxToolIterations } : {}) } : {}),
         promptTemplateMode: llm.promptTemplateMode || 'messages',
-        llmConfig: llm,
+        llmConfig: normalizedLlm,
       },
     }
   }
@@ -246,19 +255,36 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
   }
   if (node.data.kind === 'code') {
     const code = node.data.codeConfig || defaultCodeConfig()
+    if (code.executionMode === 'MANAGED') {
+      const task = {
+        executionMode: 'MANAGED' as const,
+        executorProvider: code.executorProvider || '',
+        objective: code.objective?.trim() || '',
+        outputs: { executionId: 'string', status: 'string', executorProvider: 'string' },
+      }
+      return {
+        id: node.id, type: 'CODE', name: node.data.label, ...graphNodeChrome(node),
+        config: { ...common, ...task, codeConfig: task },
+      }
+    }
     const scripted = code.language === 'javascript' || code.language === 'python'
+    const executionMode = code.executionMode === 'SANDBOX' ? 'SANDBOX' as const : 'LIGHT' as const
+    const environmentId = String(code.environmentId || '').trim()
     const normalizedCodeConfig = scripted
       ? {
           language: code.language,
           code: code.code || '',
           inputs: code.inputs || {},
           outputs: code.outputs || {},
-          ...(code.timeoutMs ? { timeoutMs: code.timeoutMs } : {}),
+          executionMode,
+          environmentId,
+          ...(executionMode === 'LIGHT' && code.timeoutMs ? { timeoutMs: code.timeoutMs } : {}),
         }
       : {
           language: 'expression' as const,
           code: '',
           outputs: code.outputs || {},
+          ...(code.executionMode === 'SANDBOX' ? { executionMode: 'SANDBOX' as const, environmentId } : {}),
         }
     return {
       id: node.id,
@@ -271,6 +297,12 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         code: normalizedCodeConfig.code,
         ...('inputs' in normalizedCodeConfig ? { inputs: normalizedCodeConfig.inputs } : {}),
         outputs: normalizedCodeConfig.outputs,
+        ...('executionMode' in normalizedCodeConfig && normalizedCodeConfig.executionMode
+          ? {
+              executionMode: normalizedCodeConfig.executionMode,
+              environmentId: normalizedCodeConfig.environmentId ?? '',
+            }
+          : {}),
         ...('timeoutMs' in normalizedCodeConfig && normalizedCodeConfig.timeoutMs
           ? { timeoutMs: normalizedCodeConfig.timeoutMs }
           : {}),
@@ -331,6 +363,7 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         prompt: approval.prompt,
         approvers: approval.approvers,
         timeoutSeconds: approval.timeoutSeconds,
+        defaultRoute: approval.defaultRoute || 'approved',
         ...(approval.onTimeout === 'route_timeout' ? { onTimeout: 'route_timeout' } : {}),
         ...(approval.notifyWebhookUrl?.trim()
           ? {
@@ -381,6 +414,26 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
   }
   if (node.data.kind === 'parallel') {
     const parallel = normalizeParallelConfig(node.data.parallelConfig)
+    if (parallel.mode === 'DYNAMIC_MAP') {
+      return {
+        id: node.id,
+        type: 'PARALLEL',
+        name: node.data.label,
+        ...graphNodeChrome(node),
+        config: {
+          ...common,
+          mode: 'DYNAMIC_MAP',
+          itemsExpression: parallel.itemsExpression || '',
+          itemAlias: parallel.itemAlias || 'item',
+          indexAlias: parallel.indexAlias || 'index',
+          maxItems: parallel.maxItems ?? 32,
+          ...(parallel.joinNodeId ? { joinNodeId: parallel.joinNodeId } : {}),
+          maxConcurrency: parallel.maxConcurrency,
+          failureMode: parallel.failureMode,
+          parallelConfig: parallel,
+        },
+      }
+    }
     return {
       id: node.id,
       type: 'PARALLEL',
@@ -419,6 +472,7 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         workflowId: sub.workflowId,
         versionId: sub.versionId,
         inputs: sub.inputs || {},
+        ...(sub.allowPause === true ? { allowPause: true } : {}),
         subWorkflowConfig: sub,
       },
     }
@@ -443,6 +497,17 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       },
     }
   }
+  if (node.data.kind === 'fileInput' || node.data.kind === 'fileOutput') {
+    const output = node.data.kind === 'fileOutput'
+    const fileConfig = node.data.fileConfig || (output
+      ? { sourceExpression: 'lastOutput', fileName: 'report.txt' }
+      : { sourceExpression: 'params.file' })
+    return {
+      id: node.id, type: output ? 'FILE_OUTPUT' : 'FILE_INPUT', name: node.data.label,
+      ...graphNodeChrome(node),
+      config: { ...common, ...fileConfig, fileConfig },
+    }
+  }
   if (node.data.kind === 'documentExtract') {
     const documentExtract = node.data.documentExtractConfig || defaultDocumentExtractConfig()
     return {
@@ -464,6 +529,7 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
   }
   if (node.data.kind === 'mcp') {
     const mcp = node.data.mcpConfig || defaultMcpConfig()
+    const retryAllowNonIdempotent = Boolean(mcp.retryAllowNonIdempotent)
     return {
       id: node.id,
       type: 'MCP_CALL',
@@ -478,7 +544,62 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         ...(mcp.timeoutMs ? { timeoutMs: mcp.timeoutMs } : {}),
         ...(mcp.headers && Object.keys(mcp.headers).length ? { headers: mcp.headers } : {}),
         inputMapping: mcp.inputMapping,
-        mcpConfig: mcp,
+        ...(retryAllowNonIdempotent ? { retryAllowNonIdempotent: true } : {}),
+        mcpConfig: {
+          ...mcp,
+          retryAllowNonIdempotent,
+        },
+      },
+    }
+  }
+  if (node.data.kind === 'skill') {
+    const rawSkill = node.data.skillConfig || defaultSkillConfig()
+    const skillId = typeof rawSkill.skillId === 'number' && Number.isSafeInteger(rawSkill.skillId) && rawSkill.skillId > 0
+      ? rawSkill.skillId
+      : 0
+    const skillVersionId = typeof rawSkill.skillVersionId === 'number' && Number.isSafeInteger(rawSkill.skillVersionId) && rawSkill.skillVersionId > 0
+      ? rawSkill.skillVersionId
+      : 0
+    const mode = String(rawSkill.mode || '').trim().toUpperCase() === 'AI' ? 'AI' as const : 'SCRIPT' as const
+    let scriptPath = String(rawSkill.scriptPath || '').trim()
+    while (scriptPath.startsWith('./')) {
+      scriptPath = scriptPath.slice(2)
+    }
+    const environmentId = String(rawSkill.environmentId || '').trim()
+    const inputs: Record<string, string> = {}
+    for (const [key, value] of Object.entries(rawSkill.inputs || {})) {
+      const cleanKey = key.trim()
+      if (cleanKey) inputs[cleanKey] = value == null ? '' : String(value)
+    }
+    const prompt = String(rawSkill.prompt || '')
+    const rawModelId: unknown = rawSkill.modelInstanceId
+    const parsedModelId = typeof rawModelId === 'number' && Number.isSafeInteger(rawModelId) && rawModelId > 0
+      ? rawModelId
+      : (typeof rawModelId === 'string' && /^[1-9]\d{0,15}$/.test(rawModelId.trim()) ? Number(rawModelId.trim()) : undefined)
+    const rawMaxIter = Number(rawSkill.maxIterations)
+    const maxIterations = Number.isFinite(rawMaxIter)
+      ? Math.max(1, Math.min(6, Math.round(rawMaxIter)))
+      : 4
+    const normalizedSkillConfig: SkillNodeConfig = {
+      skillId,
+      skillVersionId,
+      mode,
+      scriptPath,
+      environmentId,
+      inputs,
+      prompt,
+      ...(parsedModelId !== undefined ? { modelInstanceId: parsedModelId } : {}),
+      maxIterations,
+    }
+    return {
+      id: node.id,
+      type: 'SKILL',
+      name: node.data.label,
+      ...graphNodeChrome(node),
+      config: {
+        ...common,
+        ...normalizedSkillConfig,
+        skillConfig: normalizedSkillConfig,
       },
     }
   }
@@ -528,6 +649,25 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
   const evidencePolicy = knowledge.evidencePolicy === 'REQUIRED' ? 'REQUIRED' : 'OPTIONAL'
   const metadataFilters = (knowledge.metadataFilters || []).filter((item) => item?.field?.trim())
   const metadataFilterLogic = knowledge.metadataFilterLogic === 'OR' ? 'OR' : 'AND'
+  const contextWindowChunks =
+    typeof knowledge.contextWindowChunks === 'number' && knowledge.contextWindowChunks > 0
+      ? Math.min(3, Math.round(knowledge.contextWindowChunks))
+      : undefined
+  const queryRewriteEnabled = knowledge.queryRewriteEnabled === true ? true : undefined
+  const maxRewriteQueries =
+    queryRewriteEnabled && typeof knowledge.maxRewriteQueries === 'number'
+      ? Math.max(1, Math.min(4, Math.round(knowledge.maxRewriteQueries)))
+      : undefined
+  const queryRewriteModelInstanceId =
+    queryRewriteEnabled && knowledge.queryRewriteModelInstanceId?.trim()
+      ? knowledge.queryRewriteModelInstanceId.trim()
+      : undefined
+  const advancedRag = {
+    ...(contextWindowChunks !== undefined ? { contextWindowChunks } : {}),
+    ...(queryRewriteEnabled ? { queryRewriteEnabled: true } : {}),
+    ...(maxRewriteQueries !== undefined ? { maxRewriteQueries } : {}),
+    ...(queryRewriteModelInstanceId ? { queryRewriteModelInstanceId } : {}),
+  }
   return {
     id: node.id,
     type: 'KNOWLEDGE_RETRIEVAL',
@@ -541,10 +681,12 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       ...knowledgeRetrievalOverrides(knowledge),
       evidencePolicy,
       ...(metadataFilters.length ? { metadataFilters, metadataFilterLogic } : {}),
+      ...advancedRag,
       knowledgeConfig: {
         ...knowledge,
         evidencePolicy,
         ...(metadataFilters.length ? { metadataFilters, metadataFilterLogic } : {}),
+        ...advancedRag,
       },
     },
   }

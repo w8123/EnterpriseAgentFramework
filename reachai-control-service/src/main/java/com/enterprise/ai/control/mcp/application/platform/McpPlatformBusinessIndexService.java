@@ -30,11 +30,12 @@ public class McpPlatformBusinessIndexService {
     public enum Change { UPDATE, DELETE }
     private static final TypeReference<LinkedHashMap<String, Object>> MAP = new TypeReference<>() { };
     private static final Set<String> FIELDS = Set.of("indexCode", "indexName", "sourceSystem", "textTemplate", "fieldSchema",
-            "embeddingModelInstanceId", "dimension", "chunkSize", "chunkOverlap", "splitType", "remark", "projectId", "projectCode");
+            "embeddingModelInstanceId", "dimension", "remark", "projectCode", "tenantId",
+            "agentReferenceEnabled", "resolverCapabilityKey");
     private static final Set<String> EDITABLE = Set.of("indexName", "sourceSystem", "textTemplate", "fieldSchema",
-            "embeddingModelInstanceId", "dimension", "chunkSize", "chunkOverlap", "splitType", "remark");
+            "embeddingModelInstanceId", "dimension", "remark", "agentReferenceEnabled", "resolverCapabilityKey");
     // Business systems keep pushing records, so counts move on their own and are not part of what the owner approves.
-    private static final Set<String> VOLATILE = Set.of("recordCount", "attachmentChunkCount", "attachmentRecordCount", "totalVectorCount");
+    private static final Set<String> VOLATILE = Set.of("recordCount", "totalVectorCount");
     private final McpPlatformKnowledgePort knowledge;
     private final PlatformAiApprovalService approvals;
     private final ObjectMapper json;

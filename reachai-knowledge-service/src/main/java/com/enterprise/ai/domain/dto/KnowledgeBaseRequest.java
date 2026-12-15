@@ -4,7 +4,7 @@ import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 
 /**
- * 知识库创建/更新请求
+ * 知识库创建请求
  */
 @Data
 public class KnowledgeBaseRequest {
@@ -22,9 +22,6 @@ public class KnowledgeBaseRequest {
 
     private String rerankModelInstanceId;
 
-    /** 本地知识库必填；外部知识库不需要。 */
-    private String llmModelInstanceId;
-
     /** LOCAL（默认）/ EXTERNAL。 */
     private String sourceType;
 
@@ -35,12 +32,10 @@ public class KnowledgeBaseRequest {
 
     private String projectCode;
 
+    /** SHARED / WORKSPACE / PROJECT */
     private String scope;
 
     private Integer dimension;
-
-    /** ALL_CALLERS / FILE_GRANTS；为空时新建为 ALL_CALLERS，更新时保持不变。 */
-    private String accessMode;
 
     private String searchMode;
 

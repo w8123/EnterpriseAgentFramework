@@ -54,6 +54,7 @@ public final class ReachAiAgentScopeChatModel extends ChatModelBase {
     private final ObjectMapper objectMapper;
     private final Consumer<String> contentDeltaSink;
     private final AgentScopeAnswerPhase answerPhase;
+    private final String turnContext;
     private final AtomicBoolean contentStreamed = new AtomicBoolean(false);
     /** 实际写出到下游的公开 content.delta / message.delta 次数（不含 INTERNAL）。 */
     private final AtomicInteger publicContentDeltaCount = new AtomicInteger(0);
@@ -89,6 +90,17 @@ public final class ReachAiAgentScopeChatModel extends ChatModelBase {
                               ObjectMapper objectMapper,
                               Consumer<String> contentDeltaSink,
                               AgentScopeAnswerPhase answerPhase) {
+        this(modelInstanceId, modelClient, streamClient, objectMapper, contentDeltaSink, answerPhase, "");
+    }
+
+    public ReachAiAgentScopeChatModel(String modelInstanceId,
+                                     RuntimeModelServiceClient modelClient,
+                                     RuntimeModelStreamHttpClient streamClient,
+                                     ObjectMapper objectMapper,
+                                     Consumer<String> contentDeltaSink,
+                                     AgentScopeAnswerPhase answerPhase,
+                                     String turnContext) {
+        this.turnContext = turnContext;
         this.modelInstanceId = modelInstanceId;
         this.modelClient = modelClient;
         this.streamClient = streamClient;
@@ -778,6 +790,13 @@ public final class ReachAiAgentScopeChatModel extends ChatModelBase {
         if (messages == null) {
             return converted;
         }
+        // Add only to the outgoing request, including forced final rounds. AgentScope state and
+        // long-term conversation memory must not absorb page snapshots or stale project descriptions.
+        boolean addContext = turnContext != null && !turnContext.isBlank();
+        if (addContext && (messages.isEmpty() || !"SYSTEM".equals(messages.get(0).getRole().name()))) {
+            converted.add(ChatMessage.builder().role("system").content(turnContext).build());
+            addContext = false;
+        }
         for (Msg message : messages) {
             List<ToolResultBlock> results = message.getContentBlocks(ToolResultBlock.class);
             if (!results.isEmpty()) {
@@ -793,7 +812,9 @@ public final class ReachAiAgentScopeChatModel extends ChatModelBase {
             }
             ChatMessage.ChatMessageBuilder builder = ChatMessage.builder()
                     .role(message.getRole().name().toLowerCase(Locale.ROOT))
-                    .content(blankToNull(message.getTextContent()));
+                    .content(addContext ? message.getTextContent() + "\n\n" + turnContext
+                            : blankToNull(message.getTextContent()));
+            addContext = false;
             List<ToolUseBlock> calls = message.getContentBlocks(ToolUseBlock.class);
             if (!calls.isEmpty()) {
                 builder.toolCalls(objectMapper.valueToTree(calls.stream().map(call -> Map.of(

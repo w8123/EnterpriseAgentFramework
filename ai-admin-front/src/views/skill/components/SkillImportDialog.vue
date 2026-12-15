@@ -352,7 +352,7 @@ function formatBytes(value?: number | null) {
             <el-option label="私有（仅自己可见）" value="PRIVATE" />
             <el-option label="项目（指定项目成员）" value="PROJECT" />
             <el-option label="共享（全平台内部可见）" value="SHARED" :disabled="!skillAccess.canImportSharedOrPublic" />
-            <el-option label="公开（支持免登直链安装）" value="PUBLIC" :disabled="!skillAccess.canImportSharedOrPublic" />
+            <el-option label="公开（全平台可见）" value="PUBLIC" :disabled="!skillAccess.canImportSharedOrPublic" />
           </LiquidGlassSelect>
         </el-form-item>
         <el-form-item v-if="importForm.visibility === 'PROJECT'" label="所属项目" required>

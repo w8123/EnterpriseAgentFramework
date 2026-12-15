@@ -117,7 +117,7 @@ try {
   })
   const settingsContext = await call('mcpServer/tool/call', { threadId, server, tool: 'reachai_knowledge_settings_context', arguments: { kbCode: 'fixture-kb' } })
   if (settingsContext.isError || settingsContext.structuredContent?.data?.revision !== 'a'.repeat(64)) throw new Error('Codex fixture Knowledge settings context failed')
-  const settingsArgs = { kbCode: 'fixture-kb', baseRevision: 'a'.repeat(64), changes: { topK: 9, accessMode: 'ALL_CALLERS' } }
+  const settingsArgs = { kbCode: 'fixture-kb', baseRevision: 'a'.repeat(64), changes: { topK: 9, splitType: 'PARAGRAPH' } }
   const settingsPreview = await call('mcpServer/tool/call', { threadId, server, tool: 'reachai_knowledge_settings_preview', arguments: settingsArgs })
   if (settingsPreview.isError || settingsPreview.structuredContent?.data?.before?.topK !== 5
     || settingsPreview.structuredContent?.data?.after?.topK !== 9) throw new Error('Codex fixture Knowledge settings preview failed')

@@ -46,7 +46,18 @@ const check = reactive({ projectCode: '', origin: '' })
 const checking = ref(false)
 const readiness = ref<EmbedReadinessView | null>(null)
 
-const snippetAgentId = computed(() => props.agentKeySlug || props.agentId)
+const snippetAgentId = computed(() => {
+  const policy = policies.value.find((item) => item.projectCode === check.projectCode)
+  const slug = props.agentKeySlug
+  // The credential checks the exact string sent by the business backend.
+  if (!slug || (policy?.agentIds.includes(props.agentId) && !policy.agentIds.includes(slug))) return props.agentId
+  return slug
+})
+const checkParams = computed(() => ({
+  projectCode: check.projectCode,
+  agentId: snippetAgentId.value,
+  origin: check.origin.trim(),
+}))
 const reachAiBase = typeof window === 'undefined' ? '' : window.location.origin
 const frontCode = computed(() => frontendSnippet({ reachAiBase, agentId: snippetAgentId.value }))
 const backCode = backendSnippet()
@@ -129,14 +140,11 @@ async function runCheck() {
     ElMessage.warning('请选择业务系统并填写业务页面地址')
     return
   }
+  const params = checkParams.value
   checking.value = true
   try {
-    const { data } = await getEmbedReadiness({
-      projectCode: check.projectCode,
-      agentId: snippetAgentId.value,
-      origin: check.origin.trim(),
-    })
-    readiness.value = data
+    const { data } = await getEmbedReadiness(params)
+    if (params === checkParams.value) readiness.value = data
   } finally {
     checking.value = false
   }
@@ -152,6 +160,9 @@ function formatTime(value?: string) {
   return value ? value.replace('T', ' ').slice(0, 19) : '-'
 }
 
+watch([checkParams, policies], () => {
+  readiness.value = null
+})
 watch(() => props.agentId, () => {
   readiness.value = null
   void load()

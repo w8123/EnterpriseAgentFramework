@@ -9,7 +9,6 @@ import com.enterprise.ai.control.identity.PlatformAiConnectionService.Connection
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.mcp.application.port.*;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformCatalogResourcePort.Area;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.HttpStatus;
@@ -89,10 +88,10 @@ final class McpPlatformKnowledgeTools {
                     PlatformPermissions.KNOWLEDGE_WRITE, Map.of("approvalId", text("已批准的审批标识")), List.of("approvalId"), false),
             new Tool("reachai_knowledge_base_create", "新建知识库，与知识库页面上的「新建」相同；只能建在你有知识写权限的范围内（不填时为默认工作空间）。编码唯一；结果未知时先按编码查找，不要直接重试。",
                     PlatformPermissions.KNOWLEDGE_WRITE, Map.of("code", text("知识库编码，字母数字开头，可含 . _ : -"), "name", text("名称"), "description", text("说明"),
-                    "embeddingModelInstanceId", text("向量模型实例"), "llmModelInstanceId", text("对话模型实例"), "rerankModelInstanceId", text("重排模型实例，可选"),
+                    "embeddingModelInstanceId", text("向量模型实例"), "rerankModelInstanceId", text("重排模型实例，可选"),
                     "scope", Map.of("type", "string", "enum", List.of("SHARED", "WORKSPACE", "PROJECT"), "description", "可见范围，默认 WORKSPACE"),
                     "workspaceId", text("工作空间，默认 default"), "projectCode", text("项目编码，范围为 PROJECT 时必填")),
-                    List.of("code", "name", "embeddingModelInstanceId", "llmModelInstanceId"), false),
+                    List.of("code", "name", "embeddingModelInstanceId"), false),
             new Tool("reachai_knowledge_retrieval_test", "在可读的知识库里做一次检索测试，返回命中的切片与得分；默认不记入命中统计。",
                     PlatformPermissions.KNOWLEDGE_READ, Map.of("query", text("检索问题"), "knowledgeBaseCodes", Map.of("type", "array", "minItems", 1, "maxItems", 20,
                             "items", Map.of("type", "string"), "description", "知识库编码"), "topK", integer("返回条数，1–50"),
@@ -121,18 +120,17 @@ final class McpPlatformKnowledgeTools {
             new Tool("reachai_business_index_search", "在业务索引内检索；需要全局知识读取权限。",
                     PlatformPermissions.KNOWLEDGE_READ, Map.of("indexCode", text("业务索引编码"), "query", text("搜索内容"),
                     "topK", integer("返回数量，1–100"), "scoreThreshold", Map.of("type", "number", "minimum", 0, "maximum", 1),
-                    "filters", Map.of("type", "object", "description", "标量字段到允许值数组的映射"),
-                    "includeAttachmentMatch", Map.of("type", "boolean")), List.of("indexCode", "query")),
+                    "filters", Map.of("type", "object", "description", "标量字段到允许值数组的映射")), List.of("indexCode", "query")),
             new Tool("reachai_business_index_create", "新建业务索引（空索引，记录由业务系统推送），与页面上的「新建」相同；需要全局知识写入权限。结果未知时先读取业务索引列表，不要直接再次创建。",
                     PlatformPermissions.KNOWLEDGE_WRITE, Map.of("index", Map.of("type", "object", "description",
-                    "indexCode、indexName、sourceSystem、textTemplate、fieldSchema（JSON 字符串）、embeddingModelInstanceId、dimension、chunkSize、chunkOverlap、splitType、remark、projectId、projectCode")),
+                    "indexCode、indexName、sourceSystem、textTemplate、fieldSchema（JSON 字符串）、embeddingModelInstanceId、dimension、remark、projectCode、tenantId、agentReferenceEnabled、resolverCapabilityKey")),
                     List.of("index"), false),
             new Tool("reachai_business_index_rebuild", "按当前定义重建业务索引的向量，与页面上的「重建」相同；需要全局知识写入权限。结果未知时先读取统计。",
                     PlatformPermissions.KNOWLEDGE_WRITE, Map.of("indexCode", text("业务索引编码")), List.of("indexCode"), false),
             new Tool("reachai_business_index_request_change", "申请本人审核一次业务索引修改或删除：修改会改变检索它的 Agent 看到的内容，删除会移除全部记录且不能恢复，所以要本人批准。修改时 fields 只传要改的字段。",
                     PlatformPermissions.KNOWLEDGE_WRITE, Map.of("operation", Map.of("type", "string", "enum", List.of("UPDATE", "DELETE"), "description", "操作"),
                     "indexCode", text("业务索引编码"),
-                    "fields", Map.of("type", "object", "description", "indexName、sourceSystem、textTemplate、fieldSchema、embeddingModelInstanceId、dimension、chunkSize、chunkOverlap、splitType、remark 中要改的字段；删除时不传"),
+                    "fields", Map.of("type", "object", "description", "indexName、sourceSystem、textTemplate、fieldSchema、embeddingModelInstanceId、dimension、remark、agentReferenceEnabled、resolverCapabilityKey 中要改的字段；删除时不传"),
                     "invocationId", text("本次申请的小写 UUID")), List.of("operation", "indexCode", "invocationId"), false),
             new Tool("reachai_business_index_execute_approved_change", "执行本人已批准的一次业务索引修改或删除；索引定义已被改动时拒绝。结果未知时查询原审批并重新读取业务索引，不新建申请重试。",
                     PlatformPermissions.KNOWLEDGE_WRITE, Map.of("approvalId", text("已批准的审批标识")), List.of("approvalId"), false)
@@ -184,7 +182,7 @@ final class McpPlatformKnowledgeTools {
                         boundedInt(arguments, "chunkSize", 500, 4000), nonNegativeInt(arguments, "chunkOverlap", 50));
             case "reachai_knowledge_base_create" -> {
                     Map<String, Object> fields = new LinkedHashMap<>();
-                    for (String field : List.of("code", "name", "description", "embeddingModelInstanceId", "llmModelInstanceId",
+                    for (String field : List.of("code", "name", "description", "embeddingModelInstanceId",
                             "rerankModelInstanceId", "workspaceId", "projectCode")) {
                         String value = optionalText(arguments, field);
                         if (value != null) fields.put(field, value);
@@ -351,8 +349,8 @@ final class McpPlatformKnowledgeTools {
             }
             body.put("filters", safeFilters);
         }
-        Boolean include = optionalBoolean(args, "includeAttachmentMatch");
-        if (include != null) body.put("includeAttachmentMatch", include);
+        // includeAttachmentMatch retired with attachment subsystem
+
         return body;
     }
 }

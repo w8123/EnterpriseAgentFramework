@@ -1,6 +1,6 @@
 <template>
-  <main class="agent-debug-page density-comfortable">
-    <PageHeader
+  <main class="agent-debug-page density-comfortable" :class="{ embedded }">
+    <PageHeader v-if="!embedded"
       class="agent-debug-header"
       variant="entity"
       domain="agent"
@@ -27,6 +27,12 @@
           <el-radio-button value="active">线上 v{{ activeDebugConfig.versionNo }}</el-radio-button>
         </el-radio-group>
         <StatusTag v-else :label="debugTargetLabel" :tone="debugTargetTone" />
+        <StatusTag v-if="debugSandboxActive" label="沙箱已启用" tone="info" />
+      </template>
+      <template v-if="canInspectSandbox" #actions>
+        <el-button size="small" data-testid="agent-debug-sandbox-records" @click="openSandboxRecords">
+          沙箱记录
+        </el-button>
       </template>
       <template #meta>
         <div class="agent-header-meta">
@@ -48,13 +54,39 @@
       </template>
     </PageHeader>
 
+    <template v-if="embedded">
+      <div class="embedded-target">
+        <el-radio-group
+          v-if="activeDebugConfig && draftDebugConfig"
+          v-model="debugTarget"
+          class="debug-target-switch"
+          size="small"
+          aria-label="选择调试的配置版本"
+          :disabled="isConversationBusy"
+          @change="handleDebugTargetChange"
+        >
+          <el-radio-button value="draft">草稿 v{{ draftDebugConfig.versionNo }}</el-radio-button>
+          <el-radio-button value="active">线上 v{{ activeDebugConfig.versionNo }}</el-radio-button>
+        </el-radio-group>
+        <StatusTag v-else :label="debugTargetLabel" :tone="debugTargetTone" />
+        <StatusTag v-if="debugSandboxActive" label="沙箱已启用" tone="info" />
+        <el-button v-if="canInspectSandbox" link @click="openSandboxRecords">沙箱记录</el-button>
+      </div>
+      <div class="embedded-target">
+        <el-radio-group v-model="inspecting" size="small" aria-label="调试视图">
+          <el-radio-button :value="false">对话</el-radio-button>
+          <el-radio-button :value="true">本轮执行</el-radio-button>
+        </el-radio-group>
+        <el-button v-if="sessionId" link :icon="CopyDocument" @click="copySessionId">复制会话 ID</el-button>
+      </div>
+    </template>
     <section
       ref="debugBodyRef"
       class="debug-body"
       :class="{ 'is-resizing': resizing }"
       :style="{ '--insight-width': `${insightWidth}px` }"
     >
-      <main class="chat-panel glass-surface-panel">
+      <main v-show="!embedded || !inspecting" class="chat-panel glass-surface-panel">
         <div class="chat-toolbar">
           <div class="toolbar-title">
             <el-icon><ChatDotRound /></el-icon>
@@ -146,6 +178,12 @@
                   @keydown="handleKeydown"
                 />
                 <div class="input-actions">
+                  <el-checkbox
+                    v-if="canRequestDelegation"
+                    v-model="requestDelegation"
+                    :disabled="isConversationBusy"
+                    title="仅请求本轮使用已配置的外部执行器，仍需通过平台授权和 Agent 规划"
+                  >请求委派（仅本轮）</el-checkbox>
                   <span class="input-hint"><kbd>Ctrl</kbd><b>+</b><kbd>Enter</kbd><em>发送</em></span>
                   <el-button
                     class="send-button"
@@ -153,7 +191,7 @@
                     type="primary"
                     native-type="submit"
                     :loading="isConversationBusy"
-                    :disabled="isConversationBusy || !inputMessage.trim()"
+                    :disabled="isConversationBusy || !inputMessage.trim() || (embedded && !debugConfig)"
                   >
                     {{ isConversationBusy ? '思考中' : '发送' }}
                   </el-button>
@@ -165,6 +203,7 @@
       </main>
 
       <div
+        v-if="!embedded"
         class="workbench-resizer"
         role="separator"
         aria-label="调整对话与本轮执行面板宽度"
@@ -187,7 +226,7 @@
         </span>
       </div>
 
-      <aside class="detail-panel glass-surface-panel">
+      <aside v-show="!embedded || inspecting" class="detail-panel glass-surface-panel">
         <div class="detail-header">
           <div>
             <span class="toolbar-label">本轮执行</span>
@@ -266,7 +305,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -304,11 +343,16 @@ import {
 } from '@/conversation'
 import prismAvatarUrl from '@/conversation/assets/agent-prism.webp'
 import { LiquidGlassTabs } from '@/components/common/liquid-glass'
+import { hasGlobalPlatformPermission } from '@/composables/useSandboxOptions'
+import { PLATFORM_PERMISSION_ADMIN } from '@/auth/platformAccess'
 import AgentDebugApprovalPanel from './debug/AgentDebugApprovalPanel.vue'
 import AgentDebugExecutionPanel from './debug/AgentDebugExecutionPanel.vue'
 import AgentDebugTraceDrawer from './debug/AgentDebugTraceDrawer.vue'
 import { formatStepName, type ExecutionPhase, type RawResponseMode, type StepState } from './debug/agentDebugFormat'
 
+const { embedded = false } = defineProps<{ embedded?: boolean }>()
+const emit = defineEmits<{ busy: [value: boolean] }>()
+const inspecting = ref(false)
 const route = useRoute()
 const router = useRouter()
 const agentId = route.params.id as string
@@ -348,6 +392,8 @@ const hasStreamedAnswer = ref(false)
 
 let turnStartedAt = 0
 let resizingActive = false
+let traceDetailReqSeq = 0
+let configVersionsReqSeq = 0
 
 const configVersions = ref<AgentConfigVersion[]>([])
 const activeDebugConfig = computed(() => configVersions.value.find((item) => item.status === 'ACTIVE') || null)
@@ -357,6 +403,18 @@ const debugTarget = ref<'draft' | 'active'>(route.query.config === 'active' ? 'a
 const debugConfig = computed(() => {
   if (debugTarget.value === 'draft' && draftDebugConfig.value) return draftDebugConfig.value
   return activeDebugConfig.value || draftDebugConfig.value
+})
+const requestDelegation = ref(false)
+const canRequestDelegation = computed(() => {
+  const config = debugConfig.value
+  if (config?.status !== 'ACTIVE' || !config.configJson) return false
+  try {
+    const policy = JSON.parse(config.configJson)?.managedExecutor
+    return policy?.enabled === true && Array.isArray(policy.allowedTools)
+      && policy.allowedTools.includes('managed_executor.start')
+  } catch {
+    return false
+  }
 })
 const debugTargetLabel = computed(() => {
   const config = debugConfig.value
@@ -374,6 +432,25 @@ const debugTargetHint = computed(() => {
     ? '正在调试未发布的草稿，业务用户仍在使用线上版本'
     : '正在调试线上版本'
 })
+
+const canInspectSandbox = computed(() => hasGlobalPlatformPermission(PLATFORM_PERMISSION_ADMIN))
+const debugSandboxActive = computed(() => {
+  const config = debugConfig.value
+  if (!config) return false
+  if (config.sandbox) return Boolean(config.sandbox.enabled)
+  return Boolean(config.skills?.some(item => item.enabled !== false && item.scriptPolicy === 'SANDBOX_REVIEWED'))
+})
+
+function openSandboxRecords() {
+  const slugOrId = agent.value?.keySlug?.trim() || agentId
+  router.push({
+    path: '/sandbox',
+    query: {
+      tab: 'tasks',
+      ...(slugOrId ? { keyword: `agent/${slugOrId}` } : {}),
+    },
+  })
+}
 
 const transport = createAgentDebugTransport({
   agentId,
@@ -811,18 +888,23 @@ function extractToolCalls(result: AgentResult) {
 
 async function openTrace(traceId?: string) {
   if (!traceId) return
+  const seq = ++traceDetailReqSeq
   activeTraceId.value = traceId
   traceNodes.value = []
   traceLoading.value = true
   traceDrawerVisible.value = true
   try {
     const { data } = await getTraceDetail(traceId)
+    if (seq !== traceDetailReqSeq || activeTraceId.value !== traceId) return
     traceNodes.value = data.nodes || []
   } catch {
+    if (seq !== traceDetailReqSeq || activeTraceId.value !== traceId) return
     traceNodes.value = []
     ElMessage.error('加载 Trace 失败')
   } finally {
-    traceLoading.value = false
+    if (seq === traceDetailReqSeq) {
+      traceLoading.value = false
+    }
   }
 }
 
@@ -855,16 +937,21 @@ async function loadAgent() {
 }
 
 async function loadConfigVersions() {
+  const targetAgentId = String(route.params.id || agentId)
+  const seq = ++configVersionsReqSeq
   try {
-    const { data } = await listAgentConfigVersions(agentId)
+    const { data } = await listAgentConfigVersions(targetAgentId)
+    if (seq !== configVersionsReqSeq || String(route.params.id || agentId) !== targetAgentId) return
     configVersions.value = Array.isArray(data) ? data : []
   } catch {
+    if (seq !== configVersionsReqSeq || String(route.params.id || agentId) !== targetAgentId) return
     configVersions.value = []
   }
 }
 
 /** 换配置版本后开新会话，避免一段对话里混用两套配置。 */
 async function handleDebugTargetChange() {
+  requestDelegation.value = false
   if (!sessionId.value && !conversationSnapshot.value.messages.length) return
   await handleClearSession()
 }
@@ -890,10 +977,12 @@ function handleKeydown(event: KeyboardEvent) {
 
 async function handleSend() {
   const message = inputMessage.value.trim()
-  if (!message || isConversationBusy.value) return
+  if (!message || isConversationBusy.value || (embedded && !debugConfig)) return
   inputMessage.value = ''
   beginTurnShellReset()
-  await controller.send(message)
+  const requested = canRequestDelegation.value && requestDelegation.value
+  requestDelegation.value = false
+  await controller.send(requested ? { message, managedExecutorRequested: true } : message)
 }
 
 async function handleInteractionSubmit(
@@ -930,6 +1019,7 @@ async function handlePendingApprovalAction(
 
 async function handleClearSession() {
   if (isConversationBusy.value) return
+  requestDelegation.value = false
   try {
     await controller.clearSession()
     liveSteps.value = []
@@ -1017,6 +1107,8 @@ function handleWindowResize() {
   insightWidth.value = constrainInsightWidth(insightWidth.value)
 }
 
+watch(isConversationBusy, busy => emit('busy', busy))
+
 onMounted(() => {
   loadAgent()
   loadConfigVersions()
@@ -1026,6 +1118,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  traceDetailReqSeq += 1
+  configVersionsReqSeq += 1
   controller.dispose()
   window.removeEventListener('resize', handleWindowResize)
 })
@@ -1409,6 +1503,7 @@ onBeforeUnmount(() => {
 
 .input-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
@@ -1856,5 +1951,16 @@ onBeforeUnmount(() => {
   .chat-conversation :deep(.reachai-message-list) {
       scroll-behavior: auto;
     }
+}
+.agent-debug-page.embedded {
+  flex:1; min-height:0; padding:0; gap:10px; overflow:hidden;
+  .debug-body { display:flex; min-height:0; overflow:hidden; }
+  .chat-panel, .detail-panel { flex:1; min-height:0; width:100%; box-shadow:none; }
+  .chat-empty { min-height:165px; padding:12px; }
+  .chat-empty p, .input-hint, .toolbar-title { display:none; }
+  .input-actions { flex-wrap:wrap; }
+  .chat-toolbar { justify-content:flex-end; }
+  .embedded-target { display:flex; align-items:center; gap:6px; justify-content:space-between; flex-wrap:wrap; }
+  .detail-header { flex-wrap:wrap; }
 }
 </style>

@@ -11,16 +11,21 @@ export interface AcceptanceCommandV1 {
   timeoutMs: number;
 }
 
+export type ManagedExecutorProvider = 'CODEX' | 'OPENCODE' | 'DEEPSEEK_HARNESS' | 'ANTIGRAVITY';
+
 export interface ManagedExecutorJobConfigV1 {
   schema: typeof MANAGED_EXECUTOR_JOB_SCHEMA;
   executionId: string;
   workspaceRoot: string;
   objectiveFile: string;
   outputDirectory: string;
+  executorProvider?: ManagedExecutorProvider;
   sandboxProfile: ManagedSandboxProfile;
   acceptanceCommands: AcceptanceCommandV1[];
   model?: string;
   codexBinary?: string;
+  openCodeBinary?: string;
+  modelRelayBaseUrl?: string;
   maxWallTimeMs: number;
   approvalTimeoutMs: number;
 }
@@ -54,10 +59,13 @@ export async function loadManagedExecutorJob(configPathInput: string): Promise<L
     'workspaceRoot',
     'objectiveFile',
     'outputDirectory',
+    'executorProvider',
     'sandboxProfile',
     'acceptanceCommands',
     'model',
     'codexBinary',
+    'openCodeBinary',
+    'modelRelayBaseUrl',
     'maxWallTimeMs',
     'approvalTimeoutMs',
   ]), 'job config');
@@ -88,6 +96,14 @@ export async function loadManagedExecutorJob(configPathInput: string): Promise<L
     throw new Error('outputDirectory must be outside workspaceRoot');
   }
 
+  const executorProviderRaw = optionalText(raw.executorProvider, 'executorProvider', 32);
+  const executorProvider: ManagedExecutorProvider = executorProviderRaw
+    ? (executorProviderRaw === 'CODEX' || executorProviderRaw === 'OPENCODE'
+      || executorProviderRaw === 'DEEPSEEK_HARNESS' || executorProviderRaw === 'ANTIGRAVITY'
+      ? executorProviderRaw
+      : (() => { throw new Error('Unsupported executorProvider'); })())
+    : 'CODEX';
+
   const sandboxProfile = requiredText(raw.sandboxProfile, 'sandboxProfile', 64);
   if (sandboxProfile !== 'ANALYZE_READONLY' && sandboxProfile !== 'WORKSPACE_PATCH') {
     throw new Error('Unsupported sandboxProfile');
@@ -96,6 +112,8 @@ export async function loadManagedExecutorJob(configPathInput: string): Promise<L
   const acceptanceCommands = parseAcceptanceCommands(raw.acceptanceCommands);
   const model = optionalText(raw.model, 'model', 256);
   const codexBinary = optionalText(raw.codexBinary, 'codexBinary', 1_024);
+  const openCodeBinary = optionalText(raw.openCodeBinary, 'openCodeBinary', 1_024);
+  const modelRelayBaseUrl = optionalText(raw.modelRelayBaseUrl, 'modelRelayBaseUrl', 2_048);
 
   return {
     schema: MANAGED_EXECUTOR_JOB_SCHEMA,
@@ -104,6 +122,7 @@ export async function loadManagedExecutorJob(configPathInput: string): Promise<L
     workspaceRoot,
     objectiveFile,
     outputDirectory,
+    executorProvider,
     sandboxProfile,
     acceptanceCommands,
     maxWallTimeMs: boundedInteger(raw.maxWallTimeMs, 'maxWallTimeMs', 30 * 60_000, 1_000, 4 * 60 * 60_000),
@@ -111,6 +130,8 @@ export async function loadManagedExecutorJob(configPathInput: string): Promise<L
     objective,
     ...(model ? { model } : {}),
     ...(codexBinary ? { codexBinary } : {}),
+    ...(openCodeBinary ? { openCodeBinary } : {}),
+    ...(modelRelayBaseUrl ? { modelRelayBaseUrl } : {}),
   };
 }
 

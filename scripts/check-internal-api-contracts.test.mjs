@@ -62,6 +62,83 @@ assert.notStrictEqual(undocumentedEndpointResult.status, 0, undocumentedEndpoint
 assert.match(undocumentedEndpointResult.stderr, /undocumented internal API/)
 assert.match(undocumentedEndpointResult.stderr, /GET \/internal\/runtime\/health/)
 
+// Verify class-level @RequestMapping("/internal/...") + leading-slash @GetMapping("/foo") AND bare @GetMapping without Feign duplication,
+// as well as knowledge/model service internal prefixes and constant-concatenation paths.
+const prefixJoinUndocRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-internal-contract-prefix-join-'))
+write(prefixJoinUndocRoot, 'reachai-capability-service/src/main/java/com/enterprise/ai/capability/internal/HttpApiCatalogInternalController.java', `
+package com.enterprise.ai.capability.internal;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/internal/capability/http-apis")
+class HttpApiCatalogInternalController {
+    @GetMapping
+    Object list() { return null; }
+
+    @GetMapping("/{id}")
+    Object detail() { return null; }
+}
+`)
+write(prefixJoinUndocRoot, 'reachai-knowledge-service/src/main/java/com/enterprise/ai/internal/KnowledgeConsoleInternalController.java', `
+package com.enterprise.ai.internal;
+
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/internal/knowledge/console")
+class KnowledgeConsoleInternalController {
+    public static final String SUB_PATH = "/read";
+
+    @PostMapping("/catalog" + SUB_PATH)
+    Object read() { return null; }
+}
+`)
+write(prefixJoinUndocRoot, 'docs/contracts/internal-apis.md', `
+# Internal API Contracts
+
+| Contract | Owner service | Consumers | Purpose |
+| --- | --- | --- | --- |
+`)
+
+const prefixJoinUndocResult = run(prefixJoinUndocRoot)
+assert.notStrictEqual(prefixJoinUndocResult.status, 0, prefixJoinUndocResult.stderr || prefixJoinUndocResult.stdout)
+assert.match(prefixJoinUndocResult.stderr, /GET \/internal\/capability\/http-apis\b/)
+assert.match(prefixJoinUndocResult.stderr, /GET \/internal\/capability\/http-apis\/\{id\}/)
+assert.match(prefixJoinUndocResult.stderr, /POST \/internal\/knowledge\/console\/catalog\/read/)
+
+// Verify stale/retired documented routes are rejected.
+const staleContractRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-internal-contract-stale-'))
+write(staleContractRoot, 'reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/internal/RuntimeHealthController.java', `
+package com.enterprise.ai.runtime.internal;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class RuntimeHealthController {
+    @GetMapping("/internal/runtime/health")
+    Object health() { return null; }
+}
+`)
+write(staleContractRoot, 'docs/contracts/internal-apis.md', `
+# Internal API Contracts
+
+| Contract | Owner service | Consumers | Purpose |
+| --- | --- | --- | --- |
+| \`GET /internal/runtime/health\` | \`reachai-runtime-service\` | \`reachai-control-service\` | Live route |
+| \`GET /internal/capability/business-methods/summary\` | \`reachai-capability-service\` | \`reachai-control-service\` | Retired route |
+`)
+
+const staleContractResult = run(staleContractRoot)
+assert.notStrictEqual(staleContractResult.status, 0, staleContractResult.stderr || staleContractResult.stdout)
+assert.match(staleContractResult.stderr, /stale internal API contract/)
+assert.match(staleContractResult.stderr, /GET \/internal\/capability\/business-methods\/summary/)
+
 const frontendLeakRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reachai-internal-contract-frontend-leak-'))
 write(frontendLeakRoot, 'reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/internal/RuntimeHealthController.java', `
 package com.enterprise.ai.runtime.internal;
@@ -108,16 +185,21 @@ class RuntimeToolCallLogInternalController {
     Object recent() { return null; }
 }
 `)
-write(allowedRoot, 'reachai-capability-service/src/main/java/com/enterprise/ai/capability/client/runtime/CapabilityRuntimeTraceClient.java', `
-package com.enterprise.ai.capability.client.runtime;
+write(allowedRoot, 'reachai-model-service/src/main/java/com/enterprise/ai/model/internal/ModelInstanceInternalController.java', `
+package com.enterprise.ai.model.internal;
 
-import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
-@FeignClient(name = "reachai-runtime-trace", url = "\${services.runtime-service.url:http://localhost:18604}")
-interface CapabilityRuntimeTraceClient {
-    @GetMapping("/internal/runtime/tool-call-logs/recent")
-    Object recent();
+@RestController
+@RequestMapping("/internal/model/instances")
+class ModelInstanceInternalController {
+    @GetMapping
+    Object list() { return null; }
+
+    @GetMapping("/{id}")
+    Object detail() { return null; }
 }
 `)
 write(allowedRoot, 'docs/contracts/internal-apis.md', `
@@ -126,6 +208,7 @@ write(allowedRoot, 'docs/contracts/internal-apis.md', `
 | Contract | Owner service | Consumers | Purpose | Frontend callable |
 | --- | --- | --- | --- | --- |
 | \`GET /internal/runtime/tool-call-logs/recent\` | \`reachai-runtime-service\` | \`reachai-capability-service\` | Capability reads recent Runtime tool-call logs through Runtime owner boundary. | No |
+| \`GET /internal/model/instances\`, \`GET /internal/model/instances/{id}\` | \`reachai-model-service\` | \`reachai-control-service\` | Model instances internal read. | No |
 `)
 write(allowedRoot, 'ai-admin-front/src/api/control.ts', `
 export function publicHealth() {
@@ -135,3 +218,4 @@ export function publicHealth() {
 
 const allowedResult = run(allowedRoot)
 assert.strictEqual(allowedResult.status, 0, allowedResult.stderr || allowedResult.stdout)
+console.log('internal API contract checker tests passed')

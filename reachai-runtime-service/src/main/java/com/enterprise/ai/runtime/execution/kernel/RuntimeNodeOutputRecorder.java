@@ -58,7 +58,9 @@ final class RuntimeNodeOutputRecorder {
                 text(mapValue(config.get("interactionConfig")) == null
                         ? null : mapValue(config.get("interactionConfig")).get("outputAlias")),
                 text(mapValue(config.get("pageActionConfig")) == null
-                        ? null : mapValue(config.get("pageActionConfig")).get("outputAlias")));
+                        ? null : mapValue(config.get("pageActionConfig")).get("outputAlias")),
+                text(mapValue(config.get("skillConfig")) == null
+                        ? null : mapValue(config.get("skillConfig")).get("outputAlias")));
     }
 
     private static Object structuredOutput(RuntimeGraphSpecExecutionResult result, String answer) {

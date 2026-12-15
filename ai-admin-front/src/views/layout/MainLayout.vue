@@ -17,6 +17,7 @@
         <MobileTopBar v-if="isMobileShell" :display-name="mobileDisplayName" :im-client="imClient" />
         <div v-else-if="!isStudioPage && !hideBreadcrumb" class="breadcrumb-rail">
           <AppBreadcrumb />
+          <div v-if="route.meta.breadcrumbActions" id="breadcrumb-actions" />
         </div>
 
         <el-main ref="mainContent" class="main-content">
@@ -88,6 +89,7 @@ const layoutMode = computed<LayoutMode>(
 const isStudioPage = computed(() => layoutMode.value === 'studio')
 const { isSidebarCollapsed, isNarrowViewport, toggleSidebar } = useResponsiveSidebar({
   // 窄屏（≤768px）默认收起侧栏；个别页面可用 compactSidebarOnNarrow: false 退出。
+  compactByDefault: () => route.meta.compactSidebar === true,
   compactOnNarrow: () => route.meta.compactSidebarOnNarrow !== false,
   collapsedPreference: () => appStore.sidebarCollapsed,
   togglePreference: () => appStore.toggleSidebar(),
@@ -148,6 +150,8 @@ const hideBreadcrumb = computed(() => Boolean(route.meta.hideBreadcrumb))
     var(--layout-sidebar-inset-block) var(--layout-sidebar-inset-start);
   transition: width var(--motion-duration-normal) var(--motion-easing-standard);
 }
+
+#breadcrumb-actions { margin-left: auto; min-width: 0; }
 
 .breadcrumb-rail {
   flex: 0 0 auto;

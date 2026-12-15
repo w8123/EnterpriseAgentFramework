@@ -280,6 +280,7 @@ return [
         same(true, $markerSeen, 'marker written before request');
         same('enroll-1', $transport->requests[0]['headers']['X-ReachAI-Registry-Enrollment-Token'], 'token header');
         same(null, $transport->lastJson()['appKey'], 'no app key on enrollment');
+        same(['https://erp.example.com'], $transport->lastJson()['allowedOrigins'], 'allowedOrigins sent on register');
         check(!is_file($dir . '/reachai.cred.enrollment-pending'), 'marker cleared');
         $raw = (string) file_get_contents($dir . '/reachai.cred');
         check(strpos($raw, 'ras_new') === false && strpos($raw, 'rak_new') === false, 'credential file encrypted');

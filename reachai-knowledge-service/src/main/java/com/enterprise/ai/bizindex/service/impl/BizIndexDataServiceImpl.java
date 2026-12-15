@@ -3,9 +3,7 @@ package com.enterprise.ai.bizindex.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.enterprise.ai.bizindex.domain.dto.BizUpsertRequest;
 import com.enterprise.ai.bizindex.domain.entity.BusinessIndex;
-import com.enterprise.ai.bizindex.domain.entity.BusinessIndexAttachment;
 import com.enterprise.ai.bizindex.domain.entity.BusinessIndexRecord;
-import com.enterprise.ai.bizindex.repository.BusinessIndexAttachmentRepository;
 import com.enterprise.ai.bizindex.repository.BusinessIndexRecordRepository;
 import com.enterprise.ai.bizindex.repository.BusinessIndexRepository;
 import com.enterprise.ai.bizindex.service.BizIndexDataService;
@@ -13,376 +11,280 @@ import com.enterprise.ai.bizindex.service.BusinessIndexResolutionPolicy;
 import com.enterprise.ai.bizindex.template.TemplateEngine;
 import com.enterprise.ai.bizindex.vector.BizVectorService;
 import com.enterprise.ai.embedding.EmbeddingService;
-import com.enterprise.ai.pipeline.chunk.ChunkStrategy;
-import com.enterprise.ai.pipeline.chunk.ChunkStrategyFactory;
-import com.enterprise.ai.pipeline.document.DocumentParseRequest;
-import com.enterprise.ai.pipeline.document.DocumentParseResult;
-import com.enterprise.ai.pipeline.document.DocumentParseRouter;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.multipart.MultipartFile;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
+/**
+ * 业务索引结构化数据同步实现。
+ * 远程 Embedding 调用与 Milvus RPC 均在无数据库事务状态下批量执行，仅最终 MySQL 记录更新使用短事务。
+ */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class BizIndexDataServiceImpl implements BizIndexDataService {
+
+    private static final int BATCH_CHUNK_SIZE = 64;
 
     private final BusinessIndexRepository indexRepository;
     private final BusinessIndexRecordRepository recordRepository;
-    private final BusinessIndexAttachmentRepository attachmentRepository;
     private final BizVectorService bizVectorService;
     private final EmbeddingService embeddingService;
     private final TemplateEngine templateEngine;
-    private final DocumentParseRouter documentParseRouter;
-    private final ChunkStrategyFactory chunkStrategyFactory;
     private final ObjectMapper objectMapper;
+    @Nullable
+    private final TransactionTemplate transactionTemplate;
+
+    @Autowired
+    public BizIndexDataServiceImpl(BusinessIndexRepository indexRepository,
+                                   BusinessIndexRecordRepository recordRepository,
+                                   BizVectorService bizVectorService,
+                                   EmbeddingService embeddingService,
+                                   TemplateEngine templateEngine,
+                                   ObjectMapper objectMapper,
+                                   @Nullable PlatformTransactionManager transactionManager) {
+        this.indexRepository = indexRepository;
+        this.recordRepository = recordRepository;
+        this.bizVectorService = bizVectorService;
+        this.embeddingService = embeddingService;
+        this.templateEngine = templateEngine;
+        this.objectMapper = objectMapper;
+        this.transactionTemplate = transactionManager == null ? null : new TransactionTemplate(transactionManager);
+    }
+
+    public BizIndexDataServiceImpl(BusinessIndexRepository indexRepository,
+                                   BusinessIndexRecordRepository recordRepository,
+                                   BizVectorService bizVectorService,
+                                   EmbeddingService embeddingService,
+                                   TemplateEngine templateEngine,
+                                   ObjectMapper objectMapper) {
+        this(indexRepository, recordRepository, bizVectorService, embeddingService, templateEngine, objectMapper, null);
+    }
 
     @Override
-    @Transactional
-    public void upsert(String indexCode, BizUpsertRequest request, List<MultipartFile> attachments) {
+    public void upsert(String indexCode, BizUpsertRequest request) {
         BusinessIndex index = getIndexOrThrow(indexCode);
-        upsert(index, request, attachments);
+        upsertBatchInternal(index, request == null ? List.of() : List.of(request));
     }
 
     @Override
-    @Transactional
     public void upsertForProject(String projectCode, String indexCode, BizUpsertRequest request) {
-        upsert(getProjectIndexOrThrow(projectCode, indexCode), request, null);
-    }
-
-    private void upsert(BusinessIndex index,
-                        BizUpsertRequest request,
-                        List<MultipartFile> attachments) {
-        String indexCode = index.getIndexCode();
-        BusinessIndexResolutionPolicy.validateUpsert(index, request);
-
-        // 1. 使用模板渲染 searchText
-        String searchText = templateEngine.render(index.getTextTemplate(), request.getFields());
-        log.debug("模板渲染结果 [{}]: {}", request.getBizId(), searchText);
-
-        // 2. 检查是否已存在（upsert 语义）
-        BusinessIndexRecord existingRecord = recordRepository.selectOne(
-                new LambdaQueryWrapper<BusinessIndexRecord>()
-                        .eq(BusinessIndexRecord::getIndexCode, indexCode)
-                        .eq(BusinessIndexRecord::getBizId, request.getBizId()));
-
-        if (existingRecord != null) {
-            // 删除已有向量和附件数据，然后重建
-            cleanExistingData(indexCode, request.getBizId(), existingRecord.getId());
-        }
-
-        // 3. 保存索引记录到 MySQL
-        BusinessIndexRecord record = buildRecord(indexCode, request, searchText,
-                attachments != null && !attachments.isEmpty());
-        if (existingRecord != null) {
-            record.setId(existingRecord.getId());
-            recordRepository.updateById(record);
-        } else {
-            recordRepository.insert(record);
-        }
-
-        // 4. 主记录向量化并存入 Milvus
-        String mainVectorId = UUID.randomUUID().toString();
-        List<Float> mainVector = embeddingService.embed(requireEmbeddingModelInstanceId(index), searchText);
-
-        bizVectorService.insert(indexCode,
-                List.of(mainVectorId),
-                List.of(request.getBizId()),
-                List.of("FIELD"),
-                List.of(truncateContent(searchText)),
-                List.of(nullToEmpty(request.getOwnerUserId())),
-                List.of(nullToEmpty(request.getOwnerOrgId())),
-                List.of(nullToEmpty(request.getBizType())),
-                List.of(""),
-                List.of(mainVector));
-
-        record.setVectorId(mainVectorId);
-        recordRepository.updateById(record);
-
-        // 5. 处理附件
-        if (attachments != null && !attachments.isEmpty()) {
-            processAttachments(index, record, request, attachments);
-        }
-
-        log.info("业务数据 [{}/{}] upsert 完成", indexCode, request.getBizId());
+        BusinessIndex index = getProjectIndexOrThrow(projectCode, indexCode);
+        upsertBatchInternal(index, request == null ? List.of() : List.of(request));
     }
 
     @Override
-    @Transactional
     public void batchUpsert(String indexCode, List<BizUpsertRequest> items) {
-        getIndexOrThrow(indexCode);
-
-        for (BizUpsertRequest item : items) {
-            // 批量场景不含附件，复用 upsert 逻辑
-            upsert(indexCode, item, null);
-        }
-
-        log.info("业务数据批量推送完成 [{}], 共 {} 条", indexCode, items.size());
+        BusinessIndex index = getIndexOrThrow(indexCode);
+        upsertBatchInternal(index, items);
+        log.info("业务数据批量推送完成 [{}], 共 {} 条", indexCode, items == null ? 0 : items.size());
     }
 
     @Override
-    @Transactional
     public void batchUpsertForProject(String projectCode, String indexCode, List<BizUpsertRequest> items) {
         BusinessIndex index = getProjectIndexOrThrow(projectCode, indexCode);
-        for (BizUpsertRequest item : items) {
-            upsert(index, item, null);
-        }
-        log.info("项目业务数据批量推送完成 [{}/{}], 共 {} 条", projectCode, indexCode, items.size());
+        upsertBatchInternal(index, items);
+        log.info("项目业务数据批量推送完成 [{}/{}], 共 {} 条", projectCode, indexCode, items == null ? 0 : items.size());
     }
 
     @Override
-    @Transactional
     public void deleteRecord(String indexCode, String bizId) {
-        deleteRecord(getIndexOrThrow(indexCode), bizId);
+        deleteRecordInternal(getIndexOrThrow(indexCode), bizId);
     }
 
     @Override
-    @Transactional
     public void deleteRecordForProject(String projectCode, String indexCode, String bizId) {
-        deleteRecord(getProjectIndexOrThrow(projectCode, indexCode), bizId);
-    }
-
-    private void deleteRecord(BusinessIndex index, String bizId) {
-        String indexCode = index.getIndexCode();
-
-        BusinessIndexRecord record = recordRepository.selectOne(
-                new LambdaQueryWrapper<BusinessIndexRecord>()
-                        .eq(BusinessIndexRecord::getIndexCode, indexCode)
-                        .eq(BusinessIndexRecord::getBizId, bizId));
-
-        if (record == null) {
-            throw new IllegalArgumentException("记录不存在: " + indexCode + "/" + bizId);
-        }
-
-        cleanExistingData(indexCode, bizId, record.getId());
-        recordRepository.deleteById(record.getId());
-
-        log.info("业务数据 [{}/{}] 已删除", indexCode, bizId);
+        deleteRecordInternal(getProjectIndexOrThrow(projectCode, indexCode), bizId);
     }
 
     @Override
-    @Transactional
     public void rebuild(String indexCode) {
         BusinessIndex index = getIndexOrThrow(indexCode);
-
         List<BusinessIndexRecord> records = recordRepository.selectList(
                 new LambdaQueryWrapper<BusinessIndexRecord>()
                         .eq(BusinessIndexRecord::getIndexCode, indexCode)
-                        .eq(BusinessIndexRecord::getStatus, "ACTIVE"));
+                        .orderByAsc(BusinessIndexRecord::getId));
 
         if (records.isEmpty()) {
             log.info("索引 [{}] 无记录需要重建", indexCode);
             return;
         }
 
-        log.info("开始重建索引 [{}], 共 {} 条记录", indexCode, records.size());
+        String modelInstanceId = requireEmbeddingModelInstanceId(index);
+        if (index.getDimension() != null && index.getDimension() > 0) {
+            bizVectorService.ensureCollection(indexCode, index.getDimension());
+        }
 
-        for (BusinessIndexRecord record : records) {
-            try {
-                // 用最新模板重新渲染
+        log.info("开始重建索引 [{}], 共 {} 条记录", indexCode, records.size());
+        for (int start = 0; start < records.size(); start += BATCH_CHUNK_SIZE) {
+            List<BusinessIndexRecord> slice = records.subList(start, Math.min(start + BATCH_CHUNK_SIZE, records.size()));
+            List<String> renderedTexts = new ArrayList<>(slice.size());
+            List<String> vectorIds = new ArrayList<>(slice.size());
+            List<String> bizIds = new ArrayList<>(slice.size());
+            List<String> ownerUserIds = new ArrayList<>(slice.size());
+            List<String> ownerOrgIds = new ArrayList<>(slice.size());
+            List<String> bizTypes = new ArrayList<>(slice.size());
+
+            for (BusinessIndexRecord record : slice) {
                 Map<String, String> fields = parseFieldsJson(record.getFieldsJson());
                 String newSearchText = templateEngine.render(index.getTextTemplate(), fields);
-
-                // 删除旧向量
-                bizVectorService.deleteByBizId(indexCode, record.getBizId());
-
-                // 重新向量化主记录
-                String mainVectorId = UUID.randomUUID().toString();
-                List<Float> mainVector = embeddingService.embed(requireEmbeddingModelInstanceId(index), newSearchText);
-
-                bizVectorService.insert(indexCode,
-                        List.of(mainVectorId),
-                        List.of(record.getBizId()),
-                        List.of("FIELD"),
-                        List.of(truncateContent(newSearchText)),
-                        List.of(nullToEmpty(record.getOwnerUserId())),
-                        List.of(nullToEmpty(record.getOwnerOrgId())),
-                        List.of(nullToEmpty(record.getBizType())),
-                        List.of(""),
-                        List.of(mainVector));
-
-                record.setSearchText(newSearchText);
-                record.setVectorId(mainVectorId);
-                recordRepository.updateById(record);
-
-                // 重建附件向量（使用已存储的 rawText）
-                if (Boolean.TRUE.equals(record.getHasAttachment())) {
-                    rebuildAttachmentVectors(index, record);
-                }
-            } catch (Exception e) {
-                log.error("重建记录 [{}/{}] 失败: {}", indexCode, record.getBizId(), e.getMessage(), e);
-            }
-        }
-
-        log.info("索引 [{}] 重建完成", indexCode);
-    }
-
-    // ======================== 私有方法 ========================
-
-    /** 处理附件：解析 → 切分 → 向量化 → 存储 */
-    private void processAttachments(BusinessIndex index, BusinessIndexRecord record,
-                                    BizUpsertRequest request, List<MultipartFile> attachments) {
-        ChunkStrategy chunkStrategy = chunkStrategyFactory.getStrategy(
-                index.getSplitType() != null ? index.getSplitType().toLowerCase() : "fixed_length");
-
-        for (MultipartFile attachment : attachments) {
-            String fileName = attachment.getOriginalFilename();
-            if (fileName == null || fileName.isBlank()) continue;
-
-            // 解析文档
-            DocumentParseResult parsedDocument = documentParseRouter.parse(
-                    DocumentParseRequest.fromMultipartFile(attachment));
-            String rawText = parsedDocument.getNormalizedText();
-
-            if (rawText == null || rawText.isBlank()) {
-                log.warn("附件 [{}] 解析结果为空，跳过", fileName);
-                continue;
-            }
-
-            // 切分
-            List<String> chunks = chunkStrategy.split(rawText, index.getChunkSize(), index.getChunkOverlap());
-
-            // 批量向量化
-            List<List<Float>> vectors = embeddingService.embedBatch(requireEmbeddingModelInstanceId(index), chunks);
-
-            String fileType = extractFileType(fileName);
-
-            // 逐 Chunk 存储
-            List<String> vectorIds = new ArrayList<>();
-            List<String> bizIds = new ArrayList<>();
-            List<String> recordTypes = new ArrayList<>();
-            List<String> contents = new ArrayList<>();
-            List<String> ownerUserIds = new ArrayList<>();
-            List<String> ownerOrgIds = new ArrayList<>();
-            List<String> bizTypes = new ArrayList<>();
-            List<String> fileNames = new ArrayList<>();
-
-            for (int i = 0; i < chunks.size(); i++) {
-                String vectorId = UUID.randomUUID().toString();
-                vectorIds.add(vectorId);
-                bizIds.add(request.getBizId());
-                recordTypes.add("ATTACHMENT");
-                contents.add(truncateContent(chunks.get(i)));
-                ownerUserIds.add(nullToEmpty(request.getOwnerUserId()));
-                ownerOrgIds.add(nullToEmpty(request.getOwnerOrgId()));
-                bizTypes.add(nullToEmpty(request.getBizType()));
-                fileNames.add(fileName);
-
-                // 存储附件 Chunk 到 MySQL
-                BusinessIndexAttachment att = new BusinessIndexAttachment();
-                att.setIndexCode(index.getIndexCode());
-                att.setBizId(request.getBizId());
-                att.setRecordId(record.getId());
-                att.setFileName(fileName);
-                att.setFileType(fileType);
-                att.setRawText(i == 0 ? rawText : null); // 仅第一个 Chunk 存储完整原文
-                att.setChunkIndex(i);
-                att.setChunkContent(chunks.get(i));
-                att.setVectorId(vectorId);
-                att.setStatus("ACTIVE");
-                attachmentRepository.insert(att);
-            }
-
-            // 批量写入 Milvus
-            bizVectorService.insert(index.getIndexCode(),
-                    vectorIds, bizIds, recordTypes, contents,
-                    ownerUserIds, ownerOrgIds, bizTypes, fileNames, vectors);
-
-            log.info("附件 [{}] 处理完成，产生 {} 个 Chunk", fileName, chunks.size());
-        }
-    }
-
-    /** 重建附件向量（索引重建时使用已存储的 rawText） */
-    private void rebuildAttachmentVectors(BusinessIndex index, BusinessIndexRecord record) {
-        // 查出该记录下每个文件的第一个 Chunk（持有 rawText）
-        List<BusinessIndexAttachment> firstChunks = attachmentRepository.selectList(
-                new LambdaQueryWrapper<BusinessIndexAttachment>()
-                        .eq(BusinessIndexAttachment::getRecordId, record.getId())
-                        .eq(BusinessIndexAttachment::getChunkIndex, 0)
-                        .isNotNull(BusinessIndexAttachment::getRawText));
-
-        // 先清除旧附件记录
-        attachmentRepository.delete(
-                new LambdaQueryWrapper<BusinessIndexAttachment>()
-                        .eq(BusinessIndexAttachment::getRecordId, record.getId()));
-
-        ChunkStrategy chunkStrategy = chunkStrategyFactory.getStrategy(
-                index.getSplitType() != null ? index.getSplitType().toLowerCase() : "fixed_length");
-
-        for (BusinessIndexAttachment firstChunk : firstChunks) {
-            String rawText = firstChunk.getRawText();
-            List<String> chunks = chunkStrategy.split(rawText, index.getChunkSize(), index.getChunkOverlap());
-            List<List<Float>> vectors = embeddingService.embedBatch(requireEmbeddingModelInstanceId(index), chunks);
-
-            List<String> vectorIds = new ArrayList<>();
-            List<String> bizIds = new ArrayList<>();
-            List<String> recordTypes = new ArrayList<>();
-            List<String> contents = new ArrayList<>();
-            List<String> ownerUserIds = new ArrayList<>();
-            List<String> ownerOrgIds = new ArrayList<>();
-            List<String> bizTypes = new ArrayList<>();
-            List<String> fileNames = new ArrayList<>();
-
-            for (int i = 0; i < chunks.size(); i++) {
-                String vectorId = UUID.randomUUID().toString();
-                vectorIds.add(vectorId);
+                renderedTexts.add(newSearchText);
+                vectorIds.add(UUID.randomUUID().toString());
                 bizIds.add(record.getBizId());
-                recordTypes.add("ATTACHMENT");
-                contents.add(truncateContent(chunks.get(i)));
                 ownerUserIds.add(nullToEmpty(record.getOwnerUserId()));
                 ownerOrgIds.add(nullToEmpty(record.getOwnerOrgId()));
                 bizTypes.add(nullToEmpty(record.getBizType()));
-                fileNames.add(firstChunk.getFileName());
-
-                BusinessIndexAttachment att = new BusinessIndexAttachment();
-                att.setIndexCode(index.getIndexCode());
-                att.setBizId(record.getBizId());
-                att.setRecordId(record.getId());
-                att.setFileName(firstChunk.getFileName());
-                att.setFileType(firstChunk.getFileType());
-                att.setRawText(i == 0 ? rawText : null);
-                att.setChunkIndex(i);
-                att.setChunkContent(chunks.get(i));
-                att.setVectorId(vectorId);
-                att.setStatus("ACTIVE");
-                attachmentRepository.insert(att);
             }
 
-            bizVectorService.insert(index.getIndexCode(),
-                    vectorIds, bizIds, recordTypes, contents,
-                    ownerUserIds, ownerOrgIds, bizTypes, fileNames, vectors);
+            List<List<Float>> vectors = embeddingService.embedBatch(modelInstanceId, renderedTexts);
+            bizVectorService.deleteByBizIds(indexCode, bizIds);
+            bizVectorService.upsert(indexCode, vectorIds, bizIds, renderedTexts,
+                    ownerUserIds, ownerOrgIds, bizTypes, vectors);
+
+            final List<BusinessIndexRecord> sliceRef = slice;
+            runInShortTransaction(() -> {
+                for (int i = 0; i < sliceRef.size(); i++) {
+                    BusinessIndexRecord record = sliceRef.get(i);
+                    record.setSearchText(renderedTexts.get(i));
+                    record.setVectorId(vectorIds.get(i));
+                    recordRepository.updateById(record);
+                }
+            });
+        }
+        log.info("索引 [{}] 重建完成", indexCode);
+    }
+
+    private void upsertBatchInternal(BusinessIndex index, List<BizUpsertRequest> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        String indexCode = index.getIndexCode();
+        String modelInstanceId = requireEmbeddingModelInstanceId(index);
+
+        // 同一批次内对相同 bizId 取最后一条，避免唯一键冲突与重复向量写入
+        Map<String, BizUpsertRequest> deduplicated = new LinkedHashMap<>();
+        for (BizUpsertRequest item : items) {
+            BusinessIndexResolutionPolicy.validateUpsert(index, item);
+            if (item == null || item.getBizId() == null || item.getBizId().isBlank()) {
+                throw new IllegalArgumentException("业务主键不能为空");
+            }
+            deduplicated.put(item.getBizId().trim(), item);
+        }
+
+        List<BizUpsertRequest> ordered = new ArrayList<>(deduplicated.values());
+        if (index.getDimension() != null && index.getDimension() > 0) {
+            bizVectorService.ensureCollection(indexCode, index.getDimension());
+        }
+
+        for (int start = 0; start < ordered.size(); start += BATCH_CHUNK_SIZE) {
+            List<BizUpsertRequest> slice = ordered.subList(start, Math.min(start + BATCH_CHUNK_SIZE, ordered.size()));
+            List<String> searchTexts = new ArrayList<>(slice.size());
+            List<String> vectorIds = new ArrayList<>(slice.size());
+            List<String> bizIds = new ArrayList<>(slice.size());
+            List<String> ownerUserIds = new ArrayList<>(slice.size());
+            List<String> ownerOrgIds = new ArrayList<>(slice.size());
+            List<String> bizTypes = new ArrayList<>(slice.size());
+
+            for (BizUpsertRequest req : slice) {
+                String bizId = req.getBizId().trim();
+                String searchText = templateEngine.render(index.getTextTemplate(), req.getFields());
+                searchTexts.add(searchText);
+                vectorIds.add(UUID.randomUUID().toString());
+                bizIds.add(bizId);
+                ownerUserIds.add(nullToEmpty(req.getOwnerUserId()));
+                ownerOrgIds.add(nullToEmpty(req.getOwnerOrgId()));
+                bizTypes.add(nullToEmpty(req.getBizType()));
+            }
+
+            List<List<Float>> vectors = slice.size() == 1
+                    ? List.of(embeddingService.embed(modelInstanceId, searchTexts.get(0)))
+                    : embeddingService.embedBatch(modelInstanceId, searchTexts);
+
+            bizVectorService.deleteByBizIds(indexCode, bizIds);
+            bizVectorService.upsert(indexCode, vectorIds, bizIds, searchTexts,
+                    ownerUserIds, ownerOrgIds, bizTypes, vectors);
+
+            final List<BizUpsertRequest> sliceRef = slice;
+            runInShortTransaction(() -> {
+                List<BusinessIndexRecord> existingRows = recordRepository.selectList(
+                        new LambdaQueryWrapper<BusinessIndexRecord>()
+                                .eq(BusinessIndexRecord::getIndexCode, indexCode)
+                                .in(BusinessIndexRecord::getBizId, bizIds));
+                Map<String, BusinessIndexRecord> existingByBizId = new HashMap<>();
+                if (existingRows != null) {
+                    for (BusinessIndexRecord row : existingRows) {
+                        existingByBizId.put(row.getBizId(), row);
+                    }
+                }
+                for (int i = 0; i < sliceRef.size(); i++) {
+                    BizUpsertRequest req = sliceRef.get(i);
+                    String bizId = bizIds.get(i);
+                    BusinessIndexRecord record = buildRecord(indexCode, bizId, req, searchTexts.get(i), vectorIds.get(i));
+                    BusinessIndexRecord existing = existingByBizId.get(bizId);
+                    if (existing != null) {
+                        record.setId(existing.getId());
+                        recordRepository.updateById(record);
+                    } else {
+                        recordRepository.insert(record);
+                    }
+                }
+            });
         }
     }
 
-    /** 清除已有数据（Milvus 向量 + MySQL 附件记录） */
-    private void cleanExistingData(String indexCode, String bizId, Long recordId) {
+    private void deleteRecordInternal(BusinessIndex index, String bizId) {
+        String indexCode = index.getIndexCode();
+        BusinessIndexRecord record = recordRepository.selectOne(
+                new LambdaQueryWrapper<BusinessIndexRecord>()
+                        .eq(BusinessIndexRecord::getIndexCode, indexCode)
+                        .eq(BusinessIndexRecord::getBizId, bizId));
+        if (record == null) {
+            throw new IllegalArgumentException("记录不存在: " + indexCode + "/" + bizId);
+        }
+
         bizVectorService.deleteByBizId(indexCode, bizId);
-        attachmentRepository.delete(
-                new LambdaQueryWrapper<BusinessIndexAttachment>()
-                        .eq(BusinessIndexAttachment::getRecordId, recordId));
+        runInShortTransaction(() -> recordRepository.deleteById(record.getId()));
+        log.info("业务数据 [{}/{}] 已删除", indexCode, bizId);
     }
 
-    private BusinessIndexRecord buildRecord(String indexCode, BizUpsertRequest request,
-                                            String searchText, boolean hasAttachment) {
+    private void runInShortTransaction(Runnable action) {
+        if (transactionTemplate != null) {
+            transactionTemplate.executeWithoutResult(status -> action.run());
+        } else {
+            action.run();
+        }
+    }
+
+    private BusinessIndexRecord buildRecord(String indexCode,
+                                            String bizId,
+                                            BizUpsertRequest request,
+                                            String searchText,
+                                            String vectorId) {
         BusinessIndexRecord record = new BusinessIndexRecord();
         record.setIndexCode(indexCode);
-        record.setBizId(request.getBizId());
+        record.setBizId(bizId);
         record.setBizType(request.getBizType());
         record.setSearchText(searchText);
         record.setFieldsJson(toJson(request.getFields()));
         record.setMetadataJson(toJson(request.getMetadata()));
         record.setSourceVersion(request.getSourceVersion());
         record.setSourceUpdatedAt(request.getSourceUpdatedAt());
+        record.setVectorId(vectorId);
         record.setOwnerUserId(request.getOwnerUserId());
         record.setOwnerOrgId(request.getOwnerOrgId());
-        record.setHasAttachment(hasAttachment);
-        record.setStatus("ACTIVE");
         return record;
     }
 
@@ -392,29 +294,23 @@ public class BizIndexDataServiceImpl implements BizIndexDataService {
         if (index == null) {
             throw new IllegalArgumentException("索引不存在: " + indexCode);
         }
-        if (!"ACTIVE".equals(index.getStatus())) {
-            throw new IllegalArgumentException("索引已停用: " + indexCode);
-        }
         return index;
     }
 
     private BusinessIndex getProjectIndexOrThrow(String projectCode, String indexCode) {
         if (projectCode == null || projectCode.isBlank()) {
-            throw new org.springframework.web.server.ResponseStatusException(
-                    org.springframework.http.HttpStatus.FORBIDDEN,
-                    "verified project identity is required");
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "verified project identity is required");
         }
         BusinessIndex index = getIndexOrThrow(indexCode);
         if (index.getProjectCode() == null
                 || !projectCode.trim().equals(index.getProjectCode().trim())) {
-            throw new org.springframework.web.server.ResponseStatusException(
-                    org.springframework.http.HttpStatus.FORBIDDEN,
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
                     "business index does not belong to the verified project");
         }
         return index;
     }
 
-    private String requireEmbeddingModelInstanceId(BusinessIndex index) {
+    private static String requireEmbeddingModelInstanceId(BusinessIndex index) {
         if (index == null || index.getEmbeddingModelInstanceId() == null || index.getEmbeddingModelInstanceId().isBlank()) {
             throw new IllegalArgumentException("embeddingModelInstanceId is required for business index");
         }
@@ -442,17 +338,7 @@ public class BizIndexDataServiceImpl implements BizIndexDataService {
         }
     }
 
-    /** Milvus VarChar 最大 8192，超长需截断 */
-    private String truncateContent(String text) {
-        return (text != null && text.length() > 8000) ? text.substring(0, 8000) : text;
-    }
-
-    private String nullToEmpty(String s) {
+    private static String nullToEmpty(String s) {
         return s != null ? s : "";
-    }
-
-    private String extractFileType(String fileName) {
-        if (fileName == null || !fileName.contains(".")) return "";
-        return fileName.substring(fileName.lastIndexOf('.') + 1).toLowerCase();
     }
 }

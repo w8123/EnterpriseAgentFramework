@@ -1,4 +1,4 @@
-import type { KnowledgeAccessMode, KnowledgeHitLog, KnowledgeUsage, KnowledgeWorkflowUsage } from '@/types/knowledge'
+import type { KnowledgeHitLog, KnowledgeUsage, KnowledgeWorkflowUsage } from '@/types/knowledge'
 
 export type KnowledgeDetailTab = 'files' | 'retrieval' | 'hits' | 'settings'
 
@@ -25,21 +25,25 @@ export function chunkStrategyForSplitType(splitType?: string | null): string {
   }
 }
 
-export function accessModeLabel(mode?: KnowledgeAccessMode | null): string {
-  return mode === 'FILE_GRANTS' ? '仅授权文件' : '所有调用方'
+export function scopeLabel(scope?: string | null, projectCode?: string | null): string {
+  const normalized = (scope || '').trim().toUpperCase()
+  if (normalized === 'PROJECT') {
+    return projectCode?.trim() ? `项目 · ${projectCode.trim()}` : '指定项目'
+  }
+  if (normalized === 'SHARED') return '全局共享'
+  return '工作区共享'
 }
 
-export function accessModeHint(mode?: KnowledgeAccessMode | null): string {
-  return mode === 'FILE_GRANTS'
-    ? '只有被单独授权文件的用户，才能在对话中查到该文件的内容。'
-    : '调用使用本知识库的 Agent 的所有用户，都能在对话中查到本库内容。'
-}
-
-/** What an end user would see for the same question, shown next to the console retrieval test. */
-export function endUserVisibilityHint(mode?: KnowledgeAccessMode | null): string {
-  return mode === 'FILE_GRANTS'
-    ? '本库设为「仅授权文件」：终端用户只能查到授权给他的文件里的段落，下面的结果可能比他看到的多。'
-    : '本库设为「所有调用方」：终端用户在对话中查到的就是下面这些段落。'
+export function knowledgeScopeHint(scope?: string | null, projectCode?: string | null): string {
+  const normalized = (scope || '').trim().toUpperCase()
+  if (normalized === 'PROJECT') {
+    const label = projectCode?.trim() || '当前项目'
+    return `本库限定在项目「${label}」内使用，支持同项目的知识写入节点与检索调用；终端用户在对话中查到的就是下面这些段落。`
+  }
+  if (normalized === 'SHARED') {
+    return '本库为全局共享知识库；终端用户在对话中查到的就是下面这些段落。'
+  }
+  return '本库在当前工作区内共享；终端用户在对话中查到的就是下面这些段落。'
 }
 
 export function usageFor(usages: KnowledgeUsage[] | null | undefined, code: string): KnowledgeUsage {

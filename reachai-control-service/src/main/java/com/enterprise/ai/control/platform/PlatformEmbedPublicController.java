@@ -8,6 +8,7 @@ import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
 import com.enterprise.ai.control.identity.BusinessUserSyncService;
 import com.enterprise.ai.control.knowledge.CapabilityProjectRequestVerificationGateway;
 import com.enterprise.ai.control.pageworkbench.application.PageCatalogApplicationService;
+import com.enterprise.ai.control.runtime.EmbedPageObservation;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ActionView;
 import com.enterprise.ai.common.internalauth.InternalServiceHmac;
 import com.enterprise.ai.control.runtime.RuntimeTrustedAgentExecutionGateway;
@@ -388,10 +389,13 @@ public class PlatformEmbedPublicController {
             long sessionLookupMs = Math.max(0L, (System.nanoTime() - sessionLookupStart) / 1_000_000L);
             String message = request == null ? null : request.message();
             requireText(message, "message");
+            validateOfficeSelection(request);
             long userAuditStart = System.nanoTime();
             PlatformEmbedTurnLeaseService.TurnAdmission admission = requireTurnLeaseService().admitMessage(session, message);
             long userMessageAuditMs = Math.max(0L, (System.nanoTime() - userAuditStart) / 1_000_000L);
             Map<String, Object> runtimeBody = runtimeContext(session, claims);
+            attachTurnOptions(request, runtimeBody, admission);
+            attachPageObservation(request, session, runtimeBody);
             runtimeBody.put("message", message);
             runtimeBody.put("intentHint", "EMBED_CHAT");
             runtimeBody.put("entryType", "EMBED");
@@ -793,7 +797,8 @@ public class PlatformEmbedPublicController {
                     }
                     var approval = pageActionEffectReviews.resolveApprovedForUpdate(session.getProjectCode(),
                             event.getTargetPageKey(), catalogActionKey).orElse(null);
-                    if (approval == null || !approval.active() || !"PAGE_LOCAL_DRAFT".equals(approval.effect())
+                    if (approval == null || !approval.active()
+                            || !("PAGE_LOCAL_DRAFT".equals(approval.effect()) || "PAGE_READ".equals(approval.effect()))
                             || !Objects.equals(approval.approvalId(), event.getEffectApprovalId())
                             || approval.revision() != event.getEffectApprovalRevision()
                             || !Objects.equals(approval.catalogHash(), event.getActionContractHash())) {
@@ -945,8 +950,11 @@ public class PlatformEmbedPublicController {
         PlatformEmbedSessionEntity session = sessionService.requireActiveSession(sessionId, claims);
         String message = request == null ? null : request.message();
         requireText(message, "message");
+        validateOfficeSelection(request);
         PlatformEmbedTurnLeaseService.TurnAdmission admission = requireTurnLeaseService().admitMessage(session, message);
         Map<String, Object> runtimeBody = runtimeContext(session, claims);
+        attachTurnOptions(request, runtimeBody, admission);
+        attachPageObservation(request, session, runtimeBody);
         runtimeBody.put("message", message);
         runtimeBody.put("intentHint", "EMBED_CHAT");
         runtimeBody.put("entryType", "EMBED");
@@ -1447,7 +1455,64 @@ public class PlatformEmbedPublicController {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record EmbedChatMessageRequest(@JsonAlias({"content", "text"}) String message) {
+    public record EmbedChatMessageRequest(@JsonAlias({"content", "text"}) String message, List<String> officeFileIds,
+                                          com.fasterxml.jackson.databind.JsonNode managedExecutorRequested,
+                                          com.fasterxml.jackson.databind.JsonNode pageObservation) {
+        public EmbedChatMessageRequest(String message, List<String> officeFileIds,
+                                       com.fasterxml.jackson.databind.JsonNode managedExecutorRequested) {
+            this(message, officeFileIds, managedExecutorRequested, null);
+        }
+
+        public EmbedChatMessageRequest(String message, List<String> officeFileIds) {
+            this(message, officeFileIds, null);
+        }
+
+        public EmbedChatMessageRequest(String message) {
+            this(message, null);
+        }
+    }
+
+    private void attachPageObservation(EmbedChatMessageRequest request, PlatformEmbedSessionEntity session,
+                                       Map<String, Object> runtimeBody) {
+        if (trustedExecutionGateway == null) return;
+        var observation = EmbedPageObservation.read(request.pageObservation());
+        if (observation == null) return;
+        // A SPA can change screens without rebinding its authenticated page bridge.
+        // Never use a browser-supplied route or key to look up another page.
+        if (request.pageObservation().path("boundPage").booleanValue() && pageCatalog != null
+                && StringUtils.hasText(session.getPageKey()) && StringUtils.hasText(session.getProjectCode())) {
+            try {
+                pageCatalog.findPageByKey(session.getProjectCode(), session.getPageKey())
+                        .filter(page -> "ACTIVE".equals(page.lifecycleStatus())
+                                && session.getProjectCode().equals(page.projectCode())
+                                && session.getPageKey().equals(page.pageKey())
+                                && routeMatches(page.routePattern(), session.getRoute()))
+                        .ifPresent(page -> observation.describePage(page.name(), page.moduleName(), page.description()));
+            } catch (RuntimeException unavailable) {
+                log.debug("Embed page description unavailable");
+            }
+        }
+        runtimeBody.put(EmbedPageObservation.KEY, observation);
+    }
+
+    private static void validateOfficeSelection(EmbedChatMessageRequest request) {
+        List<String> ids = request.officeFileIds();
+        if (ids != null && (ids.size() > 8 || ids.stream().distinct().count() != ids.size()
+                || ids.stream().anyMatch(id -> id == null || !id.matches("[0-9a-f-]{36}")))) {
+            throw new IllegalArgumentException("Invalid office file selection");
+        }
+    }
+
+    private static void attachTurnOptions(EmbedChatMessageRequest request, Map<String, Object> body,
+                                              PlatformEmbedTurnLeaseService.TurnAdmission admission) {
+        var requested = request.managedExecutorRequested();
+        if (requested != null && requested.isBoolean() && requested.booleanValue()) {
+            body.put("managedExecutorRequested", true);
+        }
+        if (request.officeFileIds() != null) {
+            body.put("officeFileIds", request.officeFileIds());
+            body.put("officeEpoch", admission.epoch());
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

@@ -101,6 +101,7 @@
         </el-form-item>
         <el-form-item label="内容">
           <el-input v-model="editForm.content" type="textarea" :rows="10" />
+          <div class="chunk-edit-hint">修改正文后保存会自动重建该段落的语义向量。</div>
         </el-form-item>
         <el-form-item label="启用">
           <el-switch v-model="editEnabled" />
@@ -206,7 +207,7 @@ async function fetchChunks() {
       getKbFiles(kbCode),
       getFileChunks(fileId),
     ])
-    const files = Array.isArray(filesResponse.data) ? filesResponse.data as unknown as FileInfo[] : []
+    const files = Array.isArray(filesResponse.data) ? filesResponse.data : []
     fileInfo.value = files.find((item) => item.fileId === fileId) || null
     chunkList.value = Array.isArray(chunksResponse.data) ? chunksResponse.data : []
   } finally {
@@ -238,7 +239,7 @@ async function handleSave() {
       content: editForm.content,
       enabled: editEnabled.value ? 1 : 0,
     })
-    ElMessage.success('段落已保存')
+    ElMessage.success('段落已保存并更新向量')
     editVisible.value = false
     await fetchChunks()
   } finally {
@@ -310,5 +311,11 @@ onMounted(fetchChunks)
 .source-section {
   font-weight: 600;
   color: var(--text-secondary);
+}
+
+.chunk-edit-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 </style>

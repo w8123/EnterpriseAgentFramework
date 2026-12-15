@@ -59,7 +59,7 @@ var resolverServices = new ServiceCollection().AddScoped<TestResolver>().BuildSe
 await using var resolverServiceScope = resolverServices.CreateAsyncScope();
 var resolution = await CapabilityCatalog.InvokeAsync(resolverCatalog.Find("order.resolve")!, resolverServiceScope.ServiceProvider, indexArguments, default);
 ReachBusinessIndexGuard.Validate(indexScope, resolution);
-var options = new ReachAiOptions { RegistryUrl = "https://example.test", ProjectCode = "orders", BaseUrl = "https://orders.example", AppKey = "key", AppSecret = "secret" };
+var options = new ReachAiOptions { RegistryUrl = "https://example.test", ProjectCode = "orders", BaseUrl = "https://orders.example", AppKey = "key", AppSecret = "secret", AllowedOrigins = ["https://orders.example"] };
 foreach (var invalidCode in new[] { "Orders", " orders", "orders ", "orders--test", "-orders", "orders-", "orders.test", "中文", "orders\n" })
 {
     var unissued = new ReachAiOptions { RegistryUrl = "https://example.test", ProjectCode = invalidCode,
@@ -97,6 +97,10 @@ Assert(lostTransport.EnrollmentCalls == 1, "uncertain enrollment was sent again"
 var transport = new CaptureHandler();
 var registry = new ReachAiRegistryClient(options, new TestStore(), catalog, new HttpClient(transport));
 await registry.RegisterAsync();
+using (var registerBody = JsonDocument.Parse(transport.LastBody!))
+{
+    Assert(registerBody.RootElement.GetProperty("allowedOrigins")[0].GetString() == "https://orders.example", "allowedOrigins missing on register");
+}
 await new ReachAiBusinessIndexClient(registry, options).UpsertAsync("orders_index", new { bizId = "A-100", text = "中文" });
 Assert(transport.LastPath == "/api/knowledge-ingress/projects/orders/biz-index/orders_index/upsert", "index path mismatch");
 Assert(transport.BodySignatureValid, "index body signature mismatch");
@@ -144,6 +148,27 @@ Assert((string?)await CapabilityCatalog.InvokeAsync(optionalCatalog.Find("option
 Assert((string?)await CapabilityCatalog.InvokeAsync(optionalCatalog.Find("optional.nullable")!, optionalScope.ServiceProvider, emptyArguments, default) == "missing", "optional nullable not applied");
 try { await CapabilityCatalog.InvokeAsync(optionalCatalog.Find("required.default")!, optionalScope.ServiceProvider, emptyArguments, default); throw new Exception("required parameter was omitted"); }
 catch (ArgumentException) { }
+
+var p2Handler = new P2MockHandler();
+var p2Http = new HttpClient(p2Handler);
+var p2Resources = new ReachAiResources(options, p2Http);
+var p2Workflows = new ReachWorkflowClient(options, p2Http);
+var chatRes = await p2Resources.ChatAsync("primary_llm", [ReachChatMessage.User("Hello")], new ReachChatOptions { FallbackAliases = ["backup_llm"] });
+Assert(chatRes.GetProperty("content").GetString() == "ok" && p2Handler.LastSignatureValid, "dotnet ChatAsync signature or payload mismatch");
+var storeSaved = await p2Resources.StorePutAsync(["customer", "cust_1024"], "prefs", new { tier = "VIP" }, new ReachStorePutOptions { EmbeddingAlias = "default_embed", TtlSeconds = 3600 });
+Assert(storeSaved.GetProperty("namespacePath").GetString() == "customer/cust_1024" && p2Handler.LastSignatureValid, "dotnet StorePutAsync failed");
+var storeFound = await p2Resources.StoreGetAsync(["customer", "cust_1024"], "prefs");
+Assert(storeFound is not null && storeFound.Value.GetProperty("key").GetString() == "prefs", "dotnet StoreGetAsync hit failed");
+Assert(await p2Resources.StoreGetAsync(["customer", "cust_1024"], "missing") is null, "dotnet StoreGetAsync miss must return null");
+var wfRun = await p2Workflows.RunAsync("refund_flow", new { orderId = "ORD-1" }, new ReachWorkflowRunOptions { InterruptBefore = ["approve_step"] });
+Assert(wfRun.GetProperty("executionId").GetString() == "wfexec_1" && p2Handler.LastSignatureValid, "dotnet Workflow RunAsync failed");
+var wfGet = await p2Workflows.GetAsync("wfexec_1");
+Assert(wfGet.GetProperty("status").GetString() == "COMPLETED" && p2Handler.LastSignatureValid, "dotnet Workflow GetAsync GET signature failed");
+var wfCps = await p2Workflows.ListCheckpointsAsync("wfexec_1");
+Assert(wfCps.GetProperty("items").GetArrayLength() == 1 && p2Handler.LastSignatureValid, "dotnet ListCheckpointsAsync failed");
+var wfFb = await p2Workflows.SubmitFeedbackAsync("wfexec_1", new ReachWorkflowFeedbackSubmission("correctness", Score: 0.9, Comment: "good"));
+Assert(wfFb.GetProperty("feedbackId").GetString() == "wffb_1" && p2Handler.LastSignatureValid, "dotnet SubmitFeedbackAsync failed");
+
 Console.WriteLine("Shared protocol vectors and capability contracts passed");
 
 public sealed record TestRequest(int Number, bool Active);
@@ -266,5 +291,33 @@ public sealed class CaptureHandler : HttpMessageHandler
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{\"code\":200,\"data\":{\"projectCode\":\"orders\",\"syncId\":\"snapshot-1\",\"received\":" + count + "}}") };
         }
         return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{}") };
+    }
+}
+
+public sealed class P2MockHandler : HttpMessageHandler
+{
+    public bool LastSignatureValid { get; private set; }
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        var path = request.RequestUri!.AbsolutePath;
+        var body = request.Content is null ? Array.Empty<byte>() : await request.Content.ReadAsByteArrayAsync(ct);
+        var ts = request.Headers.GetValues("X-ReachAI-Timestamp").Single();
+        var nonce = request.Headers.GetValues("X-ReachAI-Nonce").Single();
+        var sig = request.Headers.GetValues("X-ReachAI-Signature").Single();
+        LastSignatureValid = sig == ReachAiProtocol.BodySignature(request.Method.Method, path, "orders", "key", ts, nonce, body, "secret");
+        var bodyText = Encoding.UTF8.GetString(body);
+        var payload = path switch
+        {
+            "/api/project-resources/orders/model/chat" => "{\"code\":200,\"data\":{\"content\":\"ok\"}}",
+            "/api/project-resources/orders/store/put" => "{\"code\":200,\"data\":{\"namespacePath\":\"customer/cust_1024\",\"key\":\"prefs\",\"value\":{\"tier\":\"VIP\"}}}",
+            "/api/project-resources/orders/store/get" when bodyText.Contains("\"missing\"") => "{\"code\":200,\"data\":{\"found\":false,\"item\":null}}",
+            "/api/project-resources/orders/store/get" => "{\"code\":200,\"data\":{\"found\":true,\"item\":{\"key\":\"prefs\",\"value\":{\"tier\":\"VIP\"}}}}",
+            "/api/project-workflows/orders/run" => "{\"code\":200,\"data\":{\"executionId\":\"wfexec_1\",\"status\":\"WAITING_INPUT\",\"waiting\":true}}",
+            "/api/project-workflows/orders/executions/wfexec_1" => "{\"code\":200,\"data\":{\"executionId\":\"wfexec_1\",\"status\":\"COMPLETED\",\"success\":true}}",
+            "/api/project-workflows/orders/executions/wfexec_1/checkpoints" => "{\"code\":200,\"data\":{\"items\":[{\"checkpointId\":\"wfcp_1\",\"stepIndex\":1}]}}",
+            "/api/project-workflows/orders/executions/wfexec_1/feedback" => "{\"code\":200,\"data\":{\"feedbackId\":\"wffb_1\",\"key\":\"correctness\"}}",
+            _ => "{\"code\":200,\"data\":{}}"
+        };
+        return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(payload) };
     }
 }

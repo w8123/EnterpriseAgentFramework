@@ -31,7 +31,7 @@ import static org.mockito.Mockito.*;
 
 class CapabilityCatalogReadAuthorizationInterceptorTest {
     private static final String SECRET = "catalog-grant-test-secret-32bytes";
-    private static final String RESOURCE = "/internal/capability/business-capabilities/projects/7/semantic-docs";
+    private static final String RESOURCE = "/internal/capability/business-capabilities/projects/7/groups";
     private final ObjectMapper json = new ObjectMapper();
     private final ScanProjectMapper projects = mock(ScanProjectMapper.class);
     private final ToolDefinitionMapper tools = mock(ToolDefinitionMapper.class);

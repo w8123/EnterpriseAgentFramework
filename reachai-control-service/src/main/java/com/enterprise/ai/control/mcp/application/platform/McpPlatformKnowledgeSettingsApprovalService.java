@@ -21,8 +21,10 @@ import java.util.Set;
 @Service
 @RequiredArgsConstructor
 public class McpPlatformKnowledgeSettingsApprovalService {
-    public static final Set<String> FIELDS = Set.of("name", "description", "embeddingModelInstanceId", "llmModelInstanceId", "rerankModelInstanceId",
-            "accessMode", "chunkSize", "chunkOverlap", "splitType", "searchMode", "topK", "similarityThreshold", "rerankEnabled", "vectorWeight", "keywordWeight");
+    public static final Set<String> FIELDS = Set.of(
+            "name", "description", "rerankModelInstanceId", "scope", "projectCode",
+            "chunkSize", "chunkOverlap", "splitType", "searchMode", "topK",
+            "similarityThreshold", "rerankEnabled", "vectorWeight", "keywordWeight");
     private static final TypeReference<LinkedHashMap<String, Object>> MAP = new TypeReference<>() { };
     private final McpPlatformKnowledgeSettingsPort settings;
     private final PlatformAiApprovalService approvals;
@@ -103,7 +105,8 @@ public class McpPlatformKnowledgeSettingsApprovalService {
             return result != null && result.path("contractVersion").isIntegralNumber() && result.path("contractVersion").asInt() == 1
                     && expected.path("kbCode").equals(result.path("kbCode")) && positiveId(result.path("knowledgeBaseId"))
                     && expected.path("knowledgeBaseId").asLong() == result.path("knowledgeBaseId").asLong()
-                    && expected.path("dimension").equals(result.path("dimension")) && expected.path("resource").equals(result.path("resource"))
+                    && expected.path("dimension").equals(result.path("dimension"))
+                    && expectedResourceMatches(expected, result.path("resource"))
                     && complete(result.path("before")) && expected.path("after").equals(result.path("before"))
                     && result.path("revision").asText().matches("[a-f0-9]{64}");
         } catch (Exception invalid) { return false; }
@@ -114,6 +117,18 @@ public class McpPlatformKnowledgeSettingsApprovalService {
         if (!FIELDS.equals(fields)) return false;
         for (JsonNode value : snapshot) if (!value.isValueNode() || value.isNumber() && !Double.isFinite(value.asDouble())) return false;
         return true;
+    }
+    private boolean expectedResourceMatches(JsonNode expected, JsonNode actualResource) {
+        if (!validResource(actualResource)) return false;
+        String expectedScope = expected.path("after").path("scope").asText(expected.path("resource").path("scope").asText(null));
+        String expectedWorkspace = expected.path("resource").path("workspaceId").asText(null);
+        String expectedProject = "PROJECT".equals(expectedScope)
+                ? (expected.path("after").path("projectCode").isNull() ? null : expected.path("after").path("projectCode").asText(null))
+                : null;
+        String actualProject = actualResource.path("projectCode").isNull() ? null : actualResource.path("projectCode").asText(null);
+        return java.util.Objects.equals(expectedScope, actualResource.path("scope").asText(null))
+                && java.util.Objects.equals(expectedWorkspace, actualResource.path("workspaceId").asText(null))
+                && java.util.Objects.equals(expectedProject, actualProject);
     }
     private boolean validResource(JsonNode resource) {
         String scope = resource.path("scope").asText();

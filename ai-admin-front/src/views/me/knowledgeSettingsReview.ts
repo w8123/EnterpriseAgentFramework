@@ -1,7 +1,18 @@
 const labels: Record<string, string> = {
-  name: '名称', description: '说明', embeddingModelInstanceId: '向量模型', llmModelInstanceId: '回答模型', rerankModelInstanceId: '重排模型',
-  accessMode: '谁能检索', chunkSize: '段落长度', chunkOverlap: '前后重叠', splitType: '切分方式', searchMode: '检索方式', topK: '返回条数',
-  similarityThreshold: '相似度下限', rerankEnabled: '重排序', vectorWeight: '语义权重', keywordWeight: '关键词权重',
+  name: '名称',
+  description: '说明',
+  rerankModelInstanceId: '重排模型',
+  scope: '可见范围',
+  projectCode: '所属项目',
+  chunkSize: '段落长度',
+  chunkOverlap: '前后重叠',
+  splitType: '切分方式',
+  searchMode: '检索方式',
+  topK: '返回条数',
+  similarityThreshold: '相似度下限',
+  rerankEnabled: '重排序',
+  vectorWeight: '语义权重',
+  keywordWeight: '关键词权重',
 }
 const fields = Object.keys(labels)
 function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value) }
@@ -26,15 +37,21 @@ export function knowledgeSettingsReview(args: Record<string, unknown>, subject: 
   return {
     name: before.name,
     resource: args.resource,
-    expandsAccess: before.accessMode === 'FILE_GRANTS' && after.accessMode === 'ALL_CALLERS',
+    expandsAccess: (before.scope === 'PROJECT' && after.scope !== 'PROJECT')
+      || (before.scope === 'WORKSPACE' && after.scope === 'SHARED'),
     changes: fields.filter(field => Object.prototype.hasOwnProperty.call(changes, field)).map(field => ({
       field, label: labels[field], before: settingValue(field, before[field]), after: settingValue(field, after[field]),
     })),
   }
 }
 function settingValue(field: string, value: unknown): string {
-  if (field === 'accessMode') return value === 'FILE_GRANTS' ? '仅授权文件' : value === 'ALL_CALLERS' ? '所有调用方' : value === null ? '所有调用方（默认）' : String(value)
-  if (value === null || value === '') return field === 'description' ? '未填写' : '未设置'
+  if (field === 'scope') {
+    if (value === 'PROJECT') return '指定项目'
+    if (value === 'WORKSPACE') return '工作区共享'
+    if (value === 'SHARED') return '全局共享'
+    return String(value ?? '工作区共享')
+  }
+  if (value === null || value === '') return field === 'description' ? '未填写' : field === 'projectCode' ? '不限定项目' : '未设置'
   if (typeof value === 'boolean') return value ? '开启' : '关闭'
   return String(value)
 }

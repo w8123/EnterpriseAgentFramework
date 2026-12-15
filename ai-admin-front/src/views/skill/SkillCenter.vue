@@ -71,9 +71,9 @@
       class="skill-catalog-shell workbench-list-surface"
       density="compact"
       :loading="loading"
-      :empty="filteredSkills.length === 0"
+      :empty="Boolean(loadError) || filteredSkills.length === 0"
       empty-description="暂无符合条件的 Skill"
-      :total="filteredSkills.length"
+      :total="loadError ? 0 : filteredSkills.length"
       :page-sizes="[9, 18, 36]"
     >
       <template #toolbar>
@@ -147,18 +147,17 @@
         </LiquidGlassFilterBar>
       </template>
 
-      <div v-if="viewMode === 'cards' && pagedSkills.length" class="skill-card-grid">
+      <div v-if="!loadError && viewMode === 'cards' && pagedSkills.length" class="skill-card-grid">
         <SkillCatalogCard
           v-for="skill in pagedSkills"
           :key="skill.id"
           :skill="skill"
           @open="openDetail"
-          @quick-copy="copyPublicLink"
         />
       </div>
 
       <el-table
-        v-else-if="pagedSkills.length"
+        v-else-if="!loadError && pagedSkills.length"
         :data="pagedSkills"
         row-key="id"
         class="skill-row-table"
@@ -199,17 +198,8 @@
             />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="146" align="right">
+        <el-table-column label="操作" width="104" align="right">
           <template #default="{ row }">
-            <el-button
-              v-if="row.visibility === 'PUBLIC' && (row.defaultVersion || row.latestVersionId)"
-              text
-              size="small"
-              type="primary"
-              @click.stop="copyPublicLink(row)"
-            >
-              复制直链
-            </el-button>
             <el-button text size="small" @click.stop="openDetail(row)">查看详情</el-button>
           </template>
         </el-table-column>
@@ -217,6 +207,14 @@
 
       <template #empty>
         <LiquidGlassEmptyState
+          v-if="loadError"
+          :title="loadErrorForbidden ? '无权查看 Skill 目录' : 'Skill 目录加载失败'"
+          :description="loadError"
+        >
+          <LiquidGlassButton type="primary" :loading="loading" @click="loadSkills">重试</LiquidGlassButton>
+        </LiquidGlassEmptyState>
+        <LiquidGlassEmptyState
+          v-else
           title="没有匹配的 Skill"
           description="可以直接在线新建 Skill、上传 ZIP、从 GitHub 仓库检查引入，或从成功调用记录沉淀。"
         >
@@ -249,9 +247,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Compass, Grid, List, MagicStick, Plus, Search, Upload } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import CollapsibleHeaderRegion from '@/components/common/CollapsibleHeaderRegion.vue'
 import {
@@ -270,7 +267,6 @@ import StatusTag from '@/components/common/StatusTag.vue'
 import { useCollapsiblePageHeader } from '@/composables/useCollapsiblePageHeader'
 import { usePageProjectScope } from '@/composables/usePageProjectScope'
 import {
-  buildPublicSkillDownloadUrl,
   getAgentSkillAccess,
   listAgentSkills,
 } from '@/api/skill'
@@ -287,6 +283,9 @@ const router = useRouter()
 const pageProjectScope = usePageProjectScope()
 
 const loading = ref(false)
+const loadError = ref<string | null>(null)
+const loadErrorForbidden = ref(false)
+let skillsReqSeq = 0
 const allSkills = ref<AgentSkillSummary[]>([])
 const scanProjects = ref<ScanProject[]>([])
 const defaultSkillAccess = {
@@ -300,7 +299,7 @@ const defaultSkillAccess = {
   scriptExecutionEnabled: false,
 }
 const skillAccess = ref({ ...defaultSkillAccess })
-const search = ref('')
+const search = ref(typeof route.query.skill === 'string' ? route.query.skill : '')
 const scopeFilter = ref('ALL')
 const viewMode = ref<'cards' | 'rows'>('cards')
 const currentPage = ref(1)
@@ -317,7 +316,7 @@ const activeProjectName = computed(() => {
 
 const headerDescription = computed(() => activeProjectCode.value
   ? `管理「${activeProjectName.value}」专属工作手册与平台共享 Skill；项目级发布后员工个人页可见，本项目 Agent 可精确绑定。`
-  : '查看包内文档、在线编写与维护工作手册，并统一管理 Agent 绑定、员工自助下载与外部 AI 安装链接。')
+  : '查看包内文档、在线编写与维护工作手册，并统一管理 Agent 绑定、员工自助下载与 ZIP 包导出。')
 
 const canImportSkills = computed(() => skillAccess.value.canImport)
 const canImportSharedOrPublic = computed(() => skillAccess.value.canImportSharedOrPublic)
@@ -366,7 +365,7 @@ const filteredSkills = computed(() => {
       return false
     }
     if (!keyword) return true
-    return [skill.displayName, skill.name, skill.publisher, skill.description, skill.projectCode]
+    return [skill.displayName, skill.name, skill.publisher, skill.description, skill.projectCode, `${skill.publisher}/${skill.name}`]
       .filter(Boolean)
       .join(' ')
       .toLowerCase()
@@ -406,15 +405,35 @@ async function loadSkillAccess() {
   }
 }
 
+function isForbiddenError(err: unknown): boolean {
+  const candidate = err as { status?: unknown; code?: unknown; response?: { status?: unknown } } | null | undefined
+  return Number(candidate?.status) === 403 || Number(candidate?.code) === 403 || Number(candidate?.response?.status) === 403
+}
+
 async function loadSkills() {
+  const seq = ++skillsReqSeq
   loading.value = true
+  loadError.value = null
+  loadErrorForbidden.value = false
   try {
     const { data } = await listAgentSkills()
+    if (seq !== skillsReqSeq) return
     allSkills.value = Array.isArray(data) ? data : []
+  } catch (err) {
+    if (seq !== skillsReqSeq) return
+    allSkills.value = []
+    loadErrorForbidden.value = isForbiddenError(err)
+    loadError.value = loadErrorForbidden.value
+      ? '当前账号无权查看 Skill 目录，请联系管理员核对访问权限。'
+      : (err instanceof Error && err.message.trim()
+          ? `Skill 目录加载失败：${err.message.trim()}`
+          : 'Skill 目录加载失败，请检查网络连接后重试。')
   } finally {
-    loading.value = false
-    await nextTick()
-    refreshSkillHeaderScrollTargets()
+    if (seq === skillsReqSeq) {
+      loading.value = false
+      await nextTick()
+      refreshSkillHeaderScrollTargets()
+    }
   }
 }
 
@@ -429,6 +448,9 @@ async function loadProjects() {
 
 function handleQuery() {
   currentPage.value = 1
+  if (loadError.value) {
+    void loadSkills()
+  }
 }
 
 function selectScopeFilter(id: string) {
@@ -444,27 +466,6 @@ function resetFilters() {
 
 function openDetail(skill: AgentSkillSummary) {
   router.push({ name: 'SkillDetail', params: { skillId: String(skill.id) } })
-}
-
-async function copyPublicLink(skill: AgentSkillSummary) {
-  const url = buildPublicSkillDownloadUrl(skill)
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(url)
-    } else {
-      const textarea = document.createElement('textarea')
-      textarea.value = url
-      textarea.style.position = 'fixed'
-      textarea.style.opacity = '0'
-      document.body.appendChild(textarea)
-      textarea.select()
-      document.execCommand('copy')
-      textarea.remove()
-    }
-    ElMessage.success('已复制公开下载直链')
-  } catch {
-    ElMessage.error('复制失败，请进入详情页复制')
-  }
 }
 
 function handleCreated(result: AgentSkillImportResult) {
@@ -497,6 +498,10 @@ async function redirectLegacyQueryIfNeeded() {
 onMounted(async () => {
   await redirectLegacyQueryIfNeeded()
   await Promise.all([loadSkills(), loadProjects(), loadSkillAccess()])
+})
+
+onBeforeUnmount(() => {
+  skillsReqSeq += 1
 })
 </script>
 

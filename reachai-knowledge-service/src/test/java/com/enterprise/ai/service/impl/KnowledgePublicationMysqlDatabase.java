@@ -37,9 +37,7 @@ public final class KnowledgePublicationMysqlDatabase extends AbstractDataSource 
     }
 
     static KnowledgePublicationMysqlDatabase withFileAssociations(int lockWaitSeconds) throws SQLException {
-        var originals = new java.util.ArrayList<>(ORIGINALS);
-        originals.add("knowledge_user_file_permission");
-        return new KnowledgePublicationMysqlDatabase(lockWaitSeconds, null, originals);
+        return new KnowledgePublicationMysqlDatabase(lockWaitSeconds, null, ORIGINALS);
     }
 
     static KnowledgePublicationMysqlDatabase withBaseCommands(int lockWaitSeconds) throws SQLException {
@@ -53,7 +51,6 @@ public final class KnowledgePublicationMysqlDatabase extends AbstractDataSource 
 
     static KnowledgePublicationMysqlDatabase withCollectionLifecycle(int lockWaitSeconds) throws SQLException {
         var originals = new java.util.ArrayList<>(ORIGINALS);
-        originals.add("knowledge_user_file_permission");
         originals.add("knowledge_collection_lifecycle");
         return new KnowledgePublicationMysqlDatabase(lockWaitSeconds, null, originals);
     }
@@ -71,7 +68,6 @@ public final class KnowledgePublicationMysqlDatabase extends AbstractDataSource 
 
     private static java.util.List<String> artifactTables() {
         var originals = new java.util.ArrayList<>(ORIGINALS);
-        originals.add("knowledge_user_file_permission");
         originals.add("knowledge_document_artifact_lifecycle");
         return originals;
     }

@@ -22,7 +22,7 @@ import {
 import { resolvePlatformNavigation } from '@/auth/platformNavigation'
 import { platformSessionUser } from '@/auth/platformSession'
 import { firstRunCenterPath } from '@/views/runops/runCenterTabs'
-import { BUSINESS_CAPABILITY_SCOPE_QUERY_KEYS, businessCapabilityWorkspaceLocation, legacyCatalogQuery } from '@/views/capability/businessCapabilityRoutes'
+import { BUSINESS_CAPABILITY_SCOPE_QUERY_KEYS, businessCapabilityWorkspaceLocation, legacyCatalogQuery, type BusinessCapabilityWorkspace } from '@/views/capability/businessCapabilityRoutes'
 
 /** 项目详情动态面包屑目标：从当前路由取 projectCode。 */
 const toProjectDetail = (route: RouteLocationNormalizedLoaded) => ({
@@ -119,6 +119,8 @@ export const routes: RouteRecordRaw[] = [
         component: () => import('@/views/agent/AgentEdit.vue'),
         meta: {
           title: resolveAgentEditorTitle,
+          compactSidebar: true,
+          breadcrumbActions: true,
           layoutMode: 'standard',
           // 只读角色也能打开查看配置；页面内按 agent:write 决定能否保存和发布。
           requiredPermissions: [PLATFORM_PERMISSION_AGENT_READ],
@@ -214,6 +216,23 @@ export const routes: RouteRecordRaw[] = [
         path: 'workflows/:workflowId/versions',
         redirect: to => `/workflows/${to.params.workflowId}/studio`,
         meta: { layoutMode: 'studio' },
+      },
+      {
+        path: 'prompts',
+        name: 'PromptRegistry',
+        component: () => import('@/views/prompt/PromptRegistry.vue'),
+        meta: {
+          breadcrumb: [{ title: 'AI 资产' }, { title: '提示词库' }],
+          title: '提示词库',
+          layoutMode: 'standard',
+          activeMenu: '/prompts',
+          requiredPermissions: [PLATFORM_PERMISSION_WORKFLOW_READ],
+          projectScope: {
+            permission: PLATFORM_PERMISSION_WORKFLOW_READ,
+            resourceLabel: '提示词库',
+            requiresProjectCode: true,
+          },
+        },
       },
       {
         path: 'runops',
@@ -413,6 +432,18 @@ export const routes: RouteRecordRaw[] = [
         component: () => import('@/views/model/ModelPlayground.vue'),
         meta: { breadcrumb: [{"title":"平台资源"},{"title":"模型调试台"}], title: '模型调试台', layoutMode: 'edge-to-edge', requiredPermissions: [PLATFORM_PERMISSION_MODEL_READ] },
       },
+      {
+        path: 'sandbox',
+        name: 'SandboxManagement',
+        component: () => import('@/views/sandbox/SandboxManagement.vue'),
+        meta: {
+          breadcrumb: [{ title: '平台资源' }, { title: '沙箱管理' }],
+          title: '沙箱管理',
+          layoutMode: 'standard',
+          activeMenu: '/sandbox',
+          requiredPermissions: [PLATFORM_PERMISSION_ADMIN],
+        },
+      },
 
       // ── 外部 API 市场 ──
       {
@@ -452,13 +483,12 @@ export const routes: RouteRecordRaw[] = [
           },
           {
             path: ':category(java-methods|http-apis)/:workspace(sources|semantics|graph)',
-            name: 'BusinessCapabilitySourceWorkbench',
-            component: () => import('@/views/capability/source/BusinessCapabilitySourceWorkbench.vue'),
-            meta: { title: '业务能力工具',
-              projectScope: { permission: PLATFORM_PERMISSION_READ, resourceLabel: '业务能力', requiresProjectCode: false,
-                resetQueryKeysOnScopeChange: BUSINESS_CAPABILITY_SCOPE_QUERY_KEYS },
-              breadcrumb: [{ title: 'AI 资产' }, { title: '业务能力' }, { title: (route: RouteLocationNormalizedLoaded) =>
-                ({ sources: '接入与变更', semantics: '批量整理说明', graph: '关联分析' }[String(route.params.workspace)] || '能力目录') }] },
+            name: 'BusinessCapabilityLegacyWorkspace',
+            redirect: to => businessCapabilityWorkspaceLocation(
+              to.params.category === 'http-apis' ? 'http-apis' : 'java-methods',
+              to.params.workspace as BusinessCapabilityWorkspace,
+              to.query,
+            ),
           },
           {
             path: 'java-methods', name: 'BusinessMethodCatalog',
@@ -489,20 +519,21 @@ export const routes: RouteRecordRaw[] = [
       {
         path: 'business-capabilities/http-apis/:id([1-9]\\d*)',
         name: 'HttpApiDetail',
-        component: () => import('@/views/api/HttpApiDetail.vue'),
-        meta: {
-          title: 'HTTP API 详情', layoutMode: 'standard', requiredPermissions: [PLATFORM_PERMISSION_READ],
-          compactSidebarOnNarrow: true,
-          projectScope: { permission: PLATFORM_PERMISSION_READ, resourceLabel: 'HTTP API', requiresProjectCode: true,
-            resetQueryKeysOnScopeChange: BUSINESS_CAPABILITY_SCOPE_QUERY_KEYS },
-          activeMenu: '/business-capabilities',
-          breadcrumb: [{ title: 'AI 资产' }, { title: '业务能力', to: (route: RouteLocationNormalizedLoaded) => ({ path: '/business-capabilities/http-apis', query: route.query }) }, { title: 'HTTP API 详情' }],
-        },
+        meta: { layoutMode: 'standard' },
+        redirect: to => ({
+          path: '/business-capabilities/http-apis',
+          query: { ...legacyCatalogQuery(to.query, 'api'), apiDetail: String(to.params.id) },
+          hash: to.hash,
+        }),
       },
       {
         path: 'apis/:id([1-9]\\d*)',
         meta: { layoutMode: 'standard' },
-        redirect: to => ({ path: `/business-capabilities/http-apis/${to.params.id}`, query: legacyCatalogQuery(to.query, 'api') }),
+        redirect: to => ({
+          path: '/business-capabilities/http-apis',
+          query: { ...legacyCatalogQuery(to.query, 'api'), apiDetail: String(to.params.id) },
+          hash: to.hash,
+        }),
       },
       {
         path: 'registry/projects',

@@ -1,6 +1,7 @@
 package com.enterprise.ai.model.runtime;
 
 import com.enterprise.ai.common.exception.BizException;
+import com.enterprise.ai.common.net.EgressIpPolicy;
 import com.enterprise.ai.model.instance.ConnectionConfigSupport;
 import com.enterprise.ai.model.instance.ModelInstanceRuntime;
 import com.enterprise.ai.model.instance.ModelProtectedOptions;
@@ -15,8 +16,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
@@ -24,7 +25,9 @@ import reactor.core.scheduler.Schedulers;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpTimeoutException;
 import java.net.http.HttpRequest;
@@ -40,11 +43,18 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class OpenAiCompatibleRuntimeClient {
+
+    @FunctionalInterface
+    interface DnsLookup {
+        InetAddress[] resolve(String host) throws UnknownHostException;
+    }
 
     private static final Duration REQUEST_TIMEOUT = Duration.ofMinutes(8);
     private static final Duration MODEL_LIST_TIMEOUT = Duration.ofSeconds(20);
@@ -53,9 +63,21 @@ public class OpenAiCompatibleRuntimeClient {
     private static final int MODEL_LIST_MAX_BYTES = 4 * 1024 * 1024;
 
     private final ObjectMapper objectMapper;
+    private final DnsLookup dnsLookup;
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(30))
+            .followRedirects(HttpClient.Redirect.NEVER)
             .build();
+
+    @Autowired
+    public OpenAiCompatibleRuntimeClient(ObjectMapper objectMapper) {
+        this(objectMapper, InetAddress::getAllByName);
+    }
+
+    OpenAiCompatibleRuntimeClient(ObjectMapper objectMapper, DnsLookup dnsLookup) {
+        this.objectMapper = objectMapper;
+        this.dnsLookup = dnsLookup == null ? InetAddress::getAllByName : dnsLookup;
+    }
 
     public ChatResponse chat(ModelInstanceRuntime runtime, ChatRequest request) {
         return chat(runtime, request, REQUEST_TIMEOUT);
@@ -73,6 +95,7 @@ public class OpenAiCompatibleRuntimeClient {
                 .build();
         CompletableFuture<HttpResponse<String>> responseFuture = null;
         try {
+            assertSafeOutboundTarget(httpRequest.uri());
             long deadlineNanos = System.nanoTime() + timeout.toNanos();
             responseFuture = httpClient.sendAsync(httpRequest, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             HttpResponse<String> response;
@@ -179,34 +202,84 @@ public class OpenAiCompatibleRuntimeClient {
      */
     public Flux<ModelStreamEvent> chatStreamEvents(ModelInstanceRuntime runtime, ChatRequest request) {
         String json = toJson(buildChatBody(runtime, request, true));
-        return Flux.<ModelStreamEvent>create(sink -> Schedulers.boundedElastic().schedule(() -> {
-            HttpRequest httpRequest = requestBuilder(runtime, resolvePath(runtime, "chatPath", ModelApiUrl.DEFAULT_CHAT_PATH))
-                    .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
-                    .build();
-            try {
-                HttpResponse<java.io.InputStream> response = sendStreamRequest(runtime, httpRequest);
-                if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                    String errorBody = new String(response.body().readAllBytes(), StandardCharsets.UTF_8);
-                    log.warn("Model instance {} stream call failed: HTTP {}",
-                            runtime.getId(), response.statusCode());
-                    sink.next(ModelStreamEvent.error(providerErrorMessage(response.statusCode(), errorBody)));
-                    sink.error(new BizException(response.statusCode(), providerErrorMessage(response.statusCode(), errorBody)));
+        return Flux.<ModelStreamEvent>create(sink -> {
+            AtomicBoolean cancelled = new AtomicBoolean(false);
+            AtomicReference<java.io.InputStream> activeBody = new AtomicReference<>();
+            AtomicReference<Thread> workerThread = new AtomicReference<>();
+            Runnable cancelAction = () -> {
+                if (cancelled.compareAndSet(false, true)) {
+                    closeQuietly(activeBody.getAndSet(null));
+                    Thread thread = workerThread.get();
+                    if (thread != null) {
+                        thread.interrupt();
+                    }
+                }
+            };
+            sink.onCancel(cancelAction::run);
+            sink.onDispose(cancelAction::run);
+
+            Schedulers.boundedElastic().schedule(() -> {
+                if (cancelled.get() || sink.isCancelled()) {
                     return;
                 }
-                java.io.InputStream body = response.body();
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8))) {
-                    SseTerminal terminal = drainOpenAiSse(reader, objectMapper, sink::next,
-                            () -> Schedulers.parallel().schedule(() -> closeQuietly(body),
-                                    USAGE_TAIL_GRACE.toMillis(), TimeUnit.MILLISECONDS));
-                    emitSseTerminal(sink, terminal);
+                workerThread.set(Thread.currentThread());
+                try {
+                    HttpRequest httpRequest = requestBuilder(runtime, resolvePath(runtime, "chatPath", ModelApiUrl.DEFAULT_CHAT_PATH))
+                            .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
+                            .build();
+                    assertSafeOutboundTarget(httpRequest.uri());
+                    if (cancelled.get() || sink.isCancelled()) {
+                        return;
+                    }
+                    HttpResponse<java.io.InputStream> response = sendStreamRequest(runtime, httpRequest);
+                    java.io.InputStream body = response.body();
+                    activeBody.set(body);
+                    if (cancelled.get() || sink.isCancelled()) {
+                        closeQuietly(body);
+                        return;
+                    }
+                    if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                        String errorBody;
+                        try (java.io.InputStream errIn = body) {
+                            errorBody = errIn == null ? "" : new String(errIn.readAllBytes(), StandardCharsets.UTF_8);
+                        }
+                        log.warn("Model instance {} stream call failed: HTTP {}",
+                                runtime.getId(), response.statusCode());
+                        if (!cancelled.get() && !sink.isCancelled()) {
+                            String msg = providerErrorMessage(response.statusCode(), errorBody);
+                            sink.next(ModelStreamEvent.error(msg));
+                            sink.error(new BizException(response.statusCode(), msg));
+                        }
+                        return;
+                    }
+                    try (java.io.InputStream ownedBody = body;
+                         BufferedReader reader = new BufferedReader(new InputStreamReader(ownedBody, StandardCharsets.UTF_8))) {
+                        SseTerminal terminal = drainOpenAiSse(reader, objectMapper, sink::next,
+                                () -> Schedulers.parallel().schedule(() -> closeQuietly(ownedBody),
+                                        USAGE_TAIL_GRACE.toMillis(), TimeUnit.MILLISECONDS),
+                                () -> cancelled.get() || sink.isCancelled());
+                        if (!cancelled.get() && !sink.isCancelled()) {
+                            emitSseTerminal(sink, terminal);
+                        }
+                    }
+                } catch (Exception e) {
+                    if (cancelled.get() || sink.isCancelled()) {
+                        Thread.interrupted();
+                        return;
+                    }
+                    String safeMessage = e instanceof BizException ? e.getMessage()
+                            : ModelProviderErrors.transportFailure("调用模型", baseUrl(runtime), e);
+                    sink.next(ModelStreamEvent.error(safeMessage));
+                    sink.error(e instanceof BizException ? e : new BizException(502, safeMessage));
+                } finally {
+                    workerThread.set(null);
+                    closeQuietly(activeBody.getAndSet(null));
+                    if (cancelled.get()) {
+                        Thread.interrupted();
+                    }
                 }
-            } catch (Exception e) {
-                String safeMessage = e instanceof BizException ? e.getMessage()
-                        : ModelProviderErrors.transportFailure("调用模型", baseUrl(runtime), e);
-                sink.next(ModelStreamEvent.error(safeMessage));
-                sink.error(e instanceof BizException ? e : new BizException(502, safeMessage));
-            }
-        }), FluxSink.OverflowStrategy.BUFFER);
+            });
+        }, FluxSink.OverflowStrategy.BUFFER);
     }
 
     /**
@@ -216,7 +289,7 @@ public class OpenAiCompatibleRuntimeClient {
     static SseTerminal drainOpenAiSse(BufferedReader reader,
                                       ObjectMapper objectMapper,
                                       java.util.function.Consumer<ModelStreamEvent> onEvent) throws Exception {
-        return drainOpenAiSse(reader, objectMapper, onEvent, () -> { });
+        return drainOpenAiSse(reader, objectMapper, onEvent, () -> { }, () -> false);
     }
 
     /**
@@ -228,13 +301,24 @@ public class OpenAiCompatibleRuntimeClient {
                                       ObjectMapper objectMapper,
                                       java.util.function.Consumer<ModelStreamEvent> onEvent,
                                       Runnable onAwaitingUsage) throws Exception {
+        return drainOpenAiSse(reader, objectMapper, onEvent, onAwaitingUsage, () -> false);
+    }
+
+    static SseTerminal drainOpenAiSse(BufferedReader reader,
+                                      ObjectMapper objectMapper,
+                                      java.util.function.Consumer<ModelStreamEvent> onEvent,
+                                      Runnable onAwaitingUsage,
+                                      BooleanSupplier isCancelled) throws Exception {
         OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
         boolean receivedDone = false;
         boolean usageSeen = false;
         boolean awaitingUsage = false;
         String line;
         try {
-            while ((line = reader.readLine()) != null) {
+            while (!isCancelled.getAsBoolean() && (line = reader.readLine()) != null) {
+                if (isCancelled.getAsBoolean()) {
+                    break;
+                }
                 if (!line.startsWith("data:")) {
                     continue;
                 }
@@ -246,6 +330,9 @@ public class OpenAiCompatibleRuntimeClient {
                 JsonNode root = objectMapper.readTree(data);
                 usageSeen |= root.hasNonNull("usage");
                 parser.acceptChunk(root, onEvent);
+                if (isCancelled.getAsBoolean()) {
+                    break;
+                }
                 if (parser.finishReason() != null && !parser.finishReason().isBlank()) {
                     if (usageSeen) {
                         break;
@@ -257,6 +344,9 @@ public class OpenAiCompatibleRuntimeClient {
                 }
             }
         } catch (java.io.IOException e) {
+            if (isCancelled.getAsBoolean()) {
+                return SseTerminal.of(receivedDone, parser.finishReason());
+            }
             if (!awaitingUsage) {
                 throw e;
             }
@@ -266,6 +356,9 @@ public class OpenAiCompatibleRuntimeClient {
     }
 
     private static void closeQuietly(java.io.InputStream body) {
+        if (body == null) {
+            return;
+        }
         try {
             body.close();
         } catch (java.io.IOException ignored) {
@@ -323,6 +416,7 @@ public class OpenAiCompatibleRuntimeClient {
                 .POST(HttpRequest.BodyPublishers.ofString(toJson(body), StandardCharsets.UTF_8))
                 .build();
         try {
+            assertSafeOutboundTarget(httpRequest.uri());
             HttpResponse<String> response = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             ensureSuccess(response.statusCode(), response.body(), runtime);
             JsonNode root = objectMapper.readTree(response.body());
@@ -355,6 +449,7 @@ public class OpenAiCompatibleRuntimeClient {
                 .POST(HttpRequest.BodyPublishers.ofString(toJson(body), StandardCharsets.UTF_8))
                 .build();
         try {
+            assertSafeOutboundTarget(httpRequest.uri());
             HttpResponse<String> response = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             ensureSuccess(response.statusCode(), response.body(), runtime);
             JsonNode root = objectMapper.readTree(response.body());
@@ -531,6 +626,7 @@ public class OpenAiCompatibleRuntimeClient {
                 .GET()
                 .build();
         try {
+            assertSafeOutboundTarget(httpRequest.uri());
             HttpResponse<byte[]> response = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofByteArray());
             byte[] bytes = response.body() == null ? new byte[0] : response.body();
             if (bytes.length > MODEL_LIST_MAX_BYTES) {
@@ -573,11 +669,19 @@ public class OpenAiCompatibleRuntimeClient {
         if (baseUrl == null || baseUrl.isBlank()) {
             throw new BizException(400, ModelProviderErrors.missingBaseUrl());
         }
+        URI joinedUri = URI.create(ModelApiUrl.join(baseUrl, path));
+        URI baseUri = URI.create(baseUrl.trim());
+        if (joinedUri.getRawUserInfo() != null
+                || joinedUri.getHost() == null
+                || !joinedUri.getHost().equalsIgnoreCase(baseUri.getHost())
+                || EgressIpPolicy.effectivePort(joinedUri) != EgressIpPolicy.effectivePort(baseUri)) {
+            throw new IllegalArgumentException("Model request path must not alter configured baseUrl authority");
+        }
         String apiKey = stringConnection(runtime, "apiKey");
         String authHeader = stringConnection(runtime, "authHeader");
         String authPrefix = stringConnection(runtime, "authPrefix");
         HttpRequest.Builder builder = HttpRequest.newBuilder()
-                .uri(URI.create(ModelApiUrl.join(baseUrl, path)))
+                .uri(joinedUri)
                 .timeout(REQUEST_TIMEOUT)
                 .header("Content-Type", "application/json");
         if (apiKey != null && !apiKey.isBlank()) {
@@ -585,6 +689,35 @@ public class OpenAiCompatibleRuntimeClient {
                     authPrefix == null ? "Bearer " + apiKey : authPrefix + apiKey);
         }
         return builder;
+    }
+
+    void assertSafeOutboundTarget(URI targetUri) throws UnknownHostException {
+        if (targetUri == null || targetUri.getHost() == null || targetUri.getHost().isBlank()) {
+            throw new BizException(400, "模型连接配置无效，请检查服务地址与鉴权字段。");
+        }
+        int port = EgressIpPolicy.effectivePort(targetUri);
+        if (ConnectionConfigSupport.isDeniedPlatformPort(port)) {
+            throw new BizException(400, "模型服务地址被安全策略拒绝：禁止访问平台内部服务端口。");
+        }
+        String rawHost = targetUri.getHost().trim();
+        if (EgressIpPolicy.isMetadataHost(rawHost) || EgressIpPolicy.isAlwaysDeniedHostLiteral(rawHost)) {
+            throw new BizException(400, "模型服务地址被安全策略拒绝。");
+        }
+        String lookupHost = rawHost.startsWith("[") && rawHost.endsWith("]") && rawHost.length() > 2
+                ? rawHost.substring(1, rawHost.length() - 1)
+                : rawHost;
+        InetAddress[] addresses = dnsLookup.resolve(lookupHost);
+        if (addresses == null || addresses.length == 0) {
+            throw new UnknownHostException(lookupHost);
+        }
+        for (InetAddress address : addresses) {
+            if (EgressIpPolicy.isAlwaysDeniedAddress(address)) {
+                throw new BizException(400, "模型服务地址被安全策略拒绝。");
+            }
+            if (ConnectionConfigSupport.isDeniedPlatformPort(port)) {
+                throw new BizException(400, "模型服务地址被安全策略拒绝：禁止访问平台内部服务端口。");
+            }
+        }
     }
 
     private String baseUrl(ModelInstanceRuntime runtime) {

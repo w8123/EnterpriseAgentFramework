@@ -106,6 +106,7 @@ export interface UseWorkflowStudioDebugRunDeps {
   nextTick: (fn?: () => void) => Promise<void>
   findNodePosition: (nodeId: string) => { x: number; y: number } | null
   parseOptionalObject: (value: string, label: string) => Record<string, unknown> | undefined
+  ensurePanelValidationClear?: () => boolean
 }
 
 function parseDebugJsonLike(value: unknown) {
@@ -129,6 +130,7 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
   const debugVariableOverrides = ref<Record<string, unknown>>({})
   let sessionViewSyncToken = 0
   let traceReplayRequestSequence = 0
+  let nodeDebugRequestSequence = 0
   let debugController: ReturnType<typeof createConversationController> | null = null
   let controllerGeneration = 0
 
@@ -285,12 +287,15 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
   })
 
   onUnmounted(() => {
+    deps.debugPlaybackToken.value += 1
+    nodeDebugRequestSequence += 1
     disposeDebugConversation()
   })
 
   watch(deps.debugSessionScope, () => {
     sessionViewSyncToken += 1
     traceReplayRequestSequence += 1
+    nodeDebugRequestSequence += 1
     deps.debugPlaybackToken.value += 1
     disposeDebugConversation()
     debugConversationSnapshot.value = createEmptySnapshot()
@@ -867,23 +872,29 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
   async function runNodeDebug() {
     const isCurrent = currentDebugScope()
     if (!isCurrent()) return
-    if (!deps.debugNodeId.value.trim()) {
+    if (deps.ensurePanelValidationClear && !deps.ensurePanelValidationClear()) return
+    const targetNodeId = deps.debugNodeId.value.trim()
+    if (!targetNodeId) {
       ElMessage.warning('请输入节点 ID')
       return
     }
+    const requestToken = ++nodeDebugRequestSequence
+    const selectedAtStart = deps.selectedNodeId.value
     deps.nodeDebugLoading.value = true
     try {
       const { data } = await debugWorkflowNode({
         ...buildDebugBaseRequest(),
-        nodeId: deps.debugNodeId.value.trim(),
+        nodeId: targetNodeId,
         message: deps.debugMessage.value || undefined,
         state: deps.parseOptionalObject(deps.nodeDebugStateJson.value, 'Node state'),
       })
-      if (!isCurrent()) return
+      if (!isCurrent() || requestToken !== nodeDebugRequestSequence) return
       deps.nodeDebugResult.value = data
-      deps.currentDebugNodeId.value = data.nodeId || deps.debugNodeId.value.trim()
-      deps.selectedNodeId.value = deps.currentDebugNodeId.value
-      deps.selectedEdgeId.value = null
+      deps.currentDebugNodeId.value = data.nodeId || targetNodeId
+      if (!deps.selectedNodeId.value || deps.selectedNodeId.value === selectedAtStart) {
+        deps.selectedNodeId.value = deps.currentDebugNodeId.value
+        deps.selectedEdgeId.value = null
+      }
       deps.refreshWorkflowNodeClasses()
       if (data.success) {
         ElMessage.success('单节点测试通过')
@@ -891,10 +902,12 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
         ElMessage.error(`单节点测试失败：${data.errorMessage || data.errorCode || '请查看输出详情'}`)
       }
     } catch (err) {
-      if (!isCurrent()) return
+      if (!isCurrent() || requestToken !== nodeDebugRequestSequence) return
       ElMessage.error((err as Error).message)
     } finally {
-      if (isCurrent()) deps.nodeDebugLoading.value = false
+      if (isCurrent() && requestToken === nodeDebugRequestSequence) {
+        deps.nodeDebugLoading.value = false
+      }
     }
   }
 

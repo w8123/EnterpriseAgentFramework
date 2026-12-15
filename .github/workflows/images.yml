@@ -3,6 +3,7 @@ name: images
 # 发布预构建镜像到 GitHub 镜像仓库，供 deploy/docker-compose.yml 和 install.sh 直接下载：
 #   ghcr.io/w8123/reachai-server:<标签>   5 个后端服务（启动参数选服务）
 #   ghcr.io/w8123/reachai-web:<标签>      管理台前端 + 对外入口
+#   ghcr.io/w8123/reachai-sandbox:<标签>  可选零特权代码与 Skill 脚本沙箱插件（仅开启 sandbox profile 时拉取）
 # 标签：dev 分支 → dev、sha-<短提交号>；打 v* 标签 → 版本号和 latest。
 # 第一次发布后需要在 GitHub 的 Packages 页面把两个镜像设成 Public，别人才能免登录下载。
 
@@ -33,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [server, web]
+        target: [server, web, sandbox, sandbox-office, sandbox-full]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

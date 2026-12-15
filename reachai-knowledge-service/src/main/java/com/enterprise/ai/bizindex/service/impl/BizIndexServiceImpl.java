@@ -5,24 +5,24 @@ import com.enterprise.ai.bizindex.domain.dto.BizIndexRequest;
 import com.enterprise.ai.bizindex.domain.dto.BizIndexStatsVO;
 import com.enterprise.ai.bizindex.domain.dto.BizIndexVO;
 import com.enterprise.ai.bizindex.domain.entity.BusinessIndex;
-import com.enterprise.ai.bizindex.domain.entity.BusinessIndexAttachment;
 import com.enterprise.ai.bizindex.domain.entity.BusinessIndexRecord;
-import com.enterprise.ai.bizindex.repository.BusinessIndexAttachmentRepository;
 import com.enterprise.ai.bizindex.repository.BusinessIndexRecordRepository;
 import com.enterprise.ai.bizindex.repository.BusinessIndexRepository;
 import com.enterprise.ai.bizindex.service.BizIndexService;
 import com.enterprise.ai.bizindex.service.BusinessIndexResolutionPolicy;
 import com.enterprise.ai.bizindex.template.TemplateEngine;
 import com.enterprise.ai.bizindex.vector.BizVectorService;
-import com.enterprise.ai.embedding.EmbeddingService;
 import com.enterprise.ai.embedding.EmbeddingDimensions;
+import com.enterprise.ai.embedding.EmbeddingService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 @Slf4j
 @Service
@@ -31,57 +31,56 @@ public class BizIndexServiceImpl implements BizIndexService {
 
     private final BusinessIndexRepository indexRepository;
     private final BusinessIndexRecordRepository recordRepository;
-    private final BusinessIndexAttachmentRepository attachmentRepository;
     private final BizVectorService bizVectorService;
     private final EmbeddingService embeddingService;
     private final TemplateEngine templateEngine;
 
     @Override
-    @Transactional
     public void create(BizIndexRequest request) {
-        // 校验编码唯一性
         BusinessIndex existing = indexRepository.selectOne(
                 new LambdaQueryWrapper<BusinessIndex>().eq(BusinessIndex::getIndexCode, request.getIndexCode()));
         if (existing != null) {
             throw new IllegalArgumentException("索引编码已存在: " + request.getIndexCode());
         }
 
-        // 校验模板语法
         if (!templateEngine.validate(request.getTextTemplate())) {
             throw new IllegalArgumentException("模板格式无效，至少需要包含一个 {fieldName} 占位符");
         }
 
         BusinessIndex index = new BusinessIndex();
         BeanUtils.copyProperties(request, index);
-        String embeddingModelInstanceId = requireEmbeddingModelInstanceId(request.getEmbeddingModelInstanceId(), request.getIndexCode());
-        index.setEmbeddingModelInstanceId(embeddingModelInstanceId);
+        index.setProjectCode(normalizeNullable(request.getProjectCode()));
+        index.setTenantId(normalizeNullable(request.getTenantId()));
+        index.setResolverCapabilityKey(normalizeNullable(request.getResolverCapabilityKey()));
 
+        String embeddingModelInstanceId = requireEmbeddingModelInstanceId(
+                request.getEmbeddingModelInstanceId(), request.getIndexCode());
+        index.setEmbeddingModelInstanceId(embeddingModelInstanceId);
+        // Resolve dimension outside any database transaction.
         index.setDimension(EmbeddingDimensions.resolve(request.getDimension(), embeddingModelInstanceId, embeddingService));
-        if (index.getChunkSize() == null) {
-            index.setChunkSize(500);
-        }
-        if (index.getChunkOverlap() == null) {
-            index.setChunkOverlap(50);
-        }
-        if (index.getSplitType() == null || index.getSplitType().isBlank()) {
-            index.setSplitType("FIXED");
-        }
         if (index.getAgentReferenceEnabled() == null) {
             index.setAgentReferenceEnabled(false);
         }
         BusinessIndexResolutionPolicy.validateIndex(index);
-        index.setStatus("ACTIVE");
 
         indexRepository.insert(index);
-
-        // 创建 Milvus Collection
-        bizVectorService.ensureCollection(index.getIndexCode(), index.getDimension());
+        try {
+            bizVectorService.ensureCollection(index.getIndexCode(), index.getDimension());
+        } catch (RuntimeException failure) {
+            if (index.getId() != null) {
+                try {
+                    indexRepository.deleteById(index.getId());
+                } catch (RuntimeException cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+            }
+            throw failure;
+        }
 
         log.info("业务索引 [{}] 创建成功", index.getIndexCode());
     }
 
     @Override
-    @Transactional
     public void update(String indexCode, BizIndexRequest request) {
         BusinessIndex index = getByCodeOrThrow(indexCode);
 
@@ -95,48 +94,59 @@ public class BizIndexServiceImpl implements BizIndexService {
         if (request.getIndexName() != null) index.setIndexName(request.getIndexName());
         if (request.getSourceSystem() != null) index.setSourceSystem(request.getSourceSystem());
         if (request.getFieldSchema() != null) index.setFieldSchema(request.getFieldSchema());
-        if (request.getEmbeddingModelInstanceId() != null) {
-            index.setEmbeddingModelInstanceId(requireEmbeddingModelInstanceId(request.getEmbeddingModelInstanceId(), indexCode));
-        }
-        if (request.getChunkSize() != null) index.setChunkSize(request.getChunkSize());
-        if (request.getChunkOverlap() != null) index.setChunkOverlap(request.getChunkOverlap());
-        if (request.getSplitType() != null) index.setSplitType(request.getSplitType());
         if (request.getRemark() != null) index.setRemark(request.getRemark());
-        if (request.getProjectId() != null) index.setProjectId(request.getProjectId());
-        if (request.getProjectCode() != null) index.setProjectCode(request.getProjectCode());
-        if (request.getEnvironment() != null) index.setEnvironment(request.getEnvironment());
-        if (request.getTenantId() != null) index.setTenantId(request.getTenantId());
-        if (request.getAgentReferenceEnabled() != null) index.setAgentReferenceEnabled(request.getAgentReferenceEnabled());
-        if (request.getResolverCapabilityKey() != null) {
-            index.setResolverCapabilityKey(request.getResolverCapabilityKey());
+        if (request.getProjectCode() != null) index.setProjectCode(normalizeNullable(request.getProjectCode()));
+        if (request.getTenantId() != null) index.setTenantId(normalizeNullable(request.getTenantId()));
+        if (request.getAgentReferenceEnabled() != null) {
+            index.setAgentReferenceEnabled(request.getAgentReferenceEnabled());
         }
+        if (request.getResolverCapabilityKey() != null) {
+            index.setResolverCapabilityKey(normalizeNullable(request.getResolverCapabilityKey()));
+        }
+
+        boolean recreateEmptyCollection = false;
+        if (request.getEmbeddingModelInstanceId() != null) {
+            String requestedModel = requireEmbeddingModelInstanceId(request.getEmbeddingModelInstanceId(), indexCode);
+            boolean modelChanged = !Objects.equals(requestedModel, index.getEmbeddingModelInstanceId());
+            boolean dimensionChanged = request.getDimension() != null
+                    && !Objects.equals(request.getDimension(), index.getDimension());
+            if (modelChanged || dimensionChanged) {
+                long recordCount = countRecords(indexCode);
+                if (recordCount > 0) {
+                    throw new IllegalArgumentException(
+                            "业务索引已有 " + recordCount + " 条记录，不允许切换向量模型或维度；请新建索引迁移");
+                }
+                int resolvedDimension = EmbeddingDimensions.resolve(
+                        request.getDimension(), requestedModel, embeddingService);
+                index.setEmbeddingModelInstanceId(requestedModel);
+                index.setDimension(resolvedDimension);
+                recreateEmptyCollection = true;
+            }
+        }
+
         BusinessIndexResolutionPolicy.validateIndex(index);
+
+        if (recreateEmptyCollection) {
+            bizVectorService.dropCollection(indexCode);
+            bizVectorService.ensureCollection(indexCode, index.getDimension());
+        }
 
         indexRepository.updateById(index);
         log.info("业务索引 [{}] 更新成功", indexCode);
     }
 
     @Override
-    @Transactional
     public void delete(String indexCode) {
         BusinessIndex index = getByCodeOrThrow(indexCode);
 
-        // 删除 MySQL 中的附件记录
-        attachmentRepository.delete(
-                new LambdaQueryWrapper<BusinessIndexAttachment>().eq(BusinessIndexAttachment::getIndexCode, indexCode));
-
-        // 删除 MySQL 中的索引记录
-        recordRepository.delete(
-                new LambdaQueryWrapper<BusinessIndexRecord>().eq(BusinessIndexRecord::getIndexCode, indexCode));
-
-        // 删除 Milvus Collection
         try {
             bizVectorService.dropCollection(indexCode);
         } catch (Exception e) {
-            log.warn("删除 Milvus Collection [{}] 时出现异常，可能不存在: {}", indexCode, e.getMessage());
+            log.warn("删除 Milvus Collection [{}] 时出现异常: {}", indexCode, e.getMessage());
         }
 
-        // 删除索引注册记录
+        recordRepository.delete(
+                new LambdaQueryWrapper<BusinessIndexRecord>().eq(BusinessIndexRecord::getIndexCode, indexCode));
         indexRepository.deleteById(index.getId());
 
         log.info("业务索引 [{}] 已完全删除", indexCode);
@@ -146,21 +156,25 @@ public class BizIndexServiceImpl implements BizIndexService {
     public List<BizIndexVO> list() {
         List<BusinessIndex> indexes = indexRepository.selectList(
                 new LambdaQueryWrapper<BusinessIndex>().orderByDesc(BusinessIndex::getCreateTime));
+        if (indexes.isEmpty()) {
+            return List.of();
+        }
+
+        List<String> codes = indexes.stream().map(BusinessIndex::getIndexCode).toList();
+        Map<String, Long> countMap = new HashMap<>();
+        List<BusinessIndexRecordRepository.IndexRecordCountRow> rows = recordRepository.countByIndexCodes(codes);
+        if (rows != null) {
+            for (BusinessIndexRecordRepository.IndexRecordCountRow row : rows) {
+                if (row != null && row.getIndexCode() != null) {
+                    countMap.put(row.getIndexCode(), row.getRecordCount() == null ? 0L : row.getRecordCount());
+                }
+            }
+        }
 
         return indexes.stream().map(idx -> {
             BizIndexVO vo = new BizIndexVO();
             BeanUtils.copyProperties(idx, vo);
-
-            // 填充统计数据
-            vo.setRecordCount(recordRepository.selectCount(
-                    new LambdaQueryWrapper<BusinessIndexRecord>()
-                            .eq(BusinessIndexRecord::getIndexCode, idx.getIndexCode())
-                            .eq(BusinessIndexRecord::getStatus, "ACTIVE")));
-            vo.setAttachmentChunkCount(attachmentRepository.selectCount(
-                    new LambdaQueryWrapper<BusinessIndexAttachment>()
-                            .eq(BusinessIndexAttachment::getIndexCode, idx.getIndexCode())
-                            .eq(BusinessIndexAttachment::getStatus, "ACTIVE")));
-
+            vo.setRecordCount(countMap.getOrDefault(idx.getIndexCode(), 0L));
             return vo;
         }).toList();
     }
@@ -170,49 +184,28 @@ public class BizIndexServiceImpl implements BizIndexService {
         BusinessIndex index = getByCodeOrThrow(indexCode);
         BizIndexVO vo = new BizIndexVO();
         BeanUtils.copyProperties(index, vo);
-
-        vo.setRecordCount(recordRepository.selectCount(
-                new LambdaQueryWrapper<BusinessIndexRecord>()
-                        .eq(BusinessIndexRecord::getIndexCode, indexCode)
-                        .eq(BusinessIndexRecord::getStatus, "ACTIVE")));
-        vo.setAttachmentChunkCount(attachmentRepository.selectCount(
-                new LambdaQueryWrapper<BusinessIndexAttachment>()
-                        .eq(BusinessIndexAttachment::getIndexCode, indexCode)
-                        .eq(BusinessIndexAttachment::getStatus, "ACTIVE")));
+        vo.setRecordCount(countRecords(indexCode));
         return vo;
     }
 
     @Override
     public BizIndexStatsVO stats(String indexCode) {
         BusinessIndex index = getByCodeOrThrow(indexCode);
-
-        long recordCount = recordRepository.selectCount(
-                new LambdaQueryWrapper<BusinessIndexRecord>()
-                        .eq(BusinessIndexRecord::getIndexCode, indexCode)
-                        .eq(BusinessIndexRecord::getStatus, "ACTIVE"));
-
-        long attachmentRecordCount = recordRepository.selectCount(
-                new LambdaQueryWrapper<BusinessIndexRecord>()
-                        .eq(BusinessIndexRecord::getIndexCode, indexCode)
-                        .eq(BusinessIndexRecord::getStatus, "ACTIVE")
-                        .eq(BusinessIndexRecord::getHasAttachment, true));
-
-        long attachmentChunkCount = attachmentRepository.selectCount(
-                new LambdaQueryWrapper<BusinessIndexAttachment>()
-                        .eq(BusinessIndexAttachment::getIndexCode, indexCode)
-                        .eq(BusinessIndexAttachment::getStatus, "ACTIVE"));
-
+        long recordCount = countRecords(indexCode);
         return BizIndexStatsVO.builder()
                 .indexCode(indexCode)
                 .indexName(index.getIndexName())
                 .recordCount(recordCount)
-                .attachmentRecordCount(attachmentRecordCount)
-                .attachmentChunkCount(attachmentChunkCount)
-                .totalVectorCount(recordCount + attachmentChunkCount)
+                .totalVectorCount(recordCount)
                 .build();
     }
 
-    /** 根据编码查询索引，不存在则抛异常 */
+    private long countRecords(String indexCode) {
+        Long count = recordRepository.selectCount(
+                new LambdaQueryWrapper<BusinessIndexRecord>().eq(BusinessIndexRecord::getIndexCode, indexCode));
+        return count == null ? 0L : count;
+    }
+
     private BusinessIndex getByCodeOrThrow(String indexCode) {
         BusinessIndex index = indexRepository.selectOne(
                 new LambdaQueryWrapper<BusinessIndex>().eq(BusinessIndex::getIndexCode, indexCode));
@@ -222,7 +215,14 @@ public class BizIndexServiceImpl implements BizIndexService {
         return index;
     }
 
-    private String requireEmbeddingModelInstanceId(String modelInstanceId, String owner) {
+    private static String normalizeNullable(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return value.trim();
+    }
+
+    private static String requireEmbeddingModelInstanceId(String modelInstanceId, String owner) {
         if (modelInstanceId == null || modelInstanceId.isBlank()) {
             throw new IllegalArgumentException("embeddingModelInstanceId is required for " + owner);
         }

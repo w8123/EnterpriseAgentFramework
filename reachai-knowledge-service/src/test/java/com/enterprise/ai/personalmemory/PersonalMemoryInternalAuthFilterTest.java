@@ -2,6 +2,7 @@ package com.enterprise.ai.personalmemory;
 
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
 import com.enterprise.ai.common.internalauth.InternalServiceHmac;
+import com.enterprise.ai.internalauth.KnowledgeInternalAuthFilter;
 import com.enterprise.ai.internalauth.KnowledgeInternalNonceStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -31,8 +32,8 @@ class PersonalMemoryInternalAuthFilterTest {
         KnowledgeInternalNonceStore nonceStore = mock(KnowledgeInternalNonceStore.class);
         when(nonceStore.tryConsume(eq(InternalServiceAuthHeaders.CALLER_CONTROL),
                 eq("nonce-1"), any(Duration.class))).thenReturn(true);
-        PersonalMemoryInternalAuthFilter filter =
-                new PersonalMemoryInternalAuthFilter(SECRET, 300, nonceStore, new ObjectMapper());
+        KnowledgeInternalAuthFilter filter =
+                new KnowledgeInternalAuthFilter(SECRET, "", 300, nonceStore, new ObjectMapper(), null);
         byte[] body = "{\"tenantId\":\"default\",\"runtimeUserId\":\"42\",\"query\":\"中文\"}"
                 .getBytes(StandardCharsets.UTF_8);
         MockHttpServletRequest request = signed(body, "default", "42", "nonce-1");
@@ -49,8 +50,8 @@ class PersonalMemoryInternalAuthFilterTest {
     @Test
     void rejectsHeaderBodyOwnerMismatchBeforeNonceConsumption() throws Exception {
         KnowledgeInternalNonceStore nonceStore = mock(KnowledgeInternalNonceStore.class);
-        PersonalMemoryInternalAuthFilter filter =
-                new PersonalMemoryInternalAuthFilter(SECRET, 300, nonceStore, new ObjectMapper());
+        KnowledgeInternalAuthFilter filter =
+                new KnowledgeInternalAuthFilter(SECRET, "", 300, nonceStore, new ObjectMapper(), null);
         byte[] body = "{\"tenantId\":\"default\",\"runtimeUserId\":\"victim\",\"query\":\"x\"}"
                 .getBytes(StandardCharsets.UTF_8);
         MockHttpServletRequest request = signed(body, "default", "attacker", "nonce-2");
@@ -65,8 +66,8 @@ class PersonalMemoryInternalAuthFilterTest {
     void replayStoreFailureIsFailClosed() throws Exception {
         KnowledgeInternalNonceStore nonceStore = mock(KnowledgeInternalNonceStore.class);
         when(nonceStore.tryConsume(any(), any(), any())).thenReturn(false);
-        PersonalMemoryInternalAuthFilter filter =
-                new PersonalMemoryInternalAuthFilter(SECRET, 300, nonceStore, new ObjectMapper());
+        KnowledgeInternalAuthFilter filter =
+                new KnowledgeInternalAuthFilter(SECRET, "", 300, nonceStore, new ObjectMapper(), null);
         byte[] body = "{\"tenantId\":\"default\",\"runtimeUserId\":\"42\"}"
                 .getBytes(StandardCharsets.UTF_8);
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -83,8 +84,8 @@ class PersonalMemoryInternalAuthFilterTest {
         KnowledgeInternalNonceStore nonceStore = mock(KnowledgeInternalNonceStore.class);
         when(nonceStore.tryConsume(eq(InternalServiceAuthHeaders.CALLER_CONTROL),
                 eq("nonce-rotation"), any(Duration.class))).thenReturn(true);
-        PersonalMemoryInternalAuthFilter filter = new PersonalMemoryInternalAuthFilter(
-                active, previous, 300, nonceStore, new ObjectMapper());
+        KnowledgeInternalAuthFilter filter = new KnowledgeInternalAuthFilter(
+                active, previous, 300, nonceStore, new ObjectMapper(), null);
         byte[] body = "{\"tenantId\":\"default\",\"runtimeUserId\":\"42\"}"
                 .getBytes(StandardCharsets.UTF_8);
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -102,14 +103,14 @@ class PersonalMemoryInternalAuthFilterTest {
         KnowledgeInternalNonceStore nonceStore = mock(KnowledgeInternalNonceStore.class);
 
         assertThrows(IllegalStateException.class,
-                () -> new PersonalMemoryInternalAuthFilter(
+                () -> new KnowledgeInternalAuthFilter(
                         "short", "", 300, nonceStore, new ObjectMapper(), production));
         assertThrows(IllegalStateException.class,
-                () -> new PersonalMemoryInternalAuthFilter(
+                () -> new KnowledgeInternalAuthFilter(
                         "knowledge-active-internal-service-secret-32bytes", "short",
                         300, nonceStore, new ObjectMapper(), production));
 
-        new PersonalMemoryInternalAuthFilter(
+        new KnowledgeInternalAuthFilter(
                 "knowledge-active-internal-service-secret-32bytes",
                 "knowledge-previous-internal-service-secret-32bytes",
                 300, nonceStore, new ObjectMapper(), production);

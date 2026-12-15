@@ -17,7 +17,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-class KnowledgeProjectIngressAuthFilterTest {
+class KnowledgeInternalAuthFilterTest {
 
     private static final String SECRET = "knowledge-project-ingress-test-secret-32bytes";
     private static final String PATH =
@@ -28,7 +28,7 @@ class KnowledgeProjectIngressAuthFilterTest {
         KnowledgeInternalNonceStore nonceStore = mock(KnowledgeInternalNonceStore.class);
         when(nonceStore.tryConsume(eq(InternalServiceAuthHeaders.CALLER_CONTROL),
                 any(), any(Duration.class))).thenReturn(true);
-        KnowledgeProjectIngressAuthFilter filter = new KnowledgeProjectIngressAuthFilter(
+        KnowledgeInternalAuthFilter filter = new KnowledgeInternalAuthFilter(
                 SECRET, "", 300, 1_048_576, nonceStore);
         byte[] body = "{\"items\":[]}".getBytes(StandardCharsets.UTF_8);
         MockHttpServletRequest request = signed(body, "orders", "credential:3");
@@ -51,7 +51,7 @@ class KnowledgeProjectIngressAuthFilterTest {
         MockHttpServletRequest request = signed(body, "other", "credential:3");
         MockHttpServletResponse response = new MockHttpServletResponse();
 
-        new KnowledgeProjectIngressAuthFilter(SECRET, "", 300, 1_048_576, nonceStore)
+        new KnowledgeInternalAuthFilter(SECRET, "", 300, 1_048_576, nonceStore)
                 .doFilter(request, response, new org.springframework.mock.web.MockFilterChain());
 
         assertEquals(401, response.getStatus());
@@ -61,7 +61,7 @@ class KnowledgeProjectIngressAuthFilterTest {
     void allowsExactKnowledgeSearchForVerifiedProject() throws Exception {
         KnowledgeInternalNonceStore nonces = mock(KnowledgeInternalNonceStore.class);
         when(nonces.tryConsume(any(), any(), any())).thenReturn(true);
-        var filter = new KnowledgeProjectIngressAuthFilter(SECRET, "", 300, 1_048_576, nonces);
+        var filter = new KnowledgeInternalAuthFilter(SECRET, "", 300, 1_048_576, nonces);
         byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
         var request = signed(body, "orders", "credential:3",
                 "/internal/knowledge/project-ingress/projects/orders/knowledge/search");
@@ -107,8 +107,8 @@ class KnowledgeProjectIngressAuthFilterTest {
         public void doFilter(jakarta.servlet.ServletRequest request,
                              jakarta.servlet.ServletResponse response) throws java.io.IOException {
             body = request.getInputStream().readAllBytes();
-            project = request.getAttribute(KnowledgeProjectIngressAuthFilter.VERIFIED_PROJECT_ATTRIBUTE);
-            credential = request.getAttribute(KnowledgeProjectIngressAuthFilter.VERIFIED_CREDENTIAL_ATTRIBUTE);
+            project = request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_PROJECT_ATTRIBUTE);
+            credential = request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_CREDENTIAL_ATTRIBUTE);
         }
     }
 }

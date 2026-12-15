@@ -2,6 +2,7 @@ package com.enterprise.ai.internal;
 
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
 import com.enterprise.ai.common.internalauth.InternalServiceHmac;
+import com.enterprise.ai.internalauth.KnowledgeInternalAuthFilter;
 import com.enterprise.ai.internalauth.KnowledgeInternalNonceStore;
 import com.enterprise.ai.pipeline.document.DocumentFormat;
 import com.enterprise.ai.pipeline.document.DocumentParseResult;
@@ -43,7 +44,7 @@ class KnowledgeWorkflowInternalAuthFilterTest {
     void enforcesFailClosedHmacCallerSourceAndReplayProtectionForDocumentsAndWorkflowFiles() throws Exception {
         try (var db = new KnowledgeQueryTestDatabase(List.of("knowledge_internal_auth_nonce"))) {
             var nonceStore = new KnowledgeInternalNonceStore(db.jdbc());
-            var filter = new KnowledgeWorkflowInternalAuthFilter(SECRET, "", 300L, nonceStore);
+            var filter = new KnowledgeInternalAuthFilter(SECRET, "", 300L, KnowledgeInternalAuthFilter.WORKFLOW_DOCUMENT_MAX_BODY_BYTES, nonceStore);
 
             DocumentParseRouter router = mock(DocumentParseRouter.class);
             when(router.parse(any())).thenReturn(DocumentParseResult.builder()
@@ -92,7 +93,7 @@ class KnowledgeWorkflowInternalAuthFilterTest {
             mvc.perform(post(parsePath)
                             .headers(signedHeaders("POST", parsePath,
                                     InternalServiceAuthHeaders.CALLER_CONTROL,
-                                    KnowledgeWorkflowInternalAuthFilter.SOURCE_DOCUMENT_PARSE,
+                                    KnowledgeInternalAuthFilter.SOURCE_DOCUMENT_PARSE,
                                     "actor-1", UUID.randomUUID().toString(), parseBody))
                             .contentType(MediaType.APPLICATION_JSON)
                             .content(parseBody))
@@ -102,7 +103,7 @@ class KnowledgeWorkflowInternalAuthFilterTest {
             String replayNonce = UUID.randomUUID().toString();
             HttpHeaders validParseHeaders = signedHeaders("POST", parsePath,
                     InternalServiceAuthHeaders.CALLER_RUNTIME,
-                    KnowledgeWorkflowInternalAuthFilter.SOURCE_DOCUMENT_PARSE,
+                    KnowledgeInternalAuthFilter.SOURCE_DOCUMENT_PARSE,
                     "runtime-doc-parse", replayNonce, parseBody);
             mvc.perform(post(parsePath)
                             .headers(validParseHeaders)
@@ -130,7 +131,7 @@ class KnowledgeWorkflowInternalAuthFilterTest {
             mvc.perform(post(uploadPath)
                             .headers(signedHeaders("POST", uploadPath,
                                     InternalServiceAuthHeaders.CALLER_CONTROL,
-                                    KnowledgeWorkflowInternalAuthFilter.SOURCE_EPHEMERAL_FILE,
+                                    KnowledgeInternalAuthFilter.SOURCE_EPHEMERAL_FILE,
                                     "control-workflow-file", UUID.randomUUID().toString(), uploadBody))
                             .contentType(MediaType.APPLICATION_JSON)
                             .content(uploadBody))
@@ -143,7 +144,7 @@ class KnowledgeWorkflowInternalAuthFilterTest {
             mvc.perform(get(itemPath)
                             .headers(signedHeaders("GET", itemPath,
                                     InternalServiceAuthHeaders.CALLER_RUNTIME,
-                                    KnowledgeWorkflowInternalAuthFilter.SOURCE_EPHEMERAL_FILE,
+                                    KnowledgeInternalAuthFilter.SOURCE_EPHEMERAL_FILE,
                                     "runtime-workflow-file", UUID.randomUUID().toString(), new byte[0])))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(200));
@@ -151,7 +152,7 @@ class KnowledgeWorkflowInternalAuthFilterTest {
             mvc.perform(delete(itemPath)
                             .headers(signedHeaders("DELETE", itemPath,
                                     InternalServiceAuthHeaders.CALLER_CONTROL,
-                                    KnowledgeWorkflowInternalAuthFilter.SOURCE_EPHEMERAL_FILE,
+                                    KnowledgeInternalAuthFilter.SOURCE_EPHEMERAL_FILE,
                                     "control-workflow-file", UUID.randomUUID().toString(), new byte[0])))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(200));
@@ -162,13 +163,13 @@ class KnowledgeWorkflowInternalAuthFilterTest {
     void stripsAiServletContextPrefixWhenVerifyingCanonicalPathAndPreservesBody() throws Exception {
         try (var db = new KnowledgeQueryTestDatabase(List.of("knowledge_internal_auth_nonce"))) {
             var nonceStore = new KnowledgeInternalNonceStore(db.jdbc());
-            var filter = new KnowledgeWorkflowInternalAuthFilter(SECRET, "", 300L, nonceStore);
+            var filter = new KnowledgeInternalAuthFilter(SECRET, "", 300L, KnowledgeInternalAuthFilter.WORKFLOW_DOCUMENT_MAX_BODY_BYTES, nonceStore);
 
             String normalizedPath = "/internal/knowledge/workflow-files/upload";
             byte[] payload = "{\"workflowId\":\"wf_ctx\",\"base64\":\"dGVzdA==\"}".getBytes(StandardCharsets.UTF_8);
             HttpHeaders headers = signedHeaders("POST", normalizedPath,
                     InternalServiceAuthHeaders.CALLER_CONTROL,
-                    KnowledgeWorkflowInternalAuthFilter.SOURCE_EPHEMERAL_FILE,
+                    KnowledgeInternalAuthFilter.SOURCE_EPHEMERAL_FILE,
                     "control-workflow-file", UUID.randomUUID().toString(), payload);
 
             MockHttpServletRequest request = new MockHttpServletRequest("POST", "/ai" + normalizedPath);

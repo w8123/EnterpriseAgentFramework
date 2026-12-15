@@ -18,6 +18,7 @@ public sealed class ReachAiOptions
     public string AppSecret { get; set; } = "";
     public string CredentialFilePath { get; set; } = "";
     public int HeartbeatSeconds { get; set; } = 30;
+    public string[] AllowedOrigins { get; set; } = [];
 }
 
 public enum ReachSideEffect { Read, Write, IdempotentWrite, Irreversible }

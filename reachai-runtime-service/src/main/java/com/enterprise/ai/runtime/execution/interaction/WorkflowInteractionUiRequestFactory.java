@@ -57,9 +57,10 @@ public final class WorkflowInteractionUiRequestFactory {
         }
 
         Object data = resolvePresentData(type, config, context);
+        Map<String, Object> prefilled = resolvePrefilledValues(type, config, fields, data, context);
         Map<String, Object> summary = type == WorkflowInteractionType.PRESENT_OUTPUT
                 ? Map.of("mode", "display")
-                : Map.of();
+                : (type == WorkflowInteractionType.REVIEW_EDIT ? Map.of("mode", "review_edit") : Map.of());
 
         return new WorkflowInteractionUiRequest(
                 WorkflowInteractionCodes.PROTOCOL_VERSION,
@@ -77,7 +78,7 @@ public final class WorkflowInteractionUiRequestFactory {
                 expiresAt,
                 fields.isEmpty() ? null : fields,
                 options.isEmpty() ? null : options,
-                mapValue(config.get("prefilled")),
+                prefilled,
                 data,
                 summary.isEmpty() ? null : summary,
                 resolveUiSchema(config, renderSchema),
@@ -126,7 +127,7 @@ public final class WorkflowInteractionUiRequestFactory {
     private static Object resolvePresentData(WorkflowInteractionType type,
                                              Map<String, Object> config,
                                              Map<String, Object> context) {
-        if (type != WorkflowInteractionType.PRESENT_OUTPUT) {
+        if (type != WorkflowInteractionType.PRESENT_OUTPUT && type != WorkflowInteractionType.REVIEW_EDIT) {
             return config.get("data");
         }
         Object explicit = firstPresent(config.get("data"), config.get("summary"));
@@ -138,9 +139,52 @@ public final class WorkflowInteractionUiRequestFactory {
         if (resolved.found()) {
             return resolved.value();
         }
-        // Compatibility for drafts created before dotted-path resolution: an unresolved alias
-        // historically displayed lastOutput because PRESENT_OUTPUT immediately followed its producer.
         return firstPresent(context.get("lastOutput"), context.get("previousOutput"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> resolvePrefilledValues(WorkflowInteractionType type,
+                                                              Map<String, Object> config,
+                                                              List<Map<String, Object>> fields,
+                                                              Object resolvedData,
+                                                              Map<String, Object> context) {
+        Map<String, Object> prefilled = mapValue(config.get("prefilled"));
+        if (type != WorkflowInteractionType.REVIEW_EDIT) {
+            return prefilled;
+        }
+        Map<String, Object> upstreamMap = new LinkedHashMap<>();
+        if (resolvedData instanceof Map<?, ?> map) {
+            map.forEach((k, v) -> {
+                if (k != null) upstreamMap.put(String.valueOf(k), v);
+            });
+        } else if (resolvedData instanceof String jsonText && jsonText.trim().startsWith("{")) {
+            try {
+                Map<String, Object> parsed = new com.fasterxml.jackson.databind.ObjectMapper().readValue(jsonText, Map.class);
+                if (parsed != null) upstreamMap.putAll(parsed);
+            } catch (Exception ignored) {
+                // Non-JSON upstream text stays in data without breaking field prefill.
+            }
+        }
+        for (Map<String, Object> field : fields) {
+            String key = firstText(text(field.get("key")), text(field.get("name")));
+            if (!StringUtils.hasText(key) || prefilled.containsKey(key)) {
+                continue;
+            }
+            String fieldSource = text(field.get("source"));
+            if (StringUtils.hasText(fieldSource)) {
+                ResolvedValue fromSource = resolveContextExpression(fieldSource, context);
+                if (fromSource.found() && fromSource.value() != null) {
+                    prefilled.put(key, fromSource.value());
+                    continue;
+                }
+            }
+            if (upstreamMap.containsKey(key) && upstreamMap.get(key) != null) {
+                prefilled.put(key, upstreamMap.get(key));
+            } else if (field.get("defaultValue") != null) {
+                prefilled.put(key, field.get("defaultValue"));
+            }
+        }
+        return prefilled;
     }
 
     private static Map<String, Object> resolveUiSchema(Map<String, Object> config,
@@ -174,6 +218,19 @@ public final class WorkflowInteractionUiRequestFactory {
         String root = expression.contains(".")
                 ? expression.substring(0, expression.indexOf('.'))
                 : expression;
+        if ("params".equals(root) && expression.length() > "params.".length()) {
+            String subPath = expression.substring("params.".length());
+            ResolvedValue topFallback = readPath(context, subPath);
+            if (topFallback.found()) {
+                return topFallback;
+            }
+            if (context.get("inputs") instanceof Map<?, ?> inputsMap) {
+                ResolvedValue inputsFallback = readPath(inputsMap, subPath);
+                if (inputsFallback.found()) {
+                    return inputsFallback;
+                }
+            }
+        }
         if (!WorkflowVariableNamespaces.isReservedRoot(root)) {
             String businessPath = WorkflowVariableNamespaces.VAR_ROOT + "." + expression;
             ResolvedValue businessDirect = mapEntry(context, businessPath);
@@ -260,6 +317,10 @@ public final class WorkflowInteractionUiRequestFactory {
             case CONFIRM_ACTION -> List.of(
                     action("confirm", "确认", "primary"),
                     action("reject", "拒绝", "danger"),
+                    action("cancel", "取消", "default"));
+            case REVIEW_EDIT -> List.of(
+                    action("submit", "确认并提交", "primary"),
+                    action("reject", "退回", "danger"),
                     action("cancel", "取消", "default"));
             case USER_CHOICE -> List.of(action("submit", "提交", "primary"), action("cancel", "取消", "default"));
             case PRESENT_OUTPUT -> List.of();

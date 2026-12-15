@@ -117,4 +117,47 @@ class ConnectionConfigSupportTest {
         assertThrows(IllegalArgumentException.class,
                 () -> ConnectionConfigSupport.requireBaseUrl(Map.of("baseUrl", "ftp://x")));
     }
+
+    @Test
+    void rejectQueryAndFragmentInBaseUrlWithoutEchoingInput() {
+        for (String badUrl : new String[]{
+                "https://api.openai.com/v1?truncate=SECRET_QUERY_MARKER",
+                "https://api.openai.com/v1?",
+                "https://api.openai.com/v1#SECRET_FRAGMENT_MARKER",
+                "https://api.openai.com/v1#"
+        }) {
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> ConnectionConfigSupport.validateBaseUrl(badUrl));
+            assertFalse(ex.getMessage().contains("SECRET_"));
+        }
+    }
+
+    @Test
+    void rejectCloudMetadataLiteralsAndPlatformInternalPortsWhileAllowingLocalModelPorts() {
+        for (String deniedUrl : new String[]{
+                "http://169.254.169.254/latest/meta-data",
+                "http://100.100.100.200/latest/meta-data",
+                "http://100.64.0.1:8000/v1",
+                "http://[fd00:ec2::254]/latest",
+                "http://[::ffff:169.254.169.254]/v1",
+                "http://metadata.google.internal/computeMetadata/v1",
+                "http://127.0.0.1:18601/v1",
+                "http://127.0.0.1:18602/v1",
+                "http://127.0.0.1:18603/v1",
+                "http://127.0.0.1:18604/v1",
+                "http://127.0.0.1:18605/internal/capability",
+                "http://127.0.0.1:18608/v1",
+                "http://192.168.1.20:18605/v1",
+                "http://10.0.0.12:18608/v1"
+        }) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> ConnectionConfigSupport.validateBaseUrl(deniedUrl),
+                    "Expected denied baseUrl: " + deniedUrl);
+        }
+
+        // Local Ollama (11434) and high ephemeral ports must remain allowed
+        ConnectionConfigSupport.validateBaseUrl("http://127.0.0.1:11434/v1");
+        ConnectionConfigSupport.validateBaseUrl("http://192.168.1.20:11434/v1");
+        ConnectionConfigSupport.validateBaseUrl("http://127.0.0.1:54321/v1");
+    }
 }

@@ -16,6 +16,8 @@ class ManagedExecutorPropertiesTest {
         assertThat(properties.allowsProject("project-a")).isFalse();
         assertThat(properties.allowsProfile("ANALYZE_READONLY")).isTrue();
         assertThat(properties.allowsProfile("WORKSPACE_PATCH")).isFalse();
+        assertThat(properties.allowsProvider("CODEX")).isTrue();
+        assertThat(properties.allowsProvider("OPENCODE")).isFalse();
     }
 
     @Test

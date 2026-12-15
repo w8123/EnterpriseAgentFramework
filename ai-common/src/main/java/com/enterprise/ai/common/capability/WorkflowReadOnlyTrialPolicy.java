@@ -56,13 +56,14 @@ public final class WorkflowReadOnlyTrialPolicy {
     /** Nodes that never reach an external side effect on their own (model, retrieval, flow and variable nodes). */
     public static final Set<String> PURE_NODE_TYPES = Set.of("USER_INPUT", "LLM", "INTENT_CLASSIFIER",
             "PARAMETER_EXTRACT", "IF_ELSE", "VARIABLE_ASSIGN", "TEMPLATE", "VARIABLE_AGGREGATOR", "ANSWER",
-            "KNOWLEDGE_RETRIEVAL", "LOOP", "PARALLEL", "CODE", "LIST_OPERATOR", "DOCUMENT_EXTRACT");
+            "KNOWLEDGE_RETRIEVAL", "LOOP", "PARALLEL", "CODE", "LIST_OPERATOR", "DOCUMENT_EXTRACT", "FILE_INPUT");
     private static final Map<String, String> TYPE_LABELS = Map.ofEntries(
             Map.entry("PAGE_ACTION", "页面动作"), Map.entry("INTERACTION", "人工交互"),
             Map.entry("HUMAN_APPROVAL", "人工审批"), Map.entry("MCP_CALL", "MCP 调用"),
+            Map.entry("FILE_INPUT", "文件输入"), Map.entry("FILE_OUTPUT", "文件输出"),
             Map.entry("KNOWLEDGE_WRITE", "知识写入"), Map.entry("HTTP_REQUEST", "HTTP 请求"),
-            Map.entry("TOOL", "业务方法/API"), Map.entry("CODE", "代码"), Map.entry("DOCUMENT_EXTRACT", "文档提取"),
-            Map.entry("SUB_WORKFLOW", "子流程"));
+            Map.entry("TOOL", "业务方法/API"), Map.entry("CODE", "代码"), Map.entry("SKILL", "Skill"),
+            Map.entry("DOCUMENT_EXTRACT", "文档提取"), Map.entry("SUB_WORKFLOW", "子流程"));
 
     private WorkflowReadOnlyTrialPolicy() { }
 
@@ -202,7 +203,9 @@ public final class WorkflowReadOnlyTrialPolicy {
                     case "PAGE_ACTION" -> "会操作用户页面，可能产生副作用";
                     case "HUMAN_APPROVAL" -> "需要人工审批，试运行不会挂起等待";
                     case "MCP_CALL" -> "外部 MCP 工具的副作用无法确认";
+                    case "FILE_OUTPUT" -> "会发布员工报表";
                     case "KNOWLEDGE_WRITE" -> "会写入知识库";
+                    case "SKILL" -> "会在沙箱中执行标准 Skill，请使用草稿调试或节点调试";
                     default -> "节点类型不在只读试运行允许范围内";
                 }));
             }

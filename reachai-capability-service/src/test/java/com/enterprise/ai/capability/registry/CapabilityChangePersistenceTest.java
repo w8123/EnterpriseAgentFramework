@@ -24,7 +24,6 @@ import com.enterprise.ai.capability.catalog.httpapi.HttpApiSourceBindingMapper;
 import com.enterprise.ai.capability.catalog.businessmethod.*;
 import com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService;
 import com.enterprise.ai.capability.catalog.enrichment.CatalogGroupMemberMapper;
-import com.enterprise.ai.capability.catalog.graph.CapabilityApiGraphGroupingService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -96,7 +95,7 @@ class CapabilityChangePersistenceTest {
                 "capability_project_instance", "capability_sync_log", "capability_snapshot", "capability_sync_receipt", "capability_diff_item", "capability_apply_record", "capability_source_state",
                 "capability_http_api_asset", "capability_http_api_source_binding", "capability_http_api_inventory_state", "capability_http_api_inventory_member", "capability_http_api_acceptance",
                 "capability_business_method_asset", "capability_business_method_revision", "capability_registry_project_credential",
-                "capability_semantic_doc", "capability_catalog_group_member", "capability_catalog_classification_state")) {
+                "capability_catalog_group_member", "capability_catalog_classification_state")) {
             var match = Pattern.compile("(?is)CREATE TABLE(?: IF NOT EXISTS)? `?" + table + "`?\\s*\\(.*?;", Pattern.DOTALL).matcher(baseline);
             assertTrue(match.find(), "baseline missing " + table);
             String sql = match.group().replaceAll("(?is)\\) ENGINE=.*?;", ");")
@@ -118,7 +117,7 @@ class CapabilityChangePersistenceTest {
                 CapabilityDiffItemMapper.class, CapabilityApplyRecordMapper.class, CapabilitySourceStateMapper.class, CapabilitySyncReceiptMapper.class,
                 HttpApiAssetMapper.class, HttpApiSourceBindingMapper.class, HttpApiInventoryStateMapper.class, HttpApiInventoryMemberMapper.class, HttpApiAcceptanceMapper.class,
                 BusinessMethodAssetMapper.class, BusinessMethodRevisionMapper.class, RegistryCredentialMapper.class,
-                com.enterprise.ai.agent.capability.catalog.semantic.SemanticDocMapper.class, CatalogGroupMemberMapper.class,
+                CatalogGroupMemberMapper.class,
                 com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationStateMapper.class)) configuration.addMapper(type);
         var factory = new MybatisSqlSessionFactoryBean(); factory.setDataSource(datasource); factory.setConfiguration(configuration);
         var session = new SqlSessionTemplate(factory.getObject());
@@ -142,21 +141,15 @@ class CapabilityChangePersistenceTest {
                 snapshots, differences, policy, json));
         context.registerBean(CapabilityCatalogGroupingService.class, () -> new CapabilityCatalogGroupingService(
                 session.getMapper(ScanModuleMapper.class), projects, session.getMapper(ScanProjectToolMapper.class),
-                session.getMapper(CatalogGroupMemberMapper.class), session.getMapper(com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationStateMapper.class), mock(CapabilityApiGraphGroupingService.class), json));
+                session.getMapper(CatalogGroupMemberMapper.class), session.getMapper(com.enterprise.ai.capability.catalog.enrichment.CatalogClassificationStateMapper.class), json));
         context.registerBean(com.enterprise.ai.capability.catalog.enrichment.CatalogSubjectResolver.class, () ->
                 new com.enterprise.ai.capability.catalog.enrichment.CatalogSubjectResolver(projects,
                         session.getMapper(ScanProjectToolMapper.class), methodAssetMapper, context.getBean(BusinessMethodAssetStore.class),
                         session.getMapper(HttpApiAssetMapper.class), session.getMapper(HttpApiSourceBindingMapper.class), httpApiCatalog,
                         context.getBean(CapabilityCatalogGroupingService.class), json));
-        context.registerBean(com.enterprise.ai.capability.catalog.semantic.CapabilitySemanticDocumentStore.class, () ->
-                new com.enterprise.ai.capability.catalog.semantic.CapabilitySemanticDocumentStore(
-                        session.getMapper(com.enterprise.ai.agent.capability.catalog.semantic.SemanticDocMapper.class), projects,
-                        context.getBean(com.enterprise.ai.capability.catalog.enrichment.CatalogSubjectResolver.class),
-                        context.getBean(CapabilityCatalogGroupingService.class)));
         context.registerBean(CapabilityCatalogProjectionStore.class, () -> new CapabilityCatalogProjectionStore(
                 session.getMapper(ScanProjectToolMapper.class), tools, json, policy,
-                context.getBean(BusinessMethodAssetStore.class), context.getBean(CapabilityCatalogGroupingService.class),
-                context.getBeanProvider(com.enterprise.ai.capability.catalog.semantic.CapabilitySemanticDocumentStore.class)));
+                context.getBean(BusinessMethodAssetStore.class), context.getBean(CapabilityCatalogGroupingService.class)));
         context.registerBean(RegistryInstanceLifecycleService.class, () -> new RegistryInstanceLifecycleService(
                 session.getMapper(ProjectInstanceMapper.class), json));
         context.registerBean(CapabilityReviewEvidenceStore.class, () -> new CapabilityReviewEvidenceStore(
@@ -194,29 +187,6 @@ class CapabilityChangePersistenceTest {
         tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         var project = new ScanProjectEntity(); project.setName("订单系统"); project.setProjectCode("orders");
         project.setBaseUrl("http://orders.local"); projects.insert(project);
-    }
-
-    @Test void officialSdkAdmissionAdoptsCandidateProseAndManualMembershipInsideItsOwnerTransaction() {
-        Long projectId = projects.selectOne(null).getId();
-        jdbc.update("INSERT INTO capability_scan_project_tool(project_id,name,title,description,source,source_location,source_qualified_name,asset_type) VALUES(?,?,?,?,?,?,?,?)",
-                projectId, "candidate-read", "候选说明", "待接纳的候选说明", "scanner", "sdk:orders:read", "orders:read", "BUSINESS_METHOD");
-        Long observationId = jdbc.queryForObject("SELECT id FROM capability_scan_project_tool WHERE name='candidate-read'", Long.class);
-        var manual = grouping.create(projectId, "人工分类");
-        jdbc.update("INSERT INTO capability_catalog_group_member(project_id,group_id,subject_type,subject_id) VALUES(?,?,?,?)",
-                projectId, manual.getId(), "SOURCE_OBSERVATION", observationId);
-        jdbc.update("INSERT INTO capability_semantic_doc(project_id,subject_type,subject_id,subject_key,basis_contract_hash,basis_accepted,content_md,status) VALUES(?,?,?,?,?,?,?,?)",
-                projectId, "SOURCE_OBSERVATION", observationId, "source-observation:" + observationId, "a".repeat(64), false, "候选人工说明", "edited");
-        sync("sdk-adopt-candidate", sdkMethod("read", "/orders", "common", "fixture.OrdersService"));
-        var asset = methodAssets.find("orders:read").orElseThrow();
-        assertEquals("候选人工说明", jdbc.queryForObject("SELECT content_md FROM capability_semantic_doc WHERE subject_type='BUSINESS_METHOD' AND subject_id=?", String.class, asset.getId()));
-        assertEquals("orders:read", jdbc.queryForObject("SELECT subject_key FROM capability_semantic_doc WHERE subject_type='BUSINESS_METHOD'", String.class));
-        assertEquals("a".repeat(64), jdbc.queryForObject("SELECT basis_contract_hash FROM capability_semantic_doc", String.class));
-        assertEquals(0L, jdbc.queryForObject("SELECT count(*) FROM capability_semantic_doc WHERE subject_type='SOURCE_OBSERVATION'", Long.class));
-        assertTrue(grouping.ownerGroupIds(projectId, "BUSINESS_METHOD", asset.getId()).contains(manual.getId()));
-        assertEquals(0L, jdbc.queryForObject("SELECT count(*) FROM capability_catalog_group_member WHERE subject_type='SOURCE_OBSERVATION'", Long.class));
-        assertTrue(AopUtils.isAopProxy(context.getBean(com.enterprise.ai.capability.catalog.semantic.CapabilitySemanticDocumentStore.class)));
-        assertThrows(IllegalTransactionStateException.class, () -> context.getBean(com.enterprise.ai.capability.catalog.semantic.CapabilitySemanticDocumentStore.class)
-                .adoptAcceptedOwner(projectId, "BUSINESS_METHOD", asset.getId()));
     }
 
     @Test void sdkAdmissionCreatesDeclaredModuleAndRepairKeepsUserRenamedGroupAndInvocationMembership() {

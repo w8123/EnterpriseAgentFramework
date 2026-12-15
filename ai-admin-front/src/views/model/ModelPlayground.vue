@@ -182,7 +182,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, nextTick } from 'vue'
+import { ref, reactive, computed, onBeforeUnmount, onMounted, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
 import type {
   ModelChatMessage,
@@ -204,6 +204,8 @@ import { LiquidGlassButton, LiquidGlassCard } from '@/components/common/liquid-g
 const llmInstances = ref<ModelInstance[]>([])
 const llmInstancesLoading = ref(false)
 const llmInstancesLoadError = ref(false)
+let instancesReqSeq = 0
+let isUnmounted = false
 const selectableLlmInstances = computed(() =>
   llmInstances.value.filter((item) => item.status === 'ACTIVE'),
 )
@@ -357,8 +359,11 @@ async function handleSend() {
         messages: allMessages,
       },
       {
-        onEvent: () => scrollToBottom(),
+        onEvent: () => {
+          if (!isUnmounted) scrollToBottom()
+        },
         onTerminal(state) {
+          if (isUnmounted) return
           commitAssistantFromState(state)
           if (state.terminal === 'error' && state.errorCode !== MODEL_STREAM_INTERRUPTED) {
             ElMessage.error(state.errorMessage || '模型流失败')
@@ -378,6 +383,7 @@ async function handleSend() {
       modelInstanceId: config.modelInstanceId,
       messages: allMessages,
     })
+    if (isUnmounted) return
     const resp = (data?.data ?? data) as ModelChatResponse
     const assistantMsg: ModelChatMessage = {
       role: 'assistant',
@@ -392,10 +398,11 @@ async function handleSend() {
     messages.value.push(assistantMsg)
     lastUsage.value = resp.usage || null
   } catch (err) {
+    if (isUnmounted) return
     ElMessage.error(err instanceof Error ? err.message : '请求失败')
   } finally {
     sending.value = false
-    scrollToBottom()
+    if (!isUnmounted) scrollToBottom()
   }
 }
 
@@ -409,10 +416,12 @@ function handleClear() {
 }
 
 async function fetchInstances() {
+  const seq = ++instancesReqSeq
   llmInstancesLoading.value = true
   llmInstancesLoadError.value = false
   try {
     const { data } = await getModelInstances({ modelType: 'LLM' })
+    if (seq !== instancesReqSeq || isUnmounted) return
     llmInstances.value = normalizeActiveModelInstances(data, 'LLM')
     const allowed = new Set(selectableLlmInstances.value.map((i) => i.id))
     if (config.modelInstanceId && !allowed.has(config.modelInstanceId)) {
@@ -423,13 +432,16 @@ async function fetchInstances() {
       onInstanceChange()
     }
   } catch {
+    if (seq !== instancesReqSeq || isUnmounted) return
     llmInstances.value = []
     llmInstancesLoadError.value = true
     config.modelInstanceId = ''
     config.provider = ''
     config.model = ''
   } finally {
-    llmInstancesLoading.value = false
+    if (seq === instancesReqSeq && !isUnmounted) {
+      llmInstancesLoading.value = false
+    }
   }
 }
 
@@ -439,6 +451,12 @@ function handleModelSelectVisible(visible: boolean) {
 
 onMounted(async () => {
   await fetchInstances()
+})
+
+onBeforeUnmount(() => {
+  isUnmounted = true
+  instancesReqSeq += 1
+  stopStream()
 })
 </script>
 

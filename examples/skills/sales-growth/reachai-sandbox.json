@@ -1,0 +1,16 @@
+{
+  "required": [
+    "python"
+  ],
+  "entrypoints": [
+    {
+      "path": "scripts/report.py",
+      "inputs": {
+        "salesFile": "File"
+      },
+      "outputs": {
+        "summary": "Object"
+      }
+    }
+  ]
+}

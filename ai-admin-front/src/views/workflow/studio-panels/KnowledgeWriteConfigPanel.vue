@@ -5,6 +5,7 @@
         <el-select
           :model-value="config.knowledgeBaseCode || undefined"
           filterable
+          :loading="knowledgeOptionsLoading"
           placeholder="选择目标知识库"
           style="width: 100%"
           @update:model-value="write({ knowledgeBaseCode: String($event || '') })"
@@ -16,6 +17,12 @@
             :value="item.code || item.id"
           />
         </el-select>
+        <div v-if="knowledgeOptionsLoadError" class="hint">
+          <span>知识库列表加载失败。</span>
+          <el-button link type="primary" size="small" :loading="knowledgeOptionsLoading" @click="emit('reloadKnowledgeOptions')">
+            重试加载
+          </el-button>
+        </div>
       </el-form-item>
       <div class="field-table-head">
         <strong>标题</strong>
@@ -57,7 +64,13 @@ import type { KnowledgeBase } from '@/types/knowledge'
 const props = defineProps<{
   data: CanvasNodeData
   knowledgeOptions: KnowledgeBase[]
+  knowledgeOptionsLoading?: boolean
+  knowledgeOptionsLoadError?: boolean
   variableOptions?: Array<string | StudioVariableOption>
+}>()
+
+const emit = defineEmits<{
+  reloadKnowledgeOptions: []
 }>()
 
 const contentRef = ref<{ textarea?: HTMLTextAreaElement } | null>(null)

@@ -43,6 +43,7 @@ final class SupervisorRunState {
     final AtomicInteger workflowCallCount = new AtomicInteger();
     final AtomicInteger a2aCallCount = new AtomicInteger();
     final AtomicInteger managedExecutorCallCount = new AtomicInteger();
+    final AtomicInteger handoffCallCount = new AtomicInteger();
     final AtomicInteger unplannedToolAttemptCount = new AtomicInteger();
     final AtomicInteger guardDenyCount = new AtomicInteger();
     final AtomicInteger approvalCount = new AtomicInteger();
@@ -63,8 +64,11 @@ final class SupervisorRunState {
     final String memoryUserMessage;
     final ManagedExecutorAgentDelegationService.DelegationPolicy managedExecutorPolicy;
     final Set<String> managedExecutorToolNames;
+    final List<SupervisorAgentHandoffService.HandoffTarget> handoffTargets;
     /** Null unless this configuration and this verified employee may use the project's capabilities. */
     final SupervisorProjectCapabilityToolbox.Session capabilities;
+    /** Populated when active Skills include SANDBOX_REVIEWED scripts and a Skill sandbox backend is enabled. */
+    volatile SupervisorSkillScriptToolbox.Session skillScripts;
     volatile String pendingInteractionId;
     volatile String pendingInteractionKind;
     volatile String pendingReason;
@@ -113,6 +117,9 @@ final class SupervisorRunState {
                 ? Set.of()
                 : adapter.managedExecutorDelegationService.availableTools(
                         this.managedExecutorPolicy, request.input());
+        this.handoffTargets = adapter.agentHandoffService == null
+                ? List.of()
+                : adapter.agentHandoffService.resolveTargets(request.agent(), request.config(), request.input());
         if (adapter.capabilityToolbox == null) {
             this.capabilities = null;
         } else if (request.evalContext().isEvaluation()) {
@@ -143,6 +150,11 @@ final class SupervisorRunState {
         this.userMessage = firstText(naturalLanguageText(request.input().get("userInput")),
                 naturalLanguageText(request.input().get("message")),
                 naturalLanguageText(request.input().get("input")), "");
+        if (capabilities != null && !capabilities.evaluationReadOnly()) {
+            String agent = java.util.Objects.equals(request.agent().keySlug(), request.input().get("agentId"))
+                    ? request.agent().keySlug() : request.agent().id();
+            capabilities.bindPages(text(request.input().get("sessionId")), agent, trustedIdentity.roles(), userMessage, trace.traceId());
+        }
         this.memoryUserMessage = firstText(
                 naturalLanguageText(request.input().get("__memoryUserMessage")), userMessage);
         if (resolvedTargets != null && !resolvedTargets.isEmpty()) {
@@ -175,7 +187,8 @@ final class SupervisorRunState {
 
     boolean hasUnexecutedPageRequest() {
         return !confirmationPending() && workflowCallCount.get() == 0 && a2aCallCount.get() == 0
-                && managedExecutorCallCount.get() == 0 && isConcretePageRequest(userMessage);
+                && managedExecutorCallCount.get() == 0 && (capabilities == null || !capabilities.pageExecuted())
+                && isConcretePageRequest(userMessage);
     }
 
     boolean hasUnexecutedEmbedMutation() {
@@ -236,6 +249,67 @@ final class SupervisorRunState {
         return capabilities == null ? 0 : capabilities.callCount();
     }
 
+    boolean skillScriptsUsed() {
+        return skillScripts != null && skillScripts.used();
+    }
+
+    int skillScriptCallCount() {
+        return skillScripts == null ? 0 : skillScripts.callCount();
+    }
+
+    int sandboxCodeCallCount() {
+        return skillScripts == null ? 0 : skillScripts.codeCallCount();
+    }
+
+    int sandboxTotalCallCount() {
+        return skillScripts == null ? 0 : skillScripts.totalCallCount();
+    }
+
+    SupervisorSkillScriptToolbox.Host skillScriptHost() {
+        return new SupervisorSkillScriptToolbox.Host() {
+            @Override public String blockedReason() {
+                if (unconfirmedOutcomeCode != null) {
+                    return "An operation outcome is unconfirmed; do not execute more tools in this run";
+                }
+                return confirmationPending()
+                        ? "An execution tool is waiting for user confirmation; do not call another tool" : null;
+            }
+
+            @Override public void throwIfCancelled() {
+                request.cancellation().throwIfCancelled();
+            }
+
+            @Override public void phase(String stepId, String state, String title, String detail) {
+                phases.emit(stepId, "skill_script", state, "skill_sandbox", title, detail);
+            }
+
+            @Override public void codePhase(String stepId, String state, String title, String detail) {
+                phases.emit(stepId, "sandbox_code", state, "skill_sandbox", title, detail);
+            }
+
+            @Override public void trace(com.enterprise.ai.runtime.agent.RuntimeAgentSkillBindingSnapshot binding,
+                                        String scriptPath,
+                                        int argCount,
+                                        com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor.ExecutionResult result,
+                                        long elapsedMs) {
+                adapter.traceService.skillScriptExecution(trace, request.agent(), request.config(), request.input(),
+                        binding, scriptPath, argCount, result, elapsedMs);
+            }
+
+            @Override public void traceCode(String source,
+                                            String environmentId,
+                                            String runtime,
+                                            int codeBytes,
+                                            int stdinLength,
+                                            int artifactCount,
+                                            com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor.ExecutionResult result,
+                                            long elapsedMs) {
+                adapter.traceService.sandboxCodeExecution(trace, request.agent(), request.config(), request.input(),
+                        source, environmentId, runtime, codeBytes, stdinLength, artifactCount, result, elapsedMs);
+            }
+        };
+    }
+
     /**
      * An evaluation of a business system's assistant uses that system's designated evaluation account,
      * read-only; without one the evaluation runs without business capabilities, as before.
@@ -255,6 +329,11 @@ final class SupervisorRunState {
 
     SupervisorProjectCapabilityToolbox.Host capabilityHost() {
         return new SupervisorProjectCapabilityToolbox.Host() {
+            @Override public void pageFailed(String code) {
+                if ("PAGE_BRIDGE_PRECONDITION_FAILED".equals(code)) pageActionPreconditionFailed = true;
+                unconfirmedOutcomeCode = code;
+            }
+
             @Override public String blockedReason() {
                 if (unconfirmedOutcomeCode != null) {
                     return "An operation outcome is unconfirmed; do not execute more tools in this run";
@@ -309,7 +388,8 @@ final class SupervisorRunState {
         var plan = executionPlan.snapshot();
         String candidate = knowledgeNoEvidenceCandidate != null ? knowledgeNoEvidenceCandidate : directFlowCandidate;
         return candidate != null && workflowCallCount.get() == 1
-                && a2aCallCount.get() == 0 && managedExecutorCallCount.get() == 0 && !capabilitiesUsed()
+                && a2aCallCount.get() == 0 && managedExecutorCallCount.get() == 0
+                && !capabilitiesUsed() && !skillScriptsUsed()
                 && plan.planCount() == 1 && plan.plannedToolNames().size() == 1 && plan.cursor() == 1
                 && !confirmationPending() && displayUiRequest == null && request.approvalGrant() == null
                 ? candidate : null;
@@ -318,7 +398,8 @@ final class SupervisorRunState {
     boolean soleReadRequest() {
         var plan = executionPlan.snapshot();
         return !confirmationPending() && displayUiRequest == null && unconfirmedOutcomeCode == null
-                && request.approvalGrant() == null && workflowCallCount.get() == 1 && !capabilitiesUsed()
+                && request.approvalGrant() == null && workflowCallCount.get() == 1
+                && !capabilitiesUsed() && !skillScriptsUsed()
                 && managedExecutorCallCount.get() == 0 && a2aCallCount.get() == 0
                 && plan.planCount() == 1 && plan.plannedToolNames().size() == 1;
     }
@@ -366,6 +447,13 @@ final class SupervisorRunState {
             }
         }
         permitted.addAll(managedExecutorToolNames);
+        if (handoffTargets != null) {
+            for (SupervisorAgentHandoffService.HandoffTarget ht : handoffTargets) {
+                if (ht != null && StringUtils.hasText(ht.toolName())) {
+                    permitted.add(ht.toolName().trim());
+                }
+            }
+        }
         return permitted;
     }
 
@@ -473,7 +561,7 @@ final class SupervisorRunState {
         implicitDirectDecision = true;
         if (workflowCallCount.get() == 0 && a2aCallCount.get() == 0
                 && managedExecutorCallCount.get() == 0 && executionPlan.planCount() == 0
-                && !capabilitiesUsed()) {
+                && !capabilitiesUsed() && !skillScriptsUsed()) {
             decisionMode = "DIRECT";
         }
     }
@@ -482,9 +570,21 @@ final class SupervisorRunState {
         int selectedModes = (workflowCallCount.get() > 0 ? 1 : 0)
                 + (a2aCallCount.get() > 0 ? 1 : 0)
                 + (managedExecutorCallCount.get() > 0 ? 1 : 0)
-                + (capabilityCallCount() > 0 ? 1 : 0);
+                + (handoffCallCount.get() > 0 ? 1 : 0)
+                + (capabilityCallCount() > 0 ? 1 : 0)
+                + (skillScriptCallCount() > 0 ? 1 : 0)
+                + (sandboxCodeCallCount() > 0 ? 1 : 0);
         if (selectedModes > 1) {
             return "HYBRID";
+        }
+        if (handoffCallCount.get() > 0) {
+            return "HANDOFF";
+        }
+        if (sandboxCodeCallCount() > 0) {
+            return "SANDBOX_CODE";
+        }
+        if (skillScriptCallCount() > 0) {
+            return "SKILL_SCRIPT";
         }
         if (capabilityCallCount() > 0) {
             // The model chose and ordered the capabilities itself: reasoning, not a fixed Workflow.

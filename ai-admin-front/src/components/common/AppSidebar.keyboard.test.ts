@@ -281,7 +281,7 @@ describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
   })
 
   it('skips disabled targets and scrolls focus inside the sidebar owner only', async () => {
-    const { wrapper, leaf, group, entry, push } = await setup()
+    const { wrapper, leaf, entry, push } = await setup()
     const disabled = leaf('/registry/projects')
     disabled.setAttribute('aria-disabled', 'true')
     leaf('/getting-started').setAttribute('aria-disabled', 'true')
@@ -295,9 +295,8 @@ describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
     expect(push).not.toHaveBeenCalled()
     const owner = wrapper.get('.el-scrollbar__wrap').element as HTMLElement
     vi.spyOn(owner, 'getBoundingClientRect').mockReturnValue({ top: 100, bottom: 300 } as DOMRect)
-    const last = group('/model-group')
-    const lastTitle = last.querySelector<HTMLElement>('.el-sub-menu__title')!
-    vi.spyOn(lastTitle, 'getBoundingClientRect').mockReturnValue({ top: 350, bottom: 390 } as DOMRect)
+    const last = leaf('/sandbox')
+    vi.spyOn(last, 'getBoundingClientRect').mockReturnValue({ top: 350, bottom: 390 } as DOMRect)
     leaf('/dashboard').focus()
     await key(focus(), 'End')
     expect(focus()).toBe(last)

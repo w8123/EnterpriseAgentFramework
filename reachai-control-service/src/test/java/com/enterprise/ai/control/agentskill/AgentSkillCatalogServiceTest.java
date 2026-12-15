@@ -342,7 +342,7 @@ class AgentSkillCatalogServiceTest {
     }
 
     @Test
-    void updateMetadataPersistsChineseDisplayNameAndDescriptionAndPublicDownloadPrefersDefaultVersion() throws Exception {
+    void updateMetadataPersistsChineseDisplayNameAndDescriptionAndLatestPublishedPrefersDefaultVersion() throws Exception {
         byte[] v1 = skillZip("public-guide", "English v1", "1.0.0");
         byte[] v2 = skillZip("public-guide", "English v2", "1.1.0");
         ImportResult first = catalogService.importPackage(v1, new ImportCommand(
@@ -365,10 +365,9 @@ class AgentSkillCatalogServiceTest {
         assertEquals("企业业务指南", reloaded.skill().displayName());
         assertEquals("支持中文名称与详细介绍回读。", reloaded.skill().description());
 
-        assertEquals("1.0.0", catalogService.publicPublishedPackage("community", "public-guide", null).version().version());
+        assertEquals("1.0.0", catalogService.latestPublished("community", "public-guide").version());
         catalogService.setDefault(first.skill().id(), second.version().id(), "admin");
-        assertEquals("1.1.0", catalogService.publicPublishedPackage("community", "public-guide", null).version().version());
-        assertEquals("1.0.0", catalogService.publicPublishedPackage("community", "public-guide", "1.0.0").version().version());
+        assertEquals("1.1.0", catalogService.latestPublished("community", "public-guide").version());
     }
 
     @Test

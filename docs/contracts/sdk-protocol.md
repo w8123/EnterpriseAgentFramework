@@ -95,7 +95,7 @@ Java 显式定义 `ReachWorkflow.define(...)` 的来源修订默认为 `1`。修
 
 平台执行记录的 `workflowVersionId` 对应发布时固定的 GraphSpec 和业务调用契约。`sourceRevision` 对应项目登记的 Java 定义，声明摘要覆盖图、名称、输入输出与绑定。只改 Java 方法内部实现、保留相同声明时，摘要可能保持原值。JVM 宿主上报的修订与登记值核对，运行记录保留项目声明的修订，平台发布版本 ID 留空。需要追溯实际 JAR 的业务应在宿主部署日志中将运行 UUID 与构建编号关联。
 
-在金额或资格规则方法上声明 `@ReachCapability(name = "refund.quote", implementationRevision = "policy-v2")` 可以固定业务规则。Java 方法引用自动记录该修订，平台发布时核对已接纳的方法修订。宿主在版本回调 URL 和签名令牌中核对方法与修订，再与本地注解比较。修订不符返回 HTTP 409；旧版 Starter 缺少版本路由时请求失败。普通方法可省略该属性，沿用原回调 URL。规则变化需要开发者更新实现修订并提高 Workflow 来源修订。业务部署决定哪些修订能实际接收请求，平台不会自动把流量转发给另一个实例。若两个部署在同一个修订名下放入不同实现，平台只能核对它们共同声明的修订。
+在金额或资格规则方法上声明 `@ReachCapability(name = "refund.quote", implementationRevision = "policy-v2")` 可以固定业务规则。Java 方法引用自动记录该修订，平台发布时核对已接纳的方法修订。宿主在版本回调 URL 和签名令牌中核对方法与修订，再与本地注解比较。修订不符返回 HTTP 409；旧版 Starter 缺少版本路由时请求失败。普通方法可省略该属性，沿用原回调 URL。规则变化需要开发者更新实现修订并提高 Workflow 来源修订。滚动发布多实例在线时，平台优先按实例心跳 `metadata.methodRevisions` 路由至匹配 `pinnedImplementationRevision` 的实例；所有在线实例均无该修订或执行侧校验不一致时返回 `CAPABILITY_REVISION_MISMATCH`。若两个部署在同一个修订名下放入不同实现，平台只能核对它们共同声明的修订。
 
 同一业务方法编码当前只接纳一个有效契约。把 `refund.quote` 从 v1 接纳为 v2 后，固定旧契约的运行会在平台检查时停止，即使业务网关还能访问 v1。若需要两代规则在审批期间并存，可保留原方法与路由，再以新编码 `refund.quote-v2` 登记新实现，让新版 Workflow 引用它。旧运行办结后，再下线旧方法。
 

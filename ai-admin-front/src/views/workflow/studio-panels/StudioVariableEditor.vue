@@ -6,9 +6,9 @@
         class="sve-backdrop"
         aria-hidden="true"
       ><template v-for="(seg, idx) in highlightedSegments" :key="idx"><span
-          v-if="seg.kind === 'var'"
+          v-if="seg.kind === 'var' || seg.kind === 'prompt'"
           class="sve-token"
-          :class="{ 'is-unknown': !seg.known }"
+          :class="{ 'is-unknown': seg.kind === 'var' && !seg.known, 'is-prompt': seg.kind === 'prompt' }"
         >{{ seg.text }}</span><template v-else>{{ seg.text }}</template></template>{{ trailingNewlineGuard }}</div>
       <textarea
         ref="textareaRef"
@@ -76,11 +76,11 @@
         :key="pill.path"
         type="button"
         class="sve-pill"
-        :class="[`is-${pill.valueType}`, { 'is-unknown': !pill.known }]"
-        :title="pill.known ? `${pill.label} (${pill.path}) · 点击定位` : `未声明变量：${pill.path}`"
+        :class="[pill.isPrompt ? 'is-prompt' : `is-${pill.valueType}`, { 'is-unknown': !pill.known }]"
+        :title="pill.isPrompt ? `${pill.label} · 点击定位` : (pill.known ? `${pill.label} (${pill.path}) · 点击定位` : `未声明变量：${pill.path}`)"
         @click="locateVariableInText(pill.rawToken)"
       >
-        <span class="sve-pill-type">{{ formatVariableTypeBadge(pill.valueType) }}</span>
+        <span class="sve-pill-type">{{ pill.badgeLabel }}</span>
         <span class="sve-pill-name">{{ pill.shortLabel }}</span>
       </button>
     </div>
@@ -133,6 +133,7 @@
         :aria-label="`${ariaLabel || fullscreenTitle}（全屏）`"
         :disabled="effectiveDisabled"
         :show-token-count="showTokenCount"
+        :allow-prompt-references="allowPromptReferences"
         in-fullscreen-modal
         @update:model-value="handleFullscreenUpdate"
         @variable-inserted="$emit('variable-inserted', $event)"
@@ -151,6 +152,7 @@ import { FullScreen } from '@element-plus/icons-vue'
 import AppDialog from '@/components/common/AppDialog.vue'
 import { LiquidGlassButton } from '@/components/common/liquid-glass'
 import type { FieldType, StudioVariableOption } from '@/types/studio'
+import { parsePromptReferenceExpr } from '@/utils/promptReference'
 import {
   FALLBACK_STUDIO_VARIABLES,
   formatVariableTypeBadge,
@@ -169,6 +171,7 @@ const props = withDefaults(defineProps<{
   disabled?: boolean
   fullscreenTitle?: string
   showTokenCount?: boolean
+  allowPromptReferences?: boolean
   inFullscreenModal?: boolean
 }>(), {
   modelValue: '',
@@ -240,7 +243,7 @@ function isKnownVariablePath(expr: string): boolean {
 
 const highlightedSegments = computed(() => {
   const text = currentValue.value
-  const out: Array<{ kind: 'plain' | 'var'; text: string; known?: boolean }> = []
+  const out: Array<{ kind: 'plain' | 'var' | 'prompt'; text: string; known?: boolean }> = []
   const re = /\{\{\s*([^{}]+?)\s*\}\}/g
   let lastIndex = 0
   let match: RegExpExecArray | null
@@ -248,11 +251,19 @@ const highlightedSegments = computed(() => {
     if (match.index > lastIndex) {
       out.push({ kind: 'plain', text: text.slice(lastIndex, match.index) })
     }
-    out.push({
-      kind: 'var',
-      text: match[0],
-      known: isKnownVariablePath(match[1]),
-    })
+    if (props.allowPromptReferences && parsePromptReferenceExpr(match[1])) {
+      out.push({
+        kind: 'prompt',
+        text: match[0],
+        known: true,
+      })
+    } else {
+      out.push({
+        kind: 'var',
+        text: match[0],
+        known: isKnownVariablePath(match[1]),
+      })
+    }
     lastIndex = match.index + match[0].length
   }
   if (lastIndex < text.length) {
@@ -270,24 +281,52 @@ const referencedVariables = computed(() => {
     rawToken: string
     label: string
     shortLabel: string
+    badgeLabel: string
     valueType: FieldType | 'any'
     known: boolean
+    isPrompt: boolean
   }> = []
   const re = /\{\{\s*([^{}]+?)\s*\}\}/g
   let match: RegExpExecArray | null
   while ((match = re.exec(currentValue.value)) !== null) {
+    const promptRef = props.allowPromptReferences && parsePromptReferenceExpr(match[1])
+    if (promptRef) {
+      const dedupeKey = promptRef.raw
+      if (seen.has(dedupeKey)) continue
+      seen.add(dedupeKey)
+      const targetText = promptRef.mode === 'version'
+        ? `${promptRef.promptKey}@v${promptRef.version}`
+        : `${promptRef.promptKey}@production`
+      const modeDesc = promptRef.mode === 'version'
+        ? `固定 v${promptRef.version}`
+        : (promptRef.explicitLabel ? '跟随 production' : '默认跟随 production')
+      result.push({
+        path: dedupeKey,
+        rawToken: match[0],
+        label: `提示词引用 · ${promptRef.promptKey}（${modeDesc}）`,
+        shortLabel: targetText.length > 28 ? `…${targetText.slice(-26)}` : targetText,
+        badgeLabel: 'Prompt',
+        valueType: 'string',
+        known: true,
+        isPrompt: true,
+      })
+      continue
+    }
     const rawPath = match[1].split('|')[0].trim().replace(/^\$\.?/, '')
     if (!rawPath || seen.has(rawPath)) continue
     seen.add(rawPath)
     const knownOpt = knownOptionMap.value.get(rawPath)
     const opt = knownOpt || normalizeStudioVariableOption(rawPath)
+    const valueType = opt.valueType || 'any'
     result.push({
       path: rawPath,
       rawToken: match[0],
       label: opt.label,
       shortLabel: rawPath.length > 26 ? `…${rawPath.slice(-24)}` : rawPath,
-      valueType: opt.valueType || 'any',
+      badgeLabel: formatVariableTypeBadge(valueType),
+      valueType,
       known: isKnownVariablePath(rawPath),
+      isPrompt: false,
     })
   }
   return result
@@ -543,6 +582,11 @@ function handleFullscreenUpdate(value: string) {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--status-warning) 42%, transparent);
 }
 
+.sve-token.is-prompt {
+  background: color-mix(in srgb, var(--status-info) 16%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--status-info) 34%, transparent);
+}
+
 .sve-textarea {
   position: relative;
   display: block;
@@ -726,6 +770,12 @@ function handleFullscreenUpdate(value: string) {
     border-color: color-mix(in srgb, var(--status-warning) 44%, transparent);
     background: color-mix(in srgb, var(--status-warning) 10%, var(--surface-solid-control));
     color: var(--status-warning);
+  }
+
+  &.is-prompt {
+    border-color: color-mix(in srgb, var(--status-info) 38%, transparent);
+    background: color-mix(in srgb, var(--status-info) 10%, var(--surface-solid-control));
+    color: var(--status-info);
   }
 }
 

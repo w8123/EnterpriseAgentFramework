@@ -232,7 +232,7 @@ public class ControlAiAssistProjectController {
                         List.of(), selectedConfig),
                 artifacts, manifest.responseShapes(), checklist,
                 new PlatformEndpoints(endpoints.skillPackageUrl(), languageManifestUrl,
-                        endpoints.sdkAccessCheckUrl(), endpoints.reconcileToolsUrl()), manifest.embed(),
+                        endpoints.sdkAccessCheckUrl()), manifest.embed(),
                 manifest.agentProvisioning(), manifest.agentSupervisor(),
                 new SecurityGuidance(secretName, null, null,
                         csharp ? "Store ReachAI__AppSecret or ReachAI__EnrollmentToken in the business server's secret store; never expose them to browser code or logs."
@@ -327,8 +327,7 @@ public class ControlAiAssistProjectController {
                 new PlatformEndpoints(
                         baseUrl + "/api/ai-assist/skills/" + ONBOARDING_SKILL_NAME + "/latest.zip",
                         projectApiRoot + "/onboarding-manifest",
-                        baseUrl + "/api/scan-projects/" + projectManifest.id() + "/sdk-access-check",
-                        baseUrl + "/api/scan-projects/" + projectManifest.id() + "/tools/reconcile"),
+                        baseUrl + "/api/scan-projects/" + projectManifest.id() + "/sdk-access-check"),
                 embed,
                 provisioning,
                 buildAgentSupervisorManifest(projectManifest, provisioning, baseUrl),
@@ -592,8 +591,7 @@ public class ControlAiAssistProjectController {
     public record PlatformEndpoints(
             String skillPackageUrl,
             String manifestUrl,
-            String sdkAccessCheckUrl,
-            String reconcileToolsUrl
+            String sdkAccessCheckUrl
     ) {
     }
 

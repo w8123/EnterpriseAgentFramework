@@ -1,5 +1,7 @@
 import path from 'node:path';
+import { HeadlessHarness } from './headless-harness.js';
 import { CodexAppServerProcess } from './codex-app-server-process.js';
+import { OpenCodeExecutorHarness } from './opencode-harness.js';
 import type { ApprovalBroker } from './approval.js';
 import {
   buildEvidenceManifest,
@@ -48,6 +50,7 @@ export interface ManagedJobArtifactFile {
 }
 
 export interface ExecuteManagedJobOptions {
+  codexHome?: string;
   eventSink?: ManagedEventSink;
   signal?: AbortSignal;
   approvalBroker?: ApprovalBroker;
@@ -79,25 +82,47 @@ export async function executeManagedJob(
   let runError: Error | null = null;
 
   try {
-    appServer = CodexAppServerProcess.start({
-      cwd: job.workspaceRoot,
-      env: buildWorkerEnvironment(),
-      ...(job.codexBinary ? { codexBinary: job.codexBinary } : {}),
-    });
-    runResult = await new ManagedExecutorRunner(
-      appServer.connection,
-      sink,
-      options.approvalBroker,
-    ).run({
-      executionId: job.executionId,
-      workspaceRoot: job.workspaceRoot,
-      objective: job.objective,
-      sandboxProfile: job.sandboxProfile,
-      maxWallTimeMs: job.maxWallTimeMs,
-      approvalTimeoutMs: job.approvalTimeoutMs,
-      ...(job.model ? { model: job.model } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
+    if (job.executorProvider === 'DEEPSEEK_HARNESS' || job.executorProvider === 'ANTIGRAVITY') {
+      if (job.sandboxProfile !== 'ANALYZE_READONLY') throw new Error('Headless execution requires readonly analysis');
+      runResult = await new HeadlessHarness(sink).run({
+        provider: job.executorProvider,
+        binary: process.env.REACHAI_EXECUTOR_BINARY ?? '',
+        executionId: job.executionId, workspaceRoot: job.workspaceRoot, objective: job.objective,
+        maxWallTimeMs: job.maxWallTimeMs, model: job.model, signal: options.signal,
+      });
+    } else if ((job.executorProvider || 'CODEX') === 'OPENCODE') {
+      runResult = await new OpenCodeExecutorHarness(sink).run({
+        executionId: job.executionId,
+        workspaceRoot: job.workspaceRoot,
+        objective: job.objective,
+        sandboxProfile: job.sandboxProfile,
+        maxWallTimeMs: job.maxWallTimeMs,
+        ...(job.model ? { model: job.model } : {}),
+        ...(job.openCodeBinary ? { openCodeBinary: job.openCodeBinary } : {}),
+        ...(job.modelRelayBaseUrl ? { modelRelayBaseUrl: job.modelRelayBaseUrl } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+    } else {
+      appServer = CodexAppServerProcess.start({
+        cwd: job.workspaceRoot,
+        env: { ...buildWorkerEnvironment(), ...(options.codexHome ? { CODEX_HOME: options.codexHome } : {}) },
+        ...(job.codexBinary ? { codexBinary: job.codexBinary } : {}),
+      });
+      runResult = await new ManagedExecutorRunner(
+        appServer.connection,
+        sink,
+        options.approvalBroker,
+      ).run({
+        executionId: job.executionId,
+        workspaceRoot: job.workspaceRoot,
+        objective: job.objective,
+        sandboxProfile: job.sandboxProfile,
+        maxWallTimeMs: job.maxWallTimeMs,
+        approvalTimeoutMs: job.approvalTimeoutMs,
+        ...(job.model ? { model: job.model } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+    }
   } catch (error) {
     runError = error instanceof Error ? error : new Error('Managed Executor run failed');
   } finally {
@@ -181,6 +206,9 @@ function compositeSink(first: ManagedEventSink, second: ManagedEventSink): Manag
 }
 
 function safeExecutionError(error: Error): string {
+  if (['OPENCODE_PROTOCOL_MISMATCH', 'OPENCODE_NO_VALID_EVENTS', 'OPENCODE_INCOMPLETE_RESULT'].includes(error.message)) {
+    return error.message;
+  }
   const message = error.message.toLowerCase();
   if (message.includes('wall-time')) return 'Managed Executor wall-time limit exceeded';
   if (message.includes('cancel')) return 'Managed Executor execution cancelled';
@@ -190,6 +218,9 @@ function safeExecutionError(error: Error): string {
   }
   if (message.includes('app-server') || message.includes('json-rpc') || message.includes('codex')) {
     return 'Codex app-server execution failed';
+  }
+  if (message.includes('opencode')) {
+    return 'OpenCode execution failed';
   }
   return 'Managed Executor execution failed';
 }

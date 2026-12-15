@@ -1,6 +1,6 @@
 import { controlRequest } from './request'
 
-export type PageActionEffect = 'PAGE_LOCAL_DRAFT' | 'PERSISTENT'
+export type PageActionEffect = 'PAGE_LOCAL_DRAFT' | 'PAGE_READ' | 'PERSISTENT'
 export interface PageActionApproval {
   approvalId: number
   revision: number

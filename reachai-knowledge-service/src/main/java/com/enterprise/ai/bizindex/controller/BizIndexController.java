@@ -3,6 +3,7 @@ package com.enterprise.ai.bizindex.controller;
 import com.enterprise.ai.bizindex.domain.dto.BizIndexRequest;
 import com.enterprise.ai.bizindex.domain.dto.BizIndexStatsVO;
 import com.enterprise.ai.bizindex.domain.dto.BizIndexVO;
+import com.enterprise.ai.bizindex.service.BizIndexDataService;
 import com.enterprise.ai.bizindex.service.BizIndexService;
 import com.enterprise.ai.common.dto.ApiResult;
 import jakarta.validation.Valid;
@@ -12,7 +13,8 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
 /**
- * 业务索引管理 —— 索引的注册、更新、删除、查询。
+ * 业务索引管理 —— 索引的注册、更新、删除、查询及模板重建。
+ * 业务数据自动同步走项目凭证签名的 {@link BizIndexProjectIngressController}。
  */
 @RestController
 @RequestMapping("/internal/knowledge/console/biz-index")
@@ -20,6 +22,7 @@ import java.util.List;
 public class BizIndexController {
 
     private final BizIndexService bizIndexService;
+    private final BizIndexDataService bizIndexDataService;
 
     /** 注册新索引 */
     @PostMapping
@@ -59,5 +62,12 @@ public class BizIndexController {
     @GetMapping("/{indexCode}/stats")
     public ApiResult<BizIndexStatsVO> stats(@PathVariable String indexCode) {
         return ApiResult.ok(bizIndexService.stats(indexCode));
+    }
+
+    /** 重建索引（模板变更后重新渲染并刷新向量） */
+    @PostMapping("/{indexCode}/rebuild")
+    public ApiResult<Void> rebuild(@PathVariable String indexCode) {
+        bizIndexDataService.rebuild(indexCode);
+        return ApiResult.ok();
     }
 }

@@ -149,6 +149,12 @@ public record RuntimePublishedWorkflowSnapshot(
             input.put("params", parameters);
         }
         input.put("workflowDefaultModelInstanceId", defaultModelInstanceId);
+        if (workflowId != null && !workflowId.isBlank()) {
+            input.putIfAbsent("workflowId", workflowId);
+        }
+        if (projectCode != null && !projectCode.isBlank()) {
+            input.put("__workflowProjectCode", projectCode);
+        }
         return input;
     }
 

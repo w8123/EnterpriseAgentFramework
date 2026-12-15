@@ -10,8 +10,6 @@ import com.enterprise.ai.agent.registry.CapabilityDiffItemEntity;
 import com.enterprise.ai.agent.registry.RegistryContracts.CapabilityRegistration;
 import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetStore;
 import com.enterprise.ai.capability.catalog.enrichment.CapabilityCatalogGroupingService;
-import com.enterprise.ai.capability.catalog.semantic.CapabilitySemanticDocumentStore;
-import org.springframework.beans.factory.ObjectProvider;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -35,7 +33,6 @@ public class CapabilityCatalogProjectionStore {
     private final CapabilityChangePolicy changePolicy;
     private final BusinessMethodAssetStore businessMethods;
     private final CapabilityCatalogGroupingService grouping;
-    private final ObjectProvider<CapabilitySemanticDocumentStore> semanticDocuments;
 
     public String captureState(String qualifiedName, ScanProjectToolEntity scan, ToolDefinitionEntity invocation) {
         try {
@@ -59,8 +56,7 @@ public class CapabilityCatalogProjectionStore {
         if (!Objects.equals(qualifiedName, project.getProjectCode() + ":" + registration.name())) {
             throw new IllegalArgumentException("调用投影必须属于本次接纳的方法资产");
         }
-        Long acceptedId = writeAcceptedBusinessMethodProjection(project, qualifiedName, null, null);
-        semanticDocuments.getObject().adoptAcceptedOwner(project.getId(), "BUSINESS_METHOD", acceptedId);
+        writeAcceptedBusinessMethodProjection(project, qualifiedName, null, null);
     }
 
     private Long writeAcceptedBusinessMethodProjection(ScanProjectEntity project, String qualifiedName,

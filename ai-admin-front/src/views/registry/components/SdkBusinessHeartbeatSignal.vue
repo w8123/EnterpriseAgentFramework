@@ -49,36 +49,40 @@ const ticks = computed(() => {
   )
 })
 
+const effectiveState = computed<SdkBusinessConnectionState>(() =>
+  props.observedAt === null ? 'unknown' : props.state,
+)
+
 const markerPosition = computed(() => {
   const end = props.observedAt
   const time = recordedTime.value
-  if (props.state === 'unknown' || end === null || time === null) return null
+  if (effectiveState.value === 'unknown' || end === null || time === null) return null
   const delta = end - time
   if (delta < -clockSkewToleranceMs || delta > windowMs) return null
   return 100 * (1 - Math.max(0, delta) / windowMs)
 })
 
-const isOnline = computed(() => props.state === 'connected')
+const isOnline = computed(() => effectiveState.value === 'connected')
 const isLive = computed(() => isOnline.value && props.active)
 
 const signalReadout = computed(() => ({
   connected: '实时心跳',
   disconnected: '心跳中断',
   unknown: '等待信号',
-}[props.state]))
+}[effectiveState.value]))
 
 const ariaLabel = computed(() => ({
   connected: '最近 10 分钟的业务服务心跳时间轴：业务服务在线，实时心跳正常',
   disconnected: '最近 10 分钟的业务服务心跳时间轴：业务服务离线，心跳已中断',
   unknown: '最近 10 分钟的业务服务心跳时间轴：在线状态待确认',
-}[props.state]))
+}[effectiveState.value]))
 
 const animatedAt = ref<number | null>(null)
 let hasConfirmedSnapshot = false
 let newestRecord = -Infinity
 
 watch(
-  [() => props.observedAt, () => props.state, recordedTime, () => props.active],
+  [() => props.observedAt, effectiveState, recordedTime, () => props.active],
   ([observedAt, state, record, active]) => {
     if (!active || state !== 'connected' || animatedAt.value !== record) animatedAt.value = null
     if (observedAt === null || state === 'unknown') return
@@ -100,7 +104,7 @@ watch(
 <template>
   <figure
     class="sdk-heartbeat-signal"
-    :data-state="state"
+    :data-state="effectiveState"
     :data-live="isLive ? 'true' : 'false'"
     :aria-label="ariaLabel"
   >

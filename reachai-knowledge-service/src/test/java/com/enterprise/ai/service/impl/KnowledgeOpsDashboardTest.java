@@ -1,44 +1,60 @@
 package com.enterprise.ai.service.impl;
 
-import com.enterprise.ai.domain.entity.*;
-import com.enterprise.ai.repository.*;
-import com.enterprise.ai.retrieval.KnowledgeRetrievalEngine;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.NullSource;
-import org.junit.jupiter.params.provider.ValueSource;
+import com.enterprise.ai.domain.entity.Chunk;
+import com.enterprise.ai.domain.entity.KnowledgeBase;
+import com.enterprise.ai.repository.ChunkRepository;
+import com.enterprise.ai.repository.FileInfoRepository;
+import com.enterprise.ai.repository.KnowledgeBaseLookup;
+import com.enterprise.ai.repository.KnowledgeBaseRepository;
+import com.enterprise.ai.repository.KnowledgeHitLogRepository;
+import com.enterprise.ai.support.KnowledgeQueryTestDatabase;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class KnowledgeOpsDashboardTest {
-    @ParameterizedTest
-    @NullSource
-    @ValueSource(ints = {0, 1, 2})
-    void aggregateFileStatusDoesNotInventStageEvidence(Integer status) {
-        var files = mock(FileInfoRepository.class);
-        var chunks = mock(ChunkRepository.class);
-        var hits = mock(KnowledgeHitLogRepository.class);
-        var lookup = mock(KnowledgeBaseLookup.class);
-        var base = new KnowledgeBase(); base.setId(42L); base.setCode("orders"); base.setVectorCollectionName("orders");
-        when(lookup.requireByCode("orders")).thenReturn(base);
-        var file = new FileInfo(); file.setFileId("file-1"); file.setKnowledgeBaseId(42L);
-        file.setFileName("orders.txt"); file.setStatus(status); file.setChunkCount(7);
-        when(files.selectList(any())).thenReturn(List.of(file));
-        when(chunks.selectList(any())).thenReturn(List.of());
-        when(hits.selectList(any())).thenReturn(List.of());
-        var service = KnowledgeManagementTestServices.create(files, chunks, new KnowledgeOperationsQuery(mock(KnowledgeBaseRepository.class), files, chunks, hits, lookup), mock(KnowledgeIndexWriteService.class), lookup, mock(KnowledgeRetrievalEngine.class), org.mockito.Mockito.mock(KnowledgeFileDeletionService.class), org.mockito.Mockito.mock(com.enterprise.ai.service.impl.KnowledgeBaseLifecycleService.class));
 
-        var dashboard = service.getOpsDashboard("orders");
+    private KnowledgeQueryTestDatabase db;
 
-        assertEquals(1, dashboard.getRecentFiles().size());
-        var projected = dashboard.getRecentFiles().get(0);
-        assertEquals("file-1", projected.getFileId());
-        assertEquals("orders.txt", projected.getFileName());
-        assertEquals(status, projected.getStatus());
-        assertEquals(7, projected.getChunkCount());
-        assertTrue(projected.getSteps().isEmpty(), "File aggregate status is not evidence for each pipeline stage");
+    @BeforeEach
+    void setup() throws Exception {
+        db = new KnowledgeQueryTestDatabase(
+                List.of("knowledge_base", "knowledge_chunk"),
+                KnowledgeBaseRepository.class,
+                FileInfoRepository.class,
+                ChunkRepository.class,
+                KnowledgeHitLogRepository.class);
+        db.jdbc().update("INSERT INTO knowledge_base(id,name,code,vector_collection_name) VALUES (42,'Orders','orders','reachai_kb_orders')");
+        db.jdbc().update("INSERT INTO knowledge_chunk(id,file_id,knowledge_base_id,content,chunk_index,vector_id,collection_name,hit_count) VALUES (1,'f1',42,'高频片段',0,'v1','reachai_kb_orders',5)");
+        db.jdbc().update("INSERT INTO knowledge_chunk(id,file_id,knowledge_base_id,content,chunk_index,vector_id,collection_name,hit_count) VALUES (2,'f1',42,'零命中片段',1,'v2','reachai_kb_orders',0)");
+    }
+
+    @AfterEach
+    void close() {
+        if (db != null) {
+            db.close();
+        }
+    }
+
+    @Test
+    void separatesHotChunksFromZeroHitChunksWithoutIncludingZeroHitsInHotList() {
+        var bases = db.mapper(KnowledgeBaseRepository.class);
+        var query = new KnowledgeOperationsQuery(
+                bases,
+                db.mapper(FileInfoRepository.class),
+                db.mapper(ChunkRepository.class),
+                db.mapper(KnowledgeHitLogRepository.class),
+                new KnowledgeBaseLookup(bases));
+
+        var dashboard = query.getOpsDashboard("orders");
+
+        assertEquals(1, dashboard.getHotChunks().size());
+        assertEquals("高频片段", dashboard.getHotChunks().get(0).getContent());
+        assertEquals(1, dashboard.getZeroHitChunks().size());
+        assertEquals("零命中片段", dashboard.getZeroHitChunks().get(0).getContent());
     }
 }

@@ -1,6 +1,32 @@
 <template>
   <div class="node-specific-panel">
-    <ConfigSection title="代码" description="在沙箱里运行 JavaScript / Python，或用表达式直接拼出输出字段">
+    <el-form-item label="执行方式">
+      <el-segmented
+        :model-value="managed ? 'MANAGED' : 'CODE'"
+        :options="[
+          { label: '运行代码', value: 'CODE' },
+          { label: '委派分析', value: 'MANAGED', disabled: !managed && !sandboxOpts.isPlatformAdmin.value },
+        ]"
+        @update:model-value="switchTask"
+      />
+    </el-form-item>
+    <ConfigSection v-if="managed" title="委派分析" description="在项目仓库中提交只读分析任务。提交成功后工作流继续执行，不等待分析完成。">
+      <el-form-item label="执行器">
+        <el-select :model-value="config.executorProvider" :loading="loadingExecutors" placeholder="选择执行器"
+          @update:model-value="write({ executorProvider: $event })">
+          <el-option v-for="item in choices" :key="item.provider" :value="item.provider" :disabled="!item.ready"
+            :label="[item.provider === 'CODEX' ? 'Codex CLI' : 'OpenCode', item.ready ? item.version : item.reason || '不可用'].filter(Boolean).join(' · ')" />
+        </el-select>
+        <div v-if="loadFailed" class="hint">执行器列表加载失败。<el-button link @click="loadExecutors">重试</el-button></div>
+      </el-form-item>
+      <el-form-item label="任务目标">
+        <el-input type="textarea" :rows="5" :maxlength="8000" show-word-limit
+          :model-value="config.objective" placeholder="例如，检查项目依赖，列出需要升级的组件"
+          @update:model-value="write({ objective: $event })" />
+      </el-form-item>
+      <div class="hint">仅发送上方目标文本，不传递工作流变量。输出为 executionId、status 和 executorProvider。调试和评测时不会提交任务。</div>
+    </ConfigSection>
+    <ConfigSection v-else title="代码" description="运行 JavaScript 或 Python，也可用表达式直接拼出输出字段">
       <el-form-item label="方式">
         <el-segmented
           v-model="language"
@@ -12,6 +38,40 @@
         />
       </el-form-item>
       <template v-if="language === 'javascript' || language === 'python'">
+        <el-form-item label="运行模式">
+          <div class="execution-mode-field">
+            <el-segmented
+              v-model="executionMode"
+              data-testid="code-execution-mode"
+              :options="executionModeOptions"
+            />
+            <div
+              v-if="!sandboxOpts.isPlatformAdmin.value && executionMode !== 'SANDBOX'"
+              class="hint"
+              data-testid="code-sandbox-admin-hint"
+            >
+              独立沙箱动态代码执行需要平台管理员（platform:admin）权限。
+            </div>
+          </div>
+        </el-form-item>
+
+        <el-form-item v-if="executionMode === 'SANDBOX'" label="沙箱环境">
+          <SandboxEnvironmentSelect
+            :model-value="environmentId"
+            :options="sandboxOpts.options.value"
+            :loading="sandboxOpts.loading.value"
+            :load-error="sandboxOpts.errorMessage.value"
+            :can-select="sandboxOpts.canSelect.value"
+            :execution-enabled="true"
+            :required-languages="[requiredSandboxLanguage]"
+            :requires-dynamic-code="true"
+            compact
+            @update:model-value="onEnvironmentChange"
+            @compatibility-change="onSandboxCompatibilityChange"
+            @retry="sandboxOpts.reload()"
+          />
+        </el-form-item>
+
         <div class="field-table-head">
           <strong>输入变量（inputs.名称）</strong>
           <el-button size="small" type="primary" plain @click="addInputRow">添加输入</el-button>
@@ -57,7 +117,10 @@
             @update:model-value="onCodeInput"
             @keydown.tab.prevent="insertTab"
           />
-          <div v-if="language === 'python'" class="hint">
+          <div v-if="executionMode === 'SANDBOX'" class="hint">
+            独立沙箱模式下在所选隔离沙箱节点执行 <code>main(inputs)</code> 并返回 JSON 对象（最多 60,000 字符，超时与配额遵循平台沙箱策略）。
+          </div>
+          <div v-else-if="language === 'python'" class="hint">
             定义 <code>def main(inputs): ...</code>（或按输入变量名声明参数）并返回字典。支持 <code>json/math/re/datetime/collections</code> 等纯计算标准库与 <code>print(...)</code> 调试输出；禁止网络、文件、系统调用与危险内建函数，默认限时 3 秒。
           </div>
           <div v-else class="hint">
@@ -87,7 +150,7 @@
         </div>
         <div class="hint">返回的对象必须包含上述字段；后续节点用 <code>nodeOutput.{{ nodeId || '节点ID' }}.字段名</code> 引用。</div>
 
-        <el-form-item label="运行时限">
+        <el-form-item v-if="executionMode !== 'SANDBOX'" label="运行时限">
           <div class="timeout-row">
             <el-input-number v-model="timeoutSeconds" :min="0.1" :max="10" :step="0.5" :precision="1" />
             <span class="hint-inline">秒</span>
@@ -122,16 +185,27 @@
 
 <script setup lang="ts">
 import ConfigSection from './ConfigSection.vue'
+import { controlRequest } from '@/api/request'
 import StudioVariableSelect from './StudioVariableSelect.vue'
+import SandboxEnvironmentSelect from '@/components/sandbox/SandboxEnvironmentSelect.vue'
 import { computed, ref, watch } from 'vue'
-import type { CanvasNodeData, CodeNodeConfig, StudioVariableOption } from '@/types/studio'
+import type { CanvasNodeData, CodeExecutionMode, CodeNodeConfig, StudioVariableOption } from '@/types/studio'
 import { DEFAULT_CODE_TEMPLATE, DEFAULT_PYTHON_CODE_TEMPLATE } from '@/utils/studio/defaults'
+import { useSandboxOptions } from '@/composables/useSandboxOptions'
+import type { SandboxSelectionEvaluation } from '@/utils/sandboxConsumer'
 
 const props = defineProps<{
   data: CanvasNodeData
   nodeId?: string
   variableOptions?: Array<string | StudioVariableOption>
 }>()
+
+const emit = defineEmits<{
+  validationChange: [payload: { nodeId?: string; valid: boolean; message?: string }]
+}>()
+
+const sandboxOpts = useSandboxOptions({ immediate: false })
+const sandboxEvaluation = ref<SandboxSelectionEvaluation | null>(null)
 
 const OUTPUT_TYPES = [
   { label: '文本 (string)', value: 'string' },
@@ -243,6 +317,41 @@ function write(patch: Partial<CodeNodeConfig>) {
   props.data.codeConfig = { ...config.value, ...patch }
 }
 
+interface ExecutorOption { provider: string; ready: boolean; reason?: string; version?: string }
+const managed = computed(() => config.value.executionMode === 'MANAGED')
+const loadingExecutors = ref(false)
+const loadFailed = ref(false)
+const choices = ref<ExecutorOption[]>([])
+const scriptDraft = ref<CodeNodeConfig>()
+const taskDraft = ref<CodeNodeConfig>()
+async function loadExecutors() {
+  loadingExecutors.value = true
+  loadFailed.value = false
+  try {
+    const body = await controlRequest.get<{ providers: ExecutorOption[] }>('/api/sandbox/executor-options')
+    choices.value = body.data.providers.filter((it) => ['CODEX', 'OPENCODE'].includes(it.provider))
+  } catch {
+    loadFailed.value = true
+    choices.value = []
+  } finally {
+    loadingExecutors.value = false
+  }
+}
+watch(managed, (active) => { if (active) void loadExecutors() }, { immediate: true })
+watch(() => props.nodeId, () => { scriptDraft.value = undefined; taskDraft.value = undefined })
+function switchTask(mode: string | number | boolean) {
+  if (mode === 'MANAGED' && !managed.value && sandboxOpts.isPlatformAdmin.value) {
+    scriptDraft.value = config.value
+    props.data.codeConfig = taskDraft.value || {
+      language: 'javascript', executionMode: 'MANAGED', objective: '', executorProvider: '',
+      outputs: { executionId: 'string', status: 'string', executorProvider: 'string' },
+    }
+  } else if (mode === 'CODE' && managed.value) {
+    taskDraft.value = config.value
+    props.data.codeConfig = scriptDraft.value || { ...FALLBACK }
+  }
+}
+
 const savedJsDraft = ref<{ code: string; inputs: Record<string, string>; outputs: Record<string, string> } | null>(null)
 const savedPyDraft = ref<{ code: string; inputs: Record<string, string>; outputs: Record<string, string> } | null>(null)
 const savedExprDraft = ref<Record<string, string> | null>(null)
@@ -280,6 +389,8 @@ const language = computed({
         language: 'expression',
         inputs: undefined,
         timeoutMs: undefined,
+        executionMode: undefined,
+        environmentId: undefined,
         outputs: savedExprDraft.value && Object.keys(savedExprDraft.value).length
           ? savedExprDraft.value
           : { result: 'lastOutput' },
@@ -287,6 +398,69 @@ const language = computed({
     }
   },
 })
+
+const isScriptedLanguage = computed(() => language.value === 'javascript' || language.value === 'python')
+
+const executionMode = computed<CodeExecutionMode>({
+  get: () => (config.value.executionMode === 'SANDBOX' ? 'SANDBOX' : 'LIGHT'),
+  set: (next: CodeExecutionMode) => {
+    const mode: CodeExecutionMode = next === 'SANDBOX' ? 'SANDBOX' : 'LIGHT'
+    write({
+      executionMode: mode,
+      environmentId: mode === 'SANDBOX' ? (config.value.environmentId || '').trim() : '',
+      ...(mode === 'SANDBOX' ? { timeoutMs: undefined } : {}),
+    })
+  },
+})
+
+const environmentId = computed(() => String(config.value.environmentId || '').trim())
+
+const requiredSandboxLanguage = computed(() => (language.value === 'python' ? 'python' : 'node'))
+
+const executionModeOptions = computed(() => [
+  { label: '轻量沙箱', value: 'LIGHT' },
+  {
+    label: '独立沙箱',
+    value: 'SANDBOX',
+    disabled: !sandboxOpts.isPlatformAdmin.value && executionMode.value !== 'SANDBOX',
+  },
+])
+
+function onEnvironmentChange(nextEnvId: string) {
+  write({ environmentId: String(nextEnvId || '').trim() })
+}
+
+function onSandboxCompatibilityChange(evaluation: SandboxSelectionEvaluation) {
+  sandboxEvaluation.value = evaluation
+  syncSandboxValidation()
+}
+
+function syncSandboxValidation() {
+  if (!props.nodeId) return
+  if (isScriptedLanguage.value && executionMode.value === 'SANDBOX' && sandboxEvaluation.value?.blocking) {
+    emit('validationChange', {
+      nodeId: props.nodeId,
+      valid: false,
+      message: sandboxEvaluation.value.title,
+    })
+    return
+  }
+  emit('validationChange', { nodeId: props.nodeId, valid: true })
+}
+
+watch(
+  () => isScriptedLanguage.value && executionMode.value === 'SANDBOX',
+  (active) => {
+    if (active && !sandboxOpts.options.value && !sandboxOpts.loading.value) {
+      void sandboxOpts.reload()
+    }
+    if (!active) {
+      sandboxEvaluation.value = null
+    }
+    syncSandboxValidation()
+  },
+  { immediate: true },
+)
 
 const activeSnippets = computed(() => (language.value === 'python' ? PYTHON_SNIPPETS : CODE_SNIPPETS))
 
@@ -395,6 +569,13 @@ const timeoutSeconds = computed({
 </script>
 
 <style scoped lang="scss">
+.execution-mode-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
 .kv-row {
   display: grid;
   grid-template-columns: minmax(90px, 0.85fr) minmax(130px, 1.35fr) auto;

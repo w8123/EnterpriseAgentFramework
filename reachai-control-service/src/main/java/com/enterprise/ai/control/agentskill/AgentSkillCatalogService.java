@@ -382,7 +382,15 @@ public class AgentSkillCatalogService {
     }
 
     public VersionView latestPublished(String publisher, String name) {
-        return publicPublishedPackage(publisher, name, null).version();
+        AgentSkillEntity skill = requireSkill(publisher(publisher), requiredName(name));
+        if (!"ACTIVE".equalsIgnoreCase(skill.getStatus())) {
+            throw AgentSkillException.notFound("Published Skill not found: " + publisher + "/" + name);
+        }
+        AgentSkillVersionEntity version = resolvePreferredPublishedVersion(skill);
+        if (version == null) {
+            throw AgentSkillException.notFound("Published Skill version not found: " + publisher + "/" + name);
+        }
+        return versionView(version);
     }
 
     @Transactional
@@ -411,39 +419,6 @@ public class AgentSkillCatalogService {
         skill.setUpdatedAt(now);
         skillMapper.updateById(skill);
         return summary(skill);
-    }
-
-    public BindingDescriptor publicPublishedPackage(String publisher, String name, String exactVersion) {
-        AgentSkillEntity skill = requireSkill(publisher(publisher), requiredName(name));
-        if (!"ACTIVE".equalsIgnoreCase(skill.getStatus())) {
-            throw AgentSkillException.notFound("Published Skill not found: " + publisher + "/" + name);
-        }
-        AgentSkillVersionEntity version;
-        if (StringUtils.hasText(exactVersion)) {
-            version = findVersion(skill.getId(), exactVersion.trim());
-            if (version == null || !STATUS_PUBLISHED.equals(version.getStatus())) {
-                throw AgentSkillException.notFound(
-                        "Published Skill version not found: " + publisher + "/" + name + "@" + exactVersion.trim());
-            }
-        } else {
-            version = resolvePreferredPublishedVersion(skill);
-            if (version == null) {
-                throw AgentSkillException.notFound("Published Skill version not found: " + publisher + "/" + name);
-            }
-        }
-        return new BindingDescriptor(summary(skill), versionView(version));
-    }
-
-    public BindingDescriptor publishedVersionPackage(Long skillId, Long versionId) {
-        AgentSkillEntity skill = requireSkill(skillId);
-        if (!"ACTIVE".equalsIgnoreCase(skill.getStatus())) {
-            throw AgentSkillException.notFound("Published Skill not found: " + skillId);
-        }
-        AgentSkillVersionEntity version = requireVersion(skillId, versionId);
-        if (!STATUS_PUBLISHED.equals(version.getStatus())) {
-            throw AgentSkillException.notFound("Published Skill version not found: " + skillId + "#" + versionId);
-        }
-        return new BindingDescriptor(summary(skill), versionView(version));
     }
 
     private AgentSkillVersionEntity resolvePreferredPublishedVersion(AgentSkillEntity skill) {
@@ -705,6 +680,7 @@ public class AgentSkillCatalogService {
                         .last("LIMIT 1"));
         AgentSkillVersionEntity defaultVersion = skill.getDefaultVersionId() == null
                 ? null : versionMapper.selectById(skill.getDefaultVersionId());
+        AgentSkillVersionEntity effectiveVersion = defaultVersion != null ? defaultVersion : latest;
         return new SkillSummary(
                 skill.getId(),
                 skill.getPublisher(),
@@ -721,7 +697,9 @@ public class AgentSkillCatalogService {
                 skill.getUpdatedAt(),
                 latest == null ? null : latest.getVersion(),
                 latest == null ? null : latest.getStatus(),
-                defaultVersion == null ? null : defaultVersion.getVersion());
+                defaultVersion == null ? null : defaultVersion.getVersion(),
+                effectiveVersion == null ? null : Boolean.TRUE.equals(effectiveVersion.getHasScripts()),
+                effectiveVersion == null ? null : jsonNode(effectiveVersion.getPackageManifestJson()));
     }
 
     private VersionView versionView(AgentSkillVersionEntity version) {

@@ -98,6 +98,7 @@ public class RuntimeAgentSkillRepositoryFactory {
         List<AgentSkillRepository> repositories = new ArrayList<>();
         List<RuntimeAgentSkillBindingSnapshot> active = new ArrayList<>();
         List<SkippedSkill> skipped = new ArrayList<>();
+        Map<String, Path> materializedRoots = new LinkedHashMap<>();
         StringBuilder alwaysInstructions = new StringBuilder();
         try {
             List<RuntimeAgentSkillBindingSnapshot> candidates = bindings.stream()
@@ -151,6 +152,9 @@ public class RuntimeAgentSkillRepositoryFactory {
                     repositories.add(repository);
                     repository = null;
                     active.add(binding);
+                    materializedRoots.put(
+                            binding.getPublisher() + "/" + binding.getStandardName(),
+                            repositoryRoot.resolve(binding.getStandardName()).normalize());
                 } catch (RuntimeException exception) {
                     if (repository != null) {
                         try {
@@ -167,7 +171,7 @@ public class RuntimeAgentSkillRepositoryFactory {
                 }
             }
             return new PreparedSkills(List.copyOf(repositories), List.copyOf(active),
-                    alwaysInstructions.toString(), List.copyOf(skipped));
+                    alwaysInstructions.toString(), List.copyOf(skipped), Map.copyOf(materializedRoots));
         } catch (RuntimeException exception) {
             closeRepositories(repositories);
             throw exception;
@@ -751,17 +755,30 @@ public class RuntimeAgentSkillRepositoryFactory {
             List<AgentSkillRepository> repositories,
             List<RuntimeAgentSkillBindingSnapshot> activeBindings,
             String alwaysInstructions,
-            List<SkippedSkill> skippedSkills) implements AutoCloseable {
+            List<SkippedSkill> skippedSkills,
+            Map<String, Path> materializedSkillRoots) implements AutoCloseable {
+
+        public PreparedSkills {
+            materializedSkillRoots = materializedSkillRoots == null ? Map.of() : Map.copyOf(materializedSkillRoots);
+        }
+
+        public PreparedSkills(
+                List<AgentSkillRepository> repositories,
+                List<RuntimeAgentSkillBindingSnapshot> activeBindings,
+                String alwaysInstructions,
+                List<SkippedSkill> skippedSkills) {
+            this(repositories, activeBindings, alwaysInstructions, skippedSkills, Map.of());
+        }
 
         public PreparedSkills(
                 List<AgentSkillRepository> repositories,
                 List<RuntimeAgentSkillBindingSnapshot> activeBindings,
                 String alwaysInstructions) {
-            this(repositories, activeBindings, alwaysInstructions, List.of());
+            this(repositories, activeBindings, alwaysInstructions, List.of(), Map.of());
         }
 
         static PreparedSkills empty() {
-            return new PreparedSkills(List.of(), List.of(), "", List.of());
+            return new PreparedSkills(List.of(), List.of(), "", List.of(), Map.of());
         }
 
         public boolean enabled() {

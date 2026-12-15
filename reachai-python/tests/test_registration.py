@@ -139,6 +139,7 @@ async def test_lifespan_registers_heartbeats_and_marks_instance_offline():
         events.append(request.url.path)
         body = json.loads(request.content)
         if request.url.path.endswith('/register'):
+            assert body.get('allowedOrigins') == ['https://app.example.com']
             return httpx.Response(200, json={'projectCode': 'demo'})
         if request.url.path.endswith('/heartbeat'):
             assert body['metadata']['sdkLanguage'] == 'python'
@@ -146,7 +147,17 @@ async def test_lifespan_registers_heartbeats_and_marks_instance_offline():
             return httpx.Response(200, json={'instance': {'instanceId': body['instanceId']}})
         return httpx.Response(200, json={'code': 200})
     async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as http:
-        sdk = ReachAI(ReachAIOptions('http://registry', 'demo', 'http://host', app_key='key', app_secret='secret'), http_client=http)
+        sdk = ReachAI(
+            ReachAIOptions(
+                'http://registry',
+                'demo',
+                'http://host',
+                app_key='key',
+                app_secret='secret',
+                allowed_origins=('https://app.example.com',),
+            ),
+            http_client=http,
+        )
         sdk.mark_empty_inventory_complete()
         app = FastAPI()
         sdk.mount(app)

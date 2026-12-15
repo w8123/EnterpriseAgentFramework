@@ -1,6 +1,6 @@
 <template>
   <LiquidGlassCard source="wallpaper" class="knowledge-retrieval-tab">
-    <LiquidGlassNotice class="visibility-alert" :title="endUserVisibilityHint(kb?.accessMode)" />
+    <LiquidGlassNotice class="visibility-alert" :title="knowledgeScopeHint(kb?.scope, kb?.projectCode)" />
     <el-form :model="form" label-position="top" @submit.prevent>
       <el-form-item label="用户会怎么问">
         <el-input
@@ -57,7 +57,7 @@ import { LiquidGlassButton, LiquidGlassCard, LiquidGlassNotice } from '@/compone
 import type { StatusTone } from '@/components/common/glassWorkbench'
 import { retrievalTest } from '@/api/knowledge'
 import type { KnowledgeBase, RetrievalTestResponse } from '@/types/knowledge'
-import { endUserVisibilityHint } from './knowledgeDetailModel'
+import { knowledgeScopeHint } from './knowledgeDetailModel'
 
 const props = defineProps<{
   kbCode: string
@@ -113,7 +113,7 @@ async function handleSearch() {
       knowledgeBaseCodes: [props.kbCode],
       recordHit: form.recordHit,
     })
-    result.value = data as unknown as RetrievalTestResponse
+    result.value = data
     if (form.recordHit) emit('recorded')
   } finally {
     searching.value = false

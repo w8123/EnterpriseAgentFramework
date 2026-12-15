@@ -36,6 +36,14 @@ public interface CapabilityProxyClient {
                                      @RequestHeader(value = "X-ReachAI-Signature", required = false) String signature,
                                      @RequestBody Map<String, Object> body);
 
+    @RequestMapping(method = RequestMethod.POST, path = "/api/registry/projects/{projectCode}/instances/offline")
+    ResponseEntity<Object> offline(@PathVariable("projectCode") String projectCode,
+                                   @RequestHeader(value = "X-ReachAI-App-Key", required = false) String appKey,
+                                   @RequestHeader(value = "X-ReachAI-Timestamp", required = false) String timestamp,
+                                   @RequestHeader(value = "X-ReachAI-Nonce", required = false) String nonce,
+                                   @RequestHeader(value = "X-ReachAI-Signature", required = false) String signature,
+                                   @RequestBody Map<String, Object> body);
+
     @RequestMapping(method = RequestMethod.POST, path = "/api/registry/projects/{projectCode}/capabilities/sync")
     ResponseEntity<Object> syncCapabilities(@PathVariable("projectCode") String projectCode,
                                             @RequestHeader(value = "X-ReachAI-App-Key", required = false) String appKey,

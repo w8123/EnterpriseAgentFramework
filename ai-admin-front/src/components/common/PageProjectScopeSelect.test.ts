@@ -112,12 +112,16 @@ async function mountScopeSelect(
   {
     requiresProjectCode = false,
     globalRead = false,
+    allowAll = true,
+    quickPick = false,
     projectCodes = ['project-a', 'project-b'],
     pinia = createPinia(),
     authenticateSession = true,
   }: {
     requiresProjectCode?: boolean
     globalRead?: boolean
+    allowAll?: boolean
+    quickPick?: boolean
     projectCodes?: string[]
     pinia?: ReturnType<typeof createPinia>
     authenticateSession?: boolean
@@ -138,6 +142,8 @@ async function mountScopeSelect(
           title: '需要确认项目范围',
           message: scope.feedbackMessage.value,
           status: scope.status.value,
+          allowAll,
+          quickPick,
         })
     },
   })
@@ -273,5 +279,20 @@ describe('PageProjectScopeSelect & ProjectScopeState integration', () => {
     expect(router.currentRoute.value.query).toMatchObject({ projectId: '2', projectCode: 'project-b' })
     expect(wrapper.find('.project-scope-state').exists()).toBe(false)
     expect(wrapper.find('.filter-bar').exists()).toBe(true)
+  })
+
+  it('renders quick-pick project buttons inside ProjectScopeState when quickPick is enabled for a short list', async () => {
+    const { wrapper, router } = await mountScopeSelect('/agent', { allowAll: false, quickPick: true })
+    const buttons = wrapper.findAll('.project-scope-state__quick-item')
+    expect(buttons).toHaveLength(2)
+    expect(wrapper.find('.project-scope-state__picker').exists()).toBe(false)
+
+    await buttons[1].trigger('click')
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+
+    expect(router.currentRoute.value.query).toMatchObject({ projectId: '2', projectCode: 'project-b' })
+    expect(wrapper.find('.project-scope-state').exists()).toBe(false)
   })
 })

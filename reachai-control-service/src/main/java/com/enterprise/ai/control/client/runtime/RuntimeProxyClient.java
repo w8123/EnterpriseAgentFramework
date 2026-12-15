@@ -80,6 +80,46 @@ public interface RuntimeProxyClient {
                                                           @RequestHeader Map<String, String> headers,
                                                           @RequestBody byte[] exactBody);
 
+    @RequestMapping(method = RequestMethod.GET,
+            path = "/internal/runtime/project-workflows/executions/{executionId}/checkpoints")
+    ResponseEntity<Object> listProjectWorkflowCheckpoints(@PathVariable("executionId") String executionId,
+                                                          @RequestHeader Map<String, String> headers);
+
+    @RequestMapping(method = RequestMethod.GET,
+            path = "/internal/runtime/project-workflows/executions/{executionId}/checkpoints/{checkpointId}")
+    ResponseEntity<Object> getProjectWorkflowCheckpoint(@PathVariable("executionId") String executionId,
+                                                        @PathVariable("checkpointId") String checkpointId,
+                                                        @RequestHeader Map<String, String> headers);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/project-workflows/executions/{executionId}/state", consumes = "application/json")
+    ResponseEntity<Object> updateProjectWorkflowExecutionState(@PathVariable("executionId") String executionId,
+                                                               @RequestHeader Map<String, String> headers,
+                                                               @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/project-workflows/executions/{executionId}/recover", consumes = "application/json")
+    ResponseEntity<Object> recoverProjectWorkflowExecution(@PathVariable("executionId") String executionId,
+                                                           @RequestHeader Map<String, String> headers,
+                                                           @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/project-workflows/executions/{executionId}/feedback", consumes = "application/json")
+    ResponseEntity<Object> submitProjectWorkflowFeedback(@PathVariable("executionId") String executionId,
+                                                         @RequestHeader Map<String, String> headers,
+                                                         @RequestBody byte[] exactBody);
+
+    @RequestMapping(method = RequestMethod.GET,
+            path = "/internal/runtime/project-workflows/executions/{executionId}/feedback")
+    ResponseEntity<Object> listProjectWorkflowFeedback(@PathVariable("executionId") String executionId,
+                                                       @RequestHeader Map<String, String> headers);
+
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/internal/runtime/project-workflows/executions/{executionId}/spans", consumes = "application/json")
+    ResponseEntity<Object> appendProjectWorkflowClientSpans(@PathVariable("executionId") String executionId,
+                                                            @RequestHeader Map<String, String> headers,
+                                                            @RequestBody byte[] exactBody);
+
     @RequestMapping(method = RequestMethod.POST,
             path = "/internal/runtime/external-workflows/{workflowId}/run", consumes = "application/json")
     ResponseEntity<Object> runExternalWorkflow(@PathVariable("workflowId") String workflowId,
@@ -444,6 +484,12 @@ public interface RuntimeProxyClient {
             @PathVariable("datasetId") Long datasetId,
             @RequestBody Map<String, Object> body);
 
+    @RequestMapping(method = RequestMethod.POST,
+            path = "/api/runtime/evals/v2/datasets/{datasetId}/versions/from-feedback")
+    ResponseEntity<Object> createEvalOpsDatasetVersionFromFeedback(
+            @PathVariable("datasetId") Long datasetId,
+            @RequestBody Map<String, Object> body);
+
     @RequestMapping(method = RequestMethod.GET, path = "/api/runtime/evals/v2/dataset-versions/{versionId}")
     ResponseEntity<Object> getEvalOpsDatasetVersion(@PathVariable("versionId") Long versionId);
 
@@ -580,15 +626,6 @@ public interface RuntimeProxyClient {
     ResponseEntity<Object> updateFlowEvolutionAutoEnable(@PathVariable("projectCode") String projectCode,
                                                          @RequestBody Map<String, Object> body);
 
-    @RequestMapping(method = RequestMethod.POST, path = "/api/workflows/http-api-flows")
-    ResponseEntity<Object> generateHttpApiFlows(@RequestBody Map<String, Object> body);
-
-    @RequestMapping(method = RequestMethod.POST, path = "/api/workflows/http-api-flows/credential-refresh")
-    ResponseEntity<Object> refreshHttpApiFlowCredential(@RequestBody Map<String, Object> body);
-
-    @RequestMapping(method = RequestMethod.POST, path = "/api/workflows/http-api-flows/names")
-    ResponseEntity<Object> suggestHttpApiFlowNames(@RequestBody Map<String, Object> body);
-
     /** 内网地址白名单：平台管理员允许调用的内网主机。 */
     @RequestMapping(method = RequestMethod.GET, path = "/api/platform/http-egress-hosts")
     ResponseEntity<Object> listHttpEgressHosts();
@@ -598,26 +635,6 @@ public interface RuntimeProxyClient {
 
     @RequestMapping(method = RequestMethod.DELETE, path = "/api/platform/http-egress-hosts/{id}")
     ResponseEntity<Object> removeHttpEgressHost(@PathVariable("id") Long id);
-
-    /** 每个业务系统的自动评测：设置、自动出题、立即评测、通过率汇总。 */
-    @RequestMapping(method = RequestMethod.GET, path = "/api/runtime/project-evals")
-    ResponseEntity<Map<String, Object>> projectEvalSummary(
-            @RequestParam(value = "projectCode", required = false) String projectCode);
-
-    @RequestMapping(method = RequestMethod.GET, path = "/api/runtime/project-evals/{projectCode}/setting")
-    ResponseEntity<Object> projectEvalSetting(@PathVariable("projectCode") String projectCode);
-
-    @RequestMapping(method = RequestMethod.PUT, path = "/api/runtime/project-evals/{projectCode}/setting")
-    ResponseEntity<Object> saveProjectEvalSetting(@PathVariable("projectCode") String projectCode,
-                                                  @RequestBody Map<String, Object> body);
-
-    @RequestMapping(method = RequestMethod.POST, path = "/api/runtime/project-evals/{projectCode}/questions")
-    ResponseEntity<Object> generateProjectEvalQuestions(@PathVariable("projectCode") String projectCode,
-                                                        @RequestBody Map<String, Object> body);
-
-    @RequestMapping(method = RequestMethod.POST, path = "/api/runtime/project-evals/{projectCode}/runs")
-    ResponseEntity<Object> runProjectEval(@PathVariable("projectCode") String projectCode,
-                                          @RequestBody Map<String, Object> body);
 
     @RequestMapping(method = RequestMethod.GET, path = "/api/workflows/knowledge-usage")
     ResponseEntity<Object> listKnowledgeUsage(@RequestParam("knowledgeBaseCodes") List<String> knowledgeBaseCodes);

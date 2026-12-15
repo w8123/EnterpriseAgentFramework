@@ -64,7 +64,7 @@ public class RuntimeProjectWorkflowExecutionInternalController {
     @GetMapping("/executions/{executionId}")
     public ResponseEntity<?> get(HttpServletRequest request,
                                  @PathVariable String executionId) {
-        String verifiedProject = requireVerifiedProject(request, null);
+        String verifiedProject = requireVerifiedProjectOrPlatformSession(request, null);
         if (verifiedProject == null) {
             return unauthorized();
         }
@@ -74,7 +74,7 @@ public class RuntimeProjectWorkflowExecutionInternalController {
     @GetMapping("/executions/{executionId}/trace")
     public ResponseEntity<?> getTrace(HttpServletRequest request,
                                       @PathVariable String executionId) {
-        String verifiedProject = requireVerifiedProject(request, null);
+        String verifiedProject = requireVerifiedProjectOrPlatformSession(request, null);
         if (verifiedProject == null) {
             return unauthorized();
         }
@@ -85,7 +85,7 @@ public class RuntimeProjectWorkflowExecutionInternalController {
     public ResponseEntity<?> queryByBusinessKey(HttpServletRequest request,
                                                 @RequestBody(required = false) Map<String, Object> body) {
         String bodyProject = body != null && body.get("projectCode") != null ? String.valueOf(body.get("projectCode")) : null;
-        String verifiedProject = requireVerifiedProject(request, bodyProject);
+        String verifiedProject = requireVerifiedProjectOrPlatformSession(request, bodyProject);
         if (verifiedProject == null) {
             return unauthorized();
         }
@@ -136,6 +136,22 @@ public class RuntimeProjectWorkflowExecutionInternalController {
         if (!(raw instanceof VerifiedInternalServiceAuth auth)
                 || !InternalServiceAuthHeaders.CALLER_CONTROL.equals(auth.caller())
                 || !InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL.equals(auth.identitySource())
+                || !StringUtils.hasText(auth.identityTenantId())) {
+            return null;
+        }
+        String verifiedProject = auth.identityTenantId().trim();
+        if (StringUtils.hasText(expectedProjectCode) && !Objects.equals(verifiedProject, expectedProjectCode.trim())) {
+            return null;
+        }
+        return verifiedProject;
+    }
+
+    private static String requireVerifiedProjectOrPlatformSession(HttpServletRequest request, String expectedProjectCode) {
+        Object raw = request.getAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR);
+        if (!(raw instanceof VerifiedInternalServiceAuth auth)
+                || !InternalServiceAuthHeaders.CALLER_CONTROL.equals(auth.caller())
+                || (!InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL.equals(auth.identitySource())
+                        && !InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION.equals(auth.identitySource()))
                 || !StringUtils.hasText(auth.identityTenantId())) {
             return null;
         }

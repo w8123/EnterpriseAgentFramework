@@ -3,6 +3,11 @@ package com.enterprise.ai.control.runtime;
 import com.enterprise.ai.control.a2a.application.remoteagent.A2aRemoteBindingSnapshotAssembler;
 import com.enterprise.ai.control.agentskill.AgentSkillBindingSnapshotAssembler;
 import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
+import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
+import com.enterprise.ai.control.identity.PlatformConsoleAuthInterceptor;
+import com.enterprise.ai.control.identity.PlatformPermissions;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -14,9 +19,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Pattern;
 
-/** Attests Agent bindings before draft saves, publication and project migration. */
+/** Attests Agent bindings and sandbox privileges before draft saves, copies, publication and project migration. */
 final class RuntimeAgentBindingGuard {
+
+    private static final String SCRIPT_APPROVE_PERMISSION = "skill:script:approve";
+    private static final Pattern SANDBOX_ENV_ID = Pattern.compile("^[a-z0-9][a-z0-9_-]{0,47}$");
+    private static final Set<String> SANDBOX_FIELDS = Set.of(
+            "enabled", "environmentId", "python", "javascript", "readFiles", "writeFiles", "reuseFiles");
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private static final List<String> AGENT_SKILL_ATTESTED_FIELDS = List.of(
             "skillId", "skillVersionId", "publisher", "name", "visibility", "projectCode",
@@ -55,7 +68,44 @@ final class RuntimeAgentBindingGuard {
             runtimeBody = a2aRemoteBindingSnapshotAssembler.assemble(
                     request, runtimeBody, agentId);
         }
-        return runtimeBody;
+        return attestSandbox(request, runtimeBody);
+    }
+
+    // Store a single copy in configJson. Both public form fields and raw JSON are untrusted.
+    static Map<String, Object> attestSandbox(HttpServletRequest request, Map<String, Object> changes) {
+        if (changes == null || (!changes.containsKey("sandbox") && !changes.containsKey("configJson"))) return changes;
+        try {
+            Object raw = changes.get("configJson");
+            if (raw != null && !(raw instanceof String)) throw new IllegalArgumentException();
+            var config = raw == null || raw.toString().isBlank() ? JSON.createObjectNode() : JSON.readTree(raw.toString());
+            if (config == null || !config.isObject()) throw new IllegalArgumentException();
+            JsonNode sandbox = changes.get("sandbox") != null ? JSON.valueToTree(changes.get("sandbox")) : config.get("sandbox");
+            if (sandbox == null || sandbox.isNull()) return changes;
+            if (!sandbox.isObject()) throw new IllegalArgumentException();
+            sandbox.fields().forEachRemaining(field -> {
+                if (!SANDBOX_FIELDS.contains(field.getKey())) throw new IllegalArgumentException();
+                if (field.getKey().equals("environmentId")) {
+                    if (!field.getValue().isTextual() || (!field.getValue().asText().isEmpty()
+                            && !SANDBOX_ENV_ID.matcher(field.getValue().asText()).matches())) throw new IllegalArgumentException();
+                } else if (!field.getValue().isBoolean()) throw new IllegalArgumentException();
+            });
+            var principal = request == null ? null : request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE);
+            boolean admin = principal instanceof PlatformAuthenticatedSession s && s.hasGlobalPermission(PlatformPermissions.PLATFORM_ADMIN);
+            boolean reviewer = principal instanceof PlatformAuthenticatedSession s && s.hasGlobalPermission(SCRIPT_APPROVE_PERMISSION);
+            if ((sandbox.path("python").asBoolean() || sandbox.path("javascript").asBoolean()) && !admin) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仅平台管理员可授权 AI 自主代码执行");
+            }
+            if (!sandbox.path("environmentId").asText("").isBlank() && !admin && !reviewer) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前账号只能自动匹配运行环境");
+            }
+            ((com.fasterxml.jackson.databind.node.ObjectNode) config).set("sandbox", sandbox);
+            var result = new LinkedHashMap<>(changes);
+            result.remove("sandbox");
+            result.put("configJson", JSON.writeValueAsString(config));
+            return result;
+        } catch (IllegalArgumentException | com.fasterxml.jackson.core.JsonProcessingException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Agent 沙箱配置或 configJson 格式错误");
+        }
     }
 
     void requireProjectMigrationAllowed(String agentId, Map<String, Object> body) {
@@ -144,6 +194,7 @@ final class RuntimeAgentBindingGuard {
                 .map(this::stringKeyMap)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Agent config version not found: " + configVersionId));
+        attestSandbox(request, target);
         if (agentSkillBindingSnapshotAssembler != null && target.containsKey("skills")) {
             Object rawSkills = target.get("skills");
             if (!(rawSkills instanceof Collection<?> skills)) {

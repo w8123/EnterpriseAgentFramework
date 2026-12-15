@@ -36,6 +36,14 @@
       "minLength": 1,
       "maxLength": 4096
     },
+    "executorProvider": {
+      "enum": [
+        "CODEX",
+        "OPENCODE",
+        "DEEPSEEK_HARNESS",
+        "ANTIGRAVITY"
+      ]
+    },
     "sandboxProfile": {
       "enum": [
         "ANALYZE_READONLY",
@@ -51,6 +59,16 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 1024
+    },
+    "openCodeBinary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "modelRelayBaseUrl": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
     },
     "maxWallTimeMs": {
       "type": "integer",

@@ -41,11 +41,25 @@ class EgressIpPolicyTest {
         assertFalse(EgressIpPolicy.isPrivateOrLoopback(InetAddress.getByName("93.184.216.34")));
 
         InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        InetAddress intranet = InetAddress.getByName("10.1.2.3");
         assertTrue(EgressIpPolicy.isDeniedLoopbackPlatformPort(URI.create("http://127.0.0.1:18601/api"), loopback));
         assertTrue(EgressIpPolicy.isDeniedLoopbackPlatformPort(URI.create("http://127.0.0.1:18602/internal"), loopback));
         assertTrue(EgressIpPolicy.isDeniedLoopbackPlatformPort(URI.create("http://127.0.0.1:18605/model"), loopback));
+        assertTrue(EgressIpPolicy.isDeniedLoopbackPlatformPort(URI.create("http://127.0.0.1:18608/run"), loopback));
         assertFalse(EgressIpPolicy.isDeniedLoopbackPlatformPort(URI.create("http://127.0.0.1:48080/admin-api"), loopback));
-        assertFalse(EgressIpPolicy.isDeniedLoopbackPlatformPort(URI.create("http://10.1.2.3:18601/api"), InetAddress.getByName("10.1.2.3")));
+        assertFalse(EgressIpPolicy.isDeniedLoopbackPlatformPort(URI.create("http://10.1.2.3:18601/api"), intranet));
+
+        assertTrue(EgressIpPolicy.isReachAiInternalPort(18608));
+        assertTrue(EgressIpPolicy.isReachAiInternalPort(URI.create("http://reachai-sandbox:18608/v1/python/execute")));
+        assertFalse(EgressIpPolicy.isReachAiInternalPort(URI.create("http://ollama.local:11434/v1/models")));
+        assertTrue(EgressIpPolicy.isDeniedPrivateOrLoopbackPlatformPort(
+                URI.create("http://10.1.2.3:18608/v1/python/execute"), intranet));
+        assertTrue(EgressIpPolicy.isDeniedPrivateOrLoopbackPlatformPort(
+                URI.create("http://10.1.2.3:18605/internal/capability/projects/by-id/1/onboarding"), intranet));
+        assertFalse(EgressIpPolicy.isDeniedPrivateOrLoopbackPlatformPort(
+                URI.create("http://10.1.2.3:11434/v1/models"), intranet));
+        assertTrue(EgressIpPolicy.reachAiInternalPorts().containsAll(
+                java.util.Set.of(18601, 18602, 18603, 18604, 18605, 18608)));
     }
 
     @Test

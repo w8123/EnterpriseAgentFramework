@@ -26,7 +26,7 @@ import java.util.regex.Pattern;
 @Component
 public class CapabilityCatalogReadAuthorizationInterceptor implements HandlerInterceptor {
     private static final Pattern PROJECT_RESOURCE = Pattern.compile(
-            "/internal/capability/(?:business-capabilities|api-graph)/projects/([^/]+)(?:/.*)?");
+            "/internal/capability/business-capabilities/projects/([^/]+)(?:/.*)?");
     private final ScanProjectMapper projects;
     private final ToolDefinitionMapper tools;
     private final BusinessMethodAssetMapper methods;

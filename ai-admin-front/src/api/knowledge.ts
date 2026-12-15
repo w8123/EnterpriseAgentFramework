@@ -1,4 +1,4 @@
-import request, { controlRequest } from './request'
+import { controlRequest } from './request'
 import type {
   KnowledgeBase,
   KnowledgeBaseForm,
@@ -16,7 +16,6 @@ import type {
   ExternalKnowledgeConnectionForm,
   ExternalKnowledgeDataset,
 } from '@/types/knowledge'
-import type { ApiResult } from '@/types/import'
 import type { DocumentImportJob } from '@/types/import'
 
 // ==================== 知识库 CRUD ====================
@@ -26,106 +25,118 @@ export interface KnowledgeSettingsContext {
   kbCode: string
   knowledgeBaseId: number
   revision: string
+  dimension?: number | null
+  embeddingModelInstanceId?: string | null
   resource: { scope: string; workspaceId: string; projectCode?: string | null }
   before: Partial<KnowledgeBase>
 }
 
 export function getKnowledgeSettingsContext(kbCode: string) {
-  return request.get<KnowledgeSettingsContext>(`/knowledge/kb/${encodeURIComponent(kbCode)}/settings-context`, { errorFeedback: 'local' })
+  return controlRequest.get<KnowledgeSettingsContext>(
+    `/api/knowledge/bases/${encodeURIComponent(kbCode)}/settings-context`,
+    { errorFeedback: 'local' },
+  )
 }
 
 export function saveKnowledgeSettings(kbCode: string, baseRevision: string, changes: Record<string, unknown>) {
-  return request.put<KnowledgeSettingsContext>(`/knowledge/kb/${encodeURIComponent(kbCode)}/settings-if-unchanged`,
-    { baseRevision, changes }, { errorFeedback: 'local' })
+  return controlRequest.put<KnowledgeSettingsContext>(
+    `/api/knowledge/bases/${encodeURIComponent(kbCode)}/settings-if-unchanged`,
+    { baseRevision, changes },
+    { errorFeedback: 'local' },
+  )
 }
 
 export function getKnowledgeList() {
-  return request.get<ApiResult<KnowledgeBase[]>>('/knowledge/base/list')
+  return controlRequest.get<KnowledgeBase[]>('/api/knowledge/bases')
+}
+
+export function getKnowledgeBase(kbCode: string) {
+  return controlRequest.get<KnowledgeBase>(`/api/knowledge/bases/${encodeURIComponent(kbCode)}`)
 }
 
 export function createKnowledge(data: KnowledgeBaseForm) {
-  return request.post<ApiResult<void>>('/knowledge/base', data)
+  return controlRequest.post<void>('/api/knowledge/bases', data)
+}
+
+export function deleteKnowledge(code: string) {
+  return controlRequest.delete<void>(`/api/knowledge/bases/${encodeURIComponent(code)}`)
 }
 
 // ==================== 外部知识库 ====================
 
 export function getExternalKnowledgeProviders() {
-  return request.get<ApiResult<ExternalKnowledgeProvider[]>>('/knowledge/external/providers')
+  return controlRequest.get<ExternalKnowledgeProvider[]>('/api/knowledge/external/providers')
 }
 
 /** 测试连接并列出远端可选的库；连接失败时返回 code≠200 和中文原因。 */
 export function testExternalKnowledge(data: ExternalKnowledgeConnectionForm) {
-  return request.post<ApiResult<ExternalKnowledgeDataset[]>>('/knowledge/external/test', data, {
+  return controlRequest.post<ExternalKnowledgeDataset[]>('/api/knowledge/external/test', data, {
     timeout: 60000,
     errorFeedback: 'local',
   })
 }
 
 export function updateExternalKnowledge(code: string, data: ExternalKnowledgeConnectionForm) {
-  return request.put<ApiResult<void>>(`/knowledge/base/${encodeURIComponent(code)}/external`, data, {
+  return controlRequest.put<void>(`/api/knowledge/bases/${encodeURIComponent(code)}/external`, data, {
     timeout: 60000,
     errorFeedback: 'local',
   })
 }
 
-export function deleteKnowledge(code: string) {
-  return request.delete<ApiResult<void>>(`/knowledge/base/${code}`)
-}
-
 // ==================== 知识库详情 & 配置 ====================
 
 export function getKbFiles(kbCode: string) {
-  return request.get<ApiResult<FileInfo[]>>(`/knowledge/kb/${kbCode}/files`)
+  return controlRequest.get<FileInfo[]>(`/api/knowledge/bases/${encodeURIComponent(kbCode)}/files`)
 }
 
 export function getKnowledgeStats(kbCode: string) {
-  return request.get<ApiResult<KnowledgeStats>>(`/knowledge/kb/${kbCode}/stats`)
+  return controlRequest.get<KnowledgeStats>(`/api/knowledge/bases/${encodeURIComponent(kbCode)}/stats`)
 }
 
 export function getKnowledgeOpsDashboard(kbCode: string) {
-  return request.get<ApiResult<KnowledgeOpsDashboard>>(`/knowledge/kb/${kbCode}/ops-dashboard`)
+  return controlRequest.get<KnowledgeOpsDashboard>(`/api/knowledge/bases/${encodeURIComponent(kbCode)}/ops-dashboard`)
 }
 
 export function getKnowledgeHitLogs(kbCode: string, params?: { limit?: number; lowConfidenceOnly?: boolean; source?: 'RUNTIME' | 'CONSOLE' }) {
-  return request.get<ApiResult<KnowledgeHitLog[]>>(`/knowledge/kb/${kbCode}/hit-logs`, { params })
+  return controlRequest.get<KnowledgeHitLog[]>(`/api/knowledge/bases/${encodeURIComponent(kbCode)}/hit-logs`, { params })
 }
 
 // ==================== 文件管理 ====================
 
 export function getFileChunks(fileId: string) {
-  return request.get<ApiResult<ChunkDetail[]>>(`/file/${fileId}/chunks`)
+  return controlRequest.get<ChunkDetail[]>(`/api/knowledge/files/${encodeURIComponent(fileId)}/chunks`)
 }
 
 // fileId lets Control check knowledge write on the chunk's own knowledge base before forwarding.
 export function updateChunk(fileId: string, chunkId: number, data: ChunkUpdateForm) {
-  return request.put<ApiResult<ChunkDetail>>(`/knowledge/chunks/${chunkId}`, data, { params: { fileId } })
+  return controlRequest.put<ChunkDetail>(`/api/knowledge/chunks/${chunkId}`, data, { params: { fileId } })
 }
 
 export function toggleChunk(fileId: string, chunkId: number, enabled: number) {
-  return request.post<ApiResult<ChunkDetail>>(`/knowledge/chunks/${chunkId}/toggle`, null, {
+  return controlRequest.post<ChunkDetail>(`/api/knowledge/chunks/${chunkId}/toggle`, null, {
     params: { enabled, fileId },
   })
 }
 
 export function reembedChunk(fileId: string, chunkId: number) {
-  return request.post<ApiResult<void>>(`/knowledge/chunks/${chunkId}/reembed`, null, {
+  return controlRequest.post<void>(`/api/knowledge/chunks/${chunkId}/reembed`, null, {
     params: { fileId },
     timeout: 120000,
   })
 }
 
 export function deleteFile(fileId: string) {
-  return request.delete<ApiResult<void>>(`/file/${fileId}`)
+  return controlRequest.delete<void>(`/api/knowledge/files/${encodeURIComponent(fileId)}`)
 }
 
 export function reparseFile(fileId: string) {
-  return controlRequest.post<ApiResult<DocumentImportJob>>(`/api/knowledge/import-files/${fileId}/reparse`)
+  return controlRequest.post<DocumentImportJob>(`/api/knowledge/import-files/${encodeURIComponent(fileId)}/reparse`)
 }
 
 // ==================== 检索测试 ====================
 
 export function retrievalTest(data: RetrievalTestRequest) {
-  return request.post<ApiResult<RetrievalTestResponse>>('/retrieval/test', data, {
+  return controlRequest.post<RetrievalTestResponse>('/api/knowledge/retrieval/test', data, {
     timeout: 120000,
   })
 }
@@ -162,7 +173,7 @@ export interface KnowledgeDependencyState {
 
 /** Milvus / Docling 当前是否可用；没有装时页面提前说明哪些功能暂时用不了。 */
 export function getKnowledgeDependencies() {
-  return request.get<Record<'milvus' | 'docling', KnowledgeDependencyState>>('/knowledge/dependencies', {
+  return controlRequest.get<Record<'milvus' | 'docling', KnowledgeDependencyState>>('/api/knowledge/dependencies', {
     errorFeedback: 'local',
   })
 }

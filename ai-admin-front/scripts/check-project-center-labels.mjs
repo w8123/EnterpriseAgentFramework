@@ -175,14 +175,14 @@ if (projectWorkbench.includes("title: '能力变更评审'") || projectWorkbench
 const projectDetail = readFileSync(resolve(root, 'src/views/registry/RegistryProjectDetail.vue'), 'utf8')
 const projectNavigation = readFileSync(resolve(root, 'src/views/registry/composables/useRegistryProjectDetailNavigation.ts'), 'utf8')
 const sourceChanges = readFileSync(resolve(root, 'src/views/registry/components/ProjectSourceChanges.vue'), 'utf8')
-const sourceActions = readFileSync(resolve(root, 'src/views/capability/source/components/SourceActions.vue'), 'utf8')
-const sourceWorkbench = readFileSync(resolve(root, 'src/views/capability/source/SourceWorkbenchPanel.vue'), 'utf8')
+const capabilityChangesDrawer = readFileSync(resolve(root, 'src/views/capability/components/CapabilityChangesDrawer.vue'), 'utf8')
 const capabilityReviewPanel = readFileSync(resolve(root, 'src/views/registry/components/CapabilityReviewPanel.vue'), 'utf8')
 if (projectDetail.includes('<ProjectSourceChanges')
   || !projectNavigation.includes('projectCapabilityWorkspaceLocation(project)')
   || !projectNavigation.includes('project.projectCode !== projectCode.value')
-  || !sourceWorkbench.includes("project && workspace === 'sources'")
-  || !sourceWorkbench.includes('<ProjectSourceChanges v-if="project.projectCode"')) {
+  || !projectNavigation.includes("changes: 'open'")
+  || !capabilityWorkbench.includes('<CapabilityChangesDrawer')
+  || !capabilityChangesDrawer.includes('<CapabilityReviewPanel')) {
   failures.push('project detail must hand source changes to the current project capability workspace without a duplicate panel')
 }
 if (
@@ -198,8 +198,8 @@ for (const [file, content] of [
   ['RegistryProjectDetail', projectDetail],
   ['useRegistryProjectDetailNavigation', projectNavigation],
   ['ProjectSourceChanges', sourceChanges],
-  ['SourceActions', sourceActions],
-  ['SourceWorkbenchPanel', sourceWorkbench],
+  ['BusinessCapabilityWorkbench', capabilityWorkbench],
+  ['CapabilityChangesDrawer', capabilityChangesDrawer],
 ]) {
   if (/RegistrySyncDiagnostics|sync-diagnostics|openDiagnostics|canDiagnose|同步诊断|同步与诊断/.test(content)) {
     failures.push(`${file} must not expose the retired project sync diagnostics action`)
@@ -228,7 +228,7 @@ if (
 }
 
 const scanVisibleCopyFiles = [
-  'src/views/capability/source/components/SourceImportDialog.vue',
+  'src/views/capability/BusinessCapabilityWorkbench.vue',
 ]
 
 for (const file of scanVisibleCopyFiles) {

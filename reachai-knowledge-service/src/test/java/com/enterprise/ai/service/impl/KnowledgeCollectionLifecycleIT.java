@@ -125,7 +125,7 @@ class KnowledgeCollectionLifecycleIT {
         final Set<String> owned=new LinkedHashSet<>();boolean failAfterCreate;
         Fixture(KnowledgePublicationMysqlDatabase source)throws Exception {
             jdbc=new JdbcTemplate(source);session=KnowledgeWriteLifecycleIT.session(source);manager=new DataSourceTransactionManager(source);
-            for(var type:List.of(KnowledgeCollectionLifecycleRepository.class,UserFilePermissionRepository.class))session.getConfiguration().addMapper(type);
+            session.getConfiguration().addMapper(KnowledgeCollectionLifecycleRepository.class);
             var connect=ConnectParam.newBuilder().withHost(System.getenv("MILVUS_HOST")).withPort(Integer.parseInt(System.getenv("MILVUS_PORT")))
                     .withAuthorization(System.getenv("MILVUS_USERNAME"),System.getenv("MILVUS_PASSWORD"));
             client=new MilvusServiceClient(connect.build());remote=new MilvusVectorService(client);guarded=spy(remote);
@@ -138,15 +138,15 @@ class KnowledgeCollectionLifecycleIT {
             var bases=session.getMapper(KnowledgeBaseRepository.class);var chunks=session.getMapper(ChunkRepository.class);
             executions=KnowledgeIndexTestSupport.executions(session,manager);
             var files=new KnowledgeFileDeletionService(bases,session.getMapper(FileInfoRepository.class),chunks,session.getMapper(DocumentImportJobRepository.class),
-                    session.getMapper(DocumentIndexExecutionRepository.class),executions,mock(DocumentArtifactStore.class),session.getMapper(UserFilePermissionRepository.class),manager);
+                    session.getMapper(DocumentIndexExecutionRepository.class),executions,mock(DocumentArtifactStore.class),manager);
             store=new KnowledgeCollectionLifecycleStore(session.getMapper(KnowledgeCollectionLifecycleRepository.class),bases,chunks,manager);
             lifecycle=new KnowledgeBaseLifecycleService(bases,files,store,guarded,org.mockito.Mockito.mock(EmbeddingService.class),manager);
-            var metadata=new MetadataPersistStep(bases,session.getMapper(FileInfoRepository.class),chunks,new ObjectMapper(),new DocumentImportPublicationGuard(session.getMapper(DocumentImportJobRepository.class),executions,files, org.mockito.Mockito.mock(com.enterprise.ai.service.impl.KnowledgeFileReadAccessService.class)));
+            var metadata=new MetadataPersistStep(bases,session.getMapper(FileInfoRepository.class),chunks,new ObjectMapper(),new DocumentImportPublicationGuard(session.getMapper(DocumentImportJobRepository.class),executions,files));
             var embedding=mock(EmbeddingService.class);when(embedding.embedBatch(anyString(),anyList())).thenReturn(List.of(List.of(1f,0f)));
             writer=new KnowledgeIndexWriteService(new KnowledgeBaseLookup(bases),session.getMapper(FileInfoRepository.class),chunks,embedding,new VectorStoreStep(remote,executions),metadata,executions,manager);
         }
         KnowledgeBase create(String code){
-            var request=new KnowledgeBaseRequest();request.setName("实库生命周期知识库");request.setCode(code);request.setDimension(2);request.setEmbeddingModelInstanceId("fixture-model");request.setLlmModelInstanceId("fixture-chat");
+            var request=new KnowledgeBaseRequest();request.setName("实库生命周期知识库");request.setCode(code);request.setDimension(2);request.setEmbeddingModelInstanceId("fixture-model");
             lifecycle.create(request);return session.getMapper(KnowledgeBaseRepository.class).selectById(jdbc.queryForObject("SELECT id FROM knowledge_base WHERE code=?",Long.class,code));
         }
         KnowledgeBase provisioned(){

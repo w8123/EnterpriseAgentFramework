@@ -1,5 +1,7 @@
 package com.enterprise.ai.model.instance;
 
+import com.enterprise.ai.common.net.EgressIpPolicy;
+
 import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -24,6 +26,10 @@ public final class ConnectionConfigSupport {
 
     /** 厂商账号持有的连接字段：地址与鉴权；请求路径仍由各模型实例决定。 */
     public static final Set<String> ACCOUNT_KEYS = Set.of(BASE_URL, API_KEY, AUTH_HEADER, AUTH_PREFIX);
+
+    /** ReachAI 平台自身内部服务端口（含 18601..18605 与沙箱 18608），任何目标 IP 上均禁止作为模型上游。 */
+    public static final Set<Integer> PLATFORM_INTERNAL_PORTS = Set.of(
+            18601, 18602, 18603, 18604, 18605, 18608);
 
     private static final Pattern SK_KEY = Pattern.compile("sk-[A-Za-z0-9_\\-]{8,}");
     private static final Pattern BEARER_TOKEN = Pattern.compile("(?i)Bearer\\s+[A-Za-z0-9._\\-+=/]{8,}");
@@ -183,13 +189,18 @@ public final class ConnectionConfigSupport {
         map.entrySet().removeIf(entry -> isSensitive(entry.getKey()));
     }
 
+    public static boolean isDeniedPlatformPort(int port) {
+        return PLATFORM_INTERNAL_PORTS.contains(port) || EgressIpPolicy.isReachAiInternalPort(port);
+    }
+
     public static void validateBaseUrl(String baseUrl) {
         if (baseUrl == null || baseUrl.isBlank()) {
             throw new IllegalArgumentException("connection.baseUrl is required");
         }
+        String trimmed = baseUrl.trim();
         URI uri;
         try {
-            uri = URI.create(baseUrl.trim());
+            uri = URI.create(trimmed);
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("connection.baseUrl is invalid");
         }
@@ -198,11 +209,22 @@ public final class ConnectionConfigSupport {
                 || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
             throw new IllegalArgumentException("connection.baseUrl must use http or https");
         }
-        if (uri.getUserInfo() != null) {
+        if (uri.getRawUserInfo() != null || uri.getUserInfo() != null) {
             throw new IllegalArgumentException("connection.baseUrl must not contain userInfo");
+        }
+        if (uri.getRawQuery() != null || uri.getRawFragment() != null
+                || trimmed.indexOf('?') >= 0 || trimmed.indexOf('#') >= 0) {
+            throw new IllegalArgumentException("connection.baseUrl must not contain query or fragment");
         }
         if (uri.getHost() == null || uri.getHost().isBlank()) {
             throw new IllegalArgumentException("connection.baseUrl host is required");
+        }
+        if (EgressIpPolicy.isMetadataHost(uri.getHost())
+                || EgressIpPolicy.isAlwaysDeniedHostLiteral(uri.getHost())) {
+            throw new IllegalArgumentException("connection.baseUrl host is denied by security policy");
+        }
+        if (isDeniedPlatformPort(EgressIpPolicy.effectivePort(uri))) {
+            throw new IllegalArgumentException("connection.baseUrl port is denied by security policy");
         }
     }
 

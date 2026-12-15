@@ -146,7 +146,7 @@ class RuntimeWorkflowGraphMutationServiceTest {
                 .id("approve")
                 .type("INTERACTION")
                 .name("Approve")
-                .config(Map.of("interactionType", "REVIEW_EDIT"))
+                .config(Map.of("interactionType", "CUSTOM"))
                 .build();
         GraphSpec source = GraphSpec.builder()
                 .node(approval)
@@ -176,12 +176,24 @@ class RuntimeWorkflowGraphMutationServiceTest {
                         MutationOperation.Op.UPDATE_NODE,
                         null,
                         "answer",
-                        Map.of("type", "INTERACTION", "config", Map.of("interactionType", "REVIEW_EDIT")),
+                        Map.of("type", "INTERACTION", "config", Map.of("interactionType", "CUSTOM")),
                         null,
                         null,
                         null,
                         null))));
         assertTrue(typeRejected.getMessage().contains("WORKFLOW_NODE_NOT_AUTHORABLE"));
+
+        GraphSpec.Node reviewEditNode = GraphSpec.Node.builder()
+                .id("review_1")
+                .type("INTERACTION")
+                .name("审阅参数")
+                .config(Map.of(
+                        "interactionType", "REVIEW_EDIT",
+                        "fields", List.of(Map.of("key", "amount", "type", "number"))))
+                .build();
+        MutationResult addedReview = service.mutate(graph(), List.of(new MutationOperation(
+                MutationOperation.Op.ADD_NODE, reviewEditNode, null, null, null, null, null, null)));
+        assertTrue(addedReview.graphSpec().getNodes().stream().anyMatch(n -> "review_1".equals(n.getId())));
 
         MutationResult deleted = service.mutate(source, List.of(new MutationOperation(
                 MutationOperation.Op.DELETE_NODE, null, "approve", null, null, null, null, null)));

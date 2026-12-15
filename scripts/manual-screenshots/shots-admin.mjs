@@ -40,6 +40,16 @@ async function asAdmin(context) {
 
 adminShots.push(
   {
+    name: 'admin-sandbox',
+    title: '沙箱管理与运行环境',
+    async run({ page, context, env }) {
+      await asAdmin(context)
+      await openReachai(page, env, '/sandbox')
+      await page.getByRole('heading', { name: '沙箱管理', exact: true }).first().waitFor()
+      await page.getByText('运行概览', { exact: true }).first().waitFor()
+    },
+  },
+  {
     name: 'admin-getting-started-done',
     title: '开始使用：四步完成后的样子和系统体检',
     async run({ page, context, env }) {
@@ -65,6 +75,14 @@ adminShots.push(
       await openReachai(page, env, '/settings/platform-users')
       await page.getByText(/^\s*角色与权限/).first().click()
       await settle(page, 1500)
+    },
+  },
+  {
+    name: 'admin-auth-providers',
+    title: '认证源配置',
+    async run({ page, context, env }) {
+      await asAdmin(context)
+      await openReachai(page, env, '/settings/auth-providers')
     },
   },
 )

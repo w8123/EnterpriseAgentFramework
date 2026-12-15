@@ -189,6 +189,9 @@ public class RuntimeWorkflowDebugService {
         if (StringUtils.hasText(definition.workflowId())) {
             context.put("workflowId", definition.workflowId());
         }
+        if (StringUtils.hasText(definition.projectCode())) {
+            context.put("__workflowProjectCode", definition.projectCode());
+        }
         GraphSpecResolution resolved = resolveGraphSpec(definition.graphSpecJson());
         WorkflowTraceHandle trace = resume
                 ? continueOrBeginWorkflowTrace(traceId, definition, context)
@@ -241,6 +244,9 @@ public class RuntimeWorkflowDebugService {
         Map<String, Object> context = stateContext(actual.message(), definition.modelInstanceId(), actual.state());
         if (StringUtils.hasText(definition.workflowId())) {
             context.put("workflowId", definition.workflowId());
+        }
+        if (StringUtils.hasText(definition.projectCode())) {
+            context.put("__workflowProjectCode", definition.projectCode());
         }
         WorkflowTraceHandle trace = beginWorkflowTrace(traceId, definition, context);
         if (!StringUtils.hasText(actual.nodeId())) {

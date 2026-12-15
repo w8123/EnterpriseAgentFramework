@@ -25,6 +25,8 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -39,7 +41,7 @@ class ModelInstanceConsoleScopeTest {
     private final MockMvc mvc;
 
     ModelInstanceConsoleScopeTest() {
-        var controller = new KnowledgeModelConsoleProxyController(http, HttpClient.newHttpClient(), "http://knowledge", "http://model");
+        var controller = new KnowledgeModelConsoleProxyController(http, HttpClient.newHttpClient(), "http://model");
         controller.configureModelServiceSecret("model-auth-unit-test-secret");
         controller.setModelScope(catalog);
         mvc = MockMvcBuilders.standaloneSetup(controller).build();
@@ -111,6 +113,73 @@ class ModelInstanceConsoleScopeTest {
                 .andExpect(status().isOk());
         mvc.perform(post("/model/instances/m1/connection-models").contentType(MediaType.APPLICATION_JSON)
                 .content(create).requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session))
+                .andExpect(status().isOk());
+        model.verify();
+    }
+
+    @Test
+    void singleProjectUserCannotInvokeOtherProjectOrGlobalModelChatOrStreamOrEnumerateProviderAccounts() throws Exception {
+        PlatformAuthenticatedSession projectOnlyUser = new PlatformAuthenticatedSession(
+                new PlatformPrincipal(99L, "proj-dev", "Project Dev"),
+                "console-proj",
+                LocalDateTime.now().plusHours(1),
+                List.of(),
+                List.of("model:read"),
+                List.of(new PlatformPermissionGrant("model:read", "PROJECT", "orders")));
+
+        doReturn(ResponseEntity.ok(Map.of("data", instance("m-orders", "orders"))))
+                .when(catalog).get(projectOnlyUser, "m-orders");
+        doReturn(ResponseEntity.ok(Map.of("data", instance("m-finance", "finance"))))
+                .when(catalog).get(projectOnlyUser, "m-finance");
+        doReturn(ResponseEntity.ok(Map.of("data", instance("m-global", null))))
+                .when(catalog).get(projectOnlyUser, "m-global");
+
+        // 1. Missing or non-string modelInstanceId -> 400 Bad Request
+        for (String badBody : List.of("{}", "{\"modelInstanceId\":123}", "{\"modelInstanceId\":\"   \"}")) {
+            mvc.perform(post("/model/chat").contentType(MediaType.APPLICATION_JSON).content(badBody)
+                    .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, projectOnlyUser))
+                    .andExpect(status().isBadRequest());
+            mvc.perform(post("/model/chat/stream/events").contentType(MediaType.APPLICATION_JSON).content(badBody)
+                    .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, projectOnlyUser))
+                    .andExpect(status().isBadRequest());
+        }
+
+        // 2. Cross-project model chat & stream (including via fallbackModelInstanceIds) -> 403 Forbidden
+        for (String forbiddenBody : List.of(
+                "{\"modelInstanceId\":\"m-finance\",\"messages\":[]}",
+                "{\"modelInstanceId\":\"m-global\",\"messages\":[]}",
+                "{\"modelInstanceId\":\"m-orders\",\"fallbackModelInstanceIds\":[\"m-finance\"],\"messages\":[]}")) {
+            mvc.perform(post("/model/chat").contentType(MediaType.APPLICATION_JSON).content(forbiddenBody)
+                    .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, projectOnlyUser))
+                    .andExpect(status().isForbidden());
+            mvc.perform(post("/model/chat/stream/events").contentType(MediaType.APPLICATION_JSON).content(forbiddenBody)
+                    .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, projectOnlyUser))
+                    .andExpect(status().isForbidden());
+        }
+
+        // 3. Single-project user enumerating global provider-accounts (GET / HEAD, root and subpaths) -> 403 Forbidden
+        mvc.perform(get("/model/instances/provider-accounts")
+                .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, projectOnlyUser))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/model/instances/provider-accounts/acc-1")
+                .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, projectOnlyUser))
+                .andExpect(status().isForbidden());
+        mvc.perform(head("/model/instances/provider-accounts")
+                .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, projectOnlyUser))
+                .andExpect(status().isForbidden());
+
+        // 4. Own-project model chat succeeds; global model:read user reading provider-accounts succeeds
+        model.expect(requestTo("http://model/model/chat")).andExpect(method(HttpMethod.POST))
+                .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body("{\"code\":200}"));
+        model.expect(requestTo("http://model/model/instances/provider-accounts")).andExpect(method(HttpMethod.GET))
+                .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body("{\"code\":200,\"data\":[]}"));
+
+        mvc.perform(post("/model/chat").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"modelInstanceId\":\"m-orders\",\"messages\":[]}")
+                .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, projectOnlyUser))
+                .andExpect(status().isOk());
+        mvc.perform(get("/model/instances/provider-accounts")
+                .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session))
                 .andExpect(status().isOk());
         model.verify();
     }

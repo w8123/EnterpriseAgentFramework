@@ -58,12 +58,6 @@ public class HttpApiCatalogService {
     private final ObjectMapper json;
     private final HttpApiContractCanonicalizer contracts;
     private com.enterprise.ai.capability.externalapi.ApiMarketHttpApiBindingService marketBindings;
-    private org.springframework.beans.factory.ObjectProvider<com.enterprise.ai.capability.catalog.semantic.CapabilitySemanticDocumentStore> adoption;
-
-    @org.springframework.beans.factory.annotation.Autowired
-    public void setAdoption(org.springframework.beans.factory.ObjectProvider<com.enterprise.ai.capability.catalog.semantic.CapabilitySemanticDocumentStore> adoption) {
-        this.adoption = adoption;
-    }
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setMarketBindings(com.enterprise.ai.capability.externalapi.ApiMarketHttpApiBindingService marketBindings) {
@@ -239,7 +233,6 @@ public class HttpApiCatalogService {
             locked.setUpdatedAt(accepted.getAcceptedAt());
             assets.updateById(locked);
         }
-        if (adoption != null) adoption.getObject().adoptAcceptedOwner(locked.getProjectId(), "HTTP_API", locked.getId());
         return detail(id);
     }
 

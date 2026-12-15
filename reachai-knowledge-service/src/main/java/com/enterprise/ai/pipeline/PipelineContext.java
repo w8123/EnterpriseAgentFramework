@@ -18,7 +18,7 @@ import java.util.Map;
  *
  * <h3>生命周期</h3>
  * <pre>
- * 创建 → FileParseStep(写入parsedDocument/rawText)
+ * 创建(写入parsedDocument/rawText)
  *       → TextCleanStep(写入cleanedText)
  *       → ChunkStep(写入chunks)
  *       → EmbeddingStep(写入vectors)
@@ -76,9 +76,6 @@ public class PipelineContext {
     /** 切分重叠（字符数） */
     private int chunkOverlap = 50;
 
-    /** 扩展参数（用于未来步骤传参，如清洗规则、追踪ID等） */
-    private Map<String, Object> extraParams = new HashMap<>();
-
     // ==================== 流水线中间产物 ====================
 
     /** 文件解析后的原始文本 */
@@ -131,14 +128,5 @@ public class PipelineContext {
     public void abort(String reason) {
         this.aborted = true;
         this.abortReason = reason;
-    }
-
-    /**
-     * 获取扩展参数（带类型转换）
-     */
-    @SuppressWarnings("unchecked")
-    public <T> T getExtraParam(String key, T defaultValue) {
-        Object val = extraParams.get(key);
-        return val != null ? (T) val : defaultValue;
     }
 }

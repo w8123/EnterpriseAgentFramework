@@ -12,16 +12,18 @@
       </template>
       <template #tags>
         <el-tag effect="plain" size="small">{{ kbCode }}</el-tag>
-        <StatusTag :label="accessModeLabel(kbInfo?.accessMode)" :tone="kbInfo?.accessMode === 'FILE_GRANTS' ? 'warning' : 'success'" />
+        <StatusTag :label="scopeLabel(kbInfo?.scope, kbInfo?.projectCode)" :tone="kbInfo?.scope === 'PROJECT' ? 'info' : 'success'" />
         <StatusTag v-if="isExternal" :label="`外部 · ${kbInfo?.external?.providerName || kbInfo?.externalProvider}`" tone="warning" />
       </template>
       <template #meta>
         <div class="knowledge-header-meta">
           <MetricStrip presentation="inline" source="wallpaper" :items="knowledgeMetrics" aria-label="知识库指标" />
           <span class="knowledge-header-meta__text">
-            <template v-if="kbInfo?.projectCode">项目 {{ kbInfo.projectCode }} · </template>
             <template v-if="isExternal">内容在 {{ kbInfo?.external?.providerName || kbInfo?.externalProvider }} 里维护，检索时实时调用</template>
-            <template v-else>回答模型 {{ modelName(kbInfo?.llmModelInstanceId) }}</template>
+            <template v-else>
+              向量模型 {{ modelName(kbInfo?.embeddingModelInstanceId) }}
+              <template v-if="kbInfo?.rerankModelInstanceId"> · 重排模型 {{ modelName(kbInfo.rerankModelInstanceId) }}</template>
+            </template>
           </span>
         </div>
       </template>
@@ -67,7 +69,7 @@
         <KnowledgeRetrievalTab :kb-code="kbCode" :kb="kbInfo" @recorded="hitsTabRef?.refresh()" />
       </el-tab-pane>
       <el-tab-pane label="命中分析" name="hits">
-        <KnowledgeHitsTab ref="hitsTabRef" :kb-code="kbCode" />
+        <KnowledgeHitsTab ref="hitsTabRef" :kb-code="kbCode" :kb="kbInfo" />
       </el-tab-pane>
       <el-tab-pane label="设置" name="settings">
         <KnowledgeSettingsTab :kb-code="kbCode" :kb="kbInfo" :model-name="modelName" @saved="fetchKbInfo" />
@@ -93,7 +95,7 @@ import StatusTag from '@/components/common/StatusTag.vue'
 import WorkbenchPage from '@/components/common/WorkbenchPage.vue'
 import { LiquidGlassButton, LiquidGlassCard, LiquidGlassTabs } from '@/components/common/liquid-glass'
 import type { MetricStripItem } from '@/components/common/glassWorkbench'
-import { getKnowledgeList, getKnowledgeStats, getKnowledgeUsage } from '@/api/knowledge'
+import { getKnowledgeBase, getKnowledgeStats, getKnowledgeUsage } from '@/api/knowledge'
 import type { KnowledgeBase, KnowledgeStats, KnowledgeUsage } from '@/types/knowledge'
 import KnowledgeFilesTab from './knowledge/KnowledgeFilesTab.vue'
 import ExternalKnowledgeConnectionTab from './knowledge/ExternalKnowledgeConnectionTab.vue'
@@ -101,7 +103,7 @@ import KnowledgeRetrievalTab from './knowledge/KnowledgeRetrievalTab.vue'
 import KnowledgeHitsTab from './knowledge/KnowledgeHitsTab.vue'
 import KnowledgeSettingsTab from './knowledge/KnowledgeSettingsTab.vue'
 import KnowledgeAttachAgentDialog from './knowledge/KnowledgeAttachAgentDialog.vue'
-import { accessModeLabel, resolveKnowledgeDetailTab, usageFor, type KnowledgeDetailTab } from './knowledge/knowledgeDetailModel'
+import { resolveKnowledgeDetailTab, scopeLabel, usageFor, type KnowledgeDetailTab } from './knowledge/knowledgeDetailModel'
 import { useModelNames } from './knowledge/useModelNames'
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import { usePlatformCan } from '@/auth/usePlatformCan'
@@ -134,13 +136,16 @@ const knowledgeMetrics = computed<MetricStripItem[]>(() => isExternal.value ? [
 ])
 
 async function fetchKbInfo() {
-  const { data } = await getKnowledgeList()
-  kbInfo.value = Array.isArray(data) ? data.find((kb) => kb.code === kbCode) || null : null
+  const { data } = await getKnowledgeBase(kbCode)
+  kbInfo.value = data ?? null
+  if (kbInfo.value && kbInfo.value.sourceType !== 'EXTERNAL') {
+    await Promise.all([fetchStats(), loadModelNames()])
+  }
 }
 
 async function fetchStats() {
   const { data } = await getKnowledgeStats(kbCode)
-  stats.value = data as unknown as KnowledgeStats
+  stats.value = data
 }
 
 async function fetchUsage() {
@@ -153,7 +158,7 @@ async function fetchUsage() {
 }
 
 function refreshSummary() {
-  void fetchStats()
+  if (!isExternal.value) void fetchStats()
 }
 
 watch(activeTab, (tab) => {
@@ -161,7 +166,7 @@ watch(activeTab, (tab) => {
 })
 
 onMounted(() => {
-  void Promise.all([fetchKbInfo(), fetchStats(), fetchUsage(), loadModelNames()])
+  void Promise.all([fetchKbInfo(), fetchUsage()])
 })
 </script>
 

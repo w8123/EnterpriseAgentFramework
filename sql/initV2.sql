@@ -158,8 +158,8 @@ CREATE TABLE IF NOT EXISTS `model_instance` (
     `model_type`               VARCHAR(32)   NOT NULL COMMENT 'LLM / EMBEDDING / RERANKER',
     `model_name`               VARCHAR(128)  NOT NULL COMMENT 'Upstream model name',
     `protocol`                 VARCHAR(32)   NOT NULL DEFAULT 'OPENAI_COMPATIBLE' COMMENT 'Only OPENAI_COMPATIBLE in V2 phase 1',
-    `project_code`             VARCHAR(64)   DEFAULT NULL COMMENT 'NULL = global; non-null reserved for future project scope',
-    `project_scope_key`        VARCHAR(64)   AS (IFNULL(`project_code`, '')) STORED COMMENT 'Generated unique-scope key from project_code',
+    `project_code`             VARCHAR(96)   DEFAULT NULL COMMENT 'NULL = global; non-null reserved for future project scope',
+    `project_scope_key`        VARCHAR(96)   AS (IFNULL(`project_code`, '')) STORED COMMENT 'Generated unique-scope key from project_code',
     `provider_account_id`      VARCHAR(64)   DEFAULT NULL COMMENT 'model_provider_account.id; when set, base URL and credentials come from the account',
     `connection_config_json`   MEDIUMTEXT    DEFAULT NULL COMMENT 'Encrypted connection config JSON (aesgcm:); only request paths when provider_account_id is set',
     `default_options_json`     MEDIUMTEXT    DEFAULT NULL COMMENT 'Default runtime options JSON',
@@ -576,28 +576,44 @@ VALUES
 
 
 -- ============================================================================
--- 一、知识库模块（当前归属 reachai-knowledge-service，历史 v1 + v2）
+-- 一、知识库模块（当前归属 reachai-knowledge-service）
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS `knowledge_base` (
-    `id`              BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
-    `name`            VARCHAR(128) NOT NULL                COMMENT '知识库名称',
-    `code`            VARCHAR(64)  NOT NULL                COMMENT '知识库业务编码',
-    `vector_collection_name` VARCHAR(64) NOT NULL          COMMENT '不可复用的物理向量集合身份',
-    `description`     VARCHAR(512) DEFAULT NULL            COMMENT '描述',
-    `embedding_model_instance_id` VARCHAR(64) DEFAULT NULL COMMENT 'Embedding model instance id',
-    `rerank_model_instance_id` VARCHAR(64) DEFAULT NULL COMMENT 'Rerank model instance id',
-    `llm_model_instance_id` VARCHAR(64) DEFAULT NULL COMMENT 'LLM model instance id for answer generation',
-    `dimension`       INT          DEFAULT 1536            COMMENT '向量维度',
-    `chunk_size`      INT          DEFAULT 500             COMMENT 'knowledge_chunk 切分大小（字符数）',
-    `chunk_overlap`   INT          DEFAULT 50              COMMENT 'knowledge_chunk 重叠大小（字符数）',
-    `split_type`      VARCHAR(32)  DEFAULT 'FIXED'         COMMENT '切分策略: FIXED / PARAGRAPH / SEMANTIC',
-    `status`          TINYINT      DEFAULT 1               COMMENT '状态: 0-禁用 1-启用',
-    `create_time`     DATETIME     DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-    `update_time`     DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `id`                        BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `name`                      VARCHAR(128) NOT NULL                COMMENT '知识库名称',
+    `code`                      VARCHAR(64)  NOT NULL                COMMENT '知识库业务编码',
+    `vector_collection_name`    VARCHAR(64)  NOT NULL                COMMENT '不可复用的物理向量集合身份',
+    `description`               VARCHAR(512) DEFAULT NULL            COMMENT '描述',
+    `workspace_id`              VARCHAR(64)  NOT NULL DEFAULT 'default' COMMENT '工作区隔离标识',
+    `project_code`              VARCHAR(96)  DEFAULT NULL            COMMENT '所属项目编码',
+    `scope`                     VARCHAR(20)  NOT NULL DEFAULT 'WORKSPACE' COMMENT '可见范围: SHARED / WORKSPACE / PROJECT',
+    `source_type`               VARCHAR(16)  NOT NULL DEFAULT 'LOCAL' COMMENT '来源: LOCAL 本地向量库 / EXTERNAL 外部知识库',
+    `external_provider`         VARCHAR(32)  DEFAULT NULL            COMMENT '外部提供方: RAGFLOW / IMA / DIFY',
+    `external_config`           TEXT         DEFAULT NULL            COMMENT '外部连接配置 JSON（地址、Client ID、选中的远端库），不含密钥',
+    `external_secret`           TEXT         DEFAULT NULL            COMMENT '外部系统 API Key（AES-GCM 加密）',
+    `embedding_model_instance_id` VARCHAR(64) DEFAULT NULL           COMMENT '向量模型实例标识',
+    `rerank_model_instance_id`  VARCHAR(64)  DEFAULT NULL            COMMENT '重排模型实例标识',
+    `dimension`                 INT          DEFAULT 1536            COMMENT '向量维度',
+    `chunk_size`                INT          DEFAULT 500             COMMENT 'knowledge_chunk 切分大小（字符数）',
+    `chunk_overlap`             INT          DEFAULT 50              COMMENT 'knowledge_chunk 重叠大小（字符数）',
+    `split_type`                VARCHAR(32)  DEFAULT 'FIXED'         COMMENT '切分策略: FIXED / PARAGRAPH / SEMANTIC',
+    `search_mode`               VARCHAR(20)  NOT NULL DEFAULT 'hybrid' COMMENT '检索模式: vector / keyword / hybrid',
+    `top_k`                     INT          NOT NULL DEFAULT 5      COMMENT '默认检索返回条数',
+    `similarity_threshold`      FLOAT        NOT NULL DEFAULT 0.5    COMMENT '默认检索相似度阈值',
+    `rerank_enabled`            TINYINT(1)   NOT NULL DEFAULT 0      COMMENT '是否开启重排',
+    `vector_weight`             FLOAT        NOT NULL DEFAULT 0.7    COMMENT '混合检索向量权重',
+    `keyword_weight`            FLOAT        NOT NULL DEFAULT 0.3    COMMENT '混合检索关键词权重',
+    `status`                    TINYINT      DEFAULT 1               COMMENT '状态: 0-禁用 1-启用',
+    `create_time`               DATETIME     DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`               DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_code` (`code`),
-    UNIQUE KEY `uk_knowledge_vector_collection` (`vector_collection_name`)
+    UNIQUE KEY `uk_knowledge_vector_collection` (`vector_collection_name`),
+    KEY `idx_kb_workspace_scope` (`workspace_id`, `scope`),
+    KEY `idx_kb_project_code` (`project_code`),
+    KEY `idx_kb_embedding_instance` (`embedding_model_instance_id`),
+    KEY `idx_kb_rerank_instance` (`rerank_model_instance_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识库';
 
 CREATE TABLE IF NOT EXISTS `knowledge_file_info` (
@@ -610,7 +626,6 @@ CREATE TABLE IF NOT EXISTS `knowledge_file_info` (
     `file_size`         BIGINT       DEFAULT 0               COMMENT '文件大小（字节）',
     `chunk_count`       INT          DEFAULT 0               COMMENT 'knowledge_chunk 数量',
     `status`            TINYINT      DEFAULT 0               COMMENT '状态: 0-处理中 1-已完成 2-失败',
-    `raw_text`          LONGTEXT     DEFAULT NULL            COMMENT '清洗后的检索文本快照；重新解析必须使用 source_object_key',
     `source_object_key` VARCHAR(512) DEFAULT NULL            COMMENT '上传原件的对象存储 key',
     `source_content_type` VARCHAR(128) DEFAULT NULL          COMMENT '上传时声明的 MIME',
     `source_sha256`     CHAR(64)     DEFAULT NULL            COMMENT '上传原件 SHA-256',
@@ -625,7 +640,8 @@ CREATE TABLE IF NOT EXISTS `knowledge_file_info` (
     UNIQUE KEY `uk_knowledge_file_generation` (`record_generation`),
     KEY `idx_knowledge_file_source_artifact` (`source_object_key`(191)),
     KEY `idx_knowledge_file_parsed_artifact` (`parse_artifact_object_key`(191)),
-    KEY `idx_kb_id` (`knowledge_base_id`)
+    KEY `idx_kb_file_created` (`knowledge_base_id`, `create_time`),
+    KEY `idx_knowledge_file_import_job` (`import_job_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='文件信息';
 
 CREATE TABLE IF NOT EXISTS `knowledge_document_import_job` (
@@ -641,7 +657,7 @@ CREATE TABLE IF NOT EXISTS `knowledge_document_import_job` (
     `tenant_id`             VARCHAR(96)  NOT NULL DEFAULT 'default' COMMENT 'Control 已验证租户快照',
     `created_by_actor_id`   VARCHAR(128) DEFAULT NULL            COMMENT 'Control 已验证任务创建用户',
     `workspace_id`          VARCHAR(64)  NOT NULL DEFAULT 'default' COMMENT '知识库 workspace 授权快照',
-    `project_code`          VARCHAR(64)  DEFAULT NULL            COMMENT '知识库 project 授权快照',
+    `project_code`          VARCHAR(96)  DEFAULT NULL            COMMENT '知识库 project 授权快照',
     `resource_scope`        VARCHAR(20)  NOT NULL DEFAULT 'WORKSPACE' COMMENT 'SHARED / WORKSPACE / PROJECT 授权快照',
     `file_name`             VARCHAR(256) NOT NULL                COMMENT '原始文件名',
     `file_type`             VARCHAR(32)  NOT NULL                COMMENT '严格检测后的格式',
@@ -658,7 +674,6 @@ CREATE TABLE IF NOT EXISTS `knowledge_document_import_job` (
     `chunk_strategy`        VARCHAR(32)  NOT NULL DEFAULT 'fixed_length' COMMENT '切分策略',
     `chunk_size`            INT          NOT NULL DEFAULT 500    COMMENT '切分大小',
     `chunk_overlap`         INT          NOT NULL DEFAULT 50     COMMENT '切分重叠',
-    `extra_params_json`     MEDIUMTEXT   DEFAULT NULL            COMMENT '非秘密扩展处理参数',
     `auto_commit`           TINYINT(1)   NOT NULL DEFAULT 0      COMMENT '解析成功后是否自动向量入库',
     `attempt_count`         INT          NOT NULL DEFAULT 0      COMMENT '同一 Provider 的解析尝试数',
     `max_attempts`          INT          NOT NULL DEFAULT 3      COMMENT '最大解析尝试数',
@@ -760,9 +775,12 @@ CREATE TABLE IF NOT EXISTS `knowledge_chunk` (
     `file_id`           VARCHAR(128)  NOT NULL                COMMENT '所属文件ID',
     `knowledge_base_id` BIGINT        NOT NULL                COMMENT '所属知识库ID',
     `content`           TEXT          NOT NULL                COMMENT '文本内容',
+    `title`             VARCHAR(256)  DEFAULT NULL            COMMENT '段落标题',
     `chunk_index`       INT           DEFAULT 0               COMMENT 'knowledge_chunk 在文件内的序号',
     `vector_id`         VARCHAR(256)  DEFAULT NULL            COMMENT 'Milvus 中的向量 ID',
     `collection_name`   VARCHAR(64)   DEFAULT NULL            COMMENT '关联的 collection 名称',
+    `hit_count`         INT           NOT NULL DEFAULT 0      COMMENT '检索命中次数',
+    `enabled`           TINYINT(1)    NOT NULL DEFAULT 1      COMMENT '是否启用: 1-启用 0-停用',
     `element_type`      VARCHAR(32)   DEFAULT NULL            COMMENT '结构化解析元素类型',
     `section_path`      VARCHAR(1024) DEFAULT NULL            COMMENT '元素标题路径',
     `source_locator_json` MEDIUMTEXT  DEFAULT NULL            COMMENT '页/幻灯片/单元格/坐标来源锚点',
@@ -770,60 +788,10 @@ CREATE TABLE IF NOT EXISTS `knowledge_chunk` (
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_knowledge_chunk_file_index` (`file_id`, `chunk_index`),
     KEY `idx_knowledge_chunk_vector` (`collection_name`(32), `vector_id`(128)),
-    KEY `idx_kb_id` (`knowledge_base_id`)
+    KEY `idx_kb_enabled` (`knowledge_base_id`, `enabled`),
+    KEY `idx_kb_hit_count` (`knowledge_base_id`, `hit_count`),
+    KEY `idx_kb_created` (`knowledge_base_id`, `create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='文本块';
-
-CREATE TABLE IF NOT EXISTS `knowledge_user_file_permission` (
-    `id`              BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
-    `record_generation` VARCHAR(32) DEFAULT NULL COMMENT '每次授予生成的不可变记录身份；缺失时禁止检索',
-    `user_id`         VARCHAR(128) NOT NULL                COMMENT '用户ID',
-    `file_id`         VARCHAR(128) NOT NULL                COMMENT '文件业务ID',
-    `permission_type` VARCHAR(16)  DEFAULT 'read'          COMMENT '权限类型: read / write / admin',
-    `create_time`     DATETIME     DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_user_file` (`user_id`, `file_id`),
-    UNIQUE KEY `uk_knowledge_permission_generation` (`record_generation`),
-    KEY `idx_knowledge_permission_file` (`file_id`),
-    KEY `idx_user_id` (`user_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户文件权限';
-
--- Knowledge operations upgrade: enterprise scope, caller access, retrieval policy and rerank switch.
-CALL add_col_if_absent('knowledge_base', 'workspace_id', 'VARCHAR(64) NOT NULL DEFAULT ''default'' COMMENT ''workspace isolation key'' AFTER `description`');
-CALL add_col_if_absent('knowledge_base', 'project_code', 'VARCHAR(64) DEFAULT NULL COMMENT ''owning ReachAI project code'' AFTER `workspace_id`');
-CALL add_col_if_absent('knowledge_base', 'scope', 'VARCHAR(20) NOT NULL DEFAULT ''WORKSPACE'' COMMENT ''SHARED / WORKSPACE / PROJECT'' AFTER `project_code`');
-CALL add_col_if_absent('knowledge_base', 'access_mode', 'VARCHAR(16) NOT NULL DEFAULT ''ALL_CALLERS'' COMMENT ''谁能检索: ALL_CALLERS 所有调用方 / FILE_GRANTS 仅逐文件授权用户'' AFTER `scope`');
-CALL add_col_if_absent('knowledge_base', 'source_type', 'VARCHAR(16) NOT NULL DEFAULT ''LOCAL'' COMMENT ''来源: LOCAL 本地向量库 / EXTERNAL 外部知识库'' AFTER `access_mode`');
-CALL add_col_if_absent('knowledge_base', 'external_provider', 'VARCHAR(32) DEFAULT NULL COMMENT ''外部提供方: RAGFLOW / IMA / DIFY'' AFTER `source_type`');
-CALL add_col_if_absent('knowledge_base', 'external_config', 'TEXT DEFAULT NULL COMMENT ''外部连接配置 JSON（地址、Client ID、选中的远端库），不含密钥'' AFTER `external_provider`');
-CALL add_col_if_absent('knowledge_base', 'external_secret', 'TEXT DEFAULT NULL COMMENT ''外部系统 API Key（AES-GCM 加密）'' AFTER `external_config`');
-CALL add_col_if_absent('knowledge_base', 'search_mode', 'VARCHAR(20) NOT NULL DEFAULT ''hybrid'' COMMENT ''vector / keyword / hybrid'' AFTER `split_type`');
-CALL add_col_if_absent('knowledge_base', 'top_k', 'INT NOT NULL DEFAULT 5 COMMENT ''default retrieval topK'' AFTER `search_mode`');
-CALL add_col_if_absent('knowledge_base', 'similarity_threshold', 'FLOAT NOT NULL DEFAULT 0.5 COMMENT ''default retrieval threshold'' AFTER `top_k`');
-CALL add_col_if_absent('knowledge_base', 'rerank_enabled', 'TINYINT(1) NOT NULL DEFAULT 1 COMMENT ''enable rerank'' AFTER `similarity_threshold`');
-CALL add_col_if_absent('knowledge_base', 'vector_weight', 'FLOAT NOT NULL DEFAULT 0.7 COMMENT ''hybrid vector weight'' AFTER `rerank_enabled`');
-CALL add_col_if_absent('knowledge_base', 'keyword_weight', 'FLOAT NOT NULL DEFAULT 0.3 COMMENT ''hybrid keyword weight'' AFTER `vector_weight`');
-CALL add_col_if_absent('knowledge_chunk', 'title', 'VARCHAR(256) DEFAULT NULL COMMENT ''paragraph title'' AFTER `content`');
-CALL add_col_if_absent('knowledge_chunk', 'hit_count', 'INT NOT NULL DEFAULT 0 COMMENT ''retrieval hit count'' AFTER `collection_name`');
-CALL add_col_if_absent('knowledge_chunk', 'enabled', 'TINYINT(1) NOT NULL DEFAULT 1 COMMENT ''paragraph enabled flag'' AFTER `hit_count`');
-CALL add_col_if_absent('knowledge_file_info', 'source_object_key', 'VARCHAR(512) DEFAULT NULL COMMENT ''上传原件的对象存储 key'' AFTER `raw_text`');
-CALL add_col_if_absent('knowledge_file_info', 'source_content_type', 'VARCHAR(128) DEFAULT NULL COMMENT ''上传时声明的 MIME'' AFTER `source_object_key`');
-CALL add_col_if_absent('knowledge_file_info', 'source_sha256', 'CHAR(64) DEFAULT NULL COMMENT ''上传原件 SHA-256'' AFTER `source_content_type`');
-CALL add_col_if_absent('knowledge_file_info', 'parse_provider', 'VARCHAR(32) DEFAULT NULL COMMENT ''JAVA_FAST / DOCLING'' AFTER `source_sha256`');
-CALL add_col_if_absent('knowledge_file_info', 'parse_provider_version', 'VARCHAR(64) DEFAULT NULL COMMENT ''解析 Provider 版本'' AFTER `parse_provider`');
-CALL add_col_if_absent('knowledge_file_info', 'parse_artifact_object_key', 'VARCHAR(512) DEFAULT NULL COMMENT ''结构化解析 JSON 的对象存储 key'' AFTER `parse_provider_version`');
-CALL add_col_if_absent('knowledge_file_info', 'import_job_id', 'VARCHAR(64) DEFAULT NULL COMMENT ''产生文件记录的导入任务'' AFTER `parse_artifact_object_key`');
-CALL add_col_if_absent('knowledge_chunk', 'element_type', 'VARCHAR(32) DEFAULT NULL COMMENT ''结构化解析元素类型'' AFTER `collection_name`');
-CALL add_col_if_absent('knowledge_chunk', 'section_path', 'VARCHAR(1024) DEFAULT NULL COMMENT ''元素标题路径'' AFTER `element_type`');
-CALL add_col_if_absent('knowledge_chunk', 'source_locator_json', 'MEDIUMTEXT DEFAULT NULL COMMENT ''页/幻灯片/单元格/坐标来源锚点'' AFTER `section_path`');
-CALL add_idx_if_absent('knowledge_base', 'idx_kb_workspace_scope', '`workspace_id`, `scope`');
-CALL add_idx_if_absent('knowledge_base', 'idx_kb_project_code', '`project_code`');
-CALL add_idx_if_absent('knowledge_chunk', 'idx_kb_enabled', '`knowledge_base_id`, `enabled`');
-CALL add_idx_if_absent('knowledge_chunk', 'idx_kb_hit_count', '`knowledge_base_id`, `hit_count`');
-CALL add_unique_idx_if_absent('knowledge_file_info', 'uk_knowledge_file_file_id', '`file_id`');
-CALL add_unique_idx_if_absent('knowledge_chunk', 'uk_knowledge_chunk_file_index', '`file_id`, `chunk_index`');
-CALL add_idx_if_absent('knowledge_chunk', 'idx_kb_created', '`knowledge_base_id`, `create_time`');
-CALL add_idx_if_absent('knowledge_file_info', 'idx_kb_file_created', '`knowledge_base_id`, `create_time`');
-CALL add_idx_if_absent('knowledge_file_info', 'idx_knowledge_file_import_job', '`import_job_id`');
 
 CREATE TABLE IF NOT EXISTS `knowledge_hit_log` (
     `id` BIGINT NOT NULL AUTO_INCREMENT,
@@ -838,83 +806,58 @@ CREATE TABLE IF NOT EXISTS `knowledge_hit_log` (
     `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     KEY `idx_kb_time` (`knowledge_base_id`, `create_time`),
-    KEY `idx_trace` (`trace_id`)
+    KEY `idx_trace` (`trace_id`),
+    KEY `idx_chunk_time` (`chunk_id`, `create_time`),
+    KEY `idx_kb_score_time` (`knowledge_base_id`, `score`, `create_time`),
+    KEY `idx_kb_source_time` (`knowledge_base_id`, `source`, `create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='knowledge retrieval hit log';
-
-CALL add_idx_if_absent('knowledge_hit_log', 'idx_chunk_time', '`chunk_id`, `create_time`');
-CALL add_idx_if_absent('knowledge_hit_log', 'idx_kb_score_time', '`knowledge_base_id`, `score`, `create_time`');
-CALL add_idx_if_absent('knowledge_hit_log', 'idx_kb_source_time', '`knowledge_base_id`, `source`, `create_time`');
 
 
 -- ============================================================================
--- 二、业务语义索引模块（历史 v3）
+-- 二、业务语义索引模块（当前归属 reachai-knowledge-service）
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS `knowledge_business_index` (
-    `id`              BIGINT       AUTO_INCREMENT PRIMARY KEY,
-    `project_id`      BIGINT       DEFAULT NULL COMMENT '所属项目',
-    `project_code`    VARCHAR(96)  DEFAULT NULL COMMENT '所属项目编码',
-    `environment`     VARCHAR(32)  DEFAULT NULL COMMENT '环境',
-    `tenant_id`       VARCHAR(96)  DEFAULT NULL COMMENT '租户',
-    `index_code`      VARCHAR(64)  NOT NULL COMMENT '索引编码，唯一标识，对应 Milvus Collection 名称',
-    `index_name`      VARCHAR(128) NOT NULL COMMENT '索引显示名称',
-    `source_system`   VARCHAR(64)  NOT NULL COMMENT '来源系统标识，如 material_system、contract_system',
-    `text_template`   TEXT         NOT NULL COMMENT '文本拼接模板，如：物资名称：{name}，规格：{spec}',
-    `field_schema`    JSON         NOT NULL COMMENT '字段定义 JSON，描述模板中各占位符对应的字段名、标签、类型、是否必填等',
-    `embedding_model_instance_id` VARCHAR(64) DEFAULT NULL COMMENT 'Embedding model instance id',
-    `dimension`       INT          NOT NULL DEFAULT 1536 COMMENT '向量维度，需与 Embedding 模型输出一致',
-    `chunk_size`      INT          NOT NULL DEFAULT 500 COMMENT '附件切分大小（字符数）',
-    `chunk_overlap`   INT          NOT NULL DEFAULT 50 COMMENT '附件切分重叠（字符数）',
-    `split_type`      VARCHAR(32)  NOT NULL DEFAULT 'FIXED' COMMENT '附件切分策略: FIXED / PARAGRAPH / SEMANTIC',
-    `status`          VARCHAR(16)  NOT NULL DEFAULT 'ACTIVE' COMMENT '状态: ACTIVE-启用 / INACTIVE-停用',
-    `remark`          VARCHAR(512) DEFAULT NULL COMMENT '备注说明',
-    `agent_reference_enabled` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否允许生成非权威 Agent 业务索引引用',
-    `resolver_capability_key` VARCHAR(128) DEFAULT NULL COMMENT '按当前业务身份回源并重新鉴权的 Capability key',
-    `create_time`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    `update_time`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `id`                        BIGINT       AUTO_INCREMENT PRIMARY KEY,
+    `tenant_id`                 VARCHAR(96)  DEFAULT 'default' COMMENT '租户',
+    `project_code`              VARCHAR(96)  DEFAULT NULL COMMENT '所属项目编码',
+    `index_code`                VARCHAR(64)  NOT NULL COMMENT '索引编码，唯一标识，对应 Milvus Collection 名称',
+    `index_name`                VARCHAR(128) NOT NULL COMMENT '索引显示名称',
+    `source_system`             VARCHAR(64)  NOT NULL COMMENT '来源系统标识，如 material_system、contract_system',
+    `text_template`             TEXT         NOT NULL COMMENT '文本拼接模板，如：物资名称：{name}，规格：{spec}',
+    `field_schema`              JSON         NOT NULL COMMENT '字段定义 JSON，描述模板中各占位符对应的字段名、标签、类型、是否必填等',
+    `embedding_model_instance_id` VARCHAR(64) DEFAULT NULL COMMENT '向量模型实例标识',
+    `dimension`                 INT          NOT NULL DEFAULT 1536 COMMENT '向量维度，需与 Embedding 模型输出一致',
+    `remark`                    VARCHAR(512) DEFAULT NULL COMMENT '备注说明',
+    `agent_reference_enabled`   TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否允许生成非权威 Agent 业务索引引用',
+    `resolver_capability_key`   VARCHAR(128) DEFAULT NULL COMMENT '按当前业务身份回源并重新鉴权的 Capability key',
+    `create_time`               DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `update_time`               DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY `uk_index_code` (`index_code`),
-    KEY `idx_biz_agent_reference` (`tenant_id`, `project_code`, `agent_reference_enabled`, `status`)
+    KEY `idx_biz_agent_reference` (`tenant_id`, `project_code`, `agent_reference_enabled`),
+    KEY `idx_biz_embedding_instance` (`embedding_model_instance_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='业务语义索引注册表';
 
 CREATE TABLE IF NOT EXISTS `knowledge_business_index_record` (
-    `id`              BIGINT       AUTO_INCREMENT PRIMARY KEY,
-    `index_code`      VARCHAR(64)  NOT NULL COMMENT '所属索引编码',
-    `biz_id`          VARCHAR(128) NOT NULL COMMENT '业务主键（由业务系统定义，如合同编号、物资编号）',
-    `biz_type`        VARCHAR(64)  DEFAULT NULL COMMENT '业务子类型（可选，业务系统自定义分类）',
-    `search_text`     TEXT         NOT NULL COMMENT '由模板渲染生成的索引文本',
-    `fields_json`     JSON         DEFAULT NULL COMMENT '业务系统推送的原始字段（便于模板变更后重建索引）',
-    `metadata_json`   JSON         DEFAULT NULL COMMENT '元数据（搜索结果中回显的摘要信息，不参与语义搜索）',
-    `source_version`  VARCHAR(128) DEFAULT NULL COMMENT '业务源版本；Agent 回源时用于新鲜度校验',
-    `source_updated_at` DATETIME   DEFAULT NULL COMMENT '业务源更新时间；不替代 source_version',
-    `owner_user_id`   VARCHAR(64)  DEFAULT NULL COMMENT '数据所有者用户 ID（用于权限过滤）',
-    `owner_org_id`    VARCHAR(64)  DEFAULT NULL COMMENT '数据所属组织 ID（用于权限过滤）',
-    `vector_id`       VARCHAR(128) DEFAULT NULL COMMENT '主记录在 Milvus 中的向量 ID',
-    `has_attachment`  TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否包含附件：0-无 1-有',
-    `status`          VARCHAR(16)  NOT NULL DEFAULT 'ACTIVE' COMMENT '状态: ACTIVE-正常 / DELETED-已删除',
-    `create_time`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    `update_time`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `id`                BIGINT       AUTO_INCREMENT PRIMARY KEY,
+    `index_code`        VARCHAR(64)  NOT NULL COMMENT '所属索引编码',
+    `biz_id`            VARCHAR(128) NOT NULL COMMENT '业务主键（由业务系统定义，如合同编号、物资编号）',
+    `biz_type`          VARCHAR(64)  DEFAULT NULL COMMENT '业务子类型（可选，业务系统自定义分类）',
+    `search_text`       TEXT         NOT NULL COMMENT '由模板渲染生成的索引文本',
+    `fields_json`       JSON         DEFAULT NULL COMMENT '业务系统推送的原始字段（便于模板变更后重建索引）',
+    `metadata_json`     JSON         DEFAULT NULL COMMENT '元数据（搜索结果中回显的摘要信息，不参与语义搜索）',
+    `source_version`    VARCHAR(128) DEFAULT NULL COMMENT '业务源版本；Agent 回源时用于新鲜度校验',
+    `source_updated_at` DATETIME     DEFAULT NULL COMMENT '业务源更新时间；不替代 source_version',
+    `owner_user_id`     VARCHAR(64)  DEFAULT NULL COMMENT '数据所有者用户 ID（用于权限过滤）',
+    `owner_org_id`      VARCHAR(64)  DEFAULT NULL COMMENT '数据所属组织 ID（用于权限过滤）',
+    `vector_id`         VARCHAR(128) DEFAULT NULL COMMENT '主记录在 Milvus 中的向量 ID',
+    `create_time`       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `update_time`       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY `uk_index_biz` (`index_code`, `biz_id`),
-    INDEX `idx_owner_org`  (`index_code`, `owner_org_id`),
-    INDEX `idx_owner_user` (`index_code`, `owner_user_id`),
-    INDEX `idx_biz_source_version` (`index_code`, `biz_id`, `source_version`)
+    KEY `idx_owner_org` (`index_code`, `owner_org_id`),
+    KEY `idx_owner_user` (`index_code`, `owner_user_id`),
+    KEY `idx_biz_source_version` (`index_code`, `biz_id`, `source_version`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='业务索引记录表';
-
-CREATE TABLE IF NOT EXISTS `knowledge_business_index_attachment` (
-    `id`              BIGINT       AUTO_INCREMENT PRIMARY KEY,
-    `index_code`      VARCHAR(64)  NOT NULL COMMENT '所属索引编码',
-    `biz_id`          VARCHAR(128) NOT NULL COMMENT '关联的业务主键',
-    `record_id`       BIGINT       NOT NULL COMMENT '关联 knowledge_business_index_record.id',
-    `file_name`       VARCHAR(256) NOT NULL COMMENT '附件原始文件名',
-    `file_type`       VARCHAR(32)  DEFAULT NULL COMMENT '文件类型（pdf / docx / txt 等）',
-    `raw_text`        MEDIUMTEXT   DEFAULT NULL COMMENT '附件解析后的完整原始文本（用于重建索引）',
-    `chunk_index`     INT          NOT NULL COMMENT '切分序号（从 0 开始）',
-    `chunk_content`   TEXT         NOT NULL COMMENT '切分后的文本片段',
-    `vector_id`       VARCHAR(128) DEFAULT NULL COMMENT '该 Chunk 在 Milvus 中的向量 ID',
-    `status`          VARCHAR(16)  NOT NULL DEFAULT 'ACTIVE',
-    `create_time`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    INDEX `idx_biz`    (`index_code`, `biz_id`),
-    INDEX `idx_record` (`record_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='附件索引表（Chunk 级别）';
 
 
 -- ============================================================================
@@ -987,7 +930,6 @@ CREATE TABLE IF NOT EXISTS `capability_scan_project_tool` (
     `response_type`       VARCHAR(256) DEFAULT NULL            COMMENT '响应类型',
     `ai_description`      VARCHAR(1024) DEFAULT NULL           COMMENT 'AI 摘要（冗余）',
     `capability_metadata_json` MEDIUMTEXT DEFAULT NULL         COMMENT '@ReachCapability 能力声明元数据 JSON',
-    `sensitive_data_json` TEXT         DEFAULT NULL            COMMENT '敏感数据扫描结果 JSON',
     `enabled`             TINYINT      NOT NULL DEFAULT 0      COMMENT '是否启用',
     `global_tool_definition_id` BIGINT DEFAULT NULL            COMMENT '已注册为全局 capability_tool_definition.id，未注册为 NULL',
     `create_time`         DATETIME     DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -1005,31 +947,9 @@ CALL add_col_if_absent('capability_scan_project_tool', 'asset_type', 'VARCHAR(32
 UPDATE `capability_scan_project_tool` SET `title` = `name` WHERE `title` IS NULL OR TRIM(`title`) = '';
 ALTER TABLE `capability_scan_project_tool` MODIFY COLUMN `title` VARCHAR(192) NOT NULL COMMENT '用户可读的简短工具名称';
 CALL add_col_if_absent('capability_scan_project_tool', 'capability_metadata_json', 'MEDIUMTEXT DEFAULT NULL COMMENT ''@ReachCapability 能力声明元数据 JSON'' AFTER `ai_description`');
-CALL add_col_if_absent('capability_scan_project_tool', 'sensitive_data_json', 'TEXT DEFAULT NULL COMMENT ''敏感数据扫描结果 JSON'' AFTER `capability_metadata_json`');
 CALL add_col_if_absent('capability_scan_project_tool', 'removed_from_source', 'TINYINT NOT NULL DEFAULT 0 COMMENT ''1=扫描或 SDK 源中已无此接口（墓碑行，可能仍关联全局 Tool）'' AFTER `global_tool_definition_id`');
 CALL add_col_if_absent('capability_scan_project_tool', 'removed_at', 'DATETIME DEFAULT NULL COMMENT ''标记为从源移除的时间'' AFTER `removed_from_source`');
 CALL add_idx_if_absent('capability_scan_project_tool', 'idx_scan_project_asset_type', '`project_id`, `asset_type`');
-
-CREATE TABLE IF NOT EXISTS `capability_semantic_doc` (
-    `id`              BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
-    `project_id`      BIGINT       NOT NULL                COMMENT '归属项目 ID',
-    `subject_type`    VARCHAR(32)  NOT NULL                COMMENT 'PROJECT / GROUP / BUSINESS_METHOD / HTTP_API / SOURCE_OBSERVATION，仅为附属主体引用',
-    `subject_id`      BIGINT       NOT NULL                COMMENT '所属对象 ID；不构成第三套能力资产',
-    `subject_key`     VARCHAR(320) NOT NULL                COMMENT '所属对象稳定身份',
-    `basis_contract_hash` CHAR(64) DEFAULT NULL            COMMENT '生成或人工确认依据的契约指纹；说明无执行权力',
-    `basis_accepted`  TINYINT(1) NOT NULL DEFAULT 0        COMMENT '生成或确认时是否已接纳；同hash接纳后候选说明仍需复核',
-    `content_md`      MEDIUMTEXT   DEFAULT NULL            COMMENT 'LLM 生成/人工编辑后的 Markdown 文档',
-    `prompt_version`  VARCHAR(32)  DEFAULT NULL            COMMENT '生成使用的 prompt 版本',
-    `model_name`      VARCHAR(64)  DEFAULT NULL            COMMENT '生成使用的模型名',
-    `token_usage`     INT          NOT NULL DEFAULT 0      COMMENT '单次生成消耗的 total_tokens',
-    `status`          VARCHAR(16)  NOT NULL DEFAULT 'draft' COMMENT '状态: draft / generated / edited',
-    `create_time`     DATETIME     DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-    `update_time`     DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6) COMMENT '更新时间与微秒文档版本',
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_semantic_doc_subject`  (`project_id`, `subject_type`, `subject_id`),
-    KEY        `idx_semantic_doc_project` (`project_id`),
-    KEY        `idx_semantic_doc_subject_key` (`subject_key`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='所属项目、分组、业务方法/API或来源候选的独立语义补充';
 
 CREATE TABLE IF NOT EXISTS `capability_catalog_group_member` (
     `id` BIGINT NOT NULL AUTO_INCREMENT,
@@ -1244,7 +1164,7 @@ CREATE TABLE IF NOT EXISTS `runtime_run` (
     `id`                      BIGINT        NOT NULL AUTO_INCREMENT COMMENT '主键',
     `trace_id`                VARCHAR(64)   NOT NULL                COMMENT '一次外部入口执行的全局唯一 Trace ID',
     `run_type`                VARCHAR(32)   NOT NULL                COMMENT '根运行类型：AGENT / WORKFLOW / MANAGED_EXECUTION / CONSOLE_CAPABILITY',
-    `entry_type`              VARCHAR(32)   NOT NULL                COMMENT '入口：DEBUG / EMBED / GATEWAY / API / EVAL / REPLAY / AUTOMATION / WORKFLOW_STUDIO / A2A / AI_CODING_TASK / AGENT_DELEGATION / OPERATOR / CONSOLE',
+    `entry_type`              VARCHAR(32)   NOT NULL                COMMENT '入口：DEBUG / EMBED / GATEWAY / API / EVAL / REPLAY / AUTOMATION / WORKFLOW_STUDIO / A2A / AI_CODING_TASK / AGENT_DELEGATION / WORKFLOW_NODE / OPERATOR / CONSOLE',
     `status`                  VARCHAR(24)   NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING / SUSPENDED / COMPLETED / FAILED / CANCELLED / TIMED_OUT',
     `suspension_reason`       VARCHAR(32)   DEFAULT NULL            COMMENT '暂停原因: USER_INPUT / APPROVAL；非暂停状态为空',
     `project_id`              BIGINT        DEFAULT NULL            COMMENT '所属项目 ID',
@@ -1267,7 +1187,7 @@ CREATE TABLE IF NOT EXISTS `runtime_run` (
     `workflow_name`           VARCHAR(160)  DEFAULT NULL            COMMENT '根 Workflow 名称快照',
     `workflow_version_id`     BIGINT        DEFAULT NULL            COMMENT '根 Workflow 发布版本 ID',
     `workflow_version`        VARCHAR(32)   DEFAULT NULL            COMMENT '根 Workflow 发布版本号',
-    `runtime_type`            VARCHAR(32)   DEFAULT NULL            COMMENT '运行协议身份：AGENTSCOPE / GRAPH_SPEC / CODEX_HARNESS',
+    `runtime_type`            VARCHAR(32)   DEFAULT NULL            COMMENT '运行协议身份：AGENTSCOPE / GRAPH_SPEC / CODEX_HARNESS / OPENCODE_HARNESS',
     `root_span_id`            VARCHAR(64)   DEFAULT NULL            COMMENT '根 Span ID',
     `input_summary`           MEDIUMTEXT    DEFAULT NULL            COMMENT '脱敏、截断后的输入摘要',
     `output_summary`          MEDIUMTEXT    DEFAULT NULL            COMMENT '脱敏、截断后的输出摘要',
@@ -1974,7 +1894,7 @@ CREATE TABLE IF NOT EXISTS `runtime_http_egress_host` (
     `id`           BIGINT       NOT NULL AUTO_INCREMENT,
     `host`         VARCHAR(253) NOT NULL COMMENT '主机名或 IP，小写，不带协议和端口',
     `port`         INT          NOT NULL DEFAULT 0 COMMENT '0 表示不限端口（始终拦截 ReachAI 自身端口）；1-65535 限定端口',
-    `project_code` VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '空字符串表示全局；非空仅限该业务系统使用',
+    `project_code` VARCHAR(96)  NOT NULL DEFAULT '' COMMENT '空字符串表示全局；非空仅限该业务系统使用',
     `note`         VARCHAR(200) DEFAULT NULL COMMENT '备注：这是哪个系统',
     `created_by`   VARCHAR(128) DEFAULT NULL,
     `created_at`   DATETIME     DEFAULT CURRENT_TIMESTAMP,
@@ -2312,7 +2232,7 @@ CREATE TABLE IF NOT EXISTS `control_mcp_publication_item` (
 CREATE TABLE IF NOT EXISTS `control_mcp_publication_revision` (
     `id`                  BIGINT        NOT NULL AUTO_INCREMENT,
     `publication_id`      BIGINT        NOT NULL,
-    `revision_no`         BIGINT        NOT NULL COMMENT '发布修订号，从 1 递增',
+    `revision_no`         INT           NOT NULL COMMENT '发布修订号，从 1 递增',
     `tools_snapshot_json` MEDIUMTEXT    NOT NULL COMMENT '冻结的工具投影快照（tools/list 事实源）',
     `risk_summary_json`   VARCHAR(2048) DEFAULT NULL COMMENT '风险等级汇总与 IRREVERSIBLE 放行证据',
     `published_at`        DATETIME      NOT NULL,
@@ -3045,82 +2965,6 @@ CREATE TABLE IF NOT EXISTS `runtime_agent_remote_agent_binding` (
 
 
 -- ============================================================================
--- 七.f、Phase 4.0 接口图谱（ApiCallGraph 一期）
---   - capability_api_graph_node：接口/字段/DTO/模块节点
---   - capability_api_graph_edge：接口间引用关系（请求引用蓝 / 响应引用绿 / 数据模型紫虚线）
---   - capability_api_graph_layout：画布坐标
---   - 与历史 api_graph_phase4_0 补丁一致；详见
---     docs/接口图谱-设计与落地.md
--- ============================================================================
-
-CREATE TABLE IF NOT EXISTS `capability_api_graph_node` (
-    `id`            BIGINT       NOT NULL AUTO_INCREMENT,
-    `project_id`    BIGINT       NOT NULL,
-    `node_key`      CHAR(64)     NOT NULL COMMENT 'typed主体及结构路径SHA256；名称/分组不参与身份',
-    `active`        TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '0=当前投影已失效，保留关系与布局证据',
-    `kind`          VARCHAR(16)  NOT NULL                       COMMENT 'API / FIELD_IN / FIELD_OUT / DTO / MODULE',
-    `ref_id`        BIGINT       DEFAULT NULL,
-    `parent_id`     BIGINT       DEFAULT NULL,
-    `label`         TEXT         NOT NULL COMMENT '完整展示正式资产名称或分组名，不参与节点身份',
-    `type_name`     VARCHAR(255) DEFAULT NULL,
-    `props_json`    TEXT         DEFAULT NULL,
-    `created_at`    DATETIME     DEFAULT CURRENT_TIMESTAMP,
-    `updated_at`    DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_node_identity` (`project_id`, `node_key`),
-    KEY `idx_project_kind` (`project_id`, `kind`),
-    KEY `idx_parent`       (`parent_id`),
-    KEY `idx_type`         (`project_id`, `type_name`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='接口图谱节点 (Phase 4.0)';
-
-CREATE TABLE IF NOT EXISTS `capability_api_graph_edge` (
-    `id`              BIGINT       NOT NULL AUTO_INCREMENT,
-    `project_id`      BIGINT       NOT NULL,
-    `source_node_id`  BIGINT       NOT NULL,
-    `target_node_id`  BIGINT       NOT NULL,
-    `kind`            VARCHAR(16)  NOT NULL                     COMMENT 'REQUEST_REF / RESPONSE_REF / MODEL_REF / BELONGS_TO',
-    `source`          VARCHAR(8)   NOT NULL DEFAULT 'manual'    COMMENT 'auto / manual',
-    `confidence`      DOUBLE       DEFAULT NULL,
-    `status`          VARCHAR(16)  NOT NULL DEFAULT 'CONFIRMED' COMMENT 'CANDIDATE / CONFIRMED / REJECTED',
-    `infer_strategy`  VARCHAR(32)  DEFAULT NULL                 COMMENT 'schema_match / dto_match / trace_value_match / llm_assisted',
-    `confirmed_by`    VARCHAR(64)  DEFAULT NULL,
-    `confirmed_at`    DATETIME     DEFAULT NULL,
-    `reject_reason`   VARCHAR(512) DEFAULT NULL,
-    `evidence_json`   TEXT         DEFAULT NULL,
-    `note`            VARCHAR(512) DEFAULT NULL,
-    `enabled`         TINYINT(1)   NOT NULL DEFAULT 1,
-    `created_at`      DATETIME     DEFAULT CURRENT_TIMESTAMP,
-    `updated_at`      DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_edge_identity` (`project_id`, `kind`, `source_node_id`, `target_node_id`, `source`),
-    KEY `idx_project_kind` (`project_id`, `kind`),
-    KEY `idx_project_status` (`project_id`, `status`),
-    KEY `idx_source_node`  (`source_node_id`),
-    KEY `idx_target_node`  (`target_node_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='接口图谱边 (Phase 4.0)';
-
-CALL add_col_if_absent('capability_api_graph_edge', 'status', 'VARCHAR(16) NOT NULL DEFAULT ''CONFIRMED'' COMMENT ''CANDIDATE / CONFIRMED / REJECTED'' AFTER `confidence`');
-CALL add_col_if_absent('capability_api_graph_edge', 'infer_strategy', 'VARCHAR(32) DEFAULT NULL COMMENT ''schema_match / dto_match / trace_value_match / llm_assisted'' AFTER `status`');
-CALL add_col_if_absent('capability_api_graph_edge', 'confirmed_by', 'VARCHAR(64) DEFAULT NULL AFTER `infer_strategy`');
-CALL add_col_if_absent('capability_api_graph_edge', 'confirmed_at', 'DATETIME DEFAULT NULL AFTER `confirmed_by`');
-CALL add_col_if_absent('capability_api_graph_edge', 'reject_reason', 'VARCHAR(512) DEFAULT NULL AFTER `confirmed_at`');
-CALL add_idx_if_absent('capability_api_graph_edge', 'idx_project_status', '`project_id`, `status`');
-
-CREATE TABLE IF NOT EXISTS `capability_api_graph_layout` (
-    `id`         BIGINT     NOT NULL AUTO_INCREMENT,
-    `project_id` BIGINT     NOT NULL,
-    `node_id`    BIGINT     NOT NULL,
-    `x`          DOUBLE     NOT NULL DEFAULT 0,
-    `y`          DOUBLE     NOT NULL DEFAULT 0,
-    `ext_json`   TEXT       DEFAULT NULL,
-    `updated_at` DATETIME   DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_project_node` (`project_id`, `node_id`),
-    KEY `idx_project` (`project_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='接口图谱画布布局 (Phase 4.0)';
-
-
--- ============================================================================
 -- 七.g、Phase 4.2 生产护栏：统一治理决策日志
 -- ============================================================================
 
@@ -3165,24 +3009,6 @@ CALL add_idx_if_absent('capability_tool_definition', 'idx_tool_qualified_name', 
 CALL add_col_if_absent('control_tool_acl', 'project_id', 'BIGINT DEFAULT NULL COMMENT ''为空表示全局规则'' AFTER `role_code`');
 CALL add_col_if_absent('control_tool_acl', 'project_code', 'VARCHAR(96) DEFAULT NULL COMMENT ''项目编码'' AFTER `project_id`');
 CALL add_idx_if_absent('control_tool_acl', 'idx_acl_project_role', '`project_id`, `role_code`, `enabled`');
-
-CALL add_col_if_absent('knowledge_base', 'project_id', 'BIGINT DEFAULT NULL COMMENT ''所属项目'' AFTER `id`');
-CALL add_col_if_absent('knowledge_base', 'project_code', 'VARCHAR(96) DEFAULT NULL COMMENT ''所属项目编码'' AFTER `project_id`');
-CALL add_col_if_absent('knowledge_base', 'environment', 'VARCHAR(32) DEFAULT NULL COMMENT ''环境'' AFTER `project_code`');
-CALL add_col_if_absent('knowledge_base', 'tenant_id', 'VARCHAR(96) DEFAULT NULL COMMENT ''租户'' AFTER `environment`');
-CALL add_idx_if_absent('knowledge_base', 'idx_kb_project', '`project_id`, `status`');
-
-CALL add_col_if_absent('knowledge_business_index', 'project_id', 'BIGINT DEFAULT NULL COMMENT ''所属项目'' AFTER `id`');
-CALL add_col_if_absent('knowledge_business_index', 'project_code', 'VARCHAR(96) DEFAULT NULL COMMENT ''所属项目编码'' AFTER `project_id`');
-CALL add_col_if_absent('knowledge_business_index', 'environment', 'VARCHAR(32) DEFAULT NULL COMMENT ''环境'' AFTER `project_code`');
-CALL add_col_if_absent('knowledge_business_index', 'tenant_id', 'VARCHAR(96) DEFAULT NULL COMMENT ''租户'' AFTER `environment`');
-CALL add_col_if_absent('knowledge_business_index', 'agent_reference_enabled', 'TINYINT(1) NOT NULL DEFAULT 0 COMMENT ''是否允许生成非权威 Agent 业务索引引用'' AFTER `remark`');
-CALL add_col_if_absent('knowledge_business_index', 'resolver_capability_key', 'VARCHAR(128) DEFAULT NULL COMMENT ''按当前业务身份回源并重新鉴权的 Capability key'' AFTER `agent_reference_enabled`');
-CALL add_idx_if_absent('knowledge_business_index', 'idx_biz_index_project', '`project_id`, `status`');
-CALL add_idx_if_absent('knowledge_business_index', 'idx_biz_agent_reference', '`tenant_id`, `project_code`, `agent_reference_enabled`, `status`');
-CALL add_col_if_absent('knowledge_business_index_record', 'source_version', 'VARCHAR(128) DEFAULT NULL COMMENT ''业务源版本；Agent 回源时用于新鲜度校验'' AFTER `metadata_json`');
-CALL add_col_if_absent('knowledge_business_index_record', 'source_updated_at', 'DATETIME DEFAULT NULL COMMENT ''业务源更新时间；不替代 source_version'' AFTER `source_version`');
-CALL add_idx_if_absent('knowledge_business_index_record', 'idx_biz_source_version', '`index_code`, `biz_id`, `source_version`');
 
 CALL add_col_if_absent('runtime_tool_call_log', 'project_id', 'BIGINT DEFAULT NULL COMMENT ''所属项目'' AFTER `intent_type`');
 CALL add_col_if_absent('runtime_tool_call_log', 'project_code', 'VARCHAR(96) DEFAULT NULL COMMENT ''所属项目编码'' AFTER `project_id`');
@@ -3816,7 +3642,7 @@ CREATE TABLE IF NOT EXISTS `control_page_action_effect_review` (
     `action_key` VARCHAR(160) NOT NULL,
     `revision` BIGINT NOT NULL,
     `decision` VARCHAR(24) NOT NULL,
-    `effect` VARCHAR(32) DEFAULT NULL,
+    `effect` VARCHAR(32) DEFAULT NULL COMMENT 'PAGE_READ / PAGE_LOCAL_DRAFT / PERSISTENT',
     `catalog_hash` CHAR(64) DEFAULT NULL,
     `implementation_version` VARCHAR(1000) DEFAULT NULL,
     `target_alias` VARCHAR(80) DEFAULT NULL,
@@ -4080,7 +3906,7 @@ CREATE TABLE IF NOT EXISTS `control_activity_insight` (
 CREATE TABLE IF NOT EXISTS `control_employee_business_token` (
     `token_key`        VARCHAR(64)  NOT NULL COMMENT 'SHA-256(tenant|project|externalUserId)',
     `tenant_id`        VARCHAR(96)  NOT NULL DEFAULT 'default',
-    `project_code`     VARCHAR(64)  NOT NULL,
+    `project_code`     VARCHAR(96)  NOT NULL,
     `external_user_id` VARCHAR(128) NOT NULL,
     `provider_code`    VARCHAR(64)  NOT NULL,
     `token_ciphertext` TEXT         NOT NULL COMMENT 'AES-GCM 加密的员工业务令牌（AAD 绑定租户/项目/用户/认证源）',
@@ -4886,27 +4712,9 @@ CREATE TABLE IF NOT EXISTS `runtime_executable_debug_session` (
 -- 八、初始化示例数据（可选；同名再跑不会插入重复行）
 -- ============================================================================
 
--- ============================================================================
--- 九、模型实例绑定（历史 v11，model_instance_binding_v11）
--- ============================================================================
-
-CALL add_col_if_absent('knowledge_base', 'embedding_model_instance_id',
-    'VARCHAR(64) DEFAULT NULL COMMENT ''Embedding model instance id'' AFTER `description`');
-CALL add_col_if_absent('knowledge_base', 'rerank_model_instance_id',
-    'VARCHAR(64) DEFAULT NULL COMMENT ''Rerank model instance id'' AFTER `embedding_model_instance_id`');
-CALL add_col_if_absent('knowledge_base', 'llm_model_instance_id',
-    'VARCHAR(64) DEFAULT NULL COMMENT ''LLM model instance id for answer generation'' AFTER `rerank_model_instance_id`');
-CALL add_col_if_absent('knowledge_business_index', 'embedding_model_instance_id',
-    'VARCHAR(64) DEFAULT NULL COMMENT ''Embedding model instance id'' AFTER `field_schema`');
-
-CALL add_idx_if_absent('knowledge_base', 'idx_kb_embedding_instance', '`embedding_model_instance_id`');
-CALL add_idx_if_absent('knowledge_base', 'idx_kb_rerank_instance', '`rerank_model_instance_id`');
-CALL add_idx_if_absent('knowledge_base', 'idx_kb_llm_instance', '`llm_model_instance_id`');
-CALL add_idx_if_absent('knowledge_business_index', 'idx_biz_embedding_instance', '`embedding_model_instance_id`');
-
 
 -- ============================================================================
--- ????????? AI Coding onboarding ?????V2 ?????
+-- 项目来源绑定与 AI Coding 接入状态（V2）
 -- ============================================================================
 
 -- AI Coding onboarding access key for external coding tools.
@@ -5437,7 +5245,7 @@ CREATE TABLE IF NOT EXISTS `runtime_workflow_conversation` (
 CREATE TABLE IF NOT EXISTS `control_employee_portal_session` (
   `token_digest` VARCHAR(64) NOT NULL COMMENT 'SHA-256 十六进制摘要，不存明文票据或令牌',
   `entry_kind` VARCHAR(16) NOT NULL DEFAULT 'SESSION' COMMENT 'TICKET 单次换票凭据 / SESSION 员工门户会话',
-  `tenant_id` VARCHAR(64) DEFAULT NULL,
+  `tenant_id` VARCHAR(96) DEFAULT NULL,
   `project_code` VARCHAR(96) DEFAULT NULL,
   `external_user_id` VARCHAR(128) DEFAULT NULL,
   `business_user_id` BIGINT DEFAULT NULL,
@@ -5503,7 +5311,7 @@ CREATE TABLE IF NOT EXISTS `control_project_retrofit_record` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目 AI 改造记录（方案档案与涉及能力声明快照）';
 
 CALL add_col_if_absent('control_page_action', 'submit_policy',
-  '`submit_policy` VARCHAR(32) DEFAULT NULL COMMENT ''页面提交类动作确认方式: PAGE_CONFIRM / AUTO / DRAFT_APPROVAL'' AFTER `confirm_required`');
+  'VARCHAR(32) DEFAULT NULL COMMENT ''页面提交类动作确认方式: PAGE_CONFIRM / AUTO / DRAFT_APPROVAL'' AFTER `confirm_required`');
 
 CREATE TABLE IF NOT EXISTS `control_project_onboarding_checkpoint` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
@@ -5527,6 +5335,113 @@ CREATE TABLE IF NOT EXISTS `control_project_onboarding_checkpoint` (
   UNIQUE KEY `uk_cpoc_project_code` (`project_code`),
   KEY `idx_cpoc_stage_updated` (`stage`, `updated_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目接入全闭环轻量检查点与双端进度同步表';
+
+CREATE TABLE IF NOT EXISTS `runtime_workflow_checkpoint` (
+  `checkpoint_id` VARCHAR(96) NOT NULL COMMENT '步级检查点唯一标识',
+  `execution_id` VARCHAR(96) NOT NULL COMMENT '所属工作流执行 ID',
+  `parent_checkpoint_id` VARCHAR(96) DEFAULT NULL COMMENT '父检查点 ID（用于 Time-Travel 分叉血缘）',
+  `project_code` VARCHAR(96) NOT NULL COMMENT '所属项目编码',
+  `workflow_id` VARCHAR(128) NOT NULL COMMENT '所属工作流 ID',
+  `version_id` BIGINT DEFAULT NULL COMMENT '工作流发布版本 ID',
+  `step_index` INT NOT NULL DEFAULT 0 COMMENT '超级步序号',
+  `phase` VARCHAR(32) NOT NULL COMMENT '检查点阶段：BEFORE / AFTER / PATCH / BREAKPOINT',
+  `node_id` VARCHAR(128) DEFAULT NULL COMMENT '当前节点 ID',
+  `node_type` VARCHAR(64) DEFAULT NULL COMMENT '当前节点类型',
+  `next_node_id` VARCHAR(128) DEFAULT NULL COMMENT '下一待执行节点 ID',
+  `status` VARCHAR(32) NOT NULL DEFAULT 'RECORDED' COMMENT '检查点状态',
+  `checkpoint_schema_version` INT NOT NULL DEFAULT 1 COMMENT '检查点载荷结构版本',
+  `execution_engine_version` VARCHAR(64) DEFAULT NULL COMMENT '执行内核版本标识',
+  `checkpoint_digest` VARCHAR(64) DEFAULT NULL COMMENT '状态快照 SHA-256 摘要',
+  `checkpoint_size_bytes` INT DEFAULT NULL COMMENT '状态快照字节数',
+  `state_json` LONGTEXT DEFAULT NULL COMMENT '执行上下文状态快照 JSON',
+  `node_output_json` LONGTEXT DEFAULT NULL COMMENT '当前节点输出快照 JSON',
+  `side_effect_committed` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '该步是否已提交外部副作用（防止默认重放）',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`checkpoint_id`),
+  KEY `idx_rwc_exec_step` (`execution_id`, `step_index`),
+  KEY `idx_rwc_proj_exec` (`project_code`, `execution_id`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Runtime 工作流步级检查点（断点、崩溃续跑与时间旅行）';
+
+CREATE TABLE IF NOT EXISTS `runtime_execution_feedback` (
+  `feedback_id` VARCHAR(96) NOT NULL COMMENT '运行反馈唯一标识',
+  `execution_id` VARCHAR(96) NOT NULL COMMENT '关联工作流执行 ID',
+  `trace_id` VARCHAR(128) DEFAULT NULL COMMENT '关联 Trace ID',
+  `project_code` VARCHAR(96) NOT NULL COMMENT '所属项目编码',
+  `workflow_id` VARCHAR(128) DEFAULT NULL COMMENT '关联工作流 ID',
+  `feedback_key` VARCHAR(64) NOT NULL COMMENT '反馈指标键（如 user_rating / ci_eval）',
+  `score` DOUBLE DEFAULT NULL COMMENT '数值评分',
+  `value_text` VARCHAR(256) DEFAULT NULL COMMENT '离散结论值（如 PASS / FAIL / thumbs_up）',
+  `comment` VARCHAR(2000) DEFAULT NULL COMMENT '备注说明',
+  `correction_json` MEDIUMTEXT DEFAULT NULL COMMENT '可选期望纠偏载荷 JSON',
+  `source` VARCHAR(32) NOT NULL DEFAULT 'SDK' COMMENT '来源：SDK / CI_EVAL / USER / CONSOLE',
+  `actor_id` VARCHAR(128) DEFAULT NULL COMMENT '提交人标识',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`feedback_id`),
+  KEY `idx_ref_exec_created` (`execution_id`, `created_at`),
+  KEY `idx_ref_proj_key` (`project_code`, `feedback_key`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Runtime 执行级反馈与 CI 评测打分记录表';
+
+CREATE TABLE IF NOT EXISTS `control_prompt_template` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `project_id` BIGINT NOT NULL COMMENT '所属项目 ID',
+  `project_code` VARCHAR(96) NOT NULL COMMENT '所属项目编码',
+  `prompt_key` VARCHAR(96) NOT NULL COMMENT '项目内唯一提示词标识',
+  `name` VARCHAR(128) NOT NULL COMMENT '提示词展示名称',
+  `description` VARCHAR(512) DEFAULT NULL COMMENT '用途说明',
+  `latest_version` INT NOT NULL DEFAULT 0 COMMENT '最新不可变版本号',
+  `labels_json` TEXT DEFAULT NULL COMMENT '环境标签指针 JSON（如 production / staging / canary）',
+  `status` VARCHAR(32) NOT NULL DEFAULT 'ACTIVE' COMMENT '状态：ACTIVE / ARCHIVED',
+  `created_by` VARCHAR(128) DEFAULT NULL,
+  `updated_by` VARCHAR(128) DEFAULT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_cpt_proj_key` (`project_code`, `prompt_key`),
+  KEY `idx_cpt_proj_status` (`project_id`, `status`, `updated_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Control 独立版本化提示词模板目录表';
+
+CREATE TABLE IF NOT EXISTS `control_prompt_version` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `template_id` BIGINT NOT NULL COMMENT '关联提示词模板 ID',
+  `project_code` VARCHAR(96) NOT NULL COMMENT '所属项目编码',
+  `prompt_key` VARCHAR(96) NOT NULL COMMENT '提示词标识',
+  `version_number` INT NOT NULL COMMENT '不可变递增版本号',
+  `system_template` MEDIUMTEXT DEFAULT NULL COMMENT 'System 提示词模板',
+  `user_template` MEDIUMTEXT DEFAULT NULL COMMENT 'User 提示词模板',
+  `messages_template_json` MEDIUMTEXT DEFAULT NULL COMMENT '多轮消息模板 JSON',
+  `variables_schema_json` TEXT DEFAULT NULL COMMENT '变量 JSON Schema 校验契约',
+  `model_alias` VARCHAR(64) DEFAULT NULL COMMENT '建议绑定的项目模型别名',
+  `model_options_json` TEXT DEFAULT NULL COMMENT '推荐模型推理参数 JSON',
+  `output_schema_json` TEXT DEFAULT NULL COMMENT '推荐结构化输出 JSON Schema',
+  `commit_message` VARCHAR(256) DEFAULT NULL COMMENT '版本变更说明',
+  `content_digest` CHAR(64) NOT NULL COMMENT '模板内容 SHA-256 摘要',
+  `created_by` VARCHAR(128) DEFAULT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_cpv_tpl_ver` (`template_id`, `version_number`),
+  UNIQUE KEY `uk_cpv_proj_key_ver` (`project_code`, `prompt_key`, `version_number`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Control 不可变提示词版本快照表';
+
+CREATE TABLE IF NOT EXISTS `control_project_entity_store` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `project_id` BIGINT DEFAULT NULL COMMENT '所属项目 ID（可选）',
+  `project_code` VARCHAR(96) NOT NULL COMMENT '所属项目编码',
+  `namespace_path` VARCHAR(255) NOT NULL COMMENT '规范化命名空间路径（以 / 分隔，最多 6 级，如 customer/cust_1024）',
+  `item_key` VARCHAR(128) NOT NULL COMMENT '命名空间内实体键',
+  `value_json` MEDIUMTEXT NOT NULL COMMENT '结构化 JSON 对象载荷（最大 64 KB）',
+  `index_text` TEXT DEFAULT NULL COMMENT '用于词法与语义检索的展平摘要文本',
+  `embedding_json` MEDIUMTEXT DEFAULT NULL COMMENT '可选语义向量 JSON',
+  `embedding_model` VARCHAR(128) DEFAULT NULL COMMENT '生成语义向量所用的模型标识',
+  `content_digest` CHAR(64) NOT NULL COMMENT '载荷 SHA-256 摘要',
+  `expires_at` DATETIME DEFAULT NULL COMMENT '可选过期时间（到期后自动失效）',
+  `updated_by` VARCHAR(128) DEFAULT NULL COMMENT '最近写入来源或操作人',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_cpes_proj_ns_key` (`project_code`, `namespace_path`, `item_key`),
+  KEY `idx_cpes_proj_ns_upd` (`project_code`, `namespace_path`, `updated_at`),
+  KEY `idx_cpes_expires` (`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Control 项目隔离的通用业务实体存储表（ReachStore）';
 
 -- ============================================================================
 -- 清理：删除为本次脚本创建的临时存储过程

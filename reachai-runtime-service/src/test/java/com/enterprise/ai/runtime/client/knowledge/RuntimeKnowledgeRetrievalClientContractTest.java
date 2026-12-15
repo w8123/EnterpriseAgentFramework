@@ -26,6 +26,7 @@ class RuntimeKnowledgeRetrievalClientContractTest {
 
         assertEquals("reachai-knowledge-service", client.name());
         assertEquals("${services.knowledge-service.url:http://localhost:18602}", client.url());
+        assertEquals(RuntimeKnowledgeRetrievalAuthFeignConfig.class, client.configuration()[0]);
         assertEquals("/ai/internal/knowledge/retrieval/query",
                 retrieve.getAnnotation(PostMapping.class).value()[0]);
         assertEquals(RuntimeKnowledgeRetrievalClient.KnowledgeRetrievalResult.class,
@@ -58,6 +59,8 @@ class RuntimeKnowledgeRetrievalClientContractTest {
         try {
             RuntimeKnowledgeRetrievalClient client = Feign.builder()
                     .contract(new SpringMvcContract())
+                    .requestInterceptor(new RuntimeKnowledgeRetrievalAuthFeignConfig()
+                            .runtimeKnowledgeRetrievalAuthInterceptor("runtime-knowledge-test-secret-32-bytes"))
                     .encoder((object, type, template) -> {
                         try { template.body(json.writeValueAsBytes(object), StandardCharsets.UTF_8); }
                         catch (Exception ex) { throw new IllegalStateException(ex); }

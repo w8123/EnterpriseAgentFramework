@@ -34,8 +34,8 @@ class KnowledgeFileRetirementTest {
 
     @BeforeEach
     void setup() throws Exception {
-        db = new KnowledgeQueryTestDatabase(List.of("knowledge_base", "knowledge_file_info", "knowledge_chunk", "knowledge_document_import_job", "knowledge_document_index_execution", "knowledge_user_file_permission"),
-                KnowledgeBaseRepository.class, FileInfoRepository.class, ChunkRepository.class, DocumentImportJobRepository.class, DocumentIndexExecutionRepository.class, UserFilePermissionRepository.class);
+        db = new KnowledgeQueryTestDatabase(List.of("knowledge_base", "knowledge_file_info", "knowledge_chunk", "knowledge_document_import_job", "knowledge_document_index_execution"),
+                KnowledgeBaseRepository.class, FileInfoRepository.class, ChunkRepository.class, DocumentImportJobRepository.class, DocumentIndexExecutionRepository.class);
         db.jdbc().update("INSERT INTO knowledge_base(id,name,code,vector_collection_name,dimension,embedding_model_instance_id) VALUES (7,'删除测试知识库','kb','physical_kb',2,'model')");
         vectors = mock(VectorService.class); artifacts = mock(DocumentArtifactStore.class);
         var embedding = mock(EmbeddingService.class);
@@ -44,7 +44,7 @@ class KnowledgeFileRetirementTest {
                 .when(vectors).upsert(anyString(), anyList(), anyList(), anyList(), anyList());
         doAnswer(call -> { remote.remove(call.getArgument(1)); return null; }).when(vectors).deleteById(anyString(), anyString());
         var bases = db.mapper(KnowledgeBaseRepository.class);
-        deletion = KnowledgeIndexTestSupport.deletion(db, artifacts, db.mapper(UserFilePermissionRepository.class));
+        deletion = KnowledgeIndexTestSupport.deletion(db, artifacts);
         service = KnowledgeManagementTestServices.create(db.mapper(FileInfoRepository.class), db.mapper(ChunkRepository.class), mock(KnowledgeOperationsQuery.class), KnowledgeIndexTestSupport.writer(db, embedding, vectors), new KnowledgeBaseLookup(bases), mock(KnowledgeRetrievalEngine.class), deletion, org.mockito.Mockito.mock(com.enterprise.ai.service.impl.KnowledgeBaseLifecycleService.class));
         tx = new TransactionTemplate(new DataSourceTransactionManager(db.jdbc().getDataSource()));
         executions = KnowledgeIndexTestSupport.executions(db);
@@ -87,14 +87,12 @@ class KnowledgeFileRetirementTest {
     @Test
     void aRolledBackDeletionPreservesThePublishedVectorAndMetadata() {
         importFile("file", "回滚后保留正文");
-        seedAssociations();
         Set<String> old = Set.copyOf(remote);
         db.addInterceptor(new FailAfterFileDelete());
         assertThrows(RuntimeException.class, () -> tx.executeWithoutResult(status -> service.deleteByFileId("kb", "file")));
         assertEquals(old, remote, "A rolled-back metadata deletion must preserve published vectors");
         assertEquals(1, count("knowledge_file_info")); assertEquals(1, count("knowledge_chunk"));
         assertEquals("PUBLISHED", db.jdbc().queryForObject("SELECT state FROM knowledge_document_index_execution", String.class));
-        assertEquals(1, count("knowledge_user_file_permission"));
         verifyNoInteractions(artifacts);
     }
 
@@ -145,16 +143,6 @@ class KnowledgeFileRetirementTest {
         verify(vectors, times(2)).deleteById("legacy_collection", legacy);
     }
 
-    @Test
-    void deletionRevokesFilePermissions() {
-        importFile("file", "原始正文"); seedAssociations();
-        var permissionService = new com.enterprise.ai.security.impl.PermissionServiceImpl(db.mapper(UserFilePermissionRepository.class), new DataSourceTransactionManager(db.jdbc().getDataSource()));
-        assertEquals(List.of("file"), permissionService.getAccessibleFileIds("actor"));
-        service.deleteByFileId("kb", "file");
-        importFile("file", "重建正文");
-        assertEquals(List.of(), permissionService.getAccessibleFileIds("actor"));
-    }
-
     @ParameterizedTest
     @ValueSource(strings = {"QUEUED", "PARSING", "PARSED", "INDEXING", "RETRY_WAIT", "FAILED"})
     void allRetryableOrPendingIntentsLoseTheirFileReservationOnDeletion(String stage) {
@@ -169,7 +157,7 @@ class KnowledgeFileRetirementTest {
 
     @Test
     void replacementPublicationAndOriginalRetirementCommitTogether() {
-        importFile("file", "原始正文"); seedAssociations();
+        importFile("file", "原始正文");
         var context = replacementContext("replace");
         new VectorStoreStep(vectors, executions).process(context);
         publish(context);
@@ -177,13 +165,12 @@ class KnowledgeFileRetirementTest {
         assertEquals("COMPLETED", db.jdbc().queryForObject("SELECT status FROM knowledge_document_import_job", String.class));
         assertEquals("new-replace", db.jdbc().queryForObject("SELECT file_id FROM knowledge_file_info", String.class));
         assertEquals("RECLAIMING", db.jdbc().queryForObject("SELECT state FROM knowledge_document_index_execution WHERE file_id='file'", String.class));
-        assertEquals(0, count("knowledge_user_file_permission"));
         reclaimer().reclaimPending(); assertEquals(Set.copyOf(context.getVectorIds()), remote);
     }
 
     @Test
     void replacementRollbackRestoresTheOriginalAndDoesNotPublishTheNewFile() {
-        importFile("file", "原始正文"); seedAssociations();
+        importFile("file", "原始正文");
         var context = replacementContext("replace");
         new VectorStoreStep(vectors, executions).process(context);
         db.addInterceptor(new FailAfterFileDelete());
@@ -193,7 +180,6 @@ class KnowledgeFileRetirementTest {
         assertEquals("原始正文", db.jdbc().queryForObject("SELECT content FROM knowledge_chunk", String.class));
         assertEquals("PUBLISHED", db.jdbc().queryForObject("SELECT state FROM knowledge_document_index_execution WHERE file_id='file'", String.class));
         assertEquals("REGISTERED", db.jdbc().queryForObject("SELECT state FROM knowledge_document_index_execution WHERE file_id='new-replace'", String.class));
-        assertEquals(1, count("knowledge_user_file_permission"));
         verifyNoInteractions(artifacts);
     }
 
@@ -304,12 +290,8 @@ class KnowledgeFileRetirementTest {
     private void publish(PipelineContext context) {
         var metadata = new com.enterprise.ai.pipeline.step.MetadataPersistStep(db.mapper(KnowledgeBaseRepository.class), db.mapper(FileInfoRepository.class),
                 db.mapper(ChunkRepository.class), new com.fasterxml.jackson.databind.ObjectMapper(),
-                new DocumentImportPublicationGuard(db.mapper(DocumentImportJobRepository.class), executions, deletion, org.mockito.Mockito.mock(com.enterprise.ai.service.impl.KnowledgeFileReadAccessService.class)));
+                new DocumentImportPublicationGuard(db.mapper(DocumentImportJobRepository.class), executions, deletion));
         tx.executeWithoutResult(status -> metadata.process(context));
-    }
-
-    private void seedAssociations() {
-        db.jdbc().update("INSERT INTO knowledge_user_file_permission(user_id,file_id) VALUES ('actor','file')");
     }
 
     private void makeDue() { db.jdbc().update("UPDATE knowledge_document_index_execution SET next_cleanup_at='2000-01-01 00:00:00' WHERE state='RECLAIMING'"); }

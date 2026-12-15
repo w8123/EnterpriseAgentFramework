@@ -49,12 +49,6 @@ public class BusinessIndexRecord {
     /** 主记录在 Milvus 中的向量 ID */
     private String vectorId;
 
-    /** 是否包含附件 */
-    private Boolean hasAttachment;
-
-    /** 状态: ACTIVE / DELETED */
-    private String status;
-
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createTime;
 

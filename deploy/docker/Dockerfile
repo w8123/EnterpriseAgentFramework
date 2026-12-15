@@ -116,3 +116,75 @@ COPY deploy/docker/40-publish-embed-versions.sh /docker-entrypoint.d/40-publish-
 RUN chmod +x /docker-entrypoint.d/40-publish-embed-versions.sh
 # nginx 官方镜像启动时把模板里的 ${REACHAI_CONTROL_UPSTREAM} 换成实际地址
 ENV REACHAI_CONTROL_UPSTREAM=reachai-control:18603 NGINX_ENVSUBST_FILTER=^REACHAI_
+
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS sandbox-node
+
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS sandbox
+ARG REACHAI_VERSION=dev
+LABEL org.opencontainers.image.title="ReachAI sandbox" \
+      org.opencontainers.image.description="Optional zero-privilege isolated execution sidecar for Agent Skill scripts and Workflow CODE nodes" \
+      org.opencontainers.image.source="https://github.com/w8123/EnterpriseAgentFramework" \
+      org.opencontainers.image.version="${REACHAI_VERSION}"
+COPY --from=sandbox-node /usr/local/bin/node /usr/local/bin/node
+RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap util-linux \
+ && rm -rf /var/lib/apt/lists/* \
+ && node --version && python3 --version
+RUN groupadd --gid 65532 reachai \
+ && useradd --uid 65532 --gid 65532 --create-home --home-dir /home/reachai --shell /usr/sbin/nologin reachai \
+ && mkdir -p /app /workspace /tmp/reachai-sandbox-cache /tmp/reachai-sandbox-runs \
+ && chown -R 65532:65532 /app /workspace /tmp/reachai-sandbox-cache /tmp/reachai-sandbox-runs
+WORKDIR /app
+COPY --chown=65532:65532 sandbox-worker/package.json ./package.json
+COPY --chown=65532:65532 sandbox-worker/src ./src
+ENV NODE_ENV=production \
+    REACHAI_VERSION=${REACHAI_VERSION} \
+    REACHAI_SANDBOX_HOST=0.0.0.0 \
+    REACHAI_SANDBOX_PORT=18608 \
+    REACHAI_SANDBOX_CACHE_DIR=/tmp/reachai-sandbox-cache \
+    REACHAI_SANDBOX_WORK_DIR=/tmp/reachai-sandbox-runs \
+    REACHAI_SANDBOX_NODE_MODULES=/opt/reachai-node/node_modules
+EXPOSE 18608
+USER 65532:65532
+ENTRYPOINT ["node", "/app/src/cli.mjs"]
+
+FROM sandbox AS sandbox-office
+USER root
+COPY sandbox-worker/office-requirements.txt /tmp/office-requirements.txt
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk \
+ && rm -rf /var/lib/apt/lists/* \
+ && python3 -m pip install --no-cache-dir --only-binary=:all: -r /tmp/office-requirements.txt \
+ && python3 -c "import openpyxl, docx, pptx, matplotlib, pandas"
+ENV REACHAI_SANDBOX_PROFILE=office
+USER 65532:65532
+
+FROM sandbox-node AS sandbox-full-node-deps
+WORKDIR /opt/reachai-node
+RUN printf '{"name":"reachai-sandbox-node-deps","private":true}\n' > package.json \
+ && npm install --omit=dev --no-audit --no-fund --no-package-lock \
+    'dayjs@^1.11.13' 'exceljs@^4.4.0' 'sharp@^0.33.5' 'lodash@^4.17.21' \
+ && npm cache clean --force
+
+FROM sandbox-office AS sandbox-full
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui \
+    ffmpeg chromium tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng \
+ && rm -rf /var/lib/apt/lists/* \
+ && soffice --headless --version >/dev/null \
+ && ffmpeg -version >/dev/null \
+ && chromium --version >/dev/null \
+ && tesseract --version >/dev/null \
+ && dpkg-query -W fonts-noto-cjk >/dev/null \
+ && python3 -m pip install --no-cache-dir --only-binary=:all: \
+    'pillow>=10.4.0,<13' 'pymupdf>=1.24.0,<2' 'numpy>=2.0.0,<3'
+COPY --from=sandbox-full-node-deps /opt/reachai-node/node_modules /opt/reachai-node/node_modules
+RUN chmod -R a+rX /opt/reachai-node \
+ && ln -sfn /opt/reachai-node/node_modules /node_modules
+ENV REACHAI_SANDBOX_NODE_MODULES=/opt/reachai-node/node_modules \
+    NODE_PATH=/opt/reachai-node/node_modules \
+    REACHAI_SANDBOX_PROFILE=full
+USER 65532:65532
+RUN MPLCONFIGDIR=/tmp OPENBLAS_NUM_THREADS=1 python3 -I -c "import openpyxl, docx, pptx, matplotlib, pandas, PIL, PIL.Image, numpy; import importlib.util; importlib.util.find_spec('pymupdf') and importlib.import_module('pymupdf') or importlib.import_module('fitz')" \
+ && cd /tmp && node --disable-proto=delete --input-type=module -e 'import { createRequire } from "node:module"; const req = createRequire(import.meta.url); for (const m of ["dayjs","exceljs","sharp","lodash"]) { await import(m); req(m); }'
+
+FROM sandbox-full AS sandbox-default

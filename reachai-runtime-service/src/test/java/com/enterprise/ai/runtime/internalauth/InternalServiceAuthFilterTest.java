@@ -10,7 +10,9 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class InternalServiceAuthFilterTest {
 
@@ -371,6 +373,32 @@ class InternalServiceAuthFilterTest {
                 InternalServiceAuthHeaders.IDENTITY_SOURCE_WORKFLOW_API_KEY, "default", "webhook:aut_0123456789abcdef0123456789abcdef"),
                 blockedRun, new MockFilterChain());
         assertEquals(401, blockedRun.getStatus());
+    }
+
+    @Test
+    void blocksMatrixParameterPercentEncodedAndMalformedUriBypassesWhileAllowingHealthAndManagedWorkerContract() throws Exception {
+        String secret = "runtime-path-canonical-filter-secret-32bytes";
+        var properties = new InternalServiceAuthProperties(secret, "", 300, 600, 1000, 1024 * 1024);
+        var filter = new InternalServiceAuthFilter(new InternalServiceAuthVerifier(properties,
+                new InMemoryInternalAuthNonceStore()), properties);
+
+        assertTrue(filter.shouldNotFilter(new MockHttpServletRequest("GET", "/internal/runtime/health")));
+        assertTrue(filter.shouldNotFilter(new MockHttpServletRequest(
+                "POST", "/internal/runtime/managed-worker/executions/exec-1:claim")));
+
+        for (String bypassUri : java.util.List.of(
+                "/internal;v=1/runtime/agents/execute",
+                "/%69nternal/runtime/agents/execute",
+                "/internal//runtime/./agents/ignored/../execute",
+                "/internal/runtime/automations;x=1",
+                "/internal%3Bv=1/runtime/usage/model-tokens",
+                "/%69nternal/runtime/agents/execute;bad=%ZZ")) {
+            MockHttpServletRequest unsigned = new MockHttpServletRequest("POST", bypassUri);
+            assertFalse(filter.shouldNotFilter(unsigned), bypassUri);
+            MockHttpServletResponse denied = new MockHttpServletResponse();
+            filter.doFilter(unsigned, denied, new MockFilterChain());
+            assertEquals(401, denied.getStatus(), bypassUri);
+        }
     }
 
     private static MockHttpServletRequest signedRequest(

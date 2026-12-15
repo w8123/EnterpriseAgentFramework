@@ -26,6 +26,15 @@ final class TrustedPageDraftIntent {
 
     private TrustedPageDraftIntent() { }
 
+    static boolean explicitPageRequest(String message, String pageName, String alias, boolean navigation) {
+        if (!StringUtils.hasText(message) || NO_ACTION.matcher(message).find()) return false;
+        String text = message.replaceAll("“[^”]*”|\"[^\"]*\"", "").toLowerCase(Locale.ROOT);
+        boolean named = java.util.stream.Stream.of(pageName, alias).filter(StringUtils::hasText)
+                .filter(name -> name.trim().length() >= 2).anyMatch(name -> text.contains(name.trim().toLowerCase(Locale.ROOT)));
+        return named && (navigation ? text.matches("(?s).*(打开|跳转|前往|进入|切换到|\\b(open|navigate)\\b).*")
+                : text.matches("(?s).*(查|看|统计|显示|筛选|读取|多少|哪些|\\b(show|read|find|filter)\\b).*"));
+    }
+
     static boolean matches(String message, List<String> approvedAliases) {
         if (!StringUtils.hasText(message) || approvedAliases == null || approvedAliases.isEmpty()) return false;
         String unquoted = message.replaceAll("“[^”]*”|\"[^\"]*\"", "");

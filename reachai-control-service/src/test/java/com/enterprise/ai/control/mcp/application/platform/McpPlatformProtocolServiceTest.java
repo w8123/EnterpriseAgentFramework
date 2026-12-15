@@ -111,7 +111,7 @@ class McpPlatformProtocolServiceTest {
         var approvals = (McpPlatformKnowledgeSettingsApprovalService) org.springframework.test.util.ReflectionTestUtils.getField(fixture.service, "knowledgeSettingsApprovals");
         var reader = identity("knowledge:read");
         var writer = identity("knowledge:read", "knowledge:write");
-        var changes = Map.<String, Object>of("topK", 9, "accessMode", "ALL_CALLERS");
+        var changes = Map.<String, Object>of("topK", 9, "splitType", "PARAGRAPH");
         var arguments = Map.<String, Object>of("kbCode", "kb", "baseRevision", "a".repeat(64), "changes", changes,
                 "invocationId", "00000000-0000-0000-0000-000000000011");
         assertTrue(fixture.service.visibleTools(reader).stream().anyMatch(tool -> "reachai_knowledge_settings_context".equals(tool.get("name"))));
@@ -716,9 +716,17 @@ class McpPlatformProtocolServiceTest {
     @Test
     void businessSystemScanActionsRequirePlatformWrite() {
         Fixture fixture = fixture();
-        var actions = List.of("reachai_business_system_rescan", "reachai_business_system_reconcile_tools", "reachai_business_system_sdk_access_check",
-                "reachai_business_system_sdk_sync_scan", "reachai_business_system_tool_rescan_from_source", "reachai_business_system_sensitive_scan", "reachai_http_apis_upload",
+        var actions = List.of("reachai_business_system_rescan", "reachai_business_system_sdk_access_check",
+                "reachai_business_system_sdk_sync_scan", "reachai_http_apis_upload",
                 "reachai_business_system_request_change", "reachai_business_system_request_credential", "reachai_business_system_execute_approved_change");
+        var retired = List.of("reachai_business_system_reconcile_tools", "reachai_business_system_tool_rescan_from_source",
+                "reachai_business_system_sensitive_scan", "reachai_business_system_sensitive_status",
+                "reachai_business_system_tools", "reachai_business_system_tool_get", "reachai_business_system_sources",
+                "reachai_business_capability_subject");
+        var superVisible = fixture.service.visibleTools(identity("*")).stream().map(tool -> String.valueOf(tool.get("name"))).toList();
+        assertTrue(retired.stream().noneMatch(superVisible::contains));
+        assertTrue(superVisible.stream().noneMatch(name -> name.startsWith("reachai_api_graph_")
+                || name.startsWith("reachai_business_capability_semantic_")));
         var readable = fixture.service.visibleTools(identity("platform:read")).stream().map(tool -> tool.get("name")).toList();
         assertTrue(readable.contains("reachai_business_system_get"));
         assertTrue(actions.stream().noneMatch(readable::contains));
@@ -1140,12 +1148,8 @@ class McpPlatformProtocolServiceTest {
         assertTrue(fixture.service.callTool(agentReader, "reachai_learned_flows_pending",
                 Map.of("projectCode", "orders", "days", 30)).success());
 
-        // 6 & 7. Project evals summary admits project agent:evaluate; evaluator suites requires GLOBAL agent:evaluate
+        // 6. Evaluator suites requires GLOBAL agent:evaluate
         var scopedEval = identity("agent:evaluate");
-        doReturn(ResponseEntity.ok(Map.of("projects", List.of())))
-                .when(fixture.reads).getProjectEvalSummary(scopedEval.session(), "orders");
-        assertTrue(fixture.service.callTool(scopedEval, "reachai_project_evals_summary",
-                Map.of("projectCode", "orders")).success());
         assertTrue(fixture.service.visibleTools(scopedEval).stream()
                 .noneMatch(tool -> "reachai_eval_evaluator_suites".equals(tool.get("name"))));
         assertThrows(McpDomainException.class,
@@ -1163,7 +1167,7 @@ class McpPlatformProtocolServiceTest {
         for (String toolName : List.of("reachai_ai_coding_credential_policy_get",
                 "reachai_page_action_effect_review_get", "reachai_personal_memory_identity_links",
                 "reachai_agent_learned_flows", "reachai_learned_flows_pending",
-                "reachai_project_evals_summary", "reachai_eval_evaluator_suites")) {
+                "reachai_eval_evaluator_suites")) {
             assertNull(fixture.service.recordWriteIntent(superUser, toolName));
             var descriptor = fixture.service.visibleTools(superUser).stream()
                     .filter(item -> toolName.equals(item.get("name"))).findFirst().orElseThrow();

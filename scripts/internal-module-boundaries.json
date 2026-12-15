@@ -32,10 +32,12 @@
         "model",
         "pageworkbench",
         "platform",
+        "prompt",
         "resources",
         "runops",
         "runtime",
-        "skillmarket"
+        "skillmarket",
+        "store"
       ],
       "allowedReciprocalPairs": [],
       "forbiddenEdges": [
@@ -96,9 +98,11 @@
         "managed",
         "mcp",
         "memory",
+        "prompt",
         "registry",
         "route",
         "runops",
+        "sandbox",
         "supervisor",
         "trace",
         "workflow"

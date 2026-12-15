@@ -97,7 +97,7 @@
           <header class="grants-section__head">
             <div>
               <h3>本地知识库别名授权</h3>
-              <p>仅支持已启用且访问模式为 <code>ALL_CALLERS</code> 的本地知识库；读取工作区共享库时需填写一致的工作区 ID。</p>
+              <p>仅支持已启用的本地知识库；读取工作区共享库时需填写一致的工作区 ID。</p>
             </div>
             <LiquidGlassButton v-if="canWrite" size="small" @click="addKnowledgeRow()">添加知识库别名</LiquidGlassButton>
           </header>
@@ -293,7 +293,6 @@ const selectableModels = computed(() => modelCatalog.value.filter((item) => {
 const selectableKnowledgeBases = computed(() => knowledgeCatalog.value.filter((kb) => {
   if (kb.status !== undefined && kb.status !== 1) return false
   if (kb.sourceType && kb.sourceType !== 'LOCAL') return false
-  if (kb.accessMode && kb.accessMode !== 'ALL_CALLERS') return false
   return typeof kb.id === 'number' && kb.id > 0
 }))
 

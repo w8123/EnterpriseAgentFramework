@@ -13,7 +13,6 @@ import com.enterprise.ai.pipeline.document.artifact.DocumentArtifactStore;
 import com.enterprise.ai.repository.DocumentImportJobRepository;
 import com.enterprise.ai.service.PipelineImportService;
 import com.fasterxml.jackson.core.JsonGenerator;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -140,7 +139,6 @@ public class DocumentImportJobWorker {
             context.setParseArtifactObjectKey(job.getParseArtifactObjectKey());
             context.setImportJobId(job.getJobId());
             context.setImportLeaseOwner(leaseOwner);
-            context.setExtraParams(readExtraParams(job.getExtraParamsJson()));
 
             PipelineResult result = pipelineImportService.execute(context);
             if (!"SUCCESS".equals(result.getStatus())) {
@@ -267,17 +265,6 @@ public class DocumentImportJobWorker {
             try (InputStream input = Channels.newInputStream(channel)) {
                 artifactStore.put(artifactKey, input, contentLength, "application/json");
             }
-        }
-    }
-
-    private Map<String, Object> readExtraParams(String json) {
-        if (json == null || json.isBlank()) {
-            return Map.of();
-        }
-        try {
-            return objectMapper.readValue(json, new TypeReference<>() {});
-        } catch (IOException e) {
-            throw new IllegalStateException("任务扩展参数 JSON 已损坏", e);
         }
     }
 

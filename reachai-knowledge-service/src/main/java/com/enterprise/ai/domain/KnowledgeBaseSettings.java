@@ -2,6 +2,7 @@ package com.enterprise.ai.domain;
 
 import com.enterprise.ai.domain.entity.KnowledgeBase;
 import java.util.Locale;
+import java.util.Set;
 
 /** Shared Knowledge Base configuration semantics for catalog commands and retrieval execution. */
 public final class KnowledgeBaseSettings {
@@ -9,6 +10,7 @@ public final class KnowledgeBaseSettings {
 
     public static final String SOURCE_LOCAL = "LOCAL";
     public static final String SOURCE_EXTERNAL = "EXTERNAL";
+    public static final Set<String> ALLOWED_SCOPES = Set.of("SHARED", "WORKSPACE", "PROJECT");
 
     /** External knowledge bases keep their content in another system and are searched through a connector. */
     public static boolean isExternal(KnowledgeBase kb) {
@@ -47,6 +49,32 @@ public final class KnowledgeBaseSettings {
         };
     }
 
+    public static String normalizeScope(String requested) {
+        String normalized = requested == null || requested.isBlank()
+                ? "WORKSPACE"
+                : requested.trim().toUpperCase(Locale.ROOT);
+        if (!ALLOWED_SCOPES.contains(normalized)) {
+            throw new IllegalArgumentException("知识库可见范围仅支持 SHARED、WORKSPACE 或 PROJECT");
+        }
+        return normalized;
+    }
+
+    public static String normalizeProjectCode(String scope, String requestedProjectCode) {
+        String normalizedProject = requestedProjectCode == null || requestedProjectCode.isBlank()
+                ? null
+                : requestedProjectCode.trim();
+        if ("PROJECT".equals(scope)) {
+            if (normalizedProject == null) {
+                throw new IllegalArgumentException("项目范围知识库必须指定所属项目编码");
+            }
+            if (!normalizedProject.matches("[A-Za-z0-9._:-]{1,96}")) {
+                throw new IllegalArgumentException("项目编码格式不合法");
+            }
+            return normalizedProject;
+        }
+        return null;
+    }
+
     public static String requireEmbeddingModelInstanceId(KnowledgeBase kb) {
         if (kb == null) {
             throw new IllegalArgumentException("knowledge base is required");
@@ -60,13 +88,4 @@ public final class KnowledgeBaseSettings {
         }
         return modelInstanceId.trim();
     }
-
-    public static String requireLlmModelInstanceId(String modelInstanceId, String owner) {
-        if (modelInstanceId == null || modelInstanceId.isBlank()) {
-            throw new IllegalArgumentException("llmModelInstanceId is required for " + owner);
-        }
-        return modelInstanceId.trim();
-    }
-
-
 }

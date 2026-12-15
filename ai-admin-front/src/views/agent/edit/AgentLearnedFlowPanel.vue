@@ -1,6 +1,17 @@
 <template>
-  <section v-if="candidates.length" class="learned-flow-panel">
+  <div v-if="loading && !candidates.length" class="flow-empty" role="status">正在加载沉淀建议…</div>
+  <div v-else-if="failed" class="flow-empty" role="alert">
+    未能加载沉淀建议
+    <el-button @click="load">重试</el-button>
+  </div>
+  <div v-else-if="!candidates.length" class="flow-empty">
+    <el-icon><Opportunity /></el-icon>
+    <strong>暂无沉淀建议</strong>
+    <span>有新的建议时，会在这里显示。</span>
+  </div>
+  <section v-else class="learned-flow-panel">
     <header class="learned-flow-panel__header">
+      <p v-if="readonly">请在有编辑权限、已保存修改并结束调试执行后操作。</p>
       <strong>可以沉淀为直达流程的请求</strong>
       <p>
         下面这些请求，助手近 30 天多次靠推理完成。沉淀为直达流程后，再遇到同类请求会直接执行，更快也更省 token。
@@ -20,13 +31,13 @@
             <el-button
               v-if="canPublish"
               type="primary"
-              :loading="busy === item.sourceRef"
+              :disabled="readonly || !!busy" :loading="busy === item.sourceRef"
               @click="enable(item)"
             >
               确认启用
             </el-button>
           </template>
-          <el-button v-else :loading="busy === item.sourceRef" @click="draft(item)">生成流程草稿</el-button>
+          <el-button v-else :disabled="readonly || !!busy" :loading="busy === item.sourceRef" @click="draft(item)">生成流程草稿</el-button>
         </div>
       </li>
     </ul>
@@ -34,7 +45,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Opportunity } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { platformSessionUser } from '@/auth/platformSession'
@@ -50,12 +62,15 @@ import {
   type LearnedFlowCandidate,
 } from '@/api/agentLearnedFlow'
 
-const props = defineProps<{ agentId: string }>()
+const props = defineProps<{ agentId: string; readonly?: boolean }>()
 const emit = defineEmits<{ (event: 'enabled'): void }>()
 
 const router = useRouter()
 const candidates = ref<LearnedFlowCandidate[]>([])
 const busy = ref('')
+const loading = ref(true)
+const failed = ref(false)
+let loadReqSeq = 0
 const canPublish = computed(() => {
   const perms = platformSessionUser.value?.permissions
   return hasPlatformPermission(perms, PLATFORM_PERMISSION_AGENT_PUBLISH)
@@ -69,16 +84,30 @@ function formatLatency(ms: number) {
 }
 
 async function load() {
+  const targetAgentId = props.agentId
+  if (!targetAgentId) {
+    loadReqSeq += 1
+    candidates.value = []
+    return
+  }
+  loading.value = true
+  failed.value = false
+  const seq = ++loadReqSeq
   try {
-    const { data } = await listLearnedFlows(props.agentId)
+    const { data } = await listLearnedFlows(targetAgentId)
+    if (seq !== loadReqSeq || props.agentId !== targetAgentId) return
     candidates.value = Array.isArray(data) ? data : []
   } catch {
-    // 这只是建议区，读不到就不显示，不打断配置页。
+    if (seq !== loadReqSeq || props.agentId !== targetAgentId) return
+    failed.value = true
     candidates.value = []
+  } finally {
+    if (seq === loadReqSeq) loading.value = false
   }
 }
 
 async function draft(item: LearnedFlowCandidate) {
+  if (props.readonly || busy.value) return
   busy.value = item.sourceRef
   try {
     await draftLearnedFlow(props.agentId, item.sourceRef)
@@ -99,6 +128,7 @@ async function enable(item: LearnedFlowCandidate) {
   } catch {
     return
   }
+  if (props.readonly || busy.value) return
   busy.value = item.sourceRef
   try {
     await enableLearnedFlow(props.agentId, item.sourceRef)
@@ -117,8 +147,15 @@ function openStudio(workflowId?: string | null) {
 }
 
 onMounted(load)
+onBeforeUnmount(() => {
+  loadReqSeq += 1
+})
 watch(() => props.agentId, (next, prev) => {
-  if (next && next !== prev) void load()
+  if (next !== prev) {
+    candidates.value = []
+    if (next) void load()
+    else loadReqSeq += 1
+  }
 })
 </script>
 
@@ -169,4 +206,7 @@ watch(() => props.agentId, (next, prev) => {
     gap: 8px;
   }
 }
+.flow-empty { display:grid; justify-items:center; gap:12px; padding-top:18vh; font-size:13px; color:var(--text-muted); }
+.flow-empty strong { color:var(--text-primary); font-size:17px; }
+.flow-empty .el-icon { font-size:26px; padding:15px; border-radius:18px; color:var(--brand-active); background:var(--brand-selected-bg); }
 </style>

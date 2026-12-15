@@ -101,6 +101,7 @@ OtherOutstandingProjects/
 
 # ---- Local runtime data (knowledge artifacts etc.) ----
 /data/
+reachai-knowledge-service/data/
 eval-reports/
 
 # Open-source export exclusions (managed by sync-open-source.mjs).

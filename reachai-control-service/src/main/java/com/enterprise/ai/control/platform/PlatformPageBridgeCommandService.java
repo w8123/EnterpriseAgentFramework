@@ -83,6 +83,10 @@ public class PlatformPageBridgeCommandService {
     }
 
     public PageBridgeExecutionResponse execute(PageBridgeExecutionRequest request) {
+        return execute(request, false);
+    }
+
+    PageBridgeExecutionResponse execute(PageBridgeExecutionRequest request, boolean navigationOnly) {
         validate(request);
         PlatformEmbedSessionEntity session = sessionMapper.selectOne(
                 Wrappers.<PlatformEmbedSessionEntity>lambdaQuery()
@@ -200,6 +204,11 @@ public class PlatformPageBridgeCommandService {
                     request.targetRoute(), targetInstance, null, navigationData));
         }
 
+        if (navigationOnly) {
+            return new PageBridgeExecutionResponse(true, "PAGE_BRIDGE_NAVIGATED", "SUCCESS",
+                    Map.of("pageKey", request.targetPageKey()), List.copyOf(phases));
+        }
+
         // Navigation can take long enough for an administrator to change the
         // catalog. Recheck it before dispatching the actual business action.
         ActionView currentAction = pageCatalog.findAction(session.getProjectCode(),
@@ -306,7 +315,7 @@ public class PlatformPageBridgeCommandService {
                 || !StringUtils.hasText(request.effectCatalogHash())
                 || !Objects.equals(request.effectCatalogHash(), actionHash)) return false;
         var approval = effectReviews.resolveApproved(request.projectCode(), request.targetPageKey(), request.actionKey()).orElse(null);
-        return approval != null && approval.active() && "PAGE_LOCAL_DRAFT".equals(approval.effect())
+        return approval != null && approval.active() && ("PAGE_LOCAL_DRAFT".equals(approval.effect()) || "PAGE_READ".equals(approval.effect()))
                 && Objects.equals(approval.approvalId(), request.effectApprovalId())
                 && approval.revision() == request.effectApprovalRevision()
                 && Objects.equals(approval.catalogHash(), request.effectCatalogHash());

@@ -60,6 +60,11 @@ final class ReachAiCompactionMiddleware implements MiddlewareBase {
     }
 
     @Override
+    public int order() {
+        return 10;
+    }
+
+    @Override
     public Flux<AgentEvent> onReasoning(
             Agent agent,
             RuntimeContext context,

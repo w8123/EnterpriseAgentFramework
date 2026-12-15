@@ -4,6 +4,7 @@ import com.enterprise.ai.runtime.execution.RuntimePublishedAgentExecutionPort;
 import com.enterprise.ai.runtime.execution.RuntimeAgentExecutionEventSink;
 import com.enterprise.ai.runtime.execution.WorkflowExecutionStatus;
 import com.enterprise.ai.runtime.execution.TrustedPersonalMemoryContext;
+import com.enterprise.ai.runtime.execution.EmbedPageContext;
 import com.enterprise.ai.runtime.execution.TrustedControlTiming;
 import com.enterprise.ai.runtime.execution.RuntimeSupervisorApprovalPort;
 import com.enterprise.ai.runtime.execution.RuntimeSessionClearPort;
@@ -143,6 +144,8 @@ public class RuntimeAgentExecutionService implements RuntimePublishedAgentExecut
                                        TrustedPersonalMemoryContext personalMemory,
                                        Long trustedDebugConfigVersionId) {
         Map<String, Object> body = normalizeInitialContext(request);
+        // Remove before trace, replay, approval, tools and conversation persistence.
+        EmbedPageContext page = EmbedPageContext.take(body);
         // Discard any client/body controlTiming — trust only the explicit parameter.
         body.remove("controlTiming");
         // These keys are Runtime-owned continuity markers and must never be
@@ -152,6 +155,7 @@ public class RuntimeAgentExecutionService implements RuntimePublishedAgentExecut
         body.remove("personalMemory");
         body.remove("personalMemoryContext");
         body.remove("__personalMemory");
+        body.remove(SupervisorAgentHandoffService.HANDOFF_CHAIN_KEY);
         body.putIfAbsent("traceId", newTraceId());
         String interactionId = text(body.get("interactionId"));
         body.put("__memoryTurnId", memoryTurnId(body, interactionId));
@@ -166,7 +170,7 @@ public class RuntimeAgentExecutionService implements RuntimePublishedAgentExecut
                     trustedIdentity, personalMemory);
         } else {
             response = executeResolved(body, detailed, null, eventSink, cancellation,
-                    trustedIdentity, personalMemory, trustedDebugConfigVersionId);
+                    trustedIdentity, personalMemory, trustedDebugConfigVersionId, page);
         }
         mergeControlTiming(response, trustedControlTiming);
         return response;
@@ -213,7 +217,7 @@ public class RuntimeAgentExecutionService implements RuntimePublishedAgentExecut
         return executeResolvedContext(body, detailed, null,
                 RuntimeAgentExecutionEventSink.NOOP,
                 RuntimeAgentExecutionCancellation.NOOP,
-                targetContext, false, null, TrustedPersonalMemoryContext.empty(), evaluation);
+                targetContext, false, null, TrustedPersonalMemoryContext.empty(), evaluation, EmbedPageContext.EMPTY);
     }
 
     /**
@@ -583,7 +587,8 @@ public class RuntimeAgentExecutionService implements RuntimePublishedAgentExecut
                                                  RuntimeAgentExecutionCancellation cancellation,
                                                  WorkflowExecutionIdentity trustedIdentity,
                                                  TrustedPersonalMemoryContext personalMemory,
-                                                 Long trustedDebugConfigVersionId) {
+                                                 Long trustedDebugConfigVersionId,
+                                                 EmbedPageContext page) {
         String agentLookup = firstText(
                 text(body.get("agentId")),
                 text(body.get("keySlug")));
@@ -613,7 +618,7 @@ public class RuntimeAgentExecutionService implements RuntimePublishedAgentExecut
             }
         }
         return executeResolvedContext(body, detailed, approvalGrant, eventSink, cancellation,
-                context.get(), false, trustedIdentity, personalMemory);
+                context.get(), false, trustedIdentity, personalMemory, RuntimeEvalExecutionContext.none(), page);
     }
 
     private Map<String, Object> executeResolvedContext(Map<String, Object> body,
@@ -627,7 +632,7 @@ public class RuntimeAgentExecutionService implements RuntimePublishedAgentExecut
                                                        TrustedPersonalMemoryContext personalMemory) {
         return executeResolvedContext(body, detailed, approvalGrant, eventSink, cancellation,
                 context, historicalReplay, trustedIdentity, personalMemory,
-                RuntimeEvalExecutionContext.none());
+                RuntimeEvalExecutionContext.none(), EmbedPageContext.EMPTY);
     }
 
     private Map<String, Object> executeResolvedContext(Map<String, Object> body,
@@ -639,7 +644,8 @@ public class RuntimeAgentExecutionService implements RuntimePublishedAgentExecut
                                                        boolean historicalReplay,
                                                        WorkflowExecutionIdentity trustedIdentity,
                                                        TrustedPersonalMemoryContext personalMemory,
-                                                       RuntimeEvalExecutionContext evalContext) {
+                                                       RuntimeEvalExecutionContext evalContext,
+                                                       EmbedPageContext page) {
         RuntimeAgentView agentView = context.agentView();
         List<Map<String, Object>> bootstrap = new ArrayList<>();
         bootstrap.add(step("resolve-agent", agentView.id()));
@@ -672,7 +678,7 @@ public class RuntimeAgentExecutionService implements RuntimePublishedAgentExecut
                         agentView, config, tools, body, approvalGrant, eventSink, cancellation,
                         trustedIdentity, context.resolvedTargets(),
                         readablePersonalMemory(config, personalMemory),
-                        context.skills(), remoteAgentSnapshots(context), evalContext));
+                        context.skills(), remoteAgentSnapshots(context), evalContext, page));
         List<Map<String, Object>> steps = new ArrayList<>(bootstrap);
         if (result.steps() != null) steps.addAll(result.steps());
 
@@ -769,6 +775,7 @@ public class RuntimeAgentExecutionService implements RuntimePublishedAgentExecut
         body.remove("personalMemory");
         body.remove("personalMemoryContext");
         body.remove("__personalMemory");
+        body.remove(SupervisorAgentHandoffService.HANDOFF_CHAIN_KEY);
         body.putIfAbsent("traceId", newTraceId());
         body.put("entryType", "EVAL");
         body.put("__memoryTurnId", memoryTurnId(body, null));

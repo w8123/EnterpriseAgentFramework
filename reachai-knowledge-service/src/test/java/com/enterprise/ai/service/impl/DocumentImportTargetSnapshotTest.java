@@ -41,15 +41,12 @@ class DocumentImportTargetSnapshotTest {
         var context = context("physical-old");
         db.jdbc().update("DELETE FROM knowledge_base WHERE id=7");
         seedKnowledgeBase("physical-new");
-        var factory = mock(PipelineFactory.class);
-        var pipeline = new KnowledgeImportPipeline("kb");
         var executed = new ArrayList<String>();
-        pipeline.addStep(new PipelineStep() {
+        List<PipelineStep> steps = List.of(new PipelineStep() {
             public String getName() { return "METADATA_PERSIST"; }
             public void process(PipelineContext c) { executed.add(c.getVectorCollectionName()); }
         });
-        when(factory.create("kb")).thenReturn(pipeline);
-        var result = new PipelineImportServiceImpl(factory, new KnowledgeBaseLookup(db.mapper(KnowledgeBaseRepository.class)), mock(com.enterprise.ai.pipeline.document.job.DocumentIndexExecutionStore.class)).execute(context);
+        var result = new PipelineImportServiceImpl(steps, new KnowledgeBaseLookup(db.mapper(KnowledgeBaseRepository.class)), mock(com.enterprise.ai.pipeline.document.job.DocumentIndexExecutionStore.class)).execute(context);
         assertEquals("FAILED", result.getStatus(), "An old physical target must not be replaced by a new object with the same database ID");
         assertEquals("physical-old", context.getVectorCollectionName());
         assertTrue(executed.isEmpty());
@@ -92,7 +89,7 @@ class DocumentImportTargetSnapshotTest {
         setSnapshot("physical-old"); c.setVectorCollectionName("physical-old");
         var metadata = new MetadataPersistStep(db.mapper(KnowledgeBaseRepository.class), db.mapper(FileInfoRepository.class),
                 db.mapper(ChunkRepository.class), new com.fasterxml.jackson.databind.ObjectMapper(),
-                new DocumentImportPublicationGuard(db.mapper(DocumentImportJobRepository.class), store, org.mockito.Mockito.mock(com.enterprise.ai.service.impl.KnowledgeFileDeletionService.class), org.mockito.Mockito.mock(com.enterprise.ai.service.impl.KnowledgeFileReadAccessService.class)));
+                new DocumentImportPublicationGuard(db.mapper(DocumentImportJobRepository.class), store, org.mockito.Mockito.mock(com.enterprise.ai.service.impl.KnowledgeFileDeletionService.class)));
         tx().executeWithoutResult(status -> metadata.process(c));
         assertTrue(c.isImportPublished());
         assertEquals("COMPLETED", db.jdbc().queryForObject("SELECT status FROM knowledge_document_import_job", String.class));
@@ -143,8 +140,7 @@ class DocumentImportTargetSnapshotTest {
             tx().executeWithoutResult(status -> service.reparse("old-file", access));
         } else {
             var file = new org.springframework.mock.web.MockMultipartFile("file", "快照文档.txt", "text/plain", "源正文".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            tx().executeWithoutResult(status -> service.submit(file, "kb", "fixed_length", 100, 10,
-                    Map.of("vectorCollectionName", "caller-target"), false, access));
+            tx().executeWithoutResult(status -> service.submit(file, "kb", "fixed_length", 100, 10, false, access));
         }
         var job = db.mapper(DocumentImportJobRepository.class).selectOne(null);
         assertEquals("physical-old", job.getVectorCollectionName());
@@ -153,7 +149,6 @@ class DocumentImportTargetSnapshotTest {
         assertEquals(reparse ? "old-file" : null, job.getReplaceFileId());
         assertEquals(reparse ? db.jdbc().queryForObject("SELECT id FROM knowledge_file_info WHERE file_id='old-file'", Long.class) : null, job.getReplaceFileRowId());
         assertEquals(reparse ? db.jdbc().queryForObject("SELECT record_generation FROM knowledge_file_info WHERE file_id='old-file'", String.class) : null, job.getReplaceFileGeneration());
-        if (!reparse) assertTrue(job.getExtraParamsJson().contains("caller-target"));
     }
 
     @Test
@@ -176,7 +171,7 @@ class DocumentImportTargetSnapshotTest {
         var service = service(mock(DocumentArtifactStore.class), router);
         var file = new org.springframework.mock.web.MockMultipartFile("file", "重新提交.txt", "text/plain", "新的源正文".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         var access = new DocumentImportAccessContext("default", "42", "default", null, "WORKSPACE");
-        Runnable submit = () -> tx().executeWithoutResult(status -> service.submitWithFileId(file, "kb", "file", "fixed_length", 100, 10, Map.of(), false, access));
+        Runnable submit = () -> tx().executeWithoutResult(status -> service.submitWithFileId(file, "kb", "file", "fixed_length", 100, 10, false, access));
         if (previousStatus.equals("FAILED")) assertThrows(IllegalStateException.class, submit::run);
         else {
             submit.run();

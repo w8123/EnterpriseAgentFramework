@@ -120,7 +120,7 @@ Schedule::command('reachai heartbeat')->everyMinute()->withoutOverlapping();
 
 ## 记录员工操作（主动感知）
 
-打开后，SDK 记录已登录员工在业务系统里调用了哪些接口、搜了什么、有没有失败，上报给 ReachAI，管理者在「AI 使用情况 · 用户操作」里看高频操作和常见问题。只发接口路径模板、搜索词和错误信息（手机号、邮箱、长数字已打码），不发请求和返回内容；只记带 Referer / Origin 的浏览器请求；在响应发出后再上报，失败直接丢弃。
+打开后，SDK 记录已登录员工在业务系统里调用了哪些接口、搜了什么、有没有失败，上报给 ReachAI，管理者在「AI 使用情况 · 员工操作」里看高频操作和常见问题。只发接口路径模板、搜索词和错误信息（手机号、邮箱、长数字已打码），不发请求和返回内容；只记带 Referer / Origin 的浏览器请求；在响应发出后再上报，失败直接丢弃。
 
 - Laravel：把 `ReachAI\Laravel\RecordActivity` 加到 `web` / `api` 中间件组（放在登录中间件之后），设置 `REACHAI_ACTIVITY_ENABLED=true`。员工默认取 `$request->user()`。
 - ThinkPHP：在 `app/middleware.php` 注册 `ReachAI\ThinkPHP\RecordActivity`，设置 `REACHAI_ACTIVITY_ENABLED=true`，并在 `config/reachai.php` 的 `activity_user_resolver` 填一个可调用类，返回 `['id' => ..., 'name' => ...]`。

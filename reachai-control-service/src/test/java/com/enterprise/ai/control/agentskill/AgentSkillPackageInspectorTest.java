@@ -25,6 +25,33 @@ class AgentSkillPackageInspectorTest {
             1024 * 1024, 2 * 1024 * 1024, 1024 * 1024, 100);
 
     @Test
+    void bindsOnlyDeclaredPackageScriptsAndContractFields() throws IOException {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        files.put("report/SKILL.md", utf8("""
+                ---
+                name: report
+                description: Monthly summary.
+                ---
+                Generate a report.
+                """));
+        files.put("report/scripts/report.py", utf8("print(42)"));
+        assertFalse(inspector.inspect(zip(files)).manifest().containsKey("sandbox"));
+        files.put("report/reachai-sandbox.json", utf8("""
+                {"required":["pandas"],"entrypoints":[{"path":"scripts/report.py",
+                 "inputs":{"source":"File"},"outputs":{"total":"Number"}}]}
+                """));
+        assertTrue(inspector.inspect(zip(files)).manifest().get("sandbox").toString().contains("pandas"));
+        for (String invalid : List.of(
+                "{\"entrypoints\":[{\"path\":\"scripts/missing.py\"}]}",
+                "{\"required\":[\"pandas\",\"pandas\"]}",
+                "{\"required\":[],\"environmentId\":\"private\"}",
+                "{\"entrypoints\":[{\"path\":\"scripts/report.py\",\"steps\":[\"scripts/other.py\"]}]}")) {
+            files.put("report/reachai-sandbox.json", utf8(invalid));
+            assertThrows(AgentSkillException.class, () -> inspector.inspect(zip(files)));
+        }
+    }
+
+    @Test
     void validatesPortablePackageAndBuildsStableManifest() throws IOException {
         Map<String, byte[]> files = new LinkedHashMap<>();
         files.put("contract-review/SKILL.md", utf8("""

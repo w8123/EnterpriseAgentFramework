@@ -69,7 +69,8 @@ class RuntimeGraphSpecExecutorHandlerConformanceTest {
         assertEquals("RUNTIME_GRAPH_INTERACTION_WAITING", codes.get("HUMAN_APPROVAL"));
         assertEquals("RUNTIME_MCP_CLIENT_UNAVAILABLE", codes.get("MCP_CALL"));
         assertNotEquals(UNSUPPORTED, codes.get("DOCUMENT_EXTRACT"));
-        assertEquals(23, codes.size());
+        assertEquals("RUNTIME_GRAPH_SKILL_BINDING_REQUIRED", codes.get("SKILL"));
+        assertEquals(26, codes.size());
     }
 
     @Test
@@ -106,14 +107,17 @@ class RuntimeGraphSpecExecutorHandlerConformanceTest {
                 "HTTP_REQUEST",
                 "LOOP",
                 "PARALLEL",
+                "SKILL",
                 "CODE",
                 "LIST_OPERATOR",
                 "DOCUMENT_EXTRACT",
+                "FILE_INPUT",
+                "FILE_OUTPUT",
                 "MCP_CALL",
                 "SUB_WORKFLOW",
                 "KNOWLEDGE_WRITE",
                 "HUMAN_APPROVAL"), RuntimeGraphSpecExecutor.handledNodeTypes());
-        assertEquals(Arrays.stream(AgentGraphNodeType.values()).count(), 23);
+        assertEquals(Arrays.stream(AgentGraphNodeType.values()).count(), 26);
     }
 
     private Map<String, Object> minimalContext(String nodeType) {
@@ -210,7 +214,7 @@ class RuntimeGraphSpecExecutorHandlerConformanceTest {
             case "PARALLEL" -> """
                     {"entryNodeId":"n1","nodes":[{"id":"n1","type":"PARALLEL","config":{}}],"exitNodeIds":["n1"]}
                     """;
-            case "CODE", "LIST_OPERATOR", "DOCUMENT_EXTRACT", "MCP_CALL",
+            case "SKILL", "CODE", "LIST_OPERATOR", "DOCUMENT_EXTRACT", "FILE_INPUT", "FILE_OUTPUT", "MCP_CALL",
                     "SUB_WORKFLOW", "KNOWLEDGE_WRITE", "HUMAN_APPROVAL" -> """
                     {"entryNodeId":"n1","nodes":[{"id":"n1","type":"%s","config":{}}],"exitNodeIds":["n1"]}
                     """.formatted(nodeType);

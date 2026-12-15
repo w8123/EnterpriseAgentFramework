@@ -83,6 +83,17 @@ export interface AgentMemoryPolicy {
   personalMemoryWrite: 'OFF' | 'EXPLICIT' | 'EXPLICIT_AND_CANDIDATE' | string
 }
 
+/** Agent sandbox consumption & workspace authorization policy, published with the config version. */
+export interface AgentSandboxConfig {
+  enabled: boolean
+  environmentId: string
+  python: boolean
+  javascript: boolean
+  readFiles: boolean
+  writeFiles: boolean
+  reuseFiles: boolean
+}
+
 export interface AgentConfigVersion {
   id: number
   agentId: string
@@ -101,6 +112,7 @@ export interface AgentConfigVersion {
   policyProfile: string
   toolCatalogMode: 'ALLOW_LIST' | string
   memory?: AgentMemoryPolicy | null
+  sandbox?: AgentSandboxConfig | null
   configJson?: string | null
   publishedBy?: string | null
   publishedAt?: string | null
@@ -230,11 +242,14 @@ export interface WorkflowGraphNode {
     | 'LIST_OPERATOR'
     | 'SUB_WORKFLOW'
     | 'KNOWLEDGE_WRITE'
+    | 'FILE_INPUT'
+    | 'FILE_OUTPUT'
     | 'DOCUMENT_EXTRACT'
     | 'MCP_CALL'
     | 'PARAMETER_EXTRACT'
     | 'HTTP_REQUEST'
     | 'KNOWLEDGE_RETRIEVAL'
+    | 'SKILL'
   name?: string
   description?: string
   ref?: WorkflowGraphCapabilityRef
@@ -247,6 +262,18 @@ export interface WorkflowGraphNode {
   config?: Record<string, unknown>
 }
 
+export type WorkflowStateReducerStrategy =
+  | 'last_value'
+  | 'overwrite'
+  | 'append'
+  | 'concat_list'
+  | 'add_messages'
+  | 'sum'
+  | 'min'
+  | 'max'
+  | 'merge_dict'
+  | 'deep_merge'
+
 export interface WorkflowGraphEdge {
   id?: string
   from: string
@@ -255,6 +282,8 @@ export interface WorkflowGraphEdge {
   sourceHandle?: string
   targetHandle?: string
   priority?: number
+  allowLoop?: boolean
+  maxTraversals?: number
 }
 
   export interface WorkflowGraphCapabilityRef {

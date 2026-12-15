@@ -3,12 +3,15 @@ package com.enterprise.ai.controller;
 import com.enterprise.ai.common.dto.ApiResult;
 import com.enterprise.ai.config.KnowledgeDependencyInfoContributor;
 import com.enterprise.ai.domain.dto.DocumentImportResourceScope;
-import com.enterprise.ai.internalauth.KnowledgeBizIndexConsoleAuthFilter;
+import com.enterprise.ai.domain.dto.KnowledgeBaseVO;
+import com.enterprise.ai.external.ExternalKnowledgeService;
+import com.enterprise.ai.internalauth.KnowledgeInternalAuthFilter;
 import com.enterprise.ai.service.DocumentImportJobService;
 import com.enterprise.ai.service.KnowledgeService;
 import jakarta.servlet.http.HttpServletRequest;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -18,29 +21,48 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /** Signed, read-only console projections. Control checks the canonical scope before returning any content. */
 @RestController
-@RequestMapping(KnowledgeBizIndexConsoleAuthFilter.CATALOG_PREFIX)
-@RequiredArgsConstructor
+@RequestMapping(KnowledgeInternalAuthFilter.CATALOG_PREFIX)
 public class KnowledgeConsoleCatalogController {
     private final KnowledgeService knowledge;
     private final DocumentImportJobService scopes;
     private final KnowledgeDependencyInfoContributor dependencies;
+    @Nullable
+    private final ExternalKnowledgeService external;
+
+    @Autowired
+    public KnowledgeConsoleCatalogController(KnowledgeService knowledge,
+                                             DocumentImportJobService scopes,
+                                             KnowledgeDependencyInfoContributor dependencies,
+                                             @Nullable ExternalKnowledgeService external) {
+        this.knowledge = knowledge;
+        this.scopes = scopes;
+        this.dependencies = dependencies;
+        this.external = external;
+    }
+
+    public KnowledgeConsoleCatalogController(KnowledgeService knowledge,
+                                             DocumentImportJobService scopes,
+                                             KnowledgeDependencyInfoContributor dependencies) {
+        this(knowledge, scopes, dependencies, null);
+    }
 
     @PostMapping(value = "/read", consumes = "application/json", produces = "application/json")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ApiResult<Map<String, Object>> read(HttpServletRequest request, @RequestBody Map<String, Object> command) {
-        if (!(request.getAttribute(KnowledgeBizIndexConsoleAuthFilter.VERIFIED_ACTOR_ATTRIBUTE) instanceof String actor) || actor.isBlank()
-                || !(request.getAttribute(KnowledgeBizIndexConsoleAuthFilter.VERIFIED_TENANT_ATTRIBUTE) instanceof String tenant) || tenant.isBlank()) {
+        if (!(request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_ACTOR_ATTRIBUTE) instanceof String actor) || actor.isBlank()
+                || !(request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_TENANT_ATTRIBUTE) instanceof String tenant) || tenant.isBlank()) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "verified Control identity is required");
         }
         String operation = text(command, "operation", true);
         Set<String> fields = switch (operation) {
-            case "BASES", "DEPENDENCIES" -> Set.of("operation");
-            case "FILES", "STATS", "DASHBOARD" -> Set.of("operation", "kbCode");
+            case "BASES", "DEPENDENCIES", "EXTERNAL_PROVIDERS" -> Set.of("operation");
+            case "BASE_DETAIL", "FILES", "STATS", "DASHBOARD" -> Set.of("operation", "kbCode");
             case "CHUNKS" -> Set.of("operation", "kbCode", "keyword", "enabled", "limit");
             case "HIT_LOGS" -> Set.of("operation", "kbCode", "limit", "lowConfidenceOnly", "source");
             case "FILE_CHUNKS" -> Set.of("operation", "fileId");
@@ -54,15 +76,10 @@ public class KnowledgeConsoleCatalogController {
         if (fileId != null) scope = scopes.describeFileScope(fileId);
         // The scope and content are read in one repeatable database snapshot, so a concurrent move cannot mix them.
         Object data = switch (operation) {
-            case "BASES" -> knowledge.listAll().stream().map(base -> {
-                // Legacy rows use the owner's existing default-scope rules, exactly as import/file authorization does.
-                var canonical = scopes.describeKnowledgeBaseScope(base.getCode());
-                base.setWorkspaceId(canonical.getWorkspaceId());
-                base.setProjectCode(canonical.getProjectCode());
-                base.setScope(canonical.getScope());
-                return base;
-            }).toList();
+            case "BASES" -> knowledge.listAll().stream().map(base -> applyCanonicalScope(base, scopes.describeKnowledgeBaseScope(base.getCode()))).toList();
+            case "BASE_DETAIL" -> applyCanonicalScope(knowledge.getByCode(kbCode), scope);
             case "DEPENDENCIES" -> dependencies.dependencies();
+            case "EXTERNAL_PROVIDERS" -> external == null ? List.of() : external.providers();
             case "FILES" -> knowledge.getFilesByKbCode(kbCode);
             case "STATS" -> knowledge.getStats(kbCode);
             case "DASHBOARD" -> knowledge.getOpsDashboard(kbCode);
@@ -76,6 +93,15 @@ public class KnowledgeConsoleCatalogController {
         result.put("resource", scope);
         result.put("data", data);
         return ApiResult.ok(result);
+    }
+
+    private static KnowledgeBaseVO applyCanonicalScope(KnowledgeBaseVO base, DocumentImportResourceScope canonical) {
+        if (base != null && canonical != null) {
+            base.setWorkspaceId(canonical.getWorkspaceId());
+            base.setProjectCode(canonical.getProjectCode());
+            base.setScope(canonical.getScope());
+        }
+        return base;
     }
 
     private static String identifier(Map<String, Object> body, String key) {

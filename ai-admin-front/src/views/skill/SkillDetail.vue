@@ -55,6 +55,51 @@
             </p>
           </div>
           <div class="skill-hero-actions">
+            <template v-if="selectedVersion">
+              <LiquidGlassButton
+                v-if="canReviewSelectedSkill && canPublishSelectedSkill && isReviewable(selectedVersion)"
+                size="small"
+                type="primary"
+                :loading="actionLoading"
+                @click="handleApproveAndPublish(selectedVersion)"
+              >
+                {{ selectedVersion.hasScripts ? '已核对脚本 · 审核并发布' : '审核通过并发布' }}
+              </LiquidGlassButton>
+              <LiquidGlassButton
+                v-else-if="canReviewSelectedSkill && isReviewable(selectedVersion)"
+                size="small"
+                type="success"
+                :loading="actionLoading"
+                @click="openReviewDialog('APPROVE', selectedVersion)"
+              >
+                通过审核
+              </LiquidGlassButton>
+              <LiquidGlassButton
+                v-if="canReviewSelectedSkill && isReviewable(selectedVersion)"
+                size="small"
+                :loading="actionLoading"
+                @click="openReviewDialog('REJECT', selectedVersion)"
+              >
+                驳回
+              </LiquidGlassButton>
+              <LiquidGlassButton
+                v-if="canPublishSelectedSkill && selectedVersion.status === 'APPROVED'"
+                size="small"
+                type="primary"
+                :loading="actionLoading"
+                @click="runVersionAction('publish', selectedVersion)"
+              >
+                立即发布
+              </LiquidGlassButton>
+              <LiquidGlassButton
+                size="small"
+                :icon="Download"
+                :loading="downloading"
+                @click="downloadVersion(selectedVersion)"
+              >
+                下载 ZIP
+              </LiquidGlassButton>
+            </template>
             <LiquidGlassButton
               v-if="canEditMetadata"
               size="small"
@@ -67,7 +112,7 @@
         </div>
       </LiquidGlassCard>
 
-      <!-- Main Two-Column Layout: Left 68% Content + Right 32% Sticky ReachAI Destinations & Install -->
+      <!-- Main Two-Column Layout: Left 68% Content + Right 32% Sticky ReachAI Scope & Governance -->
       <div v-if="detail && selectedVersion" class="skill-detail-grid">
         <!-- Left Main Glass Panel -->
         <LiquidGlassCard source="wallpaper" class="skill-main-panel">
@@ -103,7 +148,7 @@
 
             <div v-if="selectedVersion.status === 'REVOKED'" class="skill-banner is-danger">
               <strong>该版本已彻底撤销</strong>
-              <span>所有绑定此版本的 Agent 运行将被阻断，已生成的临时下载链接均已失效。</span>
+              <span>所有绑定此版本的 Agent 运行将被阻断。</span>
             </div>
 
             <div v-if="selectedVersion.sourceType === 'RUN_CAPTURE'" class="skill-banner is-info">
@@ -273,7 +318,7 @@
           <!-- Tab 3: Version History -->
           <div v-else class="skill-versions-pane">
             <p class="skill-versions-hint">
-              每个版本均为不可变快照。发布新版本不会改动已有 Agent 的绑定版本；撤销版本后，所有关联 Agent 与临时下载链接将立即失效。
+              每个版本均为不可变快照。发布新版本不会改动已有 Agent 的绑定版本；撤销版本后，所有关联 Agent 绑定将立即失效。
             </p>
             <div class="skill-version-list">
               <article
@@ -403,77 +448,37 @@
             </div>
           </LiquidGlassCard>
 
-          <!-- Sidebar Card 2: Install to External AI Tools -->
-          <LiquidGlassCard source="wallpaper" class="sidebar-card">
-            <div class="sidebar-card__head-row">
-              <h2 class="sidebar-card__title">给外部 AI 工具安装</h2>
-              <StatusTag
-                v-if="selectedVersion.status === 'PUBLISHED'"
-                :label="detail.skill.visibility === 'PUBLIC' ? '免登直链' : '限时签名'"
-                :tone="detail.skill.visibility === 'PUBLIC' ? 'success' : 'info'"
-              />
-            </div>
-            <SkillInstallPanel
-              :skill="detail.skill"
-              :version="selectedVersion"
-              compact
-              @download="downloadVersion(selectedVersion)"
-            >
-              <template #unpublished-actions>
-                <LiquidGlassButton
-                  v-if="canReviewSelectedSkill && canPublishSelectedSkill && isReviewable(selectedVersion)"
-                  size="small"
-                  type="primary"
-                  :loading="actionLoading"
-                  @click="handleApproveAndPublish(selectedVersion)"
-                >
-                  {{ selectedVersion.hasScripts ? '已核对脚本 · 审核并发布' : '审核通过并发布' }}
-                </LiquidGlassButton>
-                <LiquidGlassButton
-                  v-else-if="canReviewSelectedSkill && isReviewable(selectedVersion)"
-                  size="small"
-                  type="success"
-                  :loading="actionLoading"
-                  @click="openReviewDialog('APPROVE', selectedVersion)"
-                >
-                  通过审核
-                </LiquidGlassButton>
-                <LiquidGlassButton
-                  v-if="canReviewSelectedSkill && isReviewable(selectedVersion)"
-                  size="small"
-                  :loading="actionLoading"
-                  @click="openReviewDialog('REJECT', selectedVersion)"
-                >
-                  驳回
-                </LiquidGlassButton>
-                <LiquidGlassButton
-                  v-if="canPublishSelectedSkill && selectedVersion.status === 'APPROVED'"
-                  size="small"
-                  type="primary"
-                  :loading="actionLoading"
-                  @click="runVersionAction('publish', selectedVersion)"
-                >
-                  立即发布
-                </LiquidGlassButton>
-              </template>
-            </SkillInstallPanel>
-          </LiquidGlassCard>
-
-          <!-- Sidebar Card 3: Safety Signal & Tucked Technical Details -->
+          <!-- Sidebar Card 2: Safety Signal & Tucked Technical Details -->
           <LiquidGlassCard source="wallpaper" class="sidebar-card">
             <div :class="['safety-signal', selectedVersion.hasScripts ? 'is-warning' : 'is-clean']">
               <div class="safety-signal__top">
-                <strong>{{ selectedVersion.hasScripts ? '含脚本文件 · 平台 Agent 不执行' : '仅说明与资源 · 无脚本' }}</strong>
+                <strong>{{ selectedVersion.hasScripts ? '含脚本文件 · 需单独授权' : '仅说明与资源 · 无脚本' }}</strong>
                 <el-button v-if="selectedVersion.hasScripts" link type="warning" size="small" @click="jumpToFirstScript">
                   看脚本
                 </el-button>
               </div>
               <small>
                 {{ selectedVersion.hasScripts
-                  ? '包内包含 scripts/ 文件，发给外部 AI 工具前请先在「包内文件」核对代码。'
+                  ? '请在「包内文件」核对代码。发布后仍需授权，Agent 和工作流才能在沙箱中执行脚本。'
                   : '不包含可执行脚本，发布与绑定均无脚本执行风险。' }}
               </small>
             </div>
+
+            <details v-if="selectedVersion.hasScripts" open class="tech-details" data-testid="skill-sandbox-contract">
+              <summary>沙箱运行要求</summary>
+              <div class="tech-details__body">
+                <span>运行时 · {{ sandboxInfo.inferredRuntimes.map(formatSandboxRuntimeLabel).join('、') || '未识别' }}</span>
+                <span>依赖组件 · {{ sandboxInfo.required.join('、') || '未声明额外组件' }}</span>
+                <div v-for="script in sandboxInfo.scriptOptions" :key="script.path" class="tech-digest-box">
+                  <strong>{{ script.fromContract ? '声明入口' : '登记脚本' }}</strong>
+                  <code>{{ script.path }}</code>
+                  <small v-if="script.steps.length > 1">执行顺序 · {{ script.steps.join(' → ') }}</small>
+                  <small v-if="Object.keys(script.inputs).length">输入 · {{ Object.keys(script.inputs).join('、') }}</small>
+                  <small v-if="Object.keys(script.outputs).length">输出 · {{ Object.keys(script.outputs).join('、') }}</small>
+                </div>
+                <small v-if="!sandboxInfo.hasExecutableScripts">未发现可执行入口，请检查脚本路径和扩展名。</small>
+              </div>
+            </details>
 
             <details class="tech-details">
               <summary>技术摘要与审核记录</summary>
@@ -544,6 +549,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatSandboxRuntimeLabel, parseSkillSandboxContract } from '@/utils/sandboxConsumer'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ArrowLeft, CopyDocument, Download, EditPen } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -593,7 +599,6 @@ import {
   skillStatusTone,
 } from '@/utils/skillLabels'
 import SkillFileExplorer from './components/SkillFileExplorer.vue'
-import SkillInstallPanel from './components/SkillInstallPanel.vue'
 import {
   formatCapabilityMarkdownSnippet,
   isRootSkillDoc,
@@ -602,7 +607,7 @@ import {
   splitMarkdownFrontmatter,
   type SkillInsertableCapability,
   type SkillManifestFileRow,
-} from './skillInstallGuide'
+} from './skillPackageHelpers'
 
 const route = useRoute()
 const router = useRouter()
@@ -646,6 +651,7 @@ const agentBindingsLoading = ref(false)
 
 // Review modal & version actions
 const actionLoading = ref(false)
+const downloading = ref(false)
 const reviewVisible = ref(false)
 const reviewDecision = ref<'APPROVE' | 'REJECT'>('APPROVE')
 const reviewComment = ref('')
@@ -665,6 +671,7 @@ const canDirectPublish = computed(() =>
   && !selectedVersion.value?.hasScripts,
 )
 
+const sandboxInfo = computed(() => parseSkillSandboxContract(selectedVersion.value))
 const selectedFiles = computed<SkillManifestFileRow[]>(() => {
   const files = selectedVersion.value?.packageManifest?.files
   if (!Array.isArray(files)) return []
@@ -736,12 +743,12 @@ const employeeStatusDesc = computed(() => {
       : `审核发布后，「${projectName}」授权员工将自动在个人页看到并下载，无需逐个转发。`
   }
   if (skill.visibility === 'PUBLIC') {
-    return '支持免登直链安装到任意外部 AI 工具，也可被全平台 Agent 精确锁定版本引用。'
+    return '全平台公开可见，可直接下载 ZIP 包，也可被全平台 Agent 精确锁定版本引用。'
   }
   if (skill.visibility === 'SHARED') {
-    return '全平台各项目的 Agent 均可绑定复用；如需发给个人 AI 工具，可在下方生成限时签名链接。'
+    return '全平台各项目的 Agent 均可绑定复用，有权成员可直接下载 ZIP 包。'
   }
-  return '不会向其他成员展示；可通过下方限时签名链接装入你自己的 AI 工具。'
+  return '仅创建者本人与平台管理员可见，可直接下载 ZIP 包。'
 })
 
 function isDefaultVersion(ver: AgentSkillVersion | null) {
@@ -1095,7 +1102,7 @@ async function runVersionAction(command: 'publish' | 'default' | 'deprecate' | '
     try {
       await ElMessageBox.confirm(
         command === 'revoke'
-          ? '撤销后，所有锁定该版本的 Agent 运行将被阻断，且已签发的临时下载链接将立即失效。'
+          ? '撤销后，所有锁定该版本的 Agent 运行将被阻断。'
           : '停用后不允许新 Agent 绑定，但已有发布配置仍可稳定运行。',
         `确认${label} v${ver.version}？`,
         { type: 'warning', confirmButtonText: `确认${label}` },
@@ -1119,14 +1126,19 @@ async function runVersionAction(command: 'publish' | 'default' | 'deprecate' | '
 }
 
 async function downloadVersion(ver: AgentSkillVersion) {
-  if (!detail.value) return
-  const { data } = await downloadAgentSkillPackage(detail.value.skill.id, ver.id)
-  const url = URL.createObjectURL(data)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = `${detail.value.skill.name}-${ver.version}.zip`
-  anchor.click()
-  URL.revokeObjectURL(url)
+  if (!detail.value || downloading.value) return
+  downloading.value = true
+  try {
+    const { data } = await downloadAgentSkillPackage(detail.value.skill.id, ver.id)
+    const url = URL.createObjectURL(data)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `${detail.value.skill.name}-${ver.version}.zip`
+    anchor.click()
+    URL.revokeObjectURL(url)
+  } finally {
+    downloading.value = false
+  }
 }
 
 async function copyText(text: string, label: string) {
@@ -1208,6 +1220,13 @@ onMounted(async () => {
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
+}
+
+.skill-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .skill-hero-main {
@@ -1705,13 +1724,6 @@ onMounted(async () => {
   padding: 16px 18px;
   display: grid;
   gap: 12px;
-}
-
-.sidebar-card__head-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
 }
 
 .sidebar-card__title {

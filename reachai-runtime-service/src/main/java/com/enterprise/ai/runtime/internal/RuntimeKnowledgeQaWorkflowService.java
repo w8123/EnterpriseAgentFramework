@@ -145,7 +145,7 @@ public class RuntimeKnowledgeQaWorkflowService {
         Map<String, List<WorkflowUsageView>> byCode = new LinkedHashMap<>();
         codes.forEach(code -> byCode.put(code, new ArrayList<>()));
         for (RuntimeWorkflowDefinitionView workflow : workflows.list(null, null, null, null, null)) {
-            Set<String> used = retrievedCodes(workflow.getGraphSpecJson());
+            Set<String> used = referencedCodes(workflow);
             used.retainAll(codes);
             if (used.isEmpty()) {
                 continue;
@@ -164,6 +164,21 @@ public class RuntimeKnowledgeQaWorkflowService {
         return result;
     }
 
+    private Set<String> referencedCodes(RuntimeWorkflowDefinitionView workflow) {
+        Set<String> codes = new LinkedHashSet<>(retrievedCodes(workflow.getGraphSpecJson()));
+        if ("ACTIVE".equalsIgnoreCase(workflow.getStatus()) && StringUtils.hasText(workflow.getId())) {
+            List<RuntimeWorkflowVersionView> versions = workflows.listVersions(workflow.getId());
+            if (versions != null) {
+                for (RuntimeWorkflowVersionView version : versions) {
+                    if (version != null && "ACTIVE".equalsIgnoreCase(version.getStatus())) {
+                        codes.addAll(retrievedCodes(version.getGraphSpecSnapshotJson()));
+                    }
+                }
+            }
+        }
+        return codes;
+    }
+
     private Set<String> retrievedCodes(String graphJson) {
         Set<String> codes = new LinkedHashSet<>();
         if (!StringUtils.hasText(graphJson)) {
@@ -172,16 +187,28 @@ public class RuntimeKnowledgeQaWorkflowService {
         try {
             JsonNode nodes = objectMapper.readTree(graphJson).path("nodes");
             for (JsonNode node : nodes) {
-                if (!"KNOWLEDGE_RETRIEVAL".equals(node.path("type").asText())) {
-                    continue;
+                String type = node.path("type").asText();
+                JsonNode config = node.path("config");
+                if ("KNOWLEDGE_RETRIEVAL".equals(type)) {
+                    collectCodes(config.path("knowledgeBaseCodes"), codes);
+                    collectCode(config.path("knowledgeBaseCode"), codes);
+                    collectCodes(config.path("knowledgeConfig").path("knowledgeBaseCodes"), codes);
+                    collectCode(config.path("knowledgeConfig").path("knowledgeBaseCode"), codes);
+                } else if ("KNOWLEDGE_WRITE".equals(type)) {
+                    collectCode(config.path("knowledgeBaseCode"), codes);
+                    collectCode(config.path("knowledgeWriteConfig").path("knowledgeBaseCode"), codes);
                 }
-                collectCodes(node.path("config").path("knowledgeBaseCodes"), codes);
-                collectCodes(node.path("config").path("knowledgeConfig").path("knowledgeBaseCodes"), codes);
             }
         } catch (Exception ignored) {
             // An unreadable draft graph simply does not count as a usage.
         }
         return codes;
+    }
+
+    private static void collectCode(JsonNode value, Set<String> codes) {
+        if (value != null && value.isTextual() && StringUtils.hasText(value.asText())) {
+            codes.add(value.asText().trim());
+        }
     }
 
     private static void collectCodes(JsonNode values, Set<String> codes) {

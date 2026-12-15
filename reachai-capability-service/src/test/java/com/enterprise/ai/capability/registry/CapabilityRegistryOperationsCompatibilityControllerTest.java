@@ -8,7 +8,6 @@ import com.enterprise.ai.agent.registry.RegistryContracts.CapabilitySnapshotDTO;
 import com.enterprise.ai.agent.registry.RegistryContracts.CapabilitySyncRequest;
 import com.enterprise.ai.agent.registry.RegistryContracts.CapabilitySyncResponse;
 import com.enterprise.ai.agent.registry.ProjectInstanceEntity;
-import com.enterprise.ai.agent.registry.RegistryContracts.SdkCapabilityDescriptionSettings;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -38,8 +37,6 @@ class CapabilityRegistryOperationsCompatibilityControllerTest {
         Method heartbeat = CapabilityRegistryOperationsCompatibilityController.class
                 .getDeclaredMethod("heartbeat", String.class, String.class, String.class, String.class, String.class,
                         InstanceHeartbeatRequest.class);
-        Method getSdkCapabilityDescriptionSettings = CapabilityRegistryOperationsCompatibilityController.class
-                .getDeclaredMethod("getSdkCapabilityDescriptionSettings", String.class);
         Method offline = CapabilityRegistryOperationsCompatibilityController.class
                 .getDeclaredMethod("offline", String.class, String.class, String.class, String.class, String.class,
                         CapabilityRegistryOperationsCompatibilityController.InstanceOfflineRequest.class);
@@ -68,8 +65,6 @@ class CapabilityRegistryOperationsCompatibilityControllerTest {
         assertArrayEquals(new String[] {"/api/registry"}, controllerMapping.value());
         assertArrayEquals(new String[] {"/projects/{projectCode}/instances/heartbeat"},
                 heartbeat.getAnnotation(PostMapping.class).value());
-        assertArrayEquals(new String[] {"/projects/{projectCode}/capability-description-settings"},
-                getSdkCapabilityDescriptionSettings.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[] {"/projects/{projectCode}/instances/offline"},
                 offline.getAnnotation(PostMapping.class).value());
         assertArrayEquals(new String[] {"/projects/{projectCode}/capabilities/sync"},
@@ -90,26 +85,8 @@ class CapabilityRegistryOperationsCompatibilityControllerTest {
                 updateInstanceStatus.getAnnotation(PostMapping.class).value());
         assertThrows(NoSuchMethodException.class, () -> CapabilityRegistryOperationsCompatibilityController.class
                 .getDeclaredMethod("applyCapabilities", String.class, CapabilitySyncRequest.class));
-    }
-
-    @Test
-    void sdkDescriptionSettingsRouteDelegatesToCapabilityRegistryService() {
-        CapabilityRegistryService registryService = mock(CapabilityRegistryService.class);
-        CapabilityRegistryOperationsCompatibilityController controller =
-                new CapabilityRegistryOperationsCompatibilityController(registryService);
-        SdkCapabilityDescriptionSettings delegated = new SdkCapabilityDescriptionSettings(
-                List.of("SWAGGER_API_OPERATION", "METHOD_NAME"),
-                List.of("SCHEMA_ANNO", "FIELD_NAME"),
-                Map.of("SWAGGER_API_OPERATION", true, "METHOD_NAME", true),
-                Map.of("SCHEMA_ANNO", true, "FIELD_NAME", true)
-        );
-        when(registryService.getSdkCapabilityDescriptionSettings("orders")).thenReturn(delegated);
-
-        ResponseEntity<?> response = controller.getSdkCapabilityDescriptionSettings("orders");
-
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertEquals(delegated, response.getBody());
-        verify(registryService).getSdkCapabilityDescriptionSettings("orders");
+        assertThrows(NoSuchMethodException.class, () -> CapabilityRegistryOperationsCompatibilityController.class
+                .getDeclaredMethod("getSdkCapabilityDescriptionSettings", String.class));
     }
 
     @Test

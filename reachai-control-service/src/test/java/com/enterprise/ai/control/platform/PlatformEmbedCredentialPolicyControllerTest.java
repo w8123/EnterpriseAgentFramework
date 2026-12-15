@@ -4,6 +4,8 @@ import com.enterprise.ai.control.client.capability.CapabilityProxyClient;
 import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
@@ -74,7 +76,7 @@ class PlatformEmbedCredentialPolicyControllerTest {
         PlatformEmbedOriginPolicy originPolicy = mock(PlatformEmbedOriginPolicy.class);
         PlatformEmbedCredentialPolicyController controller =
                 new PlatformEmbedCredentialPolicyController(capability, originPolicy, runtime, new ObjectMapper());
-        when(runtime.listAgents(null, "yudao-erp")).thenReturn(ResponseEntity.ok(List.of(
+        when(runtime.listEmbedAgentIdentities("yudao-erp", "embed-identity")).thenReturn(ResponseEntity.ok(List.of(
                 Map.of("id", "8e747bd7c1f1", "keySlug", "erp-assistant", "projectCode", "yudao-erp", "enabled", true))));
 
         when(capability.listEmbedCredentialPolicies("yudao-erp", "ACTIVE", 20)).thenReturn(ResponseEntity.ok(List.of(
@@ -91,12 +93,41 @@ class PlatformEmbedCredentialPolicyControllerTest {
                         "allowedOriginsJson", "[\"https://yudao.w8123.com\"]",
                         "allowedAgentIdsJson", "[\"erp-assistant\"]"))));
         when(originPolicy.allows("https://yudao.w8123.com")).thenReturn(true);
-        var ready = (PlatformEmbedCredentialPolicyController.EmbedReadinessView) controller.readiness("yudao-erp", "8e747bd7c1f1", "https://yudao.w8123.com").getBody();
+        var ready = (PlatformEmbedCredentialPolicyController.EmbedReadinessView) controller.readiness("yudao-erp", "erp-assistant", "https://yudao.w8123.com").getBody();
         assertTrue(ready.ready());
 
         var otherAgent = (PlatformEmbedCredentialPolicyController.EmbedReadinessView) controller.readiness("yudao-erp", "unknown-agent", "https://yudao.w8123.com").getBody();
         assertFalse(check(otherAgent, "agentAllowed").ok());
         assertFalse(check(otherAgent, "agentAvailable").ok());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "agent-1, orders-bot, erp, true,  false",
+            "orders-bot, agent-1, erp, true,  false",
+            "agent-1, agent-1,    erp, true,  true",
+            "orders-bot, orders-bot, erp, true, true",
+            "other, orders-bot,   erp, true,  false",
+            "orders-bot, orders-bot, crm, true, false",
+            "agent-1, agent-1,    erp, false, false"
+    })
+    void readinessChecksTheExactIdentifierSentForExchange(String allowed, String requested,
+                                                          String project, boolean enabled, boolean expected) {
+        var capability = mock(CapabilityProxyClient.class);
+        var runtime = mock(RuntimeProxyClient.class);
+        var origins = mock(PlatformEmbedOriginPolicy.class);
+        var controller = new PlatformEmbedCredentialPolicyController(capability, origins, runtime, new ObjectMapper());
+        when(origins.allows("http://localhost")).thenReturn(true);
+        when(capability.listEmbedCredentialPolicies("erp", "ACTIVE", 20)).thenReturn(ResponseEntity.ok(List.of(
+                Map.of("projectCode", "erp", "status", "ACTIVE", "allowedAgentIdsJson", "[\"" + allowed + "\"]"))));
+        when(runtime.listEmbedAgentIdentities("erp", "embed-identity")).thenReturn(ResponseEntity.ok(List.of(
+                Map.of("id", "agent-1", "keySlug", "orders-bot", "projectCode", project, "enabled", enabled))));
+
+        var result = (PlatformEmbedCredentialPolicyController.EmbedReadinessView)
+                controller.readiness("erp", requested, "http://localhost").getBody();
+        assertEquals(enabled && "erp".equals(project), check(result, "agentAvailable").ok());
+        assertEquals(allowed.equals(requested), check(result, "agentAllowed").ok());
+        assertEquals(expected, result.ready());
     }
 
     private static PlatformEmbedCredentialPolicyController.EmbedReadinessCheck check(

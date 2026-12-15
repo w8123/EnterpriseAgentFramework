@@ -48,8 +48,18 @@ public sealed class ReachAiRegistryClient
             if (credentials == null) credentials = await store.LoadAsync(ct);
             var enrollment = credentials == null;
             if (enrollment && (enrollmentUncertain || string.IsNullOrWhiteSpace(options.EnrollmentToken))) throw new InvalidOperationException("Enrollment outcome uncertain or token absent; recover project credentials before retrying");
-            var body = new { projectCode = options.ProjectCode, name = string.IsNullOrWhiteSpace(options.ProjectName) ? options.ProjectCode : options.ProjectName,
-                environment = options.Environment, visibility = "PRIVATE", baseUrl = options.BaseUrl, contextPath = options.ContextPath, appKey = credentials?.AppKey };
+            var origins = (options.AllowedOrigins ?? []).Where(o => !string.IsNullOrWhiteSpace(o)).Select(o => o.Trim()).ToArray();
+            var body = new Dictionary<string, object?>
+            {
+                ["projectCode"] = options.ProjectCode,
+                ["name"] = string.IsNullOrWhiteSpace(options.ProjectName) ? options.ProjectCode : options.ProjectName,
+                ["environment"] = options.Environment,
+                ["visibility"] = "PRIVATE",
+                ["baseUrl"] = options.BaseUrl,
+                ["contextPath"] = options.ContextPath,
+                ["appKey"] = credentials?.AppKey,
+            };
+            if (origins.Length > 0) body["allowedOrigins"] = origins;
             JsonElement response;
             if (enrollment) enrollmentUncertain = true;
             response = await PostAsync("/api/registry/projects/register", body, enrollment, false, ct);
@@ -124,14 +134,17 @@ public sealed class ReachAiRegistryClient
         if (root.TryGetProperty("code", out var code) && code.ToString() != "200") throw new InvalidOperationException("ReachAI application request failed");
         return root.Clone();
     }
+    private const long MaxClockSkewMillis = 300_000L;
+    private const long NonceRetentionMillis = 2 * MaxClockSkewMillis;
+
     internal bool VerifyCallback(string key, string timestamp, string nonce, string signature)
     {
         var cred = Credentials;
         var current = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (key != cred.AppKey || !long.TryParse(timestamp, out var time) || string.IsNullOrWhiteSpace(nonce) || time < current - 300000 || time > current + 300000) return false;
+        if (key != cred.AppKey || !long.TryParse(timestamp, out var time) || string.IsNullOrWhiteSpace(nonce) || nonce.Length > 256 || time < current - MaxClockSkewMillis || time > current + MaxClockSkewMillis) return false;
         var expected = ReachAiProtocol.RegistrySignature(options.ProjectCode, timestamp, nonce, cred.AppSecret);
-        if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(expected), Encoding.ASCII.GetBytes(signature.ToLowerInvariant()))) return false;
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); foreach (var entry in nonces) if (entry.Value < now - 300000) nonces.TryRemove(entry.Key, out _);
+        if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(expected), Encoding.ASCII.GetBytes(signature.Trim().ToLowerInvariant()))) return false;
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); foreach (var entry in nonces) if (entry.Value < now - NonceRetentionMillis) nonces.TryRemove(entry.Key, out _);
         return nonces.TryAdd(nonce, now);
     }
 }

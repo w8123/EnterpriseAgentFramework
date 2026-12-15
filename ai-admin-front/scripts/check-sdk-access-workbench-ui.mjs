@@ -85,7 +85,7 @@ assert.doesNotMatch(progressSource, /key:\s*'acceptance'/, 'Launch acceptance sh
 assert.match(manualPane, /注册凭据、心跳与签名回调证据/, 'Manual self-check scope should stay within platform-observed SDK facts')
 assert.doesNotMatch(progressSource, /确认实例与旧接口资产/, 'SDK onboarding should not require legacy interface assets to complete backend service validation')
 assert.match(progressSource, /done: starterRegistered && syncEvidencePassed\.value && checks\.sync/, 'Capability sync progress should depend on verified sync evidence and an explicit review')
-assert.match(manualPane, /同步与发现 → 扫描并同步接口/, 'Manual access should name the actual SDK sync action')
+assert.match(manualPane, /「业务能力」页面，点击顶栏「同步 SDK」/, 'Manual access should name the actual SDK sync action')
 assert.match(uiStateSource, /activeStep\s*=\s*ref<SdkAccessWizardStepKey>\('starter'\)/, 'Manual wizard should default to the first actionable step')
 
 const aiCodingPane = wizardSource.match(/<section v-show="accessMode === 'ai-coding'" class="ai-coding-access-pane">([\s\S]*?)<\/main>/)?.[1] || ''

@@ -1,56 +1,6 @@
-import type { ToolInfo } from '@/types/tool'
 import type { RegistrySdkLanguage, SdkRegistrationStatus } from '@/types/registry'
 
 export type ScanStatus = 'created' | 'scanning' | 'scanned' | 'failed'
-
-/** 与后端 ScanSettings 枚举值一致；说明来源顺序由 SDK Starter 拉取使用 */
-export type DescriptionSource =
-  | 'SWAGGER_API_OPERATION'
-  | 'OPENAPI_OPERATION'
-  | 'METHOD_NAME'
-
-export type ParamDescriptionSource =
-  | 'SCHEMA_ANNO'
-  | 'PARAMETER_ANNO'
-  | 'FIELD_NAME'
-
-export interface ScanDefaultFlags {
-  enabled: boolean
-}
-
-/** 各说明源是否参与解析；未列出或为 true=开启，为 false=不参与（优先级行仍可排序） */
-export type SourceEnabledMap<T extends string> = Partial<Record<T, boolean>>
-
-export interface ScanSettings {
-  descriptionSourceOrder: DescriptionSource[]
-  paramDescriptionSourceOrder: ParamDescriptionSource[]
-  /** 缺省或 true=解析该源；false=跳过。未出现的 key 视为 true（兼容旧数据） */
-  descriptionSourceEnabled: SourceEnabledMap<DescriptionSource>
-  paramDescriptionSourceEnabled: SourceEnabledMap<ParamDescriptionSource>
-  httpMethodWhitelist: string[]
-  skipDeprecated: boolean
-  defaultFlags: ScanDefaultFlags
-}
-
-export function getDefaultScanSettings(): ScanSettings {
-  return {
-    descriptionSourceOrder: ['SWAGGER_API_OPERATION', 'OPENAPI_OPERATION', 'METHOD_NAME'],
-    paramDescriptionSourceOrder: ['PARAMETER_ANNO', 'SCHEMA_ANNO', 'FIELD_NAME'],
-    descriptionSourceEnabled: {
-      SWAGGER_API_OPERATION: true,
-      OPENAPI_OPERATION: true,
-      METHOD_NAME: true,
-    },
-    paramDescriptionSourceEnabled: {
-      SCHEMA_ANNO: true,
-      PARAMETER_ANNO: true,
-      FIELD_NAME: true,
-    },
-    httpMethodWhitelist: [],
-    skipDeprecated: false,
-    defaultFlags: { enabled: false },
-  }
-}
 
 /** 项目级 HTTP 鉴权；与能力目录管理无关，测试扫描接口及带 projectId 的运行时调用时附加 */
 export type ScanProjectAuthType = 'none' | 'api_key'
@@ -80,8 +30,6 @@ export interface ScanProject {
   authApiKeyIn?: ScanProjectAuthApiKeyIn | null
   authApiKeyName?: string | null
   authApiKeyValue?: string | null
-  /** 与后端一致；缺省时前端用 getDefaultScanSettings() */
-  scanSettings?: ScanSettings
   /** 列表展示描述，由后端按项目环境、地址等统一生成 */
   description?: string | null
   /** SDK 注册项目最近心跳上报的 SDK 版本，无实例时为后端 fallback */
@@ -242,7 +190,6 @@ export interface AiOnboardingManifest {
     skillPackageUrl: string
     manifestUrl: string
     sdkAccessCheckUrl: string
-    reconcileToolsUrl: string
   }
   embed: {
     tokenPath: string
@@ -326,88 +273,6 @@ export interface ScanProjectBlockers {
 }
 
 export type ScanProjectOperation = 'DELETE' | 'RESCAN'
-
-/** GET tools 返回的敏感扫描摘要（来自 scan_project_tool.sensitive_data_json） */
-export interface ScanToolSensitiveData {
-  types: string[]
-  summary?: string | null
-  scannedAt?: string | null
-  modelName?: string | null
-}
-
-export type SensitiveScanTaskStage = 'QUEUED' | 'RUNNING' | 'DONE' | 'FAILED'
-
-export interface SensitiveScanTask {
-  taskId: string
-  projectId: number
-  stage: SensitiveScanTaskStage
-  totalSteps: number
-  completedSteps: number
-  failedCount: number
-  currentStep: string | null
-  errorMessage: string | null
-  totalTokens: number
-  startedAt: string | null
-  finishedAt: string | null
-}
-
-export interface SourceModuleSummary { moduleId: number | null; moduleDisplayName: string; count: number }
-export interface SourceStatistics { total: number; removed: number }
-export interface SourcePageQuery { current: number; size: number; keyword?: string; moduleId?: number; ungrouped?: boolean;
-  observationIds?: number[]; focusObservationId?: number; defer?: boolean }
-export interface SourcePage { records: ProjectToolInfo[]; total: number; current: number; size: number;
-  stats: SourceStatistics; modules: SourceModuleSummary[] }
-
-export interface ProjectToolInfo extends ToolInfo {
-  /** 扫描表 capability_scan_project_tool.id，仅用于来源详情、重扫与语义证据。 */
-  scanToolId: number
-  projectId?: number | null
-  /** 扫描模块 scan_module.id，与语义文档模块一致 */
-  moduleId?: number | null
-  /** 模块展示名（优先 displayName） */
-  moduleDisplayName?: string | null
-  /** SDK 自动或历史人工技术投影关联，不代表当前接纳、连接或调用授权。 */
-  globalToolDefinitionId?: number | null
-  /** 运行时执行定义的 name（与项目内名可能不同） */
-  globalToolName?: string | null
-  /** 扫描行与运行时执行定义在可同步字段上是否不一致（需“更新能力定义”） */
-  globalToolOutOfSync?: boolean
-  /** SDK/扫描源中是否已不存在该接口（墓碑行） */
-  removedFromSource?: boolean
-  /** 只读历史投影关联状态，与后端技术枚举一致。 */
-  toolLinkStatus?: string
-  toolLinkMessage?: string | null
-  /** 与运行时执行定义不一致的字段名列表 */
-  toolSyncDiffFields?: string[]
-  /** 最近一次能力快照中存在待评审的 SDK diff（与 qualifiedName 匹配） */
-  sdkCapabilityReviewPending?: boolean
-  /** GET tools 返回的敏感扫描摘要 */
-  sensitiveData?: ScanToolSensitiveData | null
-  /** summary 视图不返回完整参数树，首屏用该字段展示参数数量 */
-  parameterCount?: number
-}
-
-/** 单条来源刷新只在唯一匹配时确认所属 HTTP API；其余结果要求完整项目同步。 */
-export interface SourceObservationRescanResult {
-  sourceObservation: ProjectToolInfo
-  httpApiRefresh: {
-    confirmed: boolean
-    observed: number
-    reason: string | null
-    fullSyncRequired: boolean
-  }
-}
-
-/** POST /api/scan-projects/:id/tools/reconcile 汇总 */
-export interface ToolReconcileSummary {
-  sdkMirrorsEnsured: number
-  notLinked: number
-  inSync: number
-  pendingUpdate: number
-  apiRemovedStale: number
-  globalMissing: number
-  sdkReviewPendingRows: number
-}
 
 export interface SdkCapabilityScanResult {
   projectId: number

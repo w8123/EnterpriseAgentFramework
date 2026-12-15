@@ -5,7 +5,6 @@ import { useSdkAccessWizardData } from './useSdkAccessWizardData'
 const mocks = vi.hoisted(() => ({
   getAiOnboardingManifest: vi.fn(),
   getScanProjectDetail: vi.fn(),
-  getScanProjectTools: vi.fn(),
   getScanProjects: vi.fn(),
   createAiCodingTask: vi.fn(),
   getAiCodingTask: vi.fn(),
@@ -28,7 +27,6 @@ vi.mock('@/api/registry', () => ({
 vi.mock('@/api/scanProject', () => ({
   getAiOnboardingManifest: mocks.getAiOnboardingManifest,
   getScanProjectDetail: mocks.getScanProjectDetail,
-  getScanProjectTools: mocks.getScanProjectTools,
   getScanProjects: mocks.getScanProjects,
   runSdkAccessCheck: mocks.runSdkAccessCheck,
 }))
@@ -75,7 +73,6 @@ describe('useSdkAccessWizardData', () => {
         projectKind: 'REGISTERED',
       },
     })
-    mocks.getScanProjectTools.mockResolvedValue({ data: [] })
     mocks.listRegistryProjectInstances.mockResolvedValue({ data: [] })
     mocks.getAiOnboardingManifest.mockResolvedValue({ data: {} })
     mocks.runSdkAccessCheck.mockResolvedValue({

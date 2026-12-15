@@ -35,7 +35,7 @@
       </el-table>
     </LiquidGlassTable>
 
-    <div class="chunk-grid">
+    <div v-if="!isExternal" class="chunk-grid">
       <LiquidGlassTable
         :empty="(dashboard?.hotChunks || []).length === 0"
         empty-description="还没有命中记录"
@@ -53,7 +53,7 @@
       </LiquidGlassTable>
       <LiquidGlassTable
         :empty="(dashboard?.zeroHitChunks || []).length === 0"
-        empty-description="所有段落都被命中过"
+        :empty-description="zeroHitEmptyDescription"
         :show-pagination="false"
       >
         <template #toolbar>
@@ -71,16 +71,17 @@
 
 <script setup lang="ts">
 import { formatTableDateTime } from '@/utils/dateTime'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import StatusTag from '@/components/common/StatusTag.vue'
 import { LiquidGlassButton, LiquidGlassTable } from '@/components/common/liquid-glass'
 import { getKnowledgeHitLogs, getKnowledgeOpsDashboard } from '@/api/knowledge'
-import type { KnowledgeHitLog, KnowledgeOpsDashboard } from '@/types/knowledge'
+import type { KnowledgeBase, KnowledgeHitLog, KnowledgeOpsDashboard } from '@/types/knowledge'
 import { hitSourceLabel, type HitSourceFilter } from './knowledgeDetailModel'
 
 const props = defineProps<{
   kbCode: string
+  kb?: KnowledgeBase | null
 }>()
 
 const sourceOptions = [
@@ -95,9 +96,12 @@ const hitLogs = ref<KnowledgeHitLog[]>([])
 const hitsLoading = ref(false)
 const dashboard = ref<KnowledgeOpsDashboard | null>(null)
 
+const isExternal = computed(() => props.kb?.sourceType === 'EXTERNAL')
 const emptyDescription = computed(() => sourceFilter.value === 'RUNTIME'
   ? '还没有真实对话命中。把知识库接入 Agent 后，用户的提问会出现在这里。'
   : '还没有命中记录。')
+const zeroHitEmptyDescription = computed(() =>
+  (dashboard.value?.stats?.chunkCount ?? 0) === 0 ? '还没有入库段落' : '所有段落都被命中过')
 
 function truncate(text = '', maxLen: number) {
   return text.length > maxLen ? `${text.slice(0, maxLen)}...` : text
@@ -122,13 +126,21 @@ async function fetchHits() {
 }
 
 async function fetchDashboard() {
+  if (isExternal.value) {
+    dashboard.value = null
+    return
+  }
   const { data } = await getKnowledgeOpsDashboard(props.kbCode)
-  dashboard.value = data as unknown as KnowledgeOpsDashboard
+  dashboard.value = data
 }
 
 async function refresh() {
   await Promise.all([fetchHits(), fetchDashboard()])
 }
+
+watch(() => props.kb?.sourceType, (type) => {
+  if (type === 'EXTERNAL') dashboard.value = null
+})
 
 defineExpose({ refresh })
 

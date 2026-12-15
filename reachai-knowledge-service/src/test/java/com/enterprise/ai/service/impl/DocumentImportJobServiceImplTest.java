@@ -68,7 +68,6 @@ class DocumentImportJobServiceImplTest {
         job.setChunkStrategy("fixed_length");
         job.setChunkSize(500);
         job.setChunkOverlap(50);
-        job.setExtraParamsJson("{}");
         job.setParseArtifactObjectKey("jobs/preview/parsed/document.json");
 
         DocumentImportJobRepository jobs = mock(DocumentImportJobRepository.class);
@@ -150,11 +149,11 @@ class DocumentImportJobServiceImplTest {
                 "default", "42", "default", null, "WORKSPACE");
 
         assertThrows(IllegalArgumentException.class, () -> service.submit(
-                file, "kb_validation", "fixed_length", -1, 0, Map.of(), false, scoped));
+                file, "kb_validation", "fixed_length", -1, 0, false, scoped));
         assertThrows(IllegalArgumentException.class, () -> service.submit(
-                file, "kb_validation", "fixed_length", 100, 100, Map.of(), false, scoped));
+                file, "kb_validation", "fixed_length", 100, 100, false, scoped));
         assertThrows(IllegalArgumentException.class, () -> service.submit(
-                file, "kb_validation", "unknown", 500, 50, Map.of(), false, scoped));
+                file, "kb_validation", "unknown", 500, 50, false, scoped));
     }
 
     private static DocumentImportAccessContext access() {

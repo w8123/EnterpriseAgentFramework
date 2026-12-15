@@ -59,12 +59,19 @@ public final class RuntimePythonCodeSandbox {
             "SAFE_MODULES = {",
             "  'json','math','re','datetime','collections','itertools','functools','statistics',",
             "  'decimal','fractions','random','hashlib','hmac','base64','string','textwrap',",
-            "  'uuid','copy','operator','heapq','bisect','typing','urllib.parse'",
+            "  'uuid','copy','heapq','bisect','typing','urllib.parse'",
             "}",
             "FORBIDDEN_NAMES = {",
             "  '__builtins__','__import__','__loader__','__spec__','eval','exec','compile',",
             "  'open','input','breakpoint','globals','locals','vars','getattr','setattr','delattr',",
             "  'memoryview','type','object'",
+            "}",
+            "FORBIDDEN_ATTRS = {",
+            "  'gi_frame','gi_code','gi_yieldfrom','cr_frame','cr_code','cr_await',",
+            "  'ag_frame','ag_code','ag_await','f_back','f_builtins','f_code',",
+            "  'f_globals','f_locals','f_trace','tb_frame','tb_next','co_consts',",
+            "  'co_code','co_names','co_varnames','func_globals','func_code',",
+            "  'func_closure','im_func','im_self','im_class','mro','subclasses'",
             "}",
             "def emit(obj):",
             "  sys.stdout.buffer.write(json.dumps(obj, ensure_ascii=False).encode('utf-8'))",
@@ -81,7 +88,7 @@ public final class RuntimePythonCodeSandbox {
             "      if node.level or mod not in SAFE_MODULES:",
             "        raise PermissionError('Disallowed import: ' + mod)",
             "    elif isinstance(node, ast.Attribute):",
-            "      if node.attr.startswith('__') and node.attr.endswith('__'):",
+            "      if node.attr.startswith('_') or node.attr in FORBIDDEN_ATTRS:",
             "        raise PermissionError('Disallowed attribute access: ' + node.attr)",
             "    elif isinstance(node, ast.Name):",
             "      if node.id in FORBIDDEN_NAMES:",
@@ -157,13 +164,18 @@ public final class RuntimePythonCodeSandbox {
             "main_runner()"
     );
 
-    public record Config(String mode, String executable, String httpUrl, int maxConcurrency) {
+    public record Config(String mode, String executable, String httpUrl, int maxConcurrency, String secret) {
         public Config {
             maxConcurrency = maxConcurrency <= 0 ? DEFAULT_MAX_CONCURRENCY : maxConcurrency;
+            secret = secret == null ? "" : secret.trim();
+        }
+
+        public Config(String mode, String executable, String httpUrl, int maxConcurrency) {
+            this(mode, executable, httpUrl, maxConcurrency, "");
         }
 
         public Config(String mode, String executable, String httpUrl) {
-            this(mode, executable, httpUrl, DEFAULT_MAX_CONCURRENCY);
+            this(mode, executable, httpUrl, DEFAULT_MAX_CONCURRENCY, "");
         }
 
         static Config fromEnvironment() {
@@ -183,13 +195,19 @@ public final class RuntimePythonCodeSandbox {
                     System.getProperty("reachai.workflow.python-sandbox.max-concurrency"),
                     System.getenv("REACHAI_WORKFLOW_PYTHON_SANDBOX_MAX_CONCURRENCY"),
                     String.valueOf(DEFAULT_MAX_CONCURRENCY));
+            String secret = firstNonBlank(
+                    System.getProperty("reachai.workflow.python-sandbox.secret"),
+                    System.getenv("REACHAI_WORKFLOW_PYTHON_SANDBOX_SECRET"),
+                    System.getenv("REACHAI_SKILL_SANDBOX_SECRET"),
+                    System.getenv("REACHAI_SANDBOX_SECRET"),
+                    "");
             int maxConcurrency = DEFAULT_MAX_CONCURRENCY;
             try {
                 maxConcurrency = Integer.parseInt(rawConcurrency);
             } catch (NumberFormatException ignored) {
                 // Keep default max concurrency.
             }
-            return new Config(mode, exec, url, maxConcurrency);
+            return new Config(mode, exec, url, maxConcurrency, secret);
         }
     }
 
@@ -230,12 +248,12 @@ public final class RuntimePythonCodeSandbox {
                     "当前环境已禁用 Python 代码沙箱");
         }
         if ("http".equalsIgnoreCase(cfg.mode()) && StringUtils.hasText(cfg.httpUrl())) {
-            return runViaHttpSidecar(cfg.httpUrl().trim(), code, inputJson, clampedTimeout);
+            return runViaHttpSidecar(cfg.httpUrl().trim(), cfg.secret(), code, inputJson, clampedTimeout);
         }
         return runViaSubprocess(cfg.executable(), code, inputJson, clampedTimeout);
     }
 
-    private static String runViaHttpSidecar(String url, String code, String inputJson, long timeoutMs) {
+    private static String runViaHttpSidecar(String url, String secret, String code, String inputJson, long timeoutMs) {
         try {
             Object parsedInputs = StringUtils.hasText(inputJson)
                     ? JSON.readValue(inputJson, Object.class)
@@ -244,15 +262,20 @@ public final class RuntimePythonCodeSandbox {
             body.put("code", code);
             body.put("inputs", parsedInputs);
             body.put("timeoutMs", timeoutMs);
-            String payload = JSON.writeValueAsString(body);
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
+            byte[] payloadBytes = JSON.writeValueAsBytes(body);
+            URI targetUri = URI.create(url);
+            HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
+                    .uri(targetUri)
                     .timeout(Duration.ofMillis(timeoutMs + 1_500L))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
-                    .build();
+                    .header("Content-Type", "application/json; charset=utf-8")
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(payloadBytes));
+            if (StringUtils.hasText(secret)) {
+                com.enterprise.ai.runtime.sandbox.SandboxHmacSigner
+                        .sign(secret, "POST", targetUri.getRawPath(), payloadBytes)
+                        .forEach(requestBuilder::header);
+            }
             HttpResponse<String> response = SHARED_HTTP_CLIENT.send(
-                    request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    requestBuilder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw new RuntimeCodeSandbox.CodeFailure("RUNTIME_GRAPH_CODE_PYTHON_UNAVAILABLE",
                         "Python 沙箱服务返回异常状态：" + response.statusCode());

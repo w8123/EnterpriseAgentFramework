@@ -72,7 +72,7 @@ final class RegistryClient
             // Persist before sending: a lost response or crash must never replay a one-time token.
             $this->store->markEnrollmentStarted();
         }
-        $response = $this->post('/api/registry/projects/register', [
+        $registerBody = [
             'projectCode' => $this->options->projectCode,
             'name' => $this->options->projectName !== '' ? $this->options->projectName : $this->options->projectCode,
             'environment' => $this->options->environment,
@@ -80,7 +80,11 @@ final class RegistryClient
             'baseUrl' => $this->options->baseUrl,
             'contextPath' => $this->options->contextPath,
             'appKey' => $credentials !== null ? $credentials->appKey() : null,
-        ], $enrollment);
+        ];
+        if ($this->options->allowedOrigins !== []) {
+            $registerBody['allowedOrigins'] = array_values($this->options->allowedOrigins);
+        }
+        $response = $this->post('/api/registry/projects/register', $registerBody, $enrollment);
         $data = self::payload($response);
         if (!is_array($data) || ($data['projectCode'] ?? null) !== $this->options->projectCode) {
             throw new ReachAIException('registration project mismatch or incomplete response');

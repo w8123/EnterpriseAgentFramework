@@ -1,6 +1,9 @@
 package com.enterprise.ai.internal;
 
 import com.enterprise.ai.common.dto.ApiResult;
+import com.enterprise.ai.common.knowledge.ProjectKnowledgeBinding;
+import com.enterprise.ai.domain.dto.RetrievalTestResponse;
+import com.enterprise.ai.repository.KnowledgeBaseRepository;
 import com.enterprise.ai.retrieval.KnowledgeMetadataFilter;
 import com.enterprise.ai.retrieval.KnowledgeRetrievalCore;
 import com.enterprise.ai.retrieval.KnowledgeRetrievalCoreRequest;
@@ -8,8 +11,6 @@ import com.enterprise.ai.retrieval.KnowledgeRetrievalCoreResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
-import com.enterprise.ai.common.knowledge.ProjectKnowledgeBinding;
-import com.enterprise.ai.repository.KnowledgeBaseRepository;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -25,7 +26,7 @@ import java.util.Set;
 
 /**
  * Internal retrieval API for Runtime Workflow KNOWLEDGE_RETRIEVAL nodes.
- * Calls {@link KnowledgeRetrievalCore} with Runtime DTOs — never RetrievalTestRequest/retrievalTest.
+ * Guarded by KnowledgeInternalAuthFilter (CALLER_RUNTIME / WORKFLOW_KNOWLEDGE_RETRIEVAL).
  */
 @RestController
 @RequestMapping("/internal/knowledge")
@@ -48,6 +49,8 @@ public class KnowledgeRetrievalInternalController {
             "scoreFilteredCandidateCount",
             "topKTruncatedCandidateCount",
             "returnedCandidateCount",
+            "queryVariantCount",
+            "contextWindowChunks",
             "retrievalStageMs",
             "rerankStageMs",
             "totalCostMs");
@@ -61,20 +64,16 @@ public class KnowledgeRetrievalInternalController {
         this.bases = bases;
     }
 
-    public KnowledgeRetrievalInternalController(KnowledgeRetrievalCore core) { this(core, null); }
+    public KnowledgeRetrievalInternalController(KnowledgeRetrievalCore core) {
+        this(core, null);
+    }
 
     @PostMapping("/retrieval/query")
     public ApiResult<RetrievalData> retrieve(@Valid @RequestBody RetrievalRequest request) {
         String userId = StringUtils.hasText(request.userId()) ? request.userId().trim() : null;
-        String identityDomain = StringUtils.hasText(request.identityDomain())
-                ? request.identityDomain().trim().toUpperCase(Locale.ROOT) : null;
-        // Only a verified PLATFORM identity domain may resolve platform-scoped file ACL grants.
-        // Bare runtime user IDs or external business-project domains remain fail-closed (ALL_CALLERS only).
-        String aclUserId = ("PLATFORM".equals(identityDomain) && userId != null) ? userId : null;
         String traceId = StringUtils.hasText(request.traceId()) && request.traceId().trim().length() <= 128
                 ? request.traceId().trim() : null;
 
-        // Unset node values fall back to the knowledge base's own retrieval settings inside the engine.
         Integer requestedTopK = request.topK() == null ? null : Math.max(1, Math.min(MAX_TOP_K, request.topK()));
         int topK = requestedTopK == null ? MAX_TOP_K : requestedTopK;
         String requestedSearchMode = StringUtils.hasText(request.searchMode()) ? normalizeSearchMode(request.searchMode()) : null;
@@ -83,52 +82,53 @@ public class KnowledgeRetrievalInternalController {
         var coreRequest = KnowledgeRetrievalCoreRequest.builder()
                 .query(request.query().trim())
                 .knowledgeBaseCodes(request.knowledgeBaseCodes())
-                .userId(aclUserId)
-                .auditUserId(userId)
+                .userId(userId)
                 .topK(requestedTopK)
                 .scoreThreshold(request.similarityThreshold())
                 .searchMode(requestedSearchMode)
                 .rerankEnabled(rerankEnabled)
                 .recordHit(true)
-                // Identity-less runs (evaluation, Studio trial) are tests, not real conversations.
                 .hitSource(userId == null ? "CONSOLE" : "RUNTIME")
                 .traceId(traceId)
                 .metadataFilters(sanitizeMetadataFilters(request.metadataFilters()))
                 .metadataFilterLogic(normalizeFilterLogic(request.metadataFilterLogic()))
+                .queries(request.queries())
+                .contextWindowChunks(request.contextWindowChunks())
                 .build();
+
         KnowledgeRetrievalCoreResponse response;
         if (request.sdkKnowledgeBindings() == null) {
             response = knowledgeRetrievalCore.retrieve(coreRequest);
         } else {
             Set<Long> allowed = requireBoundBases(request);
-            response = knowledgeRetrievalCore.retrieveOpenBases(coreRequest, allowed);
+            response = knowledgeRetrievalCore.retrievePinnedBases(coreRequest, allowed);
             requireBoundBases(request);
         }
-        // A failed base can make an empty or partial result look authoritative. Do not
-        // turn an infrastructure failure into NO_EVIDENCE or release partial answers.
         if (response == null || response.getDiagnostics() != null
                 && response.getDiagnostics().get("failedKnowledgeBaseCount") instanceof Number failed
                 && failed.longValue() > 0) {
             return ApiResult.fail("知识检索暂时不可用，请稍后重试");
         }
-        String searchMode = response != null && StringUtils.hasText(response.getSearchMode())
+        String searchMode = StringUtils.hasText(response.getSearchMode())
                 ? response.getSearchMode() : normalizeSearchMode(requestedSearchMode);
 
-        List<KnowledgeRetrievalCoreResponse.RetrievalItem> items = response == null || response.getItems() == null
+        List<RetrievalTestResponse.RetrievalItem> items = response.getItems() == null
                 ? List.of()
                 : response.getItems();
-        List<KnowledgeRetrievalCoreResponse.RetrievalItem> allowedItems = items.stream()
-                .filter(item -> item != null)
-                .filter(item -> StringUtils.hasText(item.getFileId()))
+        List<RetrievalTestResponse.RetrievalItem> allowedItems = items.stream()
+                .filter(item -> item != null && StringUtils.hasText(item.getFileId()))
                 .toList();
         List<RetrievalHit> hits = new ArrayList<>();
         int totalContent = 0;
         int contentTruncatedCount = 0;
         int budgetOmittedHitCount = 0;
         boolean contentBudgetExhausted = false;
+        boolean useParentContext = request.contextWindowChunks() != null && request.contextWindowChunks() > 0;
         for (int index = 0; index < allowedItems.size(); index++) {
-            KnowledgeRetrievalCoreResponse.RetrievalItem item = allowedItems.get(index);
-            String content = item.getContent() == null ? "" : item.getContent();
+            RetrievalTestResponse.RetrievalItem item = allowedItems.get(index);
+            boolean parentExpanded = useParentContext && StringUtils.hasText(item.getParentContext());
+            String rawContent = parentExpanded ? item.getParentContext() : item.getContent();
+            String content = rawContent == null ? "" : rawContent;
             boolean contentTruncated = false;
             if (content.length() > MAX_CONTENT_CHARS) {
                 content = content.substring(0, MAX_CONTENT_CHARS);
@@ -161,6 +161,9 @@ public class KnowledgeRetrievalInternalController {
             }
             metadata.put("searchMode", searchMode);
             metadata.put("rerankApplied", !Boolean.FALSE.equals(rerankEnabled) && item.getRerankScore() != null);
+            if (parentExpanded) {
+                metadata.put("parentContextExpanded", true);
+            }
             hits.add(new RetrievalHit(
                     item.getChunkId(),
                     item.getChunkId(),
@@ -176,7 +179,7 @@ public class KnowledgeRetrievalInternalController {
         }
         boolean empty = hits.isEmpty();
         Map<String, Object> diagnostics = contentDiagnostics(
-                response == null ? Map.of() : response.getDiagnostics(),
+                response.getDiagnostics(),
                 hits.size(),
                 totalContent,
                 contentTruncatedCount,
@@ -233,16 +236,22 @@ public class KnowledgeRetrievalInternalController {
         for (int i = 0; i < pins.size(); i++) {
             var pin = pins.get(i);
             if (pin == null || pin.baseId() <= 0 || !StringUtils.hasText(pin.projectCode())
-                    || !request.knowledgeBaseCodes().get(i).equals(pin.code())) throw new IllegalArgumentException("Invalid SDK knowledge binding");
+                    || !request.knowledgeBaseCodes().get(i).equals(pin.code())) {
+                throw new IllegalArgumentException("Invalid SDK knowledge binding");
+            }
             var base = ProjectKnowledgeSearchController.requireReadable(bases.selectById(pin.baseId()), pin.projectCode(), pin.workspaceId());
-            if (!pin.code().equals(base.getCode())) throw new IllegalArgumentException("SDK knowledge binding has changed");
+            if (!pin.code().equals(base.getCode())) {
+                throw new IllegalArgumentException("SDK knowledge binding has changed");
+            }
             ids.add(pin.baseId());
         }
         return ids;
     }
 
     private static List<KnowledgeMetadataFilter> sanitizeMetadataFilters(List<KnowledgeMetadataFilter> raw) {
-        if (raw == null || raw.isEmpty()) return null;
+        if (raw == null || raw.isEmpty()) {
+            return null;
+        }
         List<KnowledgeMetadataFilter> clean = raw.stream()
                 .filter(f -> f != null && StringUtils.hasText(f.field()))
                 .limit(KnowledgeMetadataFilter.MAX_FILTERS)
@@ -266,31 +275,42 @@ public class KnowledgeRetrievalInternalController {
             List<ProjectKnowledgeBinding> sdkKnowledgeBindings,
             List<KnowledgeMetadataFilter> metadataFilters,
             String metadataFilterLogic,
-            String identityDomain
+            String identityDomain,
+            List<String> queries,
+            Integer contextWindowChunks
     ) {
+        public RetrievalRequest(String query, List<String> knowledgeBaseCodes, String userId, Integer topK,
+                                Float similarityThreshold, String searchMode, Boolean rerankEnabled, String traceId,
+                                List<ProjectKnowledgeBinding> sdkKnowledgeBindings,
+                                List<KnowledgeMetadataFilter> metadataFilters,
+                                String metadataFilterLogic,
+                                String identityDomain) {
+            this(query, knowledgeBaseCodes, userId, topK, similarityThreshold, searchMode, rerankEnabled, traceId,
+                    sdkKnowledgeBindings, metadataFilters, metadataFilterLogic, identityDomain, null, null);
+        }
         public RetrievalRequest(String query, List<String> knowledgeBaseCodes, String userId, Integer topK,
                                 Float similarityThreshold, String searchMode, Boolean rerankEnabled, String traceId,
                                 List<ProjectKnowledgeBinding> sdkKnowledgeBindings,
                                 List<KnowledgeMetadataFilter> metadataFilters,
                                 String metadataFilterLogic) {
             this(query, knowledgeBaseCodes, userId, topK, similarityThreshold, searchMode, rerankEnabled, traceId,
-                    sdkKnowledgeBindings, metadataFilters, metadataFilterLogic, null);
+                    sdkKnowledgeBindings, metadataFilters, metadataFilterLogic, null, null, null);
         }
         public RetrievalRequest(String query, List<String> knowledgeBaseCodes, String userId, Integer topK,
                                 Float similarityThreshold, String searchMode, Boolean rerankEnabled, String traceId,
                                 List<ProjectKnowledgeBinding> sdkKnowledgeBindings) {
             this(query, knowledgeBaseCodes, userId, topK, similarityThreshold, searchMode, rerankEnabled, traceId,
-                    sdkKnowledgeBindings, null, null, null);
+                    sdkKnowledgeBindings, null, null, null, null, null);
         }
         public RetrievalRequest(String query, List<String> knowledgeBaseCodes, String userId, Integer topK,
                                 Float similarityThreshold, String searchMode, Boolean rerankEnabled, String traceId) {
             this(query, knowledgeBaseCodes, userId, topK, similarityThreshold, searchMode, rerankEnabled, traceId,
-                    null, null, null, null);
+                    null, null, null, null, null, null);
         }
         public RetrievalRequest(String query, List<String> knowledgeBaseCodes, String userId, Integer topK,
                                 Float similarityThreshold, String searchMode, Boolean rerankEnabled) {
             this(query, knowledgeBaseCodes, userId, topK, similarityThreshold, searchMode, rerankEnabled, null,
-                    null, null, null, null);
+                    null, null, null, null, null, null);
         }
     }
 

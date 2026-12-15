@@ -194,12 +194,37 @@ public final class WorkflowInteractionNodeHandler {
                                               Map<String, Object> resume) {
         Map<String, Object> values = extractValues(resume);
         return switch (type) {
-            case COLLECT_INPUT, REVIEW_EDIT -> validateCollect(config, values);
+            case COLLECT_INPUT -> validateCollect(config, values);
+            case REVIEW_EDIT -> validateReviewEdit(config, action, values);
             case USER_CHOICE -> validateChoice(config, values, action);
             case CONFIRM_ACTION -> validateConfirm(action, values);
             case CUSTOM -> validateCollect(config, values);
             case PRESENT_OUTPUT -> ValidationOutcome.ok(values, "continue");
         };
+    }
+
+    private static ValidationOutcome validateReviewEdit(Map<String, Object> config,
+                                                        String action,
+                                                        Map<String, Object> values) {
+        String normalizedAction = firstText(action, "submit").toLowerCase(Locale.ROOT);
+        if ("reject".equals(normalizedAction) || "deny".equals(normalizedAction) || "rejected".equals(normalizedAction)) {
+            Map<String, Object> rejectedValues = new LinkedHashMap<>(values);
+            rejectedValues.put("action", "reject");
+            rejectedValues.put("confirmed", false);
+            rejectedValues.put("rejected", true);
+            return ValidationOutcome.ok(rejectedValues, "reject");
+        }
+        if (!Set.of("submit", "confirm", "approve", "approved", "save").contains(normalizedAction)) {
+            return ValidationOutcome.fail(List.of("review_edit action must be submit/confirm/reject/cancel"));
+        }
+        ValidationOutcome checked = validateCollect(config, values);
+        if (!checked.ok()) {
+            return checked;
+        }
+        Map<String, Object> approvedValues = new LinkedHashMap<>(checked.values());
+        approvedValues.put("confirmed", true);
+        approvedValues.put("edited", true);
+        return ValidationOutcome.ok(approvedValues, "submit");
     }
 
     private static ValidationOutcome validateCollect(Map<String, Object> config, Map<String, Object> values) {

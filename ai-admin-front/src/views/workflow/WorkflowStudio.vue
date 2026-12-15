@@ -287,6 +287,8 @@
         :debug-result="nodeDebugResult"
         :trace="selectedNodeTrace"
         :can-read-published-runs="canReadPublishedRuns"
+        :state-reducers="workflowStateReducers"
+        @update:state-reducers="(val) => applyWorkflowStateReducers(val, true)"
         @mark-dirty="markCanvasDirty"
         @edge-condition-change="syncSelectedEdgeLabel"
         @delete-node="deleteSelectedNode"
@@ -494,6 +496,7 @@
       :variable-overrides="debugVariableOverrides"
       :pinnable-nodes="debugPinnableNodes"
       :can-read-only-trial="hasReadOnlyTrialTarget"
+      :project-code="studio?.projectCode || null"
       :run-batch-row="runDebugBatchRow"
       @run-published="handleRunPublishedDebug"
       @load-trace-replay="handleLoadTraceReplay()"
@@ -582,9 +585,11 @@
       v-model="envDialogOpen"
       :env="workflowEnv"
       :conversation-variables="workflowConversationVariables"
+      :state-reducers="workflowStateReducers"
       :read-only="studioReadOnly"
       @apply="applyWorkflowEnv"
       @apply-conversation-variables="applyWorkflowConversationVariables"
+      @apply-state-reducers="(val) => applyWorkflowStateReducers(val, false)"
     />
     <WorkflowStudioExternalApiDrawer
       v-model:open="externalApiDrawerOpen"
@@ -738,6 +743,12 @@ import {
 import { useWorkflowStudioEvalLink } from '@/views/workflow/composables/useWorkflowStudioEvalLink'
 import { useWorkflowStudioHistory } from '@/views/workflow/composables/useWorkflowStudioHistory'
 import { useWorkflowStudioResources } from '@/views/workflow/composables/useWorkflowStudioResources'
+import { useSandboxOptions } from '@/composables/useSandboxOptions'
+import {
+  evaluateSandboxSelection,
+  inferScriptRuntimeFromPath,
+  parseSkillSandboxContract,
+} from '@/utils/sandboxConsumer'
 import {
   useWorkflowStudioGraphAnalysis,
   type GraphLintItem,
@@ -1115,11 +1126,30 @@ const {
 })
 
 
+const studioSandboxOptions = useSandboxOptions({ immediate: false })
+
+const hasSandboxConsumerNodes = computed(() =>
+  nodes.value.some((node) =>
+    node.data.kind === 'skill'
+    || (node.data.kind === 'code' && node.data.codeConfig?.executionMode === 'SANDBOX'),
+  ),
+)
+
+watch(
+  hasSandboxConsumerNodes,
+  (active) => {
+    if (active && !studioSandboxOptions.options.value && !studioSandboxOptions.loading.value) {
+      void studioSandboxOptions.reload()
+    }
+  },
+  { immediate: true },
+)
+
 // Every node kind renders through StudioNodeCard; VueFlow still needs one slot per node type.
 const studioCanvasNodeKinds: CanvasNodeKind[] = [
   'start', 'end', 'userInput', 'interaction', 'pageAction', 'llm', 'tool', 'knowledge', 'condition',
   'variable', 'template', 'parameter', 'http', 'answer', 'code', 'classifier', 'aggregate', 'approval',
-  'loop', 'parallel', 'listOperator', 'subWorkflow', 'knowledgeWrite', 'documentExtract', 'mcp',
+  'loop', 'parallel', 'listOperator', 'subWorkflow', 'knowledgeWrite', 'fileInput', 'fileOutput', 'documentExtract', 'mcp', 'skill',
 ]
 const loopBodyOwners = computed<Record<string, string>>(() => {
   const owners: Record<string, string> = {}
@@ -1196,10 +1226,78 @@ const {
   firstPanelValidationMessage,
 } = useWorkflowStudioPanelValidation()
 
+function firstSandboxBlockingMessage(): string | null {
+  for (const node of nodes.value) {
+    const label = node.data.label || node.id
+    if (node.data.kind === 'code') {
+      const cfg = node.data.codeConfig
+      if (cfg?.executionMode === 'SANDBOX' && (cfg.language === 'javascript' || cfg.language === 'python')) {
+        const evalRes = evaluateSandboxSelection({
+          options: studioSandboxOptions.options.value,
+          loading: studioSandboxOptions.loading.value,
+          loadError: studioSandboxOptions.errorMessage.value,
+          environmentId: cfg.environmentId,
+          executionEnabled: true,
+          requiredLanguages: [cfg.language === 'python' ? 'python' : 'node'],
+          requiresDynamicCode: true,
+        })
+        if (evalRes.blocking) {
+          return `节点 ${label}: ${evalRes.title}`
+        }
+      }
+    } else if (node.data.kind === 'skill') {
+      const cfg = node.data.skillConfig
+      const parsed = node.data.skillMeta
+        ? parseSkillSandboxContract({
+            packageManifest: node.data.skillMeta.packageManifest ?? null,
+            hasScripts: Boolean(node.data.skillMeta.hasScripts),
+          })
+        : null
+      const envId = (cfg?.environmentId || '').trim()
+      const needsSandbox = cfg?.mode === 'SCRIPT' || Boolean(parsed?.hasExecutableScripts) || Boolean(envId)
+      if (needsSandbox) {
+        const requiredLangs: string[] = []
+        if (cfg?.mode === 'SCRIPT' && cfg.scriptPath) {
+          const directRt = inferScriptRuntimeFromPath(cfg.scriptPath)
+          if (directRt) requiredLangs.push(directRt)
+        }
+        if (!requiredLangs.length && parsed?.inferredRuntimes.length) {
+          requiredLangs.push(...parsed.inferredRuntimes)
+        }
+        const identities = node.data.skillMeta?.publisher && node.data.skillMeta?.name
+          ? [`${node.data.skillMeta.publisher}/${node.data.skillMeta.name}`]
+          : []
+        const evalRes = evaluateSandboxSelection({
+          options: studioSandboxOptions.options.value,
+          loading: studioSandboxOptions.loading.value,
+          loadError: studioSandboxOptions.errorMessage.value,
+          environmentId: envId,
+          executionEnabled: true,
+          requiredLanguages: requiredLangs,
+          requiredComponents: parsed?.required || [],
+          skillIdentities: identities,
+          requiresDynamicCode: false,
+        })
+        if (evalRes.blocking) {
+          return `节点 ${label}: ${evalRes.title}`
+        }
+      }
+    }
+  }
+  return null
+}
+
 function ensurePanelValidationClear() {
-  if (!hasPanelValidationErrors.value) return true
-  ElMessage.error(firstPanelValidationMessage() || '节点配置存在未修正错误，请先修复后再保存/发布/应用')
-  return false
+  if (hasPanelValidationErrors.value) {
+    ElMessage.error(firstPanelValidationMessage() || '节点配置存在未修正错误，请先修复后再保存/发布/应用')
+    return false
+  }
+  const sandboxBlock = firstSandboxBlockingMessage()
+  if (sandboxBlock) {
+    ElMessage.error(sandboxBlock)
+    return false
+  }
+  return true
 }
 
 const {
@@ -1400,7 +1498,7 @@ const variablePreview = computed(() => {
       outputSchema: n.data.outputSchema || {},
       inputFields: n.data.userInputConfig?.fields || [],
       interactionFields: n.data.interactionConfig?.fields || [],
-      inputMapping: n.data.toolConfig?.inputMapping || n.data.mcpConfig?.inputMapping || n.data.inputMapping || {},
+      inputMapping: n.data.toolConfig?.inputMapping || n.data.mcpConfig?.inputMapping || n.data.skillConfig?.inputs || n.data.inputMapping || {},
       outputs: n.data.outputs || [],
       assignments: n.data.assignments || {},
       parameters: n.data.parameterConfig?.fields || [],
@@ -1493,6 +1591,9 @@ const {
   nodes,
   edges,
   workflowInputSchemaJson: computed(() => studio.value?.inputSchemaJson ?? null),
+  sandboxOptions: studioSandboxOptions.options,
+  sandboxOptionsLoading: studioSandboxOptions.loading,
+  sandboxOptionsError: studioSandboxOptions.errorMessage,
   decorateWorkflowNode,
   markCanvasDirty,
   syncJsonFromCanvas,
@@ -1743,6 +1844,7 @@ const {
     return node ? node.position : null
   },
   parseOptionalObject,
+  ensurePanelValidationClear,
 })
 
 // After a full debug run, the node test box starts from that run's data unless the author already edited it.
@@ -2929,8 +3031,11 @@ function normalizeCanvasKind(type: string): CanvasNodeKind {
   if (upper === 'LIST_OPERATOR') return 'listOperator'
   if (upper === 'SUB_WORKFLOW') return 'subWorkflow'
   if (upper === 'KNOWLEDGE_WRITE') return 'knowledgeWrite'
+  if (upper === 'FILE_INPUT') return 'fileInput'
+  if (upper === 'FILE_OUTPUT') return 'fileOutput'
   if (upper === 'DOCUMENT_EXTRACT') return 'documentExtract'
   if (upper === 'MCP_CALL') return 'mcp'
+  if (upper === 'SKILL') return 'skill'
   const allowed: CanvasNodeKind[] = [
     'start',
     'end',
@@ -2955,8 +3060,11 @@ function normalizeCanvasKind(type: string): CanvasNodeKind {
     'listOperator',
     'subWorkflow',
     'knowledgeWrite',
+    'fileInput',
+    'fileOutput',
     'documentExtract',
     'mcp',
+    'skill',
   ]
   if (!allowed.includes(normalized as CanvasNodeKind)) {
     throw new Error(`Canvas node kind must use a canonical value: ${type}`)
@@ -3181,6 +3289,50 @@ function applyWorkflowConversationVariables(variables: WorkflowConversationVaria
   markCanvasDirty()
   visualDirty.value = true
   ElMessage.success('对话变量已更新，保存后生效')
+}
+
+const workflowStateReducers = computed<Record<string, string>>(() => {
+  try {
+    const parsed = JSON.parse(graphSpecJson.value || '{}') as { stateSchema?: { reducers?: unknown } }
+    const raw = parsed?.stateSchema?.reducers
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    return Object.fromEntries(
+      Object.entries(raw as Record<string, unknown>)
+        .filter(([k, v]) => Boolean(k?.trim()) && typeof v === 'string' && Boolean(v.trim()))
+        .map(([k, v]) => [k.trim(), String(v).trim().toLowerCase()]),
+    )
+  } catch {
+    return {}
+  }
+})
+
+function applyWorkflowStateReducers(reducers: Record<string, string>, silent = false) {
+  let parsed: Record<string, unknown>
+  try {
+    parsed = JSON.parse(graphSpecJson.value || '{}')
+  } catch {
+    ElMessage.error('Workflow 源码格式不正确，无法保存状态归约策略')
+    return
+  }
+  const priorSchema = parsed.stateSchema && typeof parsed.stateSchema === 'object' && !Array.isArray(parsed.stateSchema)
+    ? { ...(parsed.stateSchema as Record<string, unknown>) }
+    : {}
+  if (Object.keys(reducers).length > 0) {
+    priorSchema.reducers = reducers
+  } else {
+    delete priorSchema.reducers
+  }
+  if (Object.keys(priorSchema).length > 0) {
+    parsed.stateSchema = priorSchema
+  } else {
+    delete parsed.stateSchema
+  }
+  graphSpecJson.value = formatJson(JSON.stringify(parsed))
+  markCanvasDirty()
+  visualDirty.value = true
+  if (!silent) {
+    ElMessage.success('状态归约策略已更新，保存后生效')
+  }
 }
 
 async function handleRollbackSuccess() {

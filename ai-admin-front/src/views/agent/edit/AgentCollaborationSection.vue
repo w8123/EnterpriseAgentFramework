@@ -1,6 +1,6 @@
 <template>
   <WorkbenchPanel
-    v-show="isNew || activeConfigSection === 'remote'"
+    v-show="activeConfigSection === 'remote'"
     id="agent-config-remote"
     class="a2a-bindings-panel"
     title="Agent 协作"
@@ -17,11 +17,85 @@
       title="请先保存当前 Agent，再添加协作 Agent。"
       source="backdrop"
     />
-    <div v-else-if="!remoteAgentBindings.length" class="capability-empty-state">
-      <span class="capability-empty-state__icon is-collaboration"><el-icon><Connection /></el-icon></span>
-      <strong>暂未添加 Agent</strong>
-    </div>
-    <div v-else class="config-asset-list">
+    <template v-else>
+      <section class="same-project-handoff-box">
+        <header class="same-project-handoff-box__head">
+          <div>
+            <strong>同项目轻量移交（Same-Project Handoff）</strong>
+            <p>无需建立外部 A2A 身份与网络凭证，直接把子任务移交给同一业务系统下已发布的专业 Agent（自动透传当前员工身份，最大深度 3 层防环）。</p>
+          </div>
+          <span class="asset-pill is-info">进程内移交</span>
+        </header>
+
+        <div class="same-project-handoff-picker">
+          <el-select
+            v-model="handoffDraft.agentCode"
+            filterable
+            allow-create
+            default-first-option
+            clearable
+            :loading="sameProjectAgentsLoading"
+            placeholder="选择或输入同项目目标 Agent 编码（keySlug / sourceCode）"
+            class="handoff-select"
+            @visible-change="(open: boolean) => { if (open) loadSameProjectAgents() }"
+          >
+            <el-option
+              v-for="candidate in sameProjectAgents"
+              :key="candidate.id"
+              :label="`${candidate.name} · ${candidate.sourceCode || candidate.keySlug}`"
+              :value="candidate.sourceCode || candidate.keySlug"
+            />
+          </el-select>
+          <el-input
+            v-model="handoffDraft.description"
+            placeholder="选填：何时把任务移交给该专家 Agent"
+            class="handoff-desc-input"
+          />
+          <el-button
+            type="primary"
+            plain
+            :disabled="!handoffDraft.agentCode.trim()"
+            @click="addSameProjectHandoff"
+          >
+            添加移交
+          </el-button>
+        </div>
+
+        <div v-if="handoffAgents.length" class="config-asset-list handoff-list">
+          <article
+            v-for="(item, idx) in handoffAgents"
+            :key="item.agentCode"
+            class="config-asset-card is-collaboration"
+          >
+            <header class="config-asset-card__header">
+              <span class="config-asset-card__icon is-collaboration"><el-icon><Connection /></el-icon></span>
+              <div class="config-asset-card__copy">
+                <div class="config-asset-card__title">
+                  <strong>{{ item.agentCode }}</strong>
+                </div>
+                <p>{{ item.description || '按需移交同项目专业子任务并汇总返回' }}</p>
+                <div class="config-asset-card__tags">
+                  <span class="asset-pill is-info">同项目移交</span>
+                  <span class="asset-pill">工具名 handoff_to_{{ item.agentCode.toLowerCase().replace(/[^a-z0-9_]/g, '_') }}</span>
+                </div>
+              </div>
+              <div class="config-asset-card__actions">
+                <el-button text type="danger" @click="removeSameProjectHandoff(idx)">移除</el-button>
+              </div>
+            </header>
+          </article>
+        </div>
+      </section>
+
+      <div class="external-a2a-divider">
+        <strong>跨项目 / 外部可信 Agent（A2A 协议）</strong>
+      </div>
+
+      <div v-if="!remoteAgentBindings.length" class="capability-empty-state">
+        <span class="capability-empty-state__icon is-collaboration"><el-icon><Connection /></el-icon></span>
+        <strong>暂未添加 Agent</strong>
+      </div>
+      <div v-else class="config-asset-list">
       <article v-for="(row, index) in remoteAgentBindings" :key="row.remoteAgentRevisionId" class="config-asset-card is-collaboration">
         <header class="config-asset-card__header">
           <span class="config-asset-card__icon is-collaboration"><el-icon><Connection /></el-icon></span>
@@ -59,6 +133,7 @@
         </details>
       </article>
     </div>
+    </template>
   </WorkbenchPanel>
 
   <AppDialog
@@ -219,6 +294,13 @@ const {
   removeA2aBinding,
   moveA2aBinding,
   a2aSkillLabel,
+  handoffAgents,
+  sameProjectAgents,
+  sameProjectAgentsLoading,
+  handoffDraft,
+  loadSameProjectAgents,
+  addSameProjectHandoff,
+  removeSameProjectHandoff,
 } = useAgentEditorContext()
 </script>
 
@@ -267,6 +349,55 @@ const {
 .config-asset-list {
   display: grid;
   gap: 12px;
+}
+
+.same-project-handoff-box {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  margin-bottom: 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--surface-glass-inset);
+}
+
+.same-project-handoff-box__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+
+  strong {
+    display: block;
+    font-size: 13.5px;
+    color: var(--text-primary);
+  }
+
+  p {
+    margin: 4px 0 0;
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+  }
+}
+
+.same-project-handoff-picker {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.1fr) minmax(200px, 1.3fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.external-a2a-divider {
+  margin: 4px 0 10px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 820px) {
+  .same-project-handoff-picker {
+    grid-template-columns: 1fr;
+  }
 }
 
 .config-asset-card {

@@ -11,6 +11,8 @@ import type {
   LoopNodeConfig,
   PageActionNodeConfig,
   ParameterNodeConfig,
+  SkillNodeConfig,
+  SkillNodeMeta,
   ToolNodeConfig,
   UserInputNodeConfig,
 } from '@/types/studio'
@@ -91,6 +93,66 @@ function normalizeInteractionActions(raw: unknown): InteractionNodeConfig['actio
     .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item))
     .map((item) => ({ ...item }))
   return actions.length ? actions : undefined
+}
+
+function positiveIntValue(raw: unknown): number | undefined {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw > 0 ? raw : undefined
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!/^[1-9]\d{0,15}$/.test(trimmed)) return undefined
+    const parsed = Number(trimmed)
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
+  }
+  return undefined
+}
+
+function normalizeSkillIterationsValue(raw: unknown): number {
+  if (raw == null || (typeof raw === 'string' && !raw.trim())) return 4
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed)) return 4
+  return Math.max(1, Math.min(6, Math.round(parsed)))
+}
+
+function normalizeSkillScriptPath(raw: unknown): string {
+  let trimmed = stringValue(raw).trim()
+  while (trimmed.startsWith('./')) {
+    trimmed = trimmed.slice(2)
+  }
+  return trimmed
+}
+
+function extractSnapshotMeta(rawSnapshot: unknown): SkillNodeMeta | undefined {
+  if (!rawSnapshot || typeof rawSnapshot !== 'object' || Array.isArray(rawSnapshot)) return undefined
+  const snap = rawSnapshot as Record<string, unknown>
+  let packageManifest: Record<string, unknown> | null = null
+  if (typeof snap.packageManifestJson === 'string' && snap.packageManifestJson.trim()) {
+    try {
+      const parsed = JSON.parse(snap.packageManifestJson)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        packageManifest = parsed as Record<string, unknown>
+      }
+    } catch {
+      packageManifest = null
+    }
+  } else if (snap.packageManifest && typeof snap.packageManifest === 'object' && !Array.isArray(snap.packageManifest)) {
+    packageManifest = snap.packageManifest as Record<string, unknown>
+  }
+  const publisher = stringValue(snap.publisher).trim()
+  const name = stringValue(snap.name).trim()
+  const displayName = stringValue(snap.displayName).trim()
+  const version = stringValue(snap.version).trim()
+  const hasScripts = snap.hasScripts === true || String(snap.hasScripts).toLowerCase() === 'true'
+  if (!publisher && !name && !displayName && !version && !packageManifest) return undefined
+  return {
+    ...(publisher ? { publisher } : {}),
+    ...(name ? { name } : {}),
+    ...(displayName ? { displayName } : {}),
+    ...(version ? { version } : {}),
+    hasScripts,
+    packageManifest,
+  }
 }
 
 /** Restores Studio node configuration from GraphSpec, including legacy fields. */
@@ -198,6 +260,9 @@ export function graphConfigToNodeData(
     const merged = { ...nested, ...config }
     const systemPrompt = firstNonEmptyText(merged.systemPrompt, merged.prompt, def.systemPrompt)
     const userPrompt = firstNonEmptyText(merged.userPrompt, '{{ input }}')
+    const rawRepairRetries = merged.schemaRepairRetries
+    const hasRepairRetries = rawRepairRetries !== undefined && rawRepairRetries !== null && rawRepairRetries !== ''
+      && Number.isFinite(Number(rawRepairRetries))
     return {
       ...common,
       llmConfig: {
@@ -210,6 +275,9 @@ export function graphConfigToNodeData(
         outputFormat: stringValue(merged.outputFormat) === 'json' ? 'json' : 'text',
         structuredOutput: merged.structuredOutput === true || stringValue(merged.outputFormat) === 'json',
         strictJsonSchema: merged.strictJsonSchema !== false,
+        ...(hasRepairRetries
+          ? { schemaRepairRetries: Math.max(0, Math.min(2, Math.round(Number(rawRepairRetries)))) }
+          : {}),
         outputSchema: schemaValue(merged.outputSchema),
         visionEnabled: merged.visionEnabled === true,
         visionInputs: arrayValue(merged.visionInputs),
@@ -359,6 +427,20 @@ export function graphConfigToNodeData(
     const scripted = isJs || isPy
     const language = isPy ? 'python' as const : (isJs ? 'javascript' as const : 'expression' as const)
     const timeout = numberValue(merged.timeoutMs, 0)
+    const rawExecMode = stringValue(merged.executionMode).trim().toUpperCase()
+    if (rawExecMode === 'MANAGED') {
+      return {
+        ...common,
+        codeConfig: {
+          language: 'javascript' as const, executionMode: 'MANAGED' as const,
+          executorProvider: stringValue(merged.executorProvider),
+          objective: stringValue(merged.objective),
+          outputs: { executionId: 'string', status: 'string', executorProvider: 'string' },
+        },
+      }
+    }
+    const executionMode = rawExecMode === 'SANDBOX' ? 'SANDBOX' as const : 'LIGHT' as const
+    const environmentId = stringValue(merged.environmentId).trim()
     return {
       ...common,
       codeConfig: {
@@ -366,7 +448,8 @@ export function graphConfigToNodeData(
         code: stringValue(merged.code),
         ...(scripted ? { inputs: stringRecord(merged.inputs) } : {}),
         outputs: stringRecord(merged.outputs),
-        ...(scripted && timeout > 0 ? { timeoutMs: timeout } : {}),
+        ...(scripted && executionMode === 'LIGHT' && timeout > 0 ? { timeoutMs: timeout } : {}),
+        ...(scripted || rawExecMode === 'SANDBOX' ? { executionMode, environmentId } : {}),
       },
     }
   }
@@ -423,6 +506,7 @@ export function graphConfigToNodeData(
         ...(versionId > 0 ? { versionId } : {}),
         ...(stringValue(merged.versionLabel) ? { versionLabel: stringValue(merged.versionLabel) } : {}),
         inputs: stringRecord(merged.inputs),
+        ...(merged.allowPause === true ? { allowPause: true } : {}),
       },
     }
   }
@@ -531,9 +615,20 @@ export function graphConfigToNodeData(
   if (kind === 'parallel') {
     const nested = objectRecordValue(config.parallelConfig)
     const merged = { ...nested, ...config }
+    const isDynamicMap = stringValue(merged.mode).trim().toUpperCase() === 'DYNAMIC_MAP'
     return {
       ...common,
       parallelConfig: normalizeParallelConfig({
+        ...(isDynamicMap
+          ? {
+              mode: 'DYNAMIC_MAP' as const,
+              itemsExpression: stringValue(merged.itemsExpression),
+              itemAlias: stringValue(merged.itemAlias) || 'item',
+              indexAlias: stringValue(merged.indexAlias) || 'index',
+              maxItems: numberValue(merged.maxItems, 32),
+              joinNodeId: stringValue(merged.joinNodeId),
+            }
+          : {}),
         maxConcurrency: numberValue(merged.maxConcurrency, 4),
         failureMode: stringValue(merged.failureMode) === 'CONTINUE' ? 'CONTINUE' : 'FAIL_FAST',
       }),
@@ -553,6 +648,16 @@ export function graphConfigToNodeData(
       },
     }
   }
+  if (kind === 'fileInput' || kind === 'fileOutput') {
+    const merged = mergeNestedConfig(config, 'fileConfig')
+    return {
+      ...common,
+      fileConfig: {
+        sourceExpression: stringValue(merged.sourceExpression) || (kind === 'fileInput' ? 'params.file' : 'lastOutput'),
+        ...(kind === 'fileOutput' ? { fileName: stringValue(merged.fileName) || 'report.txt' } : {}),
+      },
+    }
+  }
   if (kind === 'documentExtract') {
     const merged = mergeNestedConfig(config, 'documentExtractConfig')
     const maxChars = numberValue(merged.maxChars, 0)
@@ -569,6 +674,7 @@ export function graphConfigToNodeData(
   if (kind === 'mcp') {
     const nested = objectRecordValue(config.mcpConfig)
     const merged = { ...nested, ...config }
+    const retryAllowNonIdempotent = merged.retryAllowNonIdempotent === true || merged.retryAllowNonIdempotent === 'true'
     return {
       ...common,
       mcpConfig: {
@@ -579,7 +685,30 @@ export function graphConfigToNodeData(
         timeoutMs: numberValue(merged.timeoutMs, 30000),
         headers: stringRecord(merged.headers),
         inputMapping: stringRecord(merged.inputMapping),
+        retryAllowNonIdempotent,
       },
+    }
+  }
+  if (kind === 'skill') {
+    const merged = mergeNestedConfig(config, 'skillConfig')
+    const rawMode = stringValue(merged.mode).trim().toUpperCase()
+    const mode = rawMode === 'AI' ? 'AI' as const : 'SCRIPT' as const
+    const modelInstanceId = positiveIntValue(merged.modelInstanceId)
+    const skillMeta = extractSnapshotMeta(config.skillSnapshot)
+    return {
+      ...common,
+      skillConfig: {
+        skillId: positiveIntValue(merged.skillId) ?? 0,
+        skillVersionId: positiveIntValue(merged.skillVersionId) ?? 0,
+        mode,
+        scriptPath: normalizeSkillScriptPath(merged.scriptPath),
+        environmentId: stringValue(merged.environmentId).trim(),
+        inputs: stringRecord(merged.inputs),
+        prompt: stringValue(merged.prompt),
+        ...(modelInstanceId !== undefined ? { modelInstanceId } : {}),
+        maxIterations: normalizeSkillIterationsValue(merged.maxIterations),
+      } satisfies SkillNodeConfig,
+      ...(skillMeta ? { skillMeta } : {}),
     }
   }
   if (kind === 'http') {
@@ -635,6 +764,20 @@ export function graphConfigToNodeData(
                   value: stringValue(item.value),
                 })),
               metadataFilterLogic: stringValue(merged.metadataFilterLogic).toUpperCase() === 'OR' ? 'OR' as const : 'AND' as const,
+            }
+          : {}),
+        ...(merged.contextWindowChunks != null && numberValue(merged.contextWindowChunks, 0) > 0
+          ? { contextWindowChunks: Math.min(3, Math.max(0, Math.round(numberValue(merged.contextWindowChunks, 0)))) }
+          : {}),
+        ...(merged.queryRewriteEnabled === true
+          ? {
+              queryRewriteEnabled: true,
+              ...(merged.maxRewriteQueries != null
+                ? { maxRewriteQueries: Math.min(4, Math.max(1, Math.round(numberValue(merged.maxRewriteQueries, 3)))) }
+                : {}),
+              ...(stringValue(merged.queryRewriteModelInstanceId).trim()
+                ? { queryRewriteModelInstanceId: stringValue(merged.queryRewriteModelInstanceId).trim() }
+                : {}),
             }
           : {}),
       } satisfies KnowledgeNodeConfig,

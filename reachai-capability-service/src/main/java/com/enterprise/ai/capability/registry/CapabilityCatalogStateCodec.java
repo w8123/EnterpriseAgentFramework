@@ -50,7 +50,6 @@ final class CapabilityCatalogStateCodec {
         state.put("responseType", row.getResponseType());
         state.put("aiDescription", row.getAiDescription());
         state.put("capabilityMetadataJson", row.getCapabilityMetadataJson());
-        state.put("sensitiveDataJson", row.getSensitiveDataJson());
         state.put("enabled", row.getEnabled());
         state.put("globalToolDefinitionId", row.getGlobalToolDefinitionId());
         state.put("removedFromSource", row.getRemovedFromSource());

@@ -22,15 +22,15 @@ class McpPlatformKnowledgeSettingsApprovalServiceTest {
     private final McpPlatformKnowledgeSettingsApprovalService service = new McpPlatformKnowledgeSettingsApprovalService(port, approvals, json);
     private final PlatformAiConnectionService.ConnectionIdentity actor = new PlatformAiConnectionService.ConnectionIdentity(19L, "CODEX",
             new PlatformAuthenticatedSession(new PlatformPrincipal(7L, "builder", "Builder"), "pai-19", LocalDateTime.now().plusHours(1), List.of(), List.of(), List.of()));
-    private final Map<String, Object> changes = Map.of("accessMode", "ALL_CALLERS", "topK", 9);
+    private final Map<String, Object> changes = Map.of("splitType", "PARAGRAPH", "topK", 9);
 
     @Test void requestFreezesTheWholeOwnerProjectionAndCanonicalPatchWithoutSaving() {
         doReturn(ResponseEntity.ok(KnowledgeSettingsApprovalFixture.preview("kb", REV, changes))).when(port).preview(actor.session(), "kb", REV, changes);
         assertEquals(200, service.request(actor, "kb", REV, changes, INVOCATION).getStatusCode().value());
         @SuppressWarnings("unchecked") var captured = org.mockito.ArgumentCaptor.forClass(Map.class);
         verify(approvals).prepare(eq(actor), eq("KNOWLEDGE_SETTINGS_WRITE"), eq("KNOWLEDGE:kb"), captured.capture());
-        assertEquals("FILE_GRANTS", ((Map<?, ?>) captured.getValue().get("before")).get("accessMode"));
-        assertEquals("ALL_CALLERS", ((Map<?, ?>) captured.getValue().get("after")).get("accessMode"));
+        assertEquals("FIXED", ((Map<?, ?>) captured.getValue().get("before")).get("splitType"));
+        assertEquals("PARAGRAPH", ((Map<?, ?>) captured.getValue().get("after")).get("splitType"));
         assertEquals(changes, captured.getValue().get("changes"));
         verify(port, never()).save(any(), any(), any(), any());
     }
@@ -95,7 +95,7 @@ class McpPlatformKnowledgeSettingsApprovalServiceTest {
         doReturn(ResponseEntity.ok(partial)).when(port).preview(actor.session(), "kb", REV, changes);
         assertThrows(ResponseStatusException.class, () -> service.request(actor, "kb", REV, changes, INVOCATION));
         var changed = KnowledgeSettingsApprovalFixture.preview("kb", REV, changes);
-        @SuppressWarnings("unchecked") var after = (Map<String, Object>) changed.get("after"); after.put("llmModelInstanceId", "unrequested-model");
+        @SuppressWarnings("unchecked") var after = (Map<String, Object>) changed.get("after"); after.put("rerankModelInstanceId", "unrequested-model");
         doReturn(ResponseEntity.ok(changed)).when(port).preview(actor.session(), "kb", REV, changes);
         assertThrows(ResponseStatusException.class, () -> service.request(actor, "kb", REV, changes, INVOCATION));
         verifyNoInteractions(approvals);
@@ -104,6 +104,7 @@ class McpPlatformKnowledgeSettingsApprovalServiceTest {
     private void arrange() throws Exception {
         var preview = KnowledgeSettingsApprovalFixture.preview("kb", REV, changes);
         var frozen = new LinkedHashMap<>(json.readValue(json.writeValueAsBytes(preview), Map.class));
+        frozen.remove("embeddingModelInstanceId");
         frozen.put("baseRevision", frozen.remove("revision")); frozen.put("changes", changes); frozen.put("invocationId", INVOCATION);
         when(approvals.claim(actor, "approval", "KNOWLEDGE_SETTINGS_WRITE"))
                 .thenReturn(new PlatformAiApprovalService.Claim("approval", "KNOWLEDGE_SETTINGS_WRITE", "KNOWLEDGE:kb", frozen));

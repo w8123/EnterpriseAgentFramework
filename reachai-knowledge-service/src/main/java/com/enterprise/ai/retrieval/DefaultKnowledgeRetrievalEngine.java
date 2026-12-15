@@ -22,8 +22,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+
 import java.util.*;
 import java.util.stream.Collectors;
+
 import static com.enterprise.ai.domain.KnowledgeBaseSettings.normalizeSearchMode;
 import static com.enterprise.ai.domain.KnowledgeBaseSettings.requireEmbeddingModelInstanceId;
 import static com.enterprise.ai.domain.KnowledgeBaseSettings.requireVectorCollectionName;
@@ -40,7 +42,6 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
     private final EmbeddingService embeddingService;
     private final ModelServiceClient modelServiceClient;
     private final VectorService vectorService;
-    private final KnowledgeRetrievalAuthorization authorization;
 
     private com.enterprise.ai.external.ExternalKnowledgeService external;
 
@@ -59,25 +60,31 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
     private static final int VECTOR_RECALL_ATTEMPTS = 2;
 
     /**
-     * Production retrieval engine shared by admin retrievalTest and {@link com.enterprise.ai.retrieval.KnowledgeRetrievalCore}.
+     * Production retrieval engine shared by console retrievalTest and {@link KnowledgeRetrievalCore}.
      */
     @Override
     public RetrievalTestResponse execute(RetrievalTestRequest request) {
         long start = System.currentTimeMillis();
-        Set<String> allowedFiles = request.getAccessibleFileIds() == null ? null : new HashSet<>(request.getAccessibleFileIds());
-        var accessSnapshot = request.getAccessSnapshot();
+        Set<Long> allowedKbIds = request.getAllowedKnowledgeBaseIds();
 
         List<KnowledgeBase> knowledgeBases = knowledgeBaseLookup.resolveActive(request.getKnowledgeBaseCodes());
-        // Values the caller left empty come from the knowledge base's own retrieval settings.
+        if (allowedKbIds != null) {
+            knowledgeBases = knowledgeBases.stream()
+                    .filter(kb -> kb != null && kb.getId() != null && allowedKbIds.contains(kb.getId()))
+                    .toList();
+        }
         int topK = request.getTopK() != null ? request.getTopK()
-                : knowledgeBases.stream().map(KnowledgeBase::getTopK).filter(java.util.Objects::nonNull)
+                : knowledgeBases.stream().map(KnowledgeBase::getTopK).filter(Objects::nonNull)
                         .max(Integer::compare).orElse(defaultTopK);
         String searchMode = normalizeSearchMode(request.getSearchMode(),
                 knowledgeBases.size() == 1 ? normalizeSearchMode(knowledgeBases.get(0).getSearchMode(), "hybrid") : "hybrid");
+        List<String> effectiveQueries = resolveEffectiveQueries(request.getQuery(), request.getQueries());
+        int contextWindowChunks = sanitizeContextWindowChunks(request.getContextWindowChunks());
 
         List<RetrievalTestResponse.RetrievalItem> allItems = new ArrayList<>();
-        // Passages from external knowledge bases keep the provider's own score and skip local merge/rerank.
         List<RetrievalTestResponse.RetrievalItem> externalItems = new ArrayList<>();
+        Map<String, Double> rrfByKey = new LinkedHashMap<>();
+        Map<String, Set<Integer>> queryHitsByKey = new LinkedHashMap<>();
         int externalCandidateCount = 0;
         int vectorRawCandidateCount = 0;
         int vectorAcceptedCandidateCount = 0;
@@ -85,21 +92,17 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         int keywordAcceptedCandidateCount = 0;
         int failedKnowledgeBaseCount = 0;
         long retrievalStageStartedAt = System.currentTimeMillis();
+
         for (KnowledgeBase kb : knowledgeBases) {
             float threshold = request.getScoreThreshold() != null ? request.getScoreThreshold()
                     : valueOrDefault(kb.getSimilarityThreshold(), defaultScoreThreshold);
             int kbTopK = request.getTopK() != null ? request.getTopK() : (kb.getTopK() != null ? kb.getTopK() : topK);
-            // ALL_CALLERS bases are readable by any trusted caller; FILE_GRANTS bases keep the per-file filter.
-            boolean openBase = accessSnapshot != null && accessSnapshot.isOpen(kb.getId());
-            Set<String> kbAllowedFiles = openBase ? null : allowedFiles;
-            // No grant can match this restricted base. Avoid calling external providers
-            // or reporting their failures for data this request cannot access.
-            if (accessSnapshot != null && !openBase && (kbAllowedFiles == null || kbAllowedFiles.isEmpty())) {
-                continue;
-            }
+
             if (com.enterprise.ai.domain.KnowledgeBaseSettings.isExternal(kb)) {
                 try {
-                    if (external == null) throw new IllegalStateException("外部知识库功能未启用");
+                    if (external == null) {
+                        throw new IllegalStateException("外部知识库功能未启用");
+                    }
                     var hits = external.search(kb, request.getQuery(), kbTopK, threshold);
                     externalCandidateCount += hits.size();
                     int rank = 0;
@@ -113,48 +116,66 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                 continue;
             }
             try {
-                if (!"keyword".equals(searchMode)) {
-                    List<VectorSearchResult> results = vectorRecall(request, kb, kbTopK, openBase);
-                    if (results == null) {
-                        results = List.of();
-                    }
-                    vectorRawCandidateCount += results.size();
+                for (int qIdx = 0; qIdx < effectiveQueries.size(); qIdx++) {
+                    String currentQuery = effectiveQueries.get(qIdx);
+                    double qWeight = qIdx == 0 ? 1.2 : 1.0;
+                    if (!"keyword".equals(searchMode)) {
+                        List<VectorSearchResult> results = vectorRecall(currentQuery, kb, kbTopK);
+                        if (results == null) {
+                            results = List.of();
+                        }
+                        vectorRawCandidateCount += results.size();
 
-                    for (VectorSearchResult sr : results) {
-                        if (sr.getScore() >= threshold) {
-                            Chunk chunk = findChunkByVectorId(kb.getId(), sr.getId());
-                            if (chunk == null || (chunk.getEnabled() != null && chunk.getEnabled() == 0)) {
-                                continue;
+                        List<VectorSearchResult> thresholdPassed = results.stream()
+                                .filter(sr -> sr != null && sr.getScore() >= threshold && StringUtils.hasText(sr.getId()))
+                                .toList();
+                        if (!thresholdPassed.isEmpty()) {
+                            Map<String, Chunk> chunkByVectorId = findChunksByVectorIds(
+                                    kb.getId(),
+                                    thresholdPassed.stream().map(VectorSearchResult::getId).distinct().toList());
+                            int vecRank = 1;
+                            for (VectorSearchResult sr : thresholdPassed) {
+                                Chunk chunk = chunkByVectorId.get(sr.getId());
+                                if (chunk == null || (chunk.getEnabled() != null && chunk.getEnabled() == 0)) {
+                                    continue;
+                                }
+                                RetrievalTestResponse.RetrievalItem item = buildRetrievalItem(kb, chunk);
+                                item.setVectorScore(sr.getScore());
+                                item.setScore(sr.getScore());
+                                item.setReason("vector");
+                                allItems.add(item);
+                                vectorAcceptedCandidateCount++;
+                                String itemKey = mergeKeyFor(item);
+                                rrfByKey.merge(itemKey, qWeight / (60.0 + vecRank), Double::sum);
+                                queryHitsByKey.computeIfAbsent(itemKey, k -> new LinkedHashSet<>()).add(qIdx);
+                                vecRank++;
                             }
-                            if (kbAllowedFiles != null && !kbAllowedFiles.contains(chunk.getFileId())) continue;
-                            RetrievalTestResponse.RetrievalItem item = buildRetrievalItem(kb, chunk);
-                            item.setVectorScore(sr.getScore());
-                            item.setScore(sr.getScore());
-                            item.setReason("vector");
-                            allItems.add(item);
-                            vectorAcceptedCandidateCount++;
                         }
                     }
-                }
-                if (!"vector".equals(searchMode)) {
-                    List<Chunk> keywordCandidates = keywordSearch(kb.getId(), request.getQuery(), kbTopK * 3);
-                    if (keywordCandidates == null) {
-                        keywordCandidates = List.of();
-                    }
-                    keywordRawCandidateCount += keywordCandidates.size();
-                    for (Chunk chunk : keywordCandidates) {
-                        if (kbAllowedFiles != null
-                                && (chunk.getFileId() == null || !kbAllowedFiles.contains(String.valueOf(chunk.getFileId())))) {
-                            continue;
+                    if (!"vector".equals(searchMode)) {
+                        List<Chunk> keywordCandidates = keywordSearch(kb.getId(), currentQuery, kbTopK * 3);
+                        if (keywordCandidates == null) {
+                            keywordCandidates = List.of();
                         }
-                        float keywordScore = keywordScore(request.getQuery(), chunk.getContent());
-                        if (keywordScore >= threshold) {
-                            RetrievalTestResponse.RetrievalItem item = buildRetrievalItem(kb, chunk);
-                            item.setKeywordScore(keywordScore);
-                            item.setScore(keywordScore);
-                            item.setReason("keyword");
-                            allItems.add(item);
-                            keywordAcceptedCandidateCount++;
+                        keywordRawCandidateCount += keywordCandidates.size();
+                        List<RetrievalTestResponse.RetrievalItem> kwMatched = new ArrayList<>();
+                        for (Chunk chunk : keywordCandidates) {
+                            float keywordScore = keywordScore(currentQuery, chunk.getContent());
+                            if (keywordScore >= threshold) {
+                                RetrievalTestResponse.RetrievalItem item = buildRetrievalItem(kb, chunk);
+                                item.setKeywordScore(keywordScore);
+                                item.setScore(keywordScore);
+                                item.setReason("keyword");
+                                allItems.add(item);
+                                kwMatched.add(item);
+                                keywordAcceptedCandidateCount++;
+                            }
+                        }
+                        kwMatched.sort(Comparator.comparingDouble(RetrievalTestResponse.RetrievalItem::getKeywordScore).reversed());
+                        for (int kwRank = 0; kwRank < kwMatched.size(); kwRank++) {
+                            String itemKey = mergeKeyFor(kwMatched.get(kwRank));
+                            rrfByKey.merge(itemKey, qWeight / (60.0 + kwRank + 1), Double::sum);
+                            queryHitsByKey.computeIfAbsent(itemKey, k -> new LinkedHashSet<>()).add(qIdx);
                         }
                     }
                 }
@@ -166,26 +187,33 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         long retrievalStageMs = Math.max(0L, System.currentTimeMillis() - retrievalStageStartedAt);
         int preMergeCandidateCount = allItems.size();
 
-        // 按分数降序排列，取 topK
         Map<String, KnowledgeBase> kbMap = knowledgeBases.stream()
                 .collect(Collectors.toMap(KnowledgeBase::getCode, kb -> kb, (a, b) -> a));
         Map<String, RetrievalTestResponse.RetrievalItem> merged = new LinkedHashMap<>();
         for (RetrievalTestResponse.RetrievalItem item : allItems) {
-            String key = item.getChunkDbId() != null ? "db:" + item.getChunkDbId() : "vec:" + item.getChunkId();
+            String key = mergeKeyFor(item);
             RetrievalTestResponse.RetrievalItem existing = merged.get(key);
             if (existing == null) {
                 merged.put(key, item);
             } else {
-                if (item.getVectorScore() != null) existing.setVectorScore(item.getVectorScore());
-                if (item.getKeywordScore() != null) existing.setKeywordScore(item.getKeywordScore());
+                if (item.getVectorScore() != null
+                        && (existing.getVectorScore() == null || item.getVectorScore() > existing.getVectorScore())) {
+                    existing.setVectorScore(item.getVectorScore());
+                }
+                if (item.getKeywordScore() != null
+                        && (existing.getKeywordScore() == null || item.getKeywordScore() > existing.getKeywordScore())) {
+                    existing.setKeywordScore(item.getKeywordScore());
+                }
             }
         }
         allItems = new ArrayList<>(merged.values());
-        allItems = authorization.retain(request.getAccessSnapshot(), allItems);
         int mergedCandidateCount = allItems.size();
+
         long rerankStageStartedAt = System.currentTimeMillis();
-        applyModelRerank(request.getQuery(), kbMap, allItems, request.getRerankEnabled(), request.getAccessSnapshot());
+        applyModelRerank(request.getQuery(), kbMap, allItems, request.getRerankEnabled());
         long rerankStageMs = Math.max(0L, System.currentTimeMillis() - rerankStageStartedAt);
+
+        boolean multiQueryRrfActive = effectiveQueries.size() > 1;
         for (RetrievalTestResponse.RetrievalItem item : allItems) {
             KnowledgeBase kb = kbMap.get(item.getKnowledgeBaseCode());
             float vectorWeight = request.getVectorWeight() != null ? request.getVectorWeight()
@@ -193,20 +221,24 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
             float keywordWeight = request.getKeywordWeight() != null ? request.getKeywordWeight()
                     : (kb != null ? valueOrDefault(kb.getKeywordWeight(), 0.3f) : 0.3f);
             boolean useRerank = request.getRerankEnabled() != null ? request.getRerankEnabled()
-                    : kb == null || Boolean.TRUE.equals(kb.getRerankEnabled());
-            scoreItem(request, kb, searchMode, vectorWeight, keywordWeight, useRerank, item);
+                    : kb != null && Boolean.TRUE.equals(kb.getRerankEnabled());
+            scoreItem(searchMode, vectorWeight, keywordWeight, useRerank, item);
+            if (multiQueryRrfActive && item.getScore() != null) {
+                String key = mergeKeyFor(item);
+                double rrf = rrfByKey.getOrDefault(key, 0.0);
+                int hitQueries = queryHitsByKey.getOrDefault(key, Set.of()).size();
+                float rrfBonus = Math.min(0.15f, (float) (rrf * 2.5) + (hitQueries > 1 ? 0.03f * (hitQueries - 1) : 0f));
+                item.setScore(Math.min(1.0f, item.getScore() + rrfBonus));
+                item.setReason(item.getReason() + " + rrf(queries=" + hitQueries + ")");
+            }
         }
         int rerankedCandidateCount = (int) allItems.stream()
                 .filter(item -> item.getRerankScore() != null)
                 .count();
-        // The threshold already gated each recall channel on its own similarity scale. The blended
-        // score only ranks: a chunk recalled by one channel scores 0 in the other, so re-applying
-        // the same threshold here silently dropped relevant hits (e.g. vector 0.52 → hybrid 0.36).
         allItems = allItems.stream()
                 .filter(item -> item.getScore() != null)
                 .collect(Collectors.toList());
         int scoreAcceptedCandidateCount = allItems.size();
-        // External bases are readable here only when open to this caller (checked above); they join the ranking as-is.
         allItems.addAll(externalItems);
 
         allItems.sort(Comparator.comparingDouble(RetrievalTestResponse.RetrievalItem::getScore).reversed());
@@ -221,18 +253,17 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
             topItems = allItems.stream().limit(topK).collect(Collectors.toList());
         } else {
             topItems = allItems.stream().limit(topK).collect(Collectors.toList());
-            // 补充文件名和chunkIndex
             enrichRetrievalItems(topItems);
         }
-        topItems = authorization.retain(request.getAccessSnapshot(), topItems);
-        // A base that failed (model service or vector store not ready yet, e.g. right after a restart)
-        // is not evidence of "no answer": recording it as a miss pollutes the hit log, and callers
-        // reject partial results anyway. Only a complete retrieval is recorded.
+        if (contextWindowChunks > 0) {
+            expandParentContext(topItems, kbMap, contextWindowChunks);
+        }
+
         if (Boolean.TRUE.equals(request.getRecordHit()) && failedKnowledgeBaseCount == 0) {
             if (topItems.isEmpty()) {
                 recordMisses(request, knowledgeBases, searchMode);
             } else {
-                recordHits(request, topItems, searchMode);
+                recordHits(request, kbMap, topItems, searchMode);
             }
         }
         long costMs = System.currentTimeMillis() - start;
@@ -253,6 +284,8 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         diagnostics.put("topKTruncatedCandidateCount",
                 Math.max(0, scoreAcceptedCandidateCount - topItems.size()));
         diagnostics.put("returnedCandidateCount", topItems.size());
+        diagnostics.put("queryVariantCount", effectiveQueries.size());
+        diagnostics.put("contextWindowChunks", contextWindowChunks);
         diagnostics.put("retrievalStageMs", retrievalStageMs);
         diagnostics.put("rerankStageMs", rerankStageMs);
         diagnostics.put("totalCostMs", costMs);
@@ -266,41 +299,44 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                 .build();
     }
 
-    /**
-     * 为检索结果项补充文件名和chunkIndex
-     */
     private void enrichRetrievalItems(List<RetrievalTestResponse.RetrievalItem> items) {
-        if (items == null || items.isEmpty()) return;
-        items = items.stream().filter(item -> item.getExternalProvider() == null).toList();
-        if (items.isEmpty()) return;
-        Set<String> fileIds = items.stream()
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        List<RetrievalTestResponse.RetrievalItem> localItems = items.stream()
+                .filter(item -> item.getExternalProvider() == null)
+                .toList();
+        if (localItems.isEmpty()) {
+            return;
+        }
+        Set<String> fileIds = localItems.stream()
                 .map(RetrievalTestResponse.RetrievalItem::getFileId)
+                .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
-        List<FileInfo> files = fileInfoRepository.selectList(
+        List<FileInfo> files = fileIds.isEmpty() ? List.of() : fileInfoRepository.selectList(
                 new LambdaQueryWrapper<FileInfo>().in(FileInfo::getFileId, fileIds));
-        Map<String, FileInfo> fileMap = files.stream()
+        Map<String, FileInfo> fileMap = files == null ? Map.of() : files.stream()
                 .collect(Collectors.toMap(FileInfo::getFileId, f -> f, (a, b) -> a));
 
-        // 从 chunkId 中提取 chunkIndex（格式: fileId_chunk_N）
-        items.forEach(item -> {
+        localItems.forEach(item -> {
             FileInfo info = fileMap.get(item.getFileId());
             item.setFileName(info != null && StringUtils.hasText(info.getFileName()) ? info.getFileName() : "未知文件");
             if (info != null && StringUtils.hasText(info.getFileType())) {
                 item.setFileType(info.getFileType());
             }
-            String chunkId = item.getChunkId();
-            if (chunkId != null && chunkId.contains("_chunk_")) {
-                try {
-                    String indexStr = chunkId.substring(chunkId.lastIndexOf("_chunk_") + 7);
-                    item.setChunkIndex(Integer.parseInt(indexStr));
-                } catch (NumberFormatException e) {
-                    item.setChunkIndex(null);
+            if (item.getChunkIndex() == null) {
+                String chunkId = item.getChunkId();
+                if (chunkId != null && chunkId.contains("_chunk_")) {
+                    try {
+                        String indexStr = chunkId.substring(chunkId.lastIndexOf("_chunk_") + 7);
+                        item.setChunkIndex(Integer.parseInt(indexStr));
+                    } catch (NumberFormatException ignored) {
+                    }
                 }
             }
         });
     }
 
-    /** fileId/chunkId are namespaced so they can never collide with, or be mistaken for, local identifiers. */
     static RetrievalTestResponse.RetrievalItem externalItem(KnowledgeBase kb, com.enterprise.ai.external.ExternalKnowledgeHit hit, int rank) {
         String provider = kb.getExternalProvider() == null ? "EXTERNAL" : kb.getExternalProvider();
         String documentId = hit.documentId() == null || hit.documentId().isBlank() ? "doc" : hit.documentId();
@@ -323,7 +359,9 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
 
     private static Map<String, String> metadataAttributes(RetrievalTestResponse.RetrievalItem item) {
         Map<String, String> attrs = new LinkedHashMap<>();
-        if (item == null) return attrs;
+        if (item == null) {
+            return attrs;
+        }
         if (item.getFileName() != null) attrs.put("fileName", item.getFileName());
         if (item.getFileType() != null) attrs.put("fileType", item.getFileType());
         if (item.getFileId() != null) attrs.put("fileId", item.getFileId());
@@ -350,14 +388,22 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                 .build();
     }
 
-    private Chunk findChunkByVectorId(Long knowledgeBaseId, String vectorId) {
-        if (!StringUtils.hasText(vectorId)) {
-            return null;
+    private Map<String, Chunk> findChunksByVectorIds(Long knowledgeBaseId, List<String> vectorIds) {
+        if (vectorIds == null || vectorIds.isEmpty()) {
+            return Map.of();
         }
-        return chunkRepository.selectOne(new LambdaQueryWrapper<Chunk>()
-                .eq(Chunk::getKnowledgeBaseId, knowledgeBaseId)
-                .eq(Chunk::getVectorId, vectorId)
-                .last("LIMIT 1"));
+        List<Chunk> chunks = chunkRepository.selectByKnowledgeBaseAndVectorIds(knowledgeBaseId, vectorIds);
+        if (chunks == null || chunks.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Chunk> byVectorId = new LinkedHashMap<>();
+        for (Chunk chunk : chunks) {
+            if (chunk != null && StringUtils.hasText(chunk.getVectorId())
+                    && Objects.equals(knowledgeBaseId, chunk.getKnowledgeBaseId())) {
+                byVectorId.putIfAbsent(chunk.getVectorId(), chunk);
+            }
+        }
+        return byVectorId;
     }
 
     private List<Chunk> keywordSearch(Long knowledgeBaseId, String queryText, int limit) {
@@ -387,16 +433,8 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         return Math.min(1f, (float) matches / (float) terms.size());
     }
 
-    private float lightweightRerankScore(String queryText, String content) {
-        float keyword = keywordScore(queryText, content);
-        int length = content != null ? content.length() : 0;
-        float lengthScore = length > 0 && length <= 1200 ? 1f : 0.85f;
-        return Math.min(1f, keyword * 0.85f + lengthScore * 0.15f);
-    }
-
-    private void scoreItem(RetrievalTestRequest request, KnowledgeBase kb, String searchMode,
-                           float vectorWeight, float keywordWeight, boolean useRerank,
-                           RetrievalTestResponse.RetrievalItem item) {
+    private void scoreItem(String searchMode, float vectorWeight, float keywordWeight,
+                           boolean useRerank, RetrievalTestResponse.RetrievalItem item) {
         float vectorScore = item.getVectorScore() != null ? item.getVectorScore() : 0f;
         float keywordScore = item.getKeywordScore() != null ? item.getKeywordScore() : 0f;
         float score = switch (searchMode) {
@@ -404,47 +442,40 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
             case "keyword" -> keywordScore;
             default -> vectorScore * vectorWeight + keywordScore * keywordWeight;
         };
-        if (useRerank) {
-            float rerank = item.getRerankScore() != null
-                    ? item.getRerankScore()
-                    : lightweightRerankScore(request.getQuery(), item.getContent());
-            item.setRerankScore(rerank);
-            score = score * 0.8f + rerank * 0.2f;
+        boolean rerankApplied = useRerank && item.getRerankScore() != null;
+        if (rerankApplied) {
+            score = score * 0.8f + item.getRerankScore() * 0.2f;
+        } else {
+            item.setRerankScore(null);
         }
         item.setScore(score);
-        item.setReason(reasonFor(item, searchMode, useRerank));
+        item.setReason(reasonFor(item, searchMode, rerankApplied));
     }
 
-    private String reasonFor(RetrievalTestResponse.RetrievalItem item, String searchMode, boolean useRerank) {
-        return searchMode + (useRerank ? " + rerank" : "")
+    private String reasonFor(RetrievalTestResponse.RetrievalItem item, String searchMode, boolean rerankApplied) {
+        return searchMode + (rerankApplied ? " + rerank" : "")
                 + " (vector=" + formatScore(item.getVectorScore())
                 + ", keyword=" + formatScore(item.getKeywordScore()) + ")";
     }
 
-    /**
-     * Vector recall for one base. The first call after a service restart can hit a cold dependency
-     * (model-service connection, embedding provider, Milvus collection loading); one quick retry
-     * keeps that transient failure from turning a real answer into "knowledge unavailable".
-     */
-    private List<VectorSearchResult> vectorRecall(RetrievalTestRequest request, KnowledgeBase kb,
-                                                  int kbTopK, boolean openBase) {
+    private List<VectorSearchResult> vectorRecall(String queryText, KnowledgeBase kb, int kbTopK) {
         RuntimeException first = null;
         for (int attempt = 1; attempt <= VECTOR_RECALL_ATTEMPTS; attempt++) {
             try {
-                List<Float> queryVector = embeddingService.embed(requireEmbeddingModelInstanceId(kb), request.getQuery());
-                VectorSearchRequest.VectorSearchRequestBuilder searchBuilder = VectorSearchRequest.builder()
+                List<Float> queryVector = embeddingService.embed(requireEmbeddingModelInstanceId(kb), queryText);
+                VectorSearchRequest searchRequest = VectorSearchRequest.builder()
                         .collectionName(requireVectorCollectionName(kb))
                         .queryVector(queryVector)
                         .topK(kbTopK)
-                        .outputFields(List.of("id", "file_id", "content"));
-                if (!openBase && StringUtils.hasText(request.getFileIdFilterExpression())) {
-                    searchBuilder.filterExpression(request.getFileIdFilterExpression());
-                }
-                return vectorService.search(searchBuilder.build());
+                        .outputFields(List.of("id", "file_id", "content"))
+                        .build();
+                return vectorService.search(searchRequest);
             } catch (IllegalArgumentException misconfigured) {
-                throw misconfigured; // Missing model/collection settings never heal by retrying.
+                throw misconfigured;
             } catch (RuntimeException e) {
-                if (first == null) first = e;
+                if (first == null) {
+                    first = e;
+                }
                 if (attempt < VECTOR_RECALL_ATTEMPTS) {
                     log.warn("知识库 {} 向量检索第 {} 次失败，稍后重试: {}", kb.getCode(), attempt, e.getMessage());
                     sleepBeforeRetry();
@@ -455,7 +486,9 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
     }
 
     private void sleepBeforeRetry() {
-        if (vectorRetryDelayMs <= 0) return;
+        if (vectorRetryDelayMs <= 0) {
+            return;
+        }
         try {
             Thread.sleep(vectorRetryDelayMs);
         } catch (InterruptedException interrupted) {
@@ -467,51 +500,51 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         return score == null ? "0.000" : String.format(Locale.ROOT, "%.3f", score);
     }
 
-    private void recordHits(RetrievalTestRequest request, List<RetrievalTestResponse.RetrievalItem> items, String searchMode) {
+    private void recordHits(RetrievalTestRequest request,
+                            Map<String, KnowledgeBase> kbMap,
+                            List<RetrievalTestResponse.RetrievalItem> items,
+                            String searchMode) {
         for (RetrievalTestResponse.RetrievalItem item : items) {
             if (item.getExternalProvider() != null && item.getExternalKnowledgeBaseId() != null) {
-                // External passages have no local chunk row; log the hit against the base only.
-                KnowledgeHitLog log = new KnowledgeHitLog();
-                log.setKnowledgeBaseId(item.getExternalKnowledgeBaseId());
-                log.setQueryText(request.getQuery());
-                log.setSearchMode("external");
-                log.setScore(item.getScore());
-                log.setSource(hitSource(request));
-                log.setTraceId(request.getTraceId());
-                log.setUserId(request.getUserId());
-                knowledgeHitLogRepository.insert(log);
+                KnowledgeHitLog hitLog = new KnowledgeHitLog();
+                hitLog.setKnowledgeBaseId(item.getExternalKnowledgeBaseId());
+                hitLog.setQueryText(request.getQuery());
+                hitLog.setSearchMode("external");
+                hitLog.setScore(item.getScore());
+                hitLog.setSource(hitSource(request));
+                hitLog.setTraceId(request.getTraceId());
+                hitLog.setUserId(request.getUserId());
+                knowledgeHitLogRepository.insert(hitLog);
                 continue;
             }
             if (item.getChunkDbId() == null) {
                 continue;
             }
-            KnowledgeBase kb = knowledgeBaseLookup.requireByCode(item.getKnowledgeBaseCode());
-            // Increment in place: never write a previously read chunk row (vector reference) back.
+            KnowledgeBase kb = kbMap.get(item.getKnowledgeBaseCode());
+            if (kb == null) {
+                kb = knowledgeBaseLookup.requireByCode(item.getKnowledgeBaseCode());
+            }
             if (chunkRepository.incrementHitCount(item.getChunkDbId()) == 1) {
                 item.setHitCount((item.getHitCount() != null ? item.getHitCount() : 0) + 1);
             }
-            KnowledgeHitLog log = new KnowledgeHitLog();
-            log.setKnowledgeBaseId(kb.getId());
-            log.setChunkId(item.getChunkDbId());
-            log.setQueryText(request.getQuery());
-            log.setSearchMode(searchMode);
-            log.setScore(item.getScore());
-            log.setSource(hitSource(request));
-            log.setTraceId(request.getTraceId());
-            log.setUserId(request.getUserId());
-            knowledgeHitLogRepository.insert(log);
+            KnowledgeHitLog hitLog = new KnowledgeHitLog();
+            hitLog.setKnowledgeBaseId(kb.getId());
+            hitLog.setChunkId(item.getChunkDbId());
+            hitLog.setQueryText(request.getQuery());
+            hitLog.setSearchMode(searchMode);
+            hitLog.setScore(item.getScore());
+            hitLog.setSource(hitSource(request));
+            hitLog.setTraceId(request.getTraceId());
+            hitLog.setUserId(request.getUserId());
+            knowledgeHitLogRepository.insert(hitLog);
         }
     }
 
     private void applyModelRerank(String query,
                                   Map<String, KnowledgeBase> kbMap,
                                   List<RetrievalTestResponse.RetrievalItem> items,
-                                  Boolean requestRerankEnabled,
-                                  com.enterprise.ai.security.FileAccessSnapshot snapshot) {
-        if (items == null || items.isEmpty()) {
-            return;
-        }
-        if (Boolean.FALSE.equals(requestRerankEnabled)) {
+                                  Boolean requestRerankEnabled) {
+        if (items == null || items.isEmpty() || Boolean.FALSE.equals(requestRerankEnabled)) {
             return;
         }
         Map<String, List<RetrievalTestResponse.RetrievalItem>> byKb = items.stream()
@@ -525,11 +558,8 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
             if (kb == null || !enabled || kb.getRerankModelInstanceId() == null || kb.getRerankModelInstanceId().isBlank()) {
                 return;
             }
-            var readable = authorization.retain(snapshot, group);
-            items.removeIf(item -> group.contains(item) && !readable.contains(item));
-            if (readable.isEmpty()) return;
             try {
-                List<String> documents = readable.stream().map(RetrievalTestResponse.RetrievalItem::getContent).toList();
+                List<String> documents = group.stream().map(RetrievalTestResponse.RetrievalItem::getContent).toList();
                 ApiResult<ModelServiceClient.RerankResult> result = modelServiceClient.rerank(
                         new ModelServiceClient.RerankParam(kb.getRerankModelInstanceId(), query, documents, documents.size(), Map.of()));
                 if (result.getCode() != 200 || result.getData() == null || result.getData().results() == null) {
@@ -538,8 +568,8 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                 }
                 for (ModelServiceClient.RerankItem rerankItem : result.getData().results()) {
                     int index = rerankItem.index();
-                    if (index >= 0 && index < readable.size()) {
-                        readable.get(index).setRerankScore(rerankItem.score());
+                    if (index >= 0 && index < group.size()) {
+                        group.get(index).setRerankScore(rerankItem.score());
                     }
                 }
             } catch (Exception e) {
@@ -554,23 +584,18 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
 
     private void recordMisses(RetrievalTestRequest request, List<KnowledgeBase> knowledgeBases, String searchMode) {
         for (KnowledgeBase kb : knowledgeBases) {
-            KnowledgeHitLog log = new KnowledgeHitLog();
-            log.setKnowledgeBaseId(kb.getId());
-            log.setQueryText(request.getQuery());
-            log.setSearchMode(searchMode);
-            log.setScore(0f);
-            log.setSource(hitSource(request));
-            log.setTraceId(request.getTraceId());
-            log.setUserId(request.getUserId());
-            knowledgeHitLogRepository.insert(log);
+            KnowledgeHitLog hitLog = new KnowledgeHitLog();
+            hitLog.setKnowledgeBaseId(kb.getId());
+            hitLog.setQueryText(request.getQuery());
+            hitLog.setSearchMode(searchMode);
+            hitLog.setScore(0f);
+            hitLog.setSource(hitSource(request));
+            hitLog.setTraceId(request.getTraceId());
+            hitLog.setUserId(request.getUserId());
+            knowledgeHitLogRepository.insert(hitLog);
         }
     }
 
-    /**
-     * Whitespace/punctuation split plus character bigrams for CJK runs: Chinese text has no spaces, so
-     * a whole sentence used to become one LIKE term and never matched. Bigrams keep matching cheap
-     * (plain LIKE) while letting "退货运费谁出" hit content containing "退货运费".
-     */
     static List<String> tokenize(String text) {
         if (text == null || text.isBlank()) {
             return List.of();
@@ -622,5 +647,118 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
 
     private float valueOrDefault(Float value, float fallback) {
         return value != null ? value : fallback;
+    }
+
+    private static String mergeKeyFor(RetrievalTestResponse.RetrievalItem item) {
+        return item.getChunkDbId() != null ? "db:" + item.getChunkDbId() : "vec:" + item.getChunkId();
+    }
+
+    static List<String> resolveEffectiveQueries(String primaryQuery, List<String> extraQueries) {
+        List<String> out = new ArrayList<>();
+        Set<String> seenLower = new LinkedHashSet<>();
+        if (StringUtils.hasText(primaryQuery)) {
+            String trimmed = primaryQuery.trim();
+            out.add(trimmed);
+            seenLower.add(trimmed.toLowerCase(Locale.ROOT));
+        }
+        if (extraQueries != null) {
+            for (String q : extraQueries) {
+                if (out.size() >= 5) {
+                    break;
+                }
+                if (!StringUtils.hasText(q)) {
+                    continue;
+                }
+                String trimmed = q.trim();
+                if (trimmed.length() > 2_000) {
+                    trimmed = trimmed.substring(0, 2_000);
+                }
+                if (seenLower.add(trimmed.toLowerCase(Locale.ROOT))) {
+                    out.add(trimmed);
+                }
+            }
+        }
+        return out.isEmpty() ? List.of("") : List.copyOf(out);
+    }
+
+    static int sanitizeContextWindowChunks(Integer rawWindow) {
+        if (rawWindow == null || rawWindow <= 0) {
+            return 0;
+        }
+        return Math.min(3, rawWindow);
+    }
+
+    private void expandParentContext(List<RetrievalTestResponse.RetrievalItem> items,
+                                     Map<String, KnowledgeBase> kbMap,
+                                     int window) {
+        if (items == null || items.isEmpty() || window <= 0) {
+            return;
+        }
+        for (RetrievalTestResponse.RetrievalItem item : items) {
+            if (item == null || item.getExternalProvider() != null
+                    || !StringUtils.hasText(item.getFileId()) || item.getChunkIndex() == null) {
+                continue;
+            }
+            KnowledgeBase kb = kbMap.get(item.getKnowledgeBaseCode());
+            if (kb == null || kb.getId() == null) {
+                continue;
+            }
+            int center = item.getChunkIndex();
+            int low = Math.max(0, center - window);
+            int high = center + window;
+            try {
+                List<Chunk> neighbors = chunkRepository.selectList(
+                        new LambdaQueryWrapper<Chunk>()
+                                .eq(Chunk::getKnowledgeBaseId, kb.getId())
+                                .eq(Chunk::getFileId, item.getFileId())
+                                .ne(Chunk::getEnabled, 0)
+                                .between(Chunk::getChunkIndex, low, high)
+                                .orderByAsc(Chunk::getChunkIndex));
+                if (neighbors == null || neighbors.isEmpty()) {
+                    continue;
+                }
+                String merged = mergeNeighborChunks(neighbors, 4_000);
+                if (StringUtils.hasText(merged)) {
+                    item.setParentContext(merged);
+                }
+            } catch (Exception ex) {
+                log.debug("Parent context expansion skipped for chunk {}: {}", item.getChunkId(), ex.getMessage());
+            }
+        }
+    }
+
+    static String mergeNeighborChunks(List<Chunk> orderedChunks, int maxChars) {
+        StringBuilder sb = new StringBuilder();
+        for (Chunk chunk : orderedChunks) {
+            if (chunk == null || !StringUtils.hasText(chunk.getContent())) {
+                continue;
+            }
+            String next = chunk.getContent().trim();
+            if (sb.isEmpty()) {
+                sb.append(next);
+            } else {
+                int overlap = findBoundaryOverlap(sb, next, 160);
+                if (overlap >= 8) {
+                    sb.append(next.substring(overlap));
+                } else {
+                    sb.append('\n').append(next);
+                }
+            }
+            if (sb.length() >= maxChars) {
+                return sb.substring(0, maxChars);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static int findBoundaryOverlap(StringBuilder left, String right, int maxCheck) {
+        int limit = Math.min(maxCheck, Math.min(left.length(), right.length()));
+        String tail = left.substring(left.length() - limit);
+        for (int len = limit; len >= 8; len--) {
+            if (right.regionMatches(0, tail, tail.length() - len, len)) {
+                return len;
+            }
+        }
+        return 0;
     }
 }

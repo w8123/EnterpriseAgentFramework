@@ -22,12 +22,9 @@ public class RuntimeProjectEvalSettingLookup implements SupervisorProjectEvalSet
 
     private final RuntimeProjectEvalSettingMapper settingMapper;
 
-    /** The evaluation account of a system, for an evaluation run of its assistant; empty when none is set. */
     @Override
     public Optional<EvalAccount> evalAccount(String projectCode) {
-        RuntimeProjectEvalSettingEntity setting = find(projectCode);
-        if (setting == null || !StringUtils.hasText(setting.getEvalUserId())) return Optional.empty();
-        return Optional.of(new EvalAccount(setting.getTenantId(), setting.getEvalUserId()));
+        return Optional.empty();
     }
 
     /** Whether read-only flows learned from repeated requests may be enabled without an admin. */

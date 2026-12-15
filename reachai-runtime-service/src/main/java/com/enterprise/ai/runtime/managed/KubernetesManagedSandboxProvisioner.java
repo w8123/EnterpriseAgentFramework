@@ -323,6 +323,8 @@ public class KubernetesManagedSandboxProvisioner implements ManagedSandboxProvis
         env(workerEnv, "REACHAI_RUNTIME_BASE_URL", httpsUrl(properties.getRuntimeBaseUrl(), "runtimeBaseUrl"));
         env(workerEnv, "REACHAI_MANAGED_EXECUTION_ID", request.executionId());
         env(workerEnv, "REACHAI_MANAGED_WORKER_ID", jobName);
+        env(workerEnv, "REACHAI_MANAGED_EXECUTOR_PROVIDER",
+                StringUtils.hasText(request.executorProvider()) ? request.executorProvider() : "CODEX");
         env(workerEnv, "REACHAI_MANAGED_RUNTIME_BROKER_SOCKET", BROKER_SOCKET_PATH);
         env(workerEnv, "REACHAI_MANAGED_MODEL_RELAY_HOST",
                 serviceHost(properties.getModelRelayServiceHost(), "modelRelayServiceHost"));

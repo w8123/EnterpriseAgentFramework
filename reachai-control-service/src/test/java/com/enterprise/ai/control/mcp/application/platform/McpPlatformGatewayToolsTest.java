@@ -64,7 +64,13 @@ class McpPlatformGatewayToolsTest {
     @Test
     void everyRegisteredDomainToolHasValidModulesAndDeterministicExecutorAndApprovalStage() {
         List<Tool> allTools = McpPlatformProtocolService.registeredDomainTools();
-        assertTrue(allTools.size() >= 340);
+        assertTrue(allTools.size() >= 325);
+        assertTrue(allTools.stream().map(Tool::name).noneMatch(name -> name.startsWith("reachai_api_graph_")
+                || name.startsWith("reachai_business_capability_semantic_")
+                || Set.of("reachai_business_capability_subject", "reachai_business_system_tools",
+                        "reachai_business_system_tool_get", "reachai_business_system_sources",
+                        "reachai_business_system_sensitive_status", "reachai_business_system_sensitive_scan",
+                        "reachai_business_system_reconcile_tools", "reachai_business_system_tool_rescan_from_source").contains(name)));
         Set<String> validModuleCodes = McpPlatformGatewayTools.MODULES.stream()
                 .map(McpPlatformGatewayTools.ModuleDef::code)
                 .collect(Collectors.toSet());

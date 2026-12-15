@@ -19,6 +19,7 @@ import type {
   ParallelNodeConfig,
   SubWorkflowNodeConfig,
   McpNodeConfig,
+  SkillNodeConfig,
   PageActionNodeConfig,
   ParameterNodeConfig,
   StudioErrorPolicy,
@@ -166,6 +167,8 @@ export function defaultCodeConfig(): CodeNodeConfig {
     code: DEFAULT_CODE_TEMPLATE,
     inputs: { text: 'lastOutput' },
     outputs: { result: 'string', length: 'number' },
+    executionMode: 'LIGHT',
+    environmentId: '',
   }
 }
 
@@ -235,12 +238,31 @@ export function defaultParallelConfig(): ParallelNodeConfig {
 }
 
 export function normalizeParallelConfig(raw: Partial<ParallelNodeConfig> | undefined): ParallelNodeConfig {
+  const isDynamicMap = raw?.mode === 'DYNAMIC_MAP'
   let maxConcurrency = numberValue(raw?.maxConcurrency, 4)
   if (maxConcurrency < 1) maxConcurrency = 1
-  if (maxConcurrency > 4) maxConcurrency = 4
+  const concurrencyCap = isDynamicMap ? 8 : 4
+  if (maxConcurrency > concurrencyCap) maxConcurrency = concurrencyCap
+  const failureMode = raw?.failureMode === 'CONTINUE' ? 'CONTINUE' : 'FAIL_FAST'
+  if (isDynamicMap) {
+    let maxItems = numberValue(raw?.maxItems, 32)
+    if (maxItems < 1) maxItems = 1
+    if (maxItems > 64) maxItems = 64
+    const joinNodeId = stringValue(raw?.joinNodeId).trim()
+    return {
+      mode: 'DYNAMIC_MAP',
+      itemsExpression: stringValue(raw?.itemsExpression).trim(),
+      itemAlias: stringValue(raw?.itemAlias).trim() || 'item',
+      indexAlias: stringValue(raw?.indexAlias).trim() || 'index',
+      maxItems: Math.floor(maxItems),
+      ...(joinNodeId ? { joinNodeId } : {}),
+      maxConcurrency: Math.floor(maxConcurrency),
+      failureMode,
+    }
+  }
   return {
     maxConcurrency: Math.floor(maxConcurrency),
-    failureMode: raw?.failureMode === 'CONTINUE' ? 'CONTINUE' : 'FAIL_FAST',
+    failureMode,
   }
 }
 
@@ -330,6 +352,19 @@ export function defaultMcpConfig(): McpNodeConfig {
   }
 }
 
+export function defaultSkillConfig(): SkillNodeConfig {
+  return {
+    skillId: 0,
+    skillVersionId: 0,
+    mode: 'SCRIPT',
+    scriptPath: '',
+    environmentId: '',
+    inputs: {},
+    prompt: '',
+    maxIterations: 4,
+  }
+}
+
 export function defaultConditionConfig(): ConditionNodeConfig {
   return {
     groups: [{
@@ -367,7 +402,7 @@ export function defaultOutputAlias(kind: CanvasNodeKind) {
 const CANVAS_NODE_KINDS = new Set<CanvasNodeKind>([
   'start', 'end', 'userInput', 'interaction', 'pageAction', 'llm', 'tool', 'knowledge',
   'condition', 'variable', 'template', 'parameter', 'http', 'answer', 'code', 'classifier',
-  'aggregate', 'approval', 'loop', 'parallel', 'listOperator', 'subWorkflow', 'knowledgeWrite', 'documentExtract', 'mcp',
+  'aggregate', 'approval', 'loop', 'parallel', 'listOperator', 'subWorkflow', 'knowledgeWrite', 'fileInput', 'fileOutput', 'documentExtract', 'mcp', 'skill',
 ])
 
 export function canvasKindValue(kind: string | undefined | null): CanvasNodeKind {

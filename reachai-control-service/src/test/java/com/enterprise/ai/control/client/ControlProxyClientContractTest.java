@@ -334,6 +334,12 @@ class ControlProxyClientContractTest {
         assertEquals(ResponseEntity.class, heartbeat.getReturnType());
         assertSignatureHeaders(heartbeat, 1);
 
+        Method offline = CapabilityProxyClient.class.getMethod(
+                "offline", String.class, String.class, String.class, String.class, String.class, Map.class);
+        assertMapping(offline, RequestMethod.POST, "/api/registry/projects/{projectCode}/instances/offline");
+        assertEquals(ResponseEntity.class, offline.getReturnType());
+        assertSignatureHeaders(offline, 1);
+
         Method syncCapabilities = CapabilityProxyClient.class.getMethod(
                 "syncCapabilities", String.class, String.class, String.class, String.class, String.class, Map.class);
         assertMapping(syncCapabilities, RequestMethod.POST, "/api/registry/projects/{projectCode}/capabilities/sync");

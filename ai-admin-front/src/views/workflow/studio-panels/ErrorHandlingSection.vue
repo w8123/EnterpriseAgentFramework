@@ -22,12 +22,25 @@
               <span class="hint-inline">秒</span>
             </div>
           </el-form-item>
-          <el-form-item v-if="isNonIdempotentHttp" label="非幂等请求重试">
-            <el-checkbox v-model="httpAllowNonIdempotent">
-              已确认接口支持幂等（允许 {{ httpMethod }} 失败重试）
+          <el-form-item
+            v-if="requiresNonIdempotentConfirm"
+            :label="isMcpCall ? '非幂等调用重试' : '非幂等请求重试'"
+          >
+            <el-checkbox v-model="allowNonIdempotentRetry">
+              <template v-if="isMcpCall">
+                已确认外部 MCP 工具支持幂等（允许 MCP_CALL 失败重试）
+              </template>
+              <template v-else>
+                已确认接口支持幂等（允许 {{ httpMethod }} 失败重试）
+              </template>
             </el-checkbox>
-            <div v-if="!httpAllowNonIdempotent" class="hint is-error">
-              {{ httpMethod }} 请求开启重试必须勾选此项，或关闭失败重试，否则无法发布。
+            <div v-if="!allowNonIdempotentRetry" class="hint is-error">
+              <template v-if="isMcpCall">
+                MCP 工具调用开启重试必须勾选此项，或关闭失败重试，否则无法发布。
+              </template>
+              <template v-else>
+                {{ httpMethod }} 请求开启重试必须勾选此项，或关闭失败重试，否则无法发布。
+              </template>
             </div>
           </el-form-item>
         </template>
@@ -72,6 +85,7 @@
 import { computed, ref, watch } from 'vue'
 import ConfigSection from './ConfigSection.vue'
 import type { CanvasNode, CanvasNodeData, StudioErrorPolicy, StudioRetryPolicy } from '@/types/studio'
+import { defaultHttpConfig, defaultMcpConfig } from '@/utils/studio/defaults'
 import { studioNodeRetryable } from '@/utils/studioNodeRegistry'
 
 const props = defineProps<{
@@ -93,14 +107,31 @@ const businessCall = computed(() => ['tool', 'http', 'mcp', 'knowledgeWrite', 's
 const httpMethod = computed(() => (props.data.httpConfig?.method || 'GET').toUpperCase())
 const isNonIdempotentHttp = computed(() => props.data.kind === 'http'
   && !['GET', 'HEAD', 'OPTIONS'].includes(httpMethod.value))
+const isMcpCall = computed(() => props.data.kind === 'mcp')
+const requiresNonIdempotentConfirm = computed(() => isNonIdempotentHttp.value || isMcpCall.value)
 
-const httpAllowNonIdempotent = computed({
-  get: () => props.data.httpConfig?.retryAllowNonIdempotent === true,
+const allowNonIdempotentRetry = computed({
+  get: () => {
+    if (isMcpCall.value) {
+      return props.data.mcpConfig?.retryAllowNonIdempotent === true
+    }
+    return props.data.httpConfig?.retryAllowNonIdempotent === true
+  },
   set: (value: boolean) => {
-    if (!props.data.httpConfig) return
-    props.data.httpConfig = {
-      ...props.data.httpConfig,
-      retryAllowNonIdempotent: value || undefined,
+    if (isMcpCall.value) {
+      const current = props.data.mcpConfig || defaultMcpConfig()
+      props.data.mcpConfig = {
+        ...current,
+        retryAllowNonIdempotent: value ? true : undefined,
+      }
+      return
+    }
+    if (props.data.kind === 'http') {
+      const current = props.data.httpConfig || defaultHttpConfig()
+      props.data.httpConfig = {
+        ...current,
+        retryAllowNonIdempotent: value ? true : undefined,
+      }
     }
   },
 })

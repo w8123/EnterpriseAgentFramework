@@ -27,6 +27,17 @@
         对话变量 (conversation)
         <span v-if="convRows.length" class="vars-tab__count">{{ convRows.length }}</span>
       </button>
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="activeTab === 'reducers'"
+        :class="['vars-tab', { 'is-active': activeTab === 'reducers' }]"
+        data-testid="tab-state-reducers"
+        @click="activeTab = 'reducers'"
+      >
+        状态归约 (reducers)
+        <span v-if="reducerRows.length" class="vars-tab__count">{{ reducerRows.length }}</span>
+      </button>
     </div>
 
     <template v-if="activeTab === 'env'">
@@ -42,7 +53,7 @@
       <div v-if="!rows.length" class="env-empty">还没有环境变量。</div>
     </template>
 
-    <template v-else>
+    <template v-else-if="activeTab === 'conversation'">
       <p class="env-hint">
         多轮对话状态变量，跨轮次按 <code>conversationId</code> 自动持久化；节点中用 <code>conversation.名称</code>
         读取，并在「变量赋值」节点中写入 <code>conversation.名称</code> 更新。
@@ -64,6 +75,28 @@
       <div v-if="!convRows.length" class="env-empty">还没有对话变量。</div>
     </template>
 
+    <template v-else>
+      <p class="env-hint">
+        并发分支、动态集合扇出（<code>DYNAMIC_MAP</code>）或受控回边循环写回同一业务变量（如 <code>var.tags</code>）时的字段归约策略，保存在 <code>stateSchema.reducers</code>。
+      </p>
+      <div v-for="(row, index) in reducerRows" :key="index" class="env-row">
+        <el-input v-model="row.field" placeholder="业务变量名，如 tags / messages" :disabled="readOnly" />
+        <el-select v-model="row.strategy" :disabled="readOnly" aria-label="归约策略">
+          <el-option label="列表追加 (append)" value="append" />
+          <el-option label="消息按 ID 归并 (add_messages)" value="add_messages" />
+          <el-option label="数值累加 (sum)" value="sum" />
+          <el-option label="取最小值 (min)" value="min" />
+          <el-option label="取最大值 (max)" value="max" />
+          <el-option label="字典浅合并 (merge_dict)" value="merge_dict" />
+          <el-option label="字典深合并 (deep_merge)" value="deep_merge" />
+          <el-option label="列表拼接 (concat_list)" value="concat_list" />
+          <el-option label="后写覆盖 (last_value)" value="last_value" />
+        </el-select>
+        <el-button v-if="!readOnly" text type="danger" @click="reducerRows.splice(index, 1)">删除</el-button>
+      </div>
+      <div v-if="!reducerRows.length" class="env-empty">还没有状态归约策略（默认后写入覆盖）。</div>
+    </template>
+
     <div v-if="error" class="env-error">{{ error }}</div>
     <template #footer>
       <el-button v-if="!readOnly" @click="addRow">添加</el-button>
@@ -82,12 +115,14 @@ const props = defineProps<{
   modelValue: boolean
   env: Record<string, string>
   conversationVariables?: WorkflowConversationVariable[]
+  stateReducers?: Record<string, string>
   readOnly?: boolean
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   apply: [env: Record<string, string>]
   applyConversationVariables: [variables: WorkflowConversationVariable[]]
+  applyStateReducers: [reducers: Record<string, string>]
 }>()
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
@@ -97,7 +132,7 @@ const RESERVED = new Set([
   'nodeOutput', 'lastOutput', 'previousOutput', 'route', 'lastRoute',
 ])
 
-const activeTab = ref<'env' | 'conversation'>('env')
+const activeTab = ref<'env' | 'conversation' | 'reducers'>('env')
 const rows = ref<Array<{ name: string; value: string }>>([])
 const convRows = ref<Array<{
   name: string
@@ -105,6 +140,7 @@ const convRows = ref<Array<{
   defaultText: string
   description: string
 }>>([])
+const reducerRows = ref<Array<{ field: string; strategy: string }>>([])
 const error = ref('')
 
 function formatDefaultValue(value: unknown): string {
@@ -157,6 +193,10 @@ function reset() {
     defaultText: formatDefaultValue(item.defaultValue),
     description: item.description || '',
   }))
+  reducerRows.value = Object.entries(props.stateReducers || {}).map(([field, strategy]) => ({
+    field,
+    strategy: String(strategy || 'append'),
+  }))
   error.value = ''
 }
 
@@ -164,8 +204,10 @@ function addRow() {
   error.value = ''
   if (activeTab.value === 'env') {
     rows.value.push({ name: '', value: '' })
-  } else {
+  } else if (activeTab.value === 'conversation') {
     convRows.value.push({ name: '', type: 'string', defaultText: '', description: '' })
+  } else {
+    reducerRows.value.push({ field: '', strategy: 'append' })
   }
 }
 
@@ -221,9 +263,27 @@ function apply() {
     }
   }
 
+  const nextReducers: Record<string, string> = {}
+  for (const row of reducerRows.value) {
+    const cleanField = row.field.trim().replace(/^var\./, '')
+    if (!cleanField) continue
+    if (!NAME.test(cleanField) || RESERVED.has(cleanField)) {
+      error.value = `状态归约变量名「${cleanField}」不合法或使用了保留字`
+      return
+    }
+    if (cleanField in nextReducers) {
+      error.value = `状态归约变量名「${cleanField}」重复了`
+      return
+    }
+    nextReducers[cleanField] = row.strategy || 'append'
+  }
+
   emit('apply', nextEnv)
   if (props.conversationVariables !== undefined || nextConv.length > 0) {
     emit('applyConversationVariables', nextConv)
+  }
+  if (props.stateReducers !== undefined || Object.keys(nextReducers).length > 0) {
+    emit('applyStateReducers', nextReducers)
   }
   emit('update:modelValue', false)
 }

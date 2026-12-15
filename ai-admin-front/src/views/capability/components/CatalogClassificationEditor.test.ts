@@ -8,25 +8,30 @@ import type { ScanModule } from '@/types/semanticDoc'
 import type { ClassificationEditorProps } from '../composables/useCatalogClassificationEditor'
 import '@/auth/platformSession'
 
-const api = vi.hoisted(() => ({ read: vi.fn(), edit: vi.fn(), generate: vi.fn(), create: vi.fn(), rename: vi.fn(), assign: vi.fn(), classification: vi.fn(), groups: vi.fn(), models: vi.fn(), session: null as any, user: null as any }))
-vi.mock('@/api/semanticDoc', () => ({ getCapabilityEnrichment: api.read, editSubjectSemanticDoc: api.edit,
-  generateSubjectSemanticDoc: api.generate, createScanModule: api.create, renameScanModule: api.rename, replaceClassifications: api.assign, getClassificationAssignments: api.classification, listScanModules: api.groups }))
-vi.mock('@/api/model', () => ({ getModelInstances: api.models }))
-vi.mock('@/auth/platformSession', async () => { const { ref } = await import('vue'); api.session = ref('a'); api.user = ref(null)
-  return { platformSessionId: api.session, platformSessionUser: api.user } })
+const api = vi.hoisted(() => ({ create: vi.fn(), rename: vi.fn(), assign: vi.fn(), classification: vi.fn(), groups: vi.fn(), session: null as any, user: null as any }))
+vi.mock('@/api/semanticDoc', () => ({
+  createScanModule: api.create,
+  renameScanModule: api.rename,
+  replaceClassifications: api.assign,
+  getClassificationAssignments: api.classification,
+  listScanModules: api.groups,
+}))
+vi.mock('@/auth/platformSession', async () => {
+  const { ref } = await import('vue'); api.session = ref('a'); api.user = ref(null)
+  return { platformSessionId: api.session, platformSessionUser: api.user }
+})
 const group = (id = 2, projectId = 7): ScanModule => ({ id, projectId, name: `module-${id}`, displayName: `分类${id}`, sourceClasses: [] })
-const enrichment = (id = 2, type = 'GROUP', projectId = 7) => ({ projectId, subjectType: type, subjectId: id, subjectKey: `key-${id}`,
-  semanticDoc: { projectId, subjectType: type, subjectId: id, subjectKey: `key-${id}`, updatedAt: 'r1', contentMd: '分类原说明', status: 'generated' },
-  semanticStale: false, groups: [], sourceObservations: [] })
-// AppDialog 挂到 body；测试里把 Element Plus 的 teleport 原地渲染，才能在组件内查找弹窗内容
 const inlineTeleport = defineComponent({ props: { to: null, disabled: Boolean }, setup: (_props, { slots }) => () => slots.default?.() })
 const mounted: ReturnType<typeof mount>[] = []
 afterEach(() => { mounted.splice(0).forEach(wrapper => wrapper.unmount()); vi.clearAllMocks() })
-beforeEach(() => { api.session.value = 'a'; api.user.value = { userId: 1, permissionGrants: [{ permissionCode: 'platform:write', scopeType: 'PROJECT', scopeValue: 'orders' }] }
+beforeEach(() => {
+  api.session.value = 'a'; api.user.value = { userId: 1, permissionGrants: [{ permissionCode: 'platform:write', scopeType: 'PROJECT', scopeValue: 'orders' }] }
   api.groups.mockResolvedValue({ data: [group(2), group(3), group(4)] })
-  api.classification.mockImplementation(async (projectId: number, subjectType: string, subjectIds: number[]) => ({ data: subjectIds.map(subjectId => ({ projectId, subjectType, subjectId, revision: 1, groupIds: [2] })) }));
-  api.read.mockResolvedValue({ data: enrichment() }); api.models.mockResolvedValue({ data: [{ id: 'llm', name: '语言模型', modelType: 'LLM', status: 'ACTIVE', enabled: true }] }) })
-async function render(mode: ClassificationEditorProps['mode'] = 'description', extras: Partial<ClassificationEditorProps> = {}, closeAutoFocus?: () => void) {
+  api.classification.mockImplementation(async (projectId: number, subjectType: string, subjectIds: number[]) => ({
+    data: subjectIds.map(subjectId => ({ projectId, subjectType, subjectId, revision: 1, groupIds: [2] })),
+  }))
+})
+async function render(mode: ClassificationEditorProps['mode'] = 'rename', extras: Partial<ClassificationEditorProps> = {}, closeAutoFocus?: () => void) {
   const props = reactive<ClassificationEditorProps>({ visible: true, projectId: 7, projectCode: 'orders', groups: [group(2), group(3), group(4)], group: group(), mode, ...extras })
   const updated = vi.fn()
   const Host = defineComponent({ setup: () => () => h(CatalogClassificationEditor, { ...props, 'onUpdate:visible': (value: boolean) => { props.visible = value }, onUpdated: updated,
@@ -91,7 +96,6 @@ describe('catalog classification editing', () => {
     await button('新增分类').trigger('click'); await flushPromises()
     expect(api.create).toHaveBeenCalledWith(7, '人员管理')
     expect(api.assign).not.toHaveBeenCalled()
-    expect(api.read).not.toHaveBeenCalled()
     expect(updated).toHaveBeenCalledTimes(1)
     expect(props.visible).toBe(false)
   })
@@ -157,49 +161,6 @@ describe('catalog classification editing', () => {
     expect(updated).not.toHaveBeenCalled()
     expect(editor.find('input').element.value).toBe('新分类')
   })
-  it('reads GROUP description inline and hides edits for an unrelated project grant', async () => {
-    api.user.value.permissionGrants[0].scopeValue = 'other'
-    const { editor } = await render()
-    expect(api.read).toHaveBeenCalledWith(7, 'GROUP', 2)
-    expect(editor.text()).toContain('分类原说明')
-    expect(editor.findAll('button').some(item => item.text() === '编辑说明')).toBe(false)
-    expect(editor.findAll('button').some(item => item.text() === '重新生成说明')).toBe(false)
-  })
-  it('reads the GROUP enrichment once on open and only rereads after an explicit request', async () => {
-    const { editor, button, props } = await render('description', { visible: false, group: null })
-    expect(api.read).not.toHaveBeenCalled()
-    props.group = group(2)
-    props.visible = true
-    await flushPromises()
-    expect(api.read).toHaveBeenCalledTimes(1)
-    expect(api.read).toHaveBeenLastCalledWith(7, 'GROUP', 2)
-    expect(editor.text()).toContain('分类原说明')
-    await button('重读最新说明').trigger('click')
-    await flushPromises()
-    expect(api.read).toHaveBeenCalledTimes(2)
-  })
-  it('rejects a GROUP document from another project instead of showing or editing it', async () => {
-    api.read.mockResolvedValue({ data: enrichment(2, 'GROUP', 99) })
-    const { editor } = await render()
-    expect(editor.text()).toContain('分类说明读取失败')
-    expect(editor.text()).not.toContain('分类原说明')
-  })
-  it('keeps conflict input, then saves against a reread GROUP revision', async () => {
-    api.edit.mockRejectedValueOnce({ response: { status: 409 } })
-    const { editor, button, updated } = await render()
-    await button('编辑说明').trigger('click'); await editor.find('textarea').setValue('我的分类说明')
-    await button('保存说明').trigger('click'); await flushPromises()
-    expect(api.edit).toHaveBeenCalledWith(7, 'GROUP', 2, { contentMd: '我的分类说明', expectedUpdatedAt: 'r1' })
-    expect(editor.find('textarea').element.value).toBe('我的分类说明')
-    expect(button('保存说明').attributes('disabled')).toBeDefined()
-    api.read.mockResolvedValue({ data: { ...enrichment(), semanticDoc: { ...enrichment().semanticDoc, contentMd: '同事更新', updatedAt: 'r2' } } })
-    await button('重读最新说明').trigger('click'); await flushPromises()
-    expect(editor.find('textarea').element.value).toBe('我的分类说明')
-    api.edit.mockResolvedValue({ data: { ...enrichment().semanticDoc, contentMd: '我的分类说明', updatedAt: 'r3' } })
-    await button('保存说明').trigger('click'); await flushPromises()
-    expect(api.edit).toHaveBeenLastCalledWith(7, 'GROUP', 2, { contentMd: '我的分类说明', expectedUpdatedAt: 'r2' })
-    expect(updated).toHaveBeenCalledTimes(1)
-  })
   it('keeps the dirty draft when close or route leave is cancelled', async () => {
     const { editor, button, props, router } = await render('rename')
     await editor.find('input').setValue('新分类名'); await button('关闭').trigger('click')
@@ -237,15 +198,6 @@ describe('catalog classification editing', () => {
     resolve({ data: group() }); await flushPromises()
     expect(props.visible).toBe(false); expect(updated).not.toHaveBeenCalled()
     expect(editor.text()).not.toContain('新分类名')
-  })
-  it('generates a GROUP explanation with an explicitly chosen active model', async () => {
-    api.generate.mockResolvedValue({ data: enrichment().semanticDoc })
-    const { editor, button, updated } = await render()
-    await button('重新生成说明').trigger('click'); await flushPromises()
-    editor.findComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', 'llm'); await flushPromises()
-    await button('确认生成说明').trigger('click'); await flushPromises()
-    expect(api.generate).toHaveBeenCalledWith(7, 'GROUP', 2, true, { modelInstanceId: 'llm' })
-    expect(updated).toHaveBeenCalledTimes(1)
   })
   it('rejects a foreign owner classification response before saving', async () => {
     api.classification.mockResolvedValue({ data: [{ projectId: 99, subjectType: 'HTTP_API', subjectId: 8, revision: 1, groupIds: [] }] })
@@ -290,13 +242,12 @@ describe('catalog classification editing', () => {
     expect(api.rename).not.toHaveBeenCalled()
     expect(editor.text()).toContain('分类不属于当前项目')
   })
-  it('clears project-sensitive drafts and ignores a late classification read after a project switch', async () => {
-    let resolve!: (value: unknown) => void; api.read.mockReturnValueOnce(new Promise(done => { resolve = done }))
-    const { editor, props } = await render()
+  it('clears project-sensitive drafts and closes editor after a project switch', async () => {
+    const { editor, props } = await render('rename')
+    await editor.find('input').setValue('待保存分类名')
     props.projectId = 9; props.projectCode = 'new-project'; await flushPromises()
-    resolve({ data: enrichment() }); await flushPromises()
     expect(props.visible).toBe(false)
-    expect(editor.text()).not.toContain('分类原说明')
+    expect(editor.text()).not.toContain('待保存分类名')
   })
   it('keeps a failed rename input available for retry', async () => {
     api.rename.mockRejectedValueOnce(new Error('network'))
@@ -324,24 +275,16 @@ describe('catalog classification editing', () => {
     expect(router.currentRoute.value.query.methodKeyword).toBe('订单')
     expect(props.visible).toBe(false)
   })
-  it('keeps same-account input when project write permission is revoked', async () => {
-    const { editor, button, props } = await render()
-    await button('编辑说明').trigger('click'); await editor.find('textarea').setValue('撤销权限前的输入')
+  it('keeps same-account rename input and ignores a pending save result after write revocation', async () => {
+    let resolve!: (value: unknown) => void; api.rename.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    const { editor, button, props, updated } = await render('rename')
+    await editor.find('input').setValue('在途请求的分类名')
+    await button('保存名称').trigger('click')
     api.user.value = { userId: 1, permissionGrants: [] }; await flushPromises()
+    resolve({ data: group() }); await flushPromises()
     expect(props.visible).toBe(true)
-    expect(editor.find('textarea').element.value).toBe('撤销权限前的输入')
-    expect(editor.find('textarea').attributes('disabled')).toBeDefined()
-    await button('保存说明').trigger('click'); expect(api.edit).not.toHaveBeenCalled()
-  })
-  it('keeps input and ignores a pending save result after same-account write revocation', async () => {
-    let resolve!: (value: unknown) => void; api.edit.mockReturnValueOnce(new Promise(done => { resolve = done }))
-    const { editor, button, props, updated } = await render()
-    await button('编辑说明').trigger('click'); await editor.find('textarea').setValue('在途请求的输入')
-    await button('保存说明').trigger('click')
-    api.user.value = { userId: 1, permissionGrants: [] }; await flushPromises()
-    resolve({ data: { ...enrichment().semanticDoc, contentMd: '在途保存结果' } }); await flushPromises()
-    expect(props.visible).toBe(true)
-    expect(editor.find('textarea').element.value).toBe('在途请求的输入')
+    expect(editor.find('input').element.value).toBe('在途请求的分类名')
+    expect(editor.find('input').attributes('disabled')).toBeDefined()
     expect(updated).not.toHaveBeenCalled()
   })
 })

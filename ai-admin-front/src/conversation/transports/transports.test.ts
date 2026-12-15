@@ -73,8 +73,14 @@ describe('createAgentDebugTransport', () => {
       getDebugConfigVersionId: () => 12,
       fetchImpl: globalThis.fetch,
     })
-    for await (const _ of transport.startTurn({ message: 'hi' } as any)) { /* drain */ }
+    for await (const _ of transport.startTurn({ message: 'hi', managedExecutorRequested: true })) { /* drain */ }
     const body = JSON.parse((globalThis.fetch as any).mock.calls[0][1].body)
+    expect(body.managedExecutorRequested).toBe(true)
+    for await (const _ of transport.startTurn({ message: 'next' })) { /* drain */ }
+    for await (const _ of transport.resumeInteraction!('i1', 'confirm', {})) { /* drain */ }
+    for (const call of vi.mocked(globalThis.fetch).mock.calls.slice(1)) {
+      expect(JSON.parse(String(call[1]?.body))).not.toHaveProperty('managedExecutorRequested')
+    }
     expect(body.debugConfigVersionId).toBe(12)
     expect(body.entryType).toBe('DEBUG')
   })
@@ -211,6 +217,23 @@ describe('createEmbedTransport', () => {
   afterEach(() => {
     vi.useRealTimers()
     globalThis.fetch = originalFetch
+  })
+
+  it.each([true, false])('only requests delegation for the selected embed turn (stream=%s)', async (preferStream) => {
+    const payloads: Record<string, unknown>[] = []
+    const transport = createEmbedTransport({
+      apiBase: '/api/embed', preferStream, getSessionId: () => 'chat', setSessionId: vi.fn(),
+      tokenProvider: () => 'token',
+      fetchImpl: async (_url, init) => {
+        payloads.push(JSON.parse(String(init?.body)))
+        return preferStream ? sseResponse(['event: message.completed\ndata: {"answer":"ok"}\n\n'])
+          : new Response(JSON.stringify({ data: { answer: 'ok' } }))
+      },
+    })
+    for await (const _ of transport.startTurn({ message: 'first', managedExecutorRequested: true })) { /* drain */ }
+    for await (const _ of transport.startTurn({ message: 'next' })) { /* drain */ }
+    expect(payloads).toEqual([{ message: 'first', managedExecutorRequested: true }, { message: 'next' }])
+    transport.dispose()
   })
 
   it('creates session then streams messages', async () => {
@@ -468,6 +491,44 @@ describe('createEmbedTransport', () => {
     transport.dispose()
     await expect(transport.ensureSession()).rejects.toThrow(/disposed/i)
     expect(globalThis.fetch).not.toHaveBeenCalled()
+  })
+
+  it('aborts an in-flight resumeInteraction stream when cancelTurn() is called', async () => {
+    let resumeFetchSignal: AbortSignal | undefined
+    ;(globalThis.fetch as any).mockImplementation((_url: RequestInfo | URL, init?: RequestInit) => {
+      resumeFetchSignal = init?.signal ?? undefined
+      return new Promise<Response>((_resolve, reject) => {
+        resumeFetchSignal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted.', 'AbortError'))
+        })
+      })
+    })
+
+    const transport = createEmbedTransport({
+      apiBase: 'http://localhost/api/embed',
+      tokenProvider: () => 'tok',
+      getSessionId: () => 'emb-active',
+      setSessionId: () => {},
+      fetchImpl: globalThis.fetch,
+    })
+
+    const events: string[] = []
+    const consumePromise = (async () => {
+      for await (const event of transport.resumeInteraction!('ix-1', 'submit', { ok: true })) {
+        events.push(event.type)
+      }
+    })()
+
+    await Promise.resolve()
+    expect(resumeFetchSignal).toBeDefined()
+    expect(resumeFetchSignal?.aborted).toBe(false)
+
+    await transport.cancelTurn!()
+    await consumePromise
+
+    expect(resumeFetchSignal?.aborted).toBe(true)
+    expect(events).toEqual(['turn.cancelled'])
+    transport.dispose()
   })
 })
 

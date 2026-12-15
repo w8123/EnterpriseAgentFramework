@@ -35,7 +35,7 @@ public class AssistantCapabilityInternalController {
         authVerifier.requireRuntime(request, exactBody);
         SearchRequest body = read(exactBody, SearchRequest.class);
         return capabilities.search(caller(body.tenantId(), body.projectCode(), body.externalUserId(), body.readOnly()),
-                body.query(), body.limit());
+                body.query(), body.limit(), body.options());
     }
 
     /** Every read-only capability the account may call: what automatic evaluation writes its questions from. */
@@ -76,7 +76,10 @@ public class AssistantCapabilityInternalController {
 
     /** {@code readOnly=true}: automatic evaluation, which may only see and run READ capabilities. */
     public record SearchRequest(String tenantId, String projectCode, String externalUserId, String query, Integer limit,
-                                Boolean readOnly) {
+                                Boolean readOnly, com.enterprise.ai.control.mcp.application.employee.BusinessHybridSearch.Options options) {
+        public SearchRequest(String tenantId, String projectCode, String externalUserId, String query, Integer limit, Boolean readOnly) {
+            this(tenantId, projectCode, externalUserId, query, limit, readOnly, null);
+        }
     }
 
     public record CallRequest(String tenantId, String projectCode, String externalUserId, String toolName,

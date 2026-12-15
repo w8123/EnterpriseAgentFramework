@@ -31,7 +31,9 @@ public static class ReachAiServiceExtensions
         services.AddSingleton(options); services.AddDataProtection(); services.AddAuthorization(); services.TryAddSingleton<IReachAiCredentialStore, ProtectedFileCredentialStore>();
         services.AddSingleton<CapabilityCatalog>(); services.AddScoped<ReachAiInvocationContextAccessor>();
         services.AddSingleton(sp => new ReachAiRegistryClient(sp.GetRequiredService<ReachAiOptions>(), sp.GetRequiredService<IReachAiCredentialStore>(), sp.GetRequiredService<CapabilityCatalog>(), new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) }));
-        services.AddSingleton<ReachAiEmbedClient>(); services.AddSingleton<ReachAiBusinessIndexClient>(); services.AddHostedService<RegistryHostedService>();
+        services.AddSingleton<ReachAiEmbedClient>(); services.AddSingleton<ReachAiBusinessIndexClient>();
+        services.AddSingleton<ReachAiResources>(); services.AddSingleton<ReachWorkflowClient>();
+        services.AddHostedService<RegistryHostedService>();
         return new ReachAiBuilder(services, holder);
     }
     public static IEndpointRouteBuilder MapReachAI(this IEndpointRouteBuilder endpoints)

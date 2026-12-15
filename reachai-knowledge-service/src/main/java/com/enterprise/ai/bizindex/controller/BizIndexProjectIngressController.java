@@ -4,7 +4,7 @@ import com.enterprise.ai.bizindex.domain.dto.BizBatchUpsertRequest;
 import com.enterprise.ai.bizindex.domain.dto.BizUpsertRequest;
 import com.enterprise.ai.bizindex.service.BizIndexDataService;
 import com.enterprise.ai.common.dto.ApiResult;
-import com.enterprise.ai.internalauth.KnowledgeProjectIngressAuthFilter;
+import com.enterprise.ai.internalauth.KnowledgeInternalAuthFilter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -56,7 +56,7 @@ public class BizIndexProjectIngressController {
 
     private static void requireVerifiedProject(HttpServletRequest request, String projectCode) {
         Object verified = request == null ? null
-                : request.getAttribute(KnowledgeProjectIngressAuthFilter.VERIFIED_PROJECT_ATTRIBUTE);
+                : request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_PROJECT_ATTRIBUTE);
         if (!(verified instanceof String value) || !value.equals(projectCode)) {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.FORBIDDEN,

@@ -12,7 +12,7 @@ import {
   sortSkillFiles,
   splitMarkdownFrontmatter,
   type SkillManifestFileRow,
-} from '../skillInstallGuide'
+} from '../skillPackageHelpers'
 
 const props = defineProps<{
   files: SkillManifestFileRow[]
@@ -237,7 +237,7 @@ async function copyFileContent() {
       </header>
 
       <div v-if="!editing && isScriptPreview" class="skill-file-explorer__script-banner">
-        脚本说明：ReachAI 平台内 Agent 当前只加载说明与资源，默认不执行脚本；员工下载到本地 AI 工具后可能参考运行，请核对内容安全。
+        脚本说明：平台默认不执行脚本。授权前请核对代码和依赖，员工下载后也可能在本地 AI 工具中运行。
       </div>
 
       <div v-if="editing" class="skill-file-explorer__editor">

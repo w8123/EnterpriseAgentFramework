@@ -4,6 +4,10 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.runtime.agent.RuntimeAgentIdentityQuery;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsQueryService;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsDetailView;
+import com.enterprise.ai.runtime.workflow.RuntimeExecutionFeedbackService;
+import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionService;
+import com.enterprise.ai.runtime.workflow.RuntimeProjectWorkflowExecutionStore;
+import com.enterprise.ai.runtime.workflow.RuntimeWorkflowCheckpointService;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowEvalTargetQuery;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowExecutionView;
 import lombok.RequiredArgsConstructor;
@@ -34,10 +38,28 @@ public class RuntimeEvalDatasetService {
     private final RuntimeRunOpsQueryService runOpsQueryService;
     private final RuntimeEvalJsonSupport json;
     private RuntimeWorkflowEvalTargetQuery workflowEvalTargetQuery;
+    private RuntimeProjectWorkflowExecutionStore workflowExecutionStore;
+    private RuntimeExecutionFeedbackService executionFeedbackService;
+    private RuntimeWorkflowCheckpointService workflowCheckpointService;
 
     @Autowired(required = false)
     public void setWorkflowEvalTargetQuery(RuntimeWorkflowEvalTargetQuery workflowEvalTargetQuery) {
         this.workflowEvalTargetQuery = workflowEvalTargetQuery;
+    }
+
+    @Autowired(required = false)
+    public void setWorkflowExecutionStore(RuntimeProjectWorkflowExecutionStore workflowExecutionStore) {
+        this.workflowExecutionStore = workflowExecutionStore;
+    }
+
+    @Autowired(required = false)
+    public void setExecutionFeedbackService(RuntimeExecutionFeedbackService executionFeedbackService) {
+        this.executionFeedbackService = executionFeedbackService;
+    }
+
+    @Autowired(required = false)
+    public void setWorkflowCheckpointService(RuntimeWorkflowCheckpointService workflowCheckpointService) {
+        this.workflowCheckpointService = workflowCheckpointService;
     }
 
     public List<RuntimeEvalDatasetSummaryView> list(String tenantId, String targetId) {
@@ -198,6 +220,109 @@ public class RuntimeEvalDatasetService {
         Map<String, Object> versionRequest = json.ordered(
                 "items", nextItems,
                 "changeNote", defaultText(request, "changeNote", "RunOps trace " + traceId),
+                "createdBy", text(request, "createdBy"));
+        int versionNo = (dataset.getVersionCount() == null ? 0 : dataset.getVersionCount()) + 1;
+        RuntimeEvalDatasetVersionEntity version = persistPublishedVersion(
+                dataset, versionRequest, nextItems, versionNo);
+        return getVersion(version.getId());
+    }
+
+    @Transactional
+    public RuntimeEvalDatasetVersionView createVersionFromFeedback(Long datasetId, Map<String, Object> request) {
+        RuntimeEvalDatasetEntity dataset = datasetMapper.selectByIdForUpdate(datasetId);
+        if (dataset == null || "ARCHIVED".equalsIgnoreCase(dataset.getStatus())) {
+            throw new IllegalArgumentException("Eval dataset not found or archived: " + datasetId);
+        }
+        if (!"WORKFLOW".equalsIgnoreCase(dataset.getTargetType())) {
+            throw new IllegalArgumentException("Feedback import requires a WORKFLOW Eval dataset: " + datasetId);
+        }
+        if (dataset.getCurrentVersionId() == null) {
+            throw new IllegalStateException("Eval dataset has no current version: " + datasetId);
+        }
+        if (workflowExecutionStore == null || executionFeedbackService == null) {
+            throw new IllegalStateException("Workflow execution/feedback services are not configured");
+        }
+        String executionId = requiredText(request, "executionId");
+        String projectCode = firstText(text(request, "projectCode"), dataset.getProjectCode());
+        if (!StringUtils.hasText(projectCode)) {
+            throw new IllegalArgumentException("projectCode is required to locate workflow execution feedback");
+        }
+        RuntimeProjectWorkflowExecutionService.ExecutionView exec = workflowExecutionStore
+                .findById(projectCode, executionId)
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Workflow execution not found for project " + projectCode + ": " + executionId));
+        if (!matchesWorkflowTarget(dataset.getTargetId(), exec)) {
+            throw new IllegalArgumentException(
+                    "Workflow execution belongs to another Workflow (" + exec.workflowId() + "): " + executionId);
+        }
+
+        List<RuntimeExecutionFeedbackService.FeedbackView> selectedFeedback = selectFeedbackForImport(
+                projectCode, executionId, request);
+        Map<String, Object> resolvedInput = resolveExecutionInput(projectCode, executionId, request);
+        String explicitMessage = text(request, "message");
+
+        List<RuntimeEvalDatasetItemEntity> current = itemMapper.selectList(
+                Wrappers.<RuntimeEvalDatasetItemEntity>lambdaQuery()
+                        .eq(RuntimeEvalDatasetItemEntity::getDatasetVersionId, dataset.getCurrentVersionId())
+                        .orderByAsc(RuntimeEvalDatasetItemEntity::getOrdinalNo)
+                        .orderByAsc(RuntimeEvalDatasetItemEntity::getId));
+        Map<String, Map<String, Object>> mergedByLowerKey = new java.util.LinkedHashMap<>();
+        for (RuntimeEvalDatasetItemEntity value : current) {
+            mergedByLowerKey.put(value.getItemKey().toLowerCase(Locale.ROOT), json.ordered(
+                    "itemKey", value.getItemKey(),
+                    "message", value.getMessage(),
+                    "input", json.readMap(value.getInputJson()),
+                    "expected", json.readMap(value.getExpectedJson()),
+                    "metadata", json.readMap(value.getMetadataJson()),
+                    "tags", json.readValue(value.getTagsJson()),
+                    "sourceTraceId", value.getSourceTraceId(),
+                    "enabled", value.getEnabled()));
+        }
+
+        boolean hasExplicitExpected = request != null && request.containsKey("expected") && request.get("expected") != null;
+        if (selectedFeedback.isEmpty()) {
+            if (!hasExplicitExpected) {
+                throw new IllegalArgumentException("No matching execution feedback found for execution: " + executionId);
+            }
+            String itemKey = firstText(text(request, "itemKey"), defaultFeedbackItemKey(executionId, null));
+            Map<String, Object> metadata = buildFeedbackItemMetadata(exec, null);
+            mergedByLowerKey.put(itemKey.toLowerCase(Locale.ROOT), json.ordered(
+                    "itemKey", itemKey,
+                    "message", firstText(explicitMessage, text(resolvedInput, "message"), text(resolvedInput, "query")),
+                    "input", resolvedInput,
+                    "expected", json.map(request.get("expected")),
+                    "metadata", metadata,
+                    "tags", request.containsKey("tags") ? request.get("tags") : List.of("feedback", "regression"),
+                    "sourceTraceId", exec.traceId(),
+                    "enabled", true));
+        } else {
+            for (RuntimeExecutionFeedbackService.FeedbackView fb : selectedFeedback) {
+                String itemKey = selectedFeedback.size() == 1 && StringUtils.hasText(text(request, "itemKey"))
+                        ? text(request, "itemKey")
+                        : defaultFeedbackItemKey(executionId, fb.feedbackId());
+                Map<String, Object> expected = hasExplicitExpected && selectedFeedback.size() == 1
+                        ? json.map(request.get("expected"))
+                        : deriveExpectedFromFeedback(fb);
+                Map<String, Object> metadata = buildFeedbackItemMetadata(exec, fb);
+                Object tags = request != null && request.containsKey("tags") && request.get("tags") != null
+                        ? request.get("tags")
+                        : List.of("feedback", "regression", fb.key());
+                mergedByLowerKey.put(itemKey.toLowerCase(Locale.ROOT), json.ordered(
+                        "itemKey", itemKey,
+                        "message", firstText(explicitMessage, text(resolvedInput, "message"), text(resolvedInput, "query"), fb.comment()),
+                        "input", resolvedInput,
+                        "expected", expected,
+                        "metadata", metadata,
+                        "tags", tags,
+                        "sourceTraceId", firstText(fb.traceId(), exec.traceId()),
+                        "enabled", true));
+            }
+        }
+
+        List<Map<String, Object>> nextItems = new ArrayList<>(mergedByLowerKey.values());
+        Map<String, Object> versionRequest = json.ordered(
+                "items", nextItems,
+                "changeNote", defaultText(request, "changeNote", "Feedback import from execution " + executionId),
                 "createdBy", text(request, "createdBy"));
         int versionNo = (dataset.getVersionCount() == null ? 0 : dataset.getVersionCount()) + 1;
         RuntimeEvalDatasetVersionEntity version = persistPublishedVersion(
@@ -416,8 +541,19 @@ public class RuntimeEvalDatasetService {
     private String canonicalAgentId(String value) {
         if (!StringUtils.hasText(value)) return null;
         String lookup = value.trim();
-        return agentIdentities.find(lookup).map(agent -> agent.id())
-                .filter(StringUtils::hasText).orElse(lookup);
+        var agentOpt = agentIdentities.find(lookup).map(agent -> agent.id()).filter(StringUtils::hasText);
+        if (agentOpt.isPresent()) {
+            return agentOpt.get();
+        }
+        if (workflowEvalTargetQuery != null) {
+            var wfOpt = workflowEvalTargetQuery.findWorkflow(lookup)
+                    .map(RuntimeWorkflowExecutionView::getId)
+                    .filter(StringUtils::hasText);
+            if (wfOpt.isPresent()) {
+                return wfOpt.get();
+            }
+        }
+        return lookup;
     }
 
     private String upper(String value) {
@@ -439,6 +575,142 @@ public class RuntimeEvalDatasetService {
         String compact = traceId.replaceAll("[^A-Za-z0-9_-]", "");
         if (compact.length() > 48) compact = compact.substring(compact.length() - 48);
         return "trace-" + compact;
+    }
+
+    private String defaultFeedbackItemKey(String executionId, String feedbackId) {
+        String base = StringUtils.hasText(feedbackId) ? feedbackId : executionId;
+        String compact = base.replaceAll("[^A-Za-z0-9_-]", "");
+        if (compact.length() > 48) compact = compact.substring(compact.length() - 48);
+        return "fb-" + compact;
+    }
+
+    private boolean matchesWorkflowTarget(String datasetTargetId,
+                                          RuntimeProjectWorkflowExecutionService.ExecutionView exec) {
+        if (!StringUtils.hasText(datasetTargetId) || exec == null) {
+            return false;
+        }
+        if (datasetTargetId.equals(exec.workflowId()) || datasetTargetId.equals(exec.workflowCode())) {
+            return true;
+        }
+        if (workflowEvalTargetQuery != null && StringUtils.hasText(exec.workflowCode())) {
+            String resolved = workflowEvalTargetQuery.findWorkflow(exec.workflowCode())
+                    .map(RuntimeWorkflowExecutionView::getId)
+                    .orElse(null);
+            return datasetTargetId.equals(resolved);
+        }
+        return false;
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<RuntimeExecutionFeedbackService.FeedbackView> selectFeedbackForImport(
+            String projectCode,
+            String executionId,
+            Map<String, Object> request) {
+        Map<String, Object> summary = executionFeedbackService.listFeedback(projectCode, executionId);
+        List<RuntimeExecutionFeedbackService.FeedbackView> all =
+                summary.get("items") instanceof List<?> rawList
+                        ? (List<RuntimeExecutionFeedbackService.FeedbackView>) rawList
+                        : List.of();
+        String singleId = text(request, "feedbackId");
+        Set<String> requestedIds = new HashSet<>();
+        if (StringUtils.hasText(singleId)) {
+            requestedIds.add(singleId);
+        }
+        if (request != null && request.get("feedbackIds") instanceof List<?> ids) {
+            for (Object id : ids) {
+                if (id != null && StringUtils.hasText(String.valueOf(id))) {
+                    requestedIds.add(String.valueOf(id).trim());
+                }
+            }
+        }
+        Double maxScore = null;
+        if (request != null && request.get("maxScore") instanceof Number num) {
+            maxScore = num.doubleValue();
+        }
+        List<RuntimeExecutionFeedbackService.FeedbackView> filtered = new ArrayList<>();
+        for (RuntimeExecutionFeedbackService.FeedbackView fb : all) {
+            if (!requestedIds.isEmpty() && !requestedIds.contains(fb.feedbackId())) {
+                continue;
+            }
+            if (maxScore != null && (fb.score() == null || fb.score() > maxScore)) {
+                continue;
+            }
+            filtered.add(fb);
+        }
+        if (!requestedIds.isEmpty() && filtered.isEmpty()) {
+            throw new IllegalArgumentException("Requested execution feedback not found: " + requestedIds);
+        }
+        return filtered;
+    }
+
+    private Map<String, Object> resolveExecutionInput(String projectCode,
+                                                      String executionId,
+                                                      Map<String, Object> request) {
+        if (request != null && request.containsKey("input") && request.get("input") != null) {
+            Map<String, Object> explicit = json.map(request.get("input"));
+            if (!explicit.isEmpty()) {
+                return explicit;
+            }
+        }
+        if (workflowCheckpointService != null) {
+            try {
+                List<RuntimeWorkflowCheckpointService.CheckpointSummaryView> cps =
+                        workflowCheckpointService.listCheckpoints(projectCode, executionId);
+                if (!cps.isEmpty()) {
+                    RuntimeWorkflowCheckpointService.CheckpointDetailView firstDetail =
+                            workflowCheckpointService.getCheckpoint(projectCode, executionId, cps.get(0).checkpointId());
+                    if (firstDetail != null && firstDetail.params() != null && !firstDetail.params().isEmpty()) {
+                        return new java.util.LinkedHashMap<>(firstDetail.params());
+                    }
+                }
+            } catch (Exception ignored) {
+                // Execution without step checkpoints uses explicit or empty input map.
+            }
+        }
+        return Map.of();
+    }
+
+    private Map<String, Object> deriveExpectedFromFeedback(RuntimeExecutionFeedbackService.FeedbackView fb) {
+        Map<String, Object> expected = new java.util.LinkedHashMap<>();
+        expected.put("success", true);
+        if (fb != null && fb.correction() != null && !fb.correction().isEmpty()) {
+            expected.putAll(fb.correction());
+            String correctedAnswer = firstText(
+                    text(fb.correction(), "expectedAnswer"),
+                    text(fb.correction(), "answer"));
+            if (StringUtils.hasText(correctedAnswer)
+                    && !expected.containsKey("answerEquals")
+                    && !expected.containsKey("answerContains")) {
+                expected.put("answerEquals", correctedAnswer);
+            }
+        }
+        return expected;
+    }
+
+    private Map<String, Object> buildFeedbackItemMetadata(
+            RuntimeProjectWorkflowExecutionService.ExecutionView exec,
+            RuntimeExecutionFeedbackService.FeedbackView fb) {
+        Map<String, Object> metadata = new java.util.LinkedHashMap<>();
+        metadata.put("source", "FEEDBACK");
+        metadata.put("sourceExecutionId", exec.executionId());
+        if (StringUtils.hasText(exec.traceId())) {
+            metadata.put("sourceTraceId", exec.traceId());
+        }
+        if (StringUtils.hasText(exec.status())) {
+            metadata.put("sourceExecutionStatus", exec.status());
+        }
+        if (exec.versionId() != null) {
+            metadata.put("sourceWorkflowVersionId", exec.versionId());
+        }
+        if (fb != null) {
+            metadata.put("feedbackId", fb.feedbackId());
+            metadata.put("feedbackKey", fb.key());
+            if (fb.score() != null) metadata.put("feedbackScore", fb.score());
+            if (StringUtils.hasText(fb.value())) metadata.put("feedbackValue", fb.value());
+            if (StringUtils.hasText(fb.comment())) metadata.put("feedbackComment", fb.comment());
+            if (StringUtils.hasText(fb.source())) metadata.put("feedbackSource", fb.source());
+        }
+        return metadata;
     }
 
     private record PreparedItem(

@@ -53,7 +53,7 @@ class PlatformAiApprovalPersistenceTest {
         var port = mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeSettingsPort.class);
         var settings = new com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeSettingsApprovalService(port, service, new ObjectMapper());
         String revision = "a".repeat(64), invocation = "00000000-0000-0000-0000-000000000012";
-        var changes = Map.<String, Object>of("accessMode", "ALL_CALLERS", "topK", 9);
+        var changes = Map.<String, Object>of("splitType", "PARAGRAPH", "topK", 9);
         doReturn(ResponseEntity.ok(com.enterprise.ai.control.mcp.application.platform.KnowledgeSettingsApprovalFixture.preview("kb", revision, changes)))
                 .when(port).preview(eq(identity.session()), eq("kb"), eq(revision), any());
         doReturn(ResponseEntity.ok(com.enterprise.ai.control.mcp.application.platform.KnowledgeSettingsApprovalFixture.saved("kb", "b".repeat(64), changes)))
@@ -65,8 +65,8 @@ class PlatformAiApprovalPersistenceTest {
         assertThrows(ResponseStatusException.class, () -> settings.execute(identity, prepared.id()));
         verify(port, never()).save(any(), any(), any(), any());
         var review = service.review(actor(42L), prepared.id());
-        assertTrue(String.valueOf(review.arguments()).contains("FILE_GRANTS"));
-        assertTrue(String.valueOf(review.arguments()).contains("ALL_CALLERS"));
+        assertTrue(String.valueOf(review.arguments()).contains("FIXED"));
+        assertTrue(String.valueOf(review.arguments()).contains("PARAGRAPH"));
         assertFalse(jdbc.queryForObject("SELECT payload_ciphertext FROM control_platform_ai_approval WHERE id=?", String.class, prepared.id()).contains("private-fixture-description"));
         service.decide(actor(42L), prepared.id(), review.requestDigest(), true);
         assertThrows(ResponseStatusException.class, () -> settings.execute(identity(20L, 42L), prepared.id()));

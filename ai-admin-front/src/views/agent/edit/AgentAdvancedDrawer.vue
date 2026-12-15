@@ -8,7 +8,7 @@
   >
     <div class="form-grid two">
       <el-form-item label="运行时">
-        <el-input model-value="AgentScope Java 2.0.0 GA" disabled />
+        <el-input model-value="AgentScope Java 2.0.5" disabled />
       </el-form-item>
       <el-form-item label="可调用 Workflow">
         <el-input model-value="仅限当前已添加的 Workflow" disabled />
@@ -54,6 +54,7 @@
       title="总超时是 Agent 完成整次任务的时间上限，应大于单个 Workflow 超时；等待用户确认的时间不计入页面操作超时。"
       source="backdrop"
     />
+
     <el-form-item v-if="showCustomPolicy" label="自定义策略（JSON）">
       <el-input
         v-model="entryConfigText"
@@ -111,15 +112,6 @@ const showCustomPolicy = computed(() => isDevelopmentPolicy.value
 
 .advanced-settings-note {
   margin-bottom: var(--section-gap);
-}
-
-.config-asset-card__actions .el-button {
-  padding: 6px;
-}
-
-.workflow-picker-searchbar .el-input {
-  flex: 1;
-  min-width: 0;
 }
 
 @media (max-width: 960px) {

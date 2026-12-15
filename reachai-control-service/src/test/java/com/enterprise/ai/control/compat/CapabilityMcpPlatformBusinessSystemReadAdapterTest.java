@@ -60,9 +60,9 @@ class CapabilityMcpPlatformBusinessSystemReadAdapterTest {
     @Test
     void deniesWithoutTheConsolePermissionAndRejectsUndeclaredQueries() {
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
-                () -> adapter.read(actor("workflow:read"), Operation.TOOLS, 5L, null, Map.of("view", "summary"))).getStatusCode());
+                () -> adapter.read(actor("workflow:read"), Operation.OPERATION_BLOCKERS, 5L, null, Map.of("operation", "DELETE"))).getStatusCode());
         assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
-                () -> adapter.read(actor("platform:read"), Operation.TOOLS, 5L, null, Map.of("projectCode", "other"))).getStatusCode());
+                () -> adapter.read(actor("platform:read"), Operation.OPERATION_BLOCKERS, 5L, null, Map.of("projectCode", "other"))).getStatusCode());
         server.expect(requestTo("http://capability:18605/api/scan-projects/5/operation-blockers?operation=DELETE"))
                 .andRespond(withStatus(HttpStatus.NOT_FOUND));
         assertEquals(404, adapter.read(actor("platform:read"), Operation.OPERATION_BLOCKERS, 5L, null, Map.of("operation", "DELETE"))
@@ -98,39 +98,24 @@ class CapabilityMcpPlatformBusinessSystemReadAdapterTest {
     void scanActionsNeedPlatformWriteHideOwnerErrorsAndReportLostResultsAsUnknown() {
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
                 () -> adapter.act(actor("platform:read"), Action.RESCAN, 5L, null, Map.of())).getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
+                () -> adapter.act(actor("platform:write"), Action.RESCAN, 5L, 9L, Map.of())).getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
+                () -> adapter.act(actor("platform:write"), Action.RESCAN, 5L, null, Map.of("projectCode", "other"))).getStatusCode());
         server.expect(requestTo("http://capability:18605/api/scan-projects/5/rescan"))
                 .andRespond(withStatus(HttpStatus.CONFLICT).contentType(MediaType.APPLICATION_JSON)
                         .body("{\"message\":\"/srv/scanner/private path\"}"));
-        server.expect(requestTo("http://capability:18605/api/scan-projects/5/tools/reconcile"))
+        server.expect(requestTo("http://capability:18605/api/scan-projects/5/sdk-sync/scan"))
                 .andRespond(withStatus(HttpStatus.BAD_GATEWAY));
         server.expect(requestTo("http://capability:18605/api/scan-projects/5/sdk-access-check"))
                 .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body("{\"ready\":true}"));
         var blocked = adapter.act(actor("platform:write"), Action.RESCAN, 5L, null, Map.of());
         assertEquals(409, blocked.getStatusCode().value());
         assertEquals(Map.of("code", "BUSINESS_SYSTEM_OPERATION_BLOCKED"), blocked.getBody());
-        var lost = adapter.act(actor("platform:write"), Action.RECONCILE_TOOLS, 5L, null, Map.of());
+        var lost = adapter.act(actor("platform:write"), Action.SDK_SYNC_SCAN, 5L, null, Map.of());
         assertEquals(202, lost.getStatusCode().value());
         assertTrue(lost.getBody().toString().contains("UNKNOWN"));
         assertTrue(adapter.act(actor("platform:write"), Action.SDK_ACCESS_CHECK, 5L, null, Map.of()).getBody().toString().contains("ready"));
-        server.verify();
-    }
-
-    @Test
-    void sourceRescanAndSensitiveScanCarryOnlyTheirDeclaredArguments() {
-        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
-                () -> adapter.act(actor("platform:write"), Action.TOOL_RESCAN_FROM_SOURCE, 5L, null, Map.of())).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
-                () -> adapter.act(actor("platform:write"), Action.SENSITIVE_DATA_SCAN, 5L, null, Map.of("projectCode", "other"))).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(ResponseStatusException.class,
-                () -> adapter.act(actor("platform:write"), Action.RESCAN, 5L, 9L, Map.of())).getStatusCode());
-        server.expect(requestTo("http://capability:18605/api/scan-projects/5/scan-tools/9/rescan-from-source"))
-                .andRespond(withStatus(HttpStatus.CONFLICT));
-        server.expect(requestTo("http://capability:18605/api/scan-projects/5/sensitive-data/scan?modelInstanceId=m-1"))
-                .andRespond(withStatus(HttpStatus.ACCEPTED).contentType(MediaType.APPLICATION_JSON).body("{\"taskId\":\"t-1\"}"));
-        assertEquals(Map.of("code", "BUSINESS_SYSTEM_OPERATION_BLOCKED"),
-                adapter.act(actor("platform:write"), Action.TOOL_RESCAN_FROM_SOURCE, 5L, 9L, Map.of()).getBody());
-        assertTrue(adapter.act(actor("platform:write"), Action.SENSITIVE_DATA_SCAN, 5L, null, Map.of("modelInstanceId", "m-1"))
-                .getBody().toString().contains("t-1"));
         server.verify();
     }
 
@@ -157,16 +142,16 @@ class CapabilityMcpPlatformBusinessSystemReadAdapterTest {
         var reader = scopedActor("platform:read", "orders");
         var writer = scopedActor("platform:write", "orders");
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
-                () -> adapter.read(reader, Operation.TOOLS, 6L, null, Map.of())).getStatusCode());
+                () -> adapter.read(reader, Operation.PROJECT, 6L, null, Map.of())).getStatusCode());
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
                 () -> adapter.act(writer, Action.RESCAN, 6L, null, Map.of())).getStatusCode());
         assertFalse(adapter.admits(writer, Change.UPDATE, 6L));
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
                 () -> adapter.change(writer, Change.DELETE, 6L, null)).getStatusCode());
         assertFalse(adapter.admits(writer, Change.CREATE, null));
-        server.expect(requestTo("http://capability:18605/api/scan-projects/5/tools"))
-                .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body("[]"));
-        assertEquals(HttpStatus.OK, adapter.read(reader, Operation.TOOLS, 5L, null, Map.of()).getStatusCode());
+        server.expect(requestTo("http://capability:18605/api/scan-projects/5"))
+                .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body("{\"id\":5,\"projectCode\":\"orders\"}"));
+        assertEquals(HttpStatus.OK, adapter.read(reader, Operation.PROJECT, 5L, null, Map.of()).getStatusCode());
         server.verify();
     }
 

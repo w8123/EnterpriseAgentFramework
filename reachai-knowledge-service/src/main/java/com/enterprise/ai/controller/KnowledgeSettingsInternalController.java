@@ -1,7 +1,7 @@
 package com.enterprise.ai.controller;
 
 import com.enterprise.ai.common.dto.ApiResult;
-import com.enterprise.ai.internalauth.KnowledgeBizIndexConsoleAuthFilter;
+import com.enterprise.ai.internalauth.KnowledgeInternalAuthFilter;
 import com.enterprise.ai.service.impl.KnowledgeSettingsService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -13,7 +13,7 @@ import java.util.Set;
 
 /** All bodies are HMAC verified before decoding; the owner repeats optimistic checks while holding the row lock. */
 @RestController
-@RequestMapping(value = KnowledgeBizIndexConsoleAuthFilter.CATALOG_PREFIX + "/settings", consumes = "application/json", produces = "application/json")
+@RequestMapping(value = KnowledgeInternalAuthFilter.CATALOG_PREFIX + "/settings", consumes = "application/json", produces = "application/json")
 @RequiredArgsConstructor
 public class KnowledgeSettingsInternalController {
     private final KnowledgeSettingsService settings;
@@ -34,8 +34,8 @@ public class KnowledgeSettingsInternalController {
         return ApiResult.ok(settings.save(code(command), revision(command), changes(command)));
     }
     private void verify(HttpServletRequest request, Map<String, Object> command, Set<String> fields) {
-        if (!(request.getAttribute(KnowledgeBizIndexConsoleAuthFilter.VERIFIED_ACTOR_ATTRIBUTE) instanceof String actor) || actor.isBlank()
-                || !(request.getAttribute(KnowledgeBizIndexConsoleAuthFilter.VERIFIED_TENANT_ATTRIBUTE) instanceof String tenant) || tenant.isBlank()) {
+        if (!(request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_ACTOR_ATTRIBUTE) instanceof String actor) || actor.isBlank()
+                || !(request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_TENANT_ATTRIBUTE) instanceof String tenant) || tenant.isBlank()) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "verified Control identity is required");
         }
         if (command == null || !fields.equals(command.keySet())) throw invalid();

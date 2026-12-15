@@ -33,7 +33,7 @@ flowchart LR
 
 ## Runtime 内核
 
-AgentScope Supervisor 负责理解、选择与有限重规划；Workflow 执行经过 `RuntimeGraphSpecExecutor`、编译器、不可变 Handler 注册表和类型化 Port。GraphSpec 是唯一执行语义，Canvas 只保存布局。节点能力、AI 编辑和发布校验必须一致，详见[Workflow](workflow.md)。
+AgentScope Supervisor 负责理解、选择与有限重规划。已批核的 Skill 脚本通过独立沙箱服务执行；托管执行器使用按任务创建的 Docker 容器或 Kubernetes Job。两类后端独立配置，支持范围见[当前边界](status.md)。Workflow 执行经过 `RuntimeGraphSpecExecutor`、编译器、不可变 Handler 注册表和类型化 Port。GraphSpec 是唯一执行语义，Canvas 只保存布局。节点能力、AI 编辑和发布校验必须一致，详见[Workflow](workflow.md)。
 
 ## 服务内模块
 

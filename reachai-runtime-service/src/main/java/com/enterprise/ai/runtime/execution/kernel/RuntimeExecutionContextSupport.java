@@ -101,8 +101,12 @@ final class RuntimeExecutionContextSupport {
         if (result == null) {
             return null;
         }
+        return result.withResumeCheckpoint(snapshotLiveContext(context));
+    }
+
+    static Map<String, Object> snapshotLiveContext(Map<String, Object> context) {
         if (context == null || context.isEmpty()) {
-            return result.withResumeCheckpoint(Map.of());
+            return Map.of();
         }
         Map<String, Object> checkpoint = new LinkedHashMap<>(context);
         checkpoint.put(RuntimeInvocationScope.KEY, RuntimeInvocationScope.from(context).snapshot());
@@ -119,7 +123,7 @@ final class RuntimeExecutionContextSupport {
         if (pageDraft instanceof TrustedPageDraftExecution trustedDraft) {
             checkpoint.put(TrustedPageDraftExecution.CHECKPOINT_KEY, trustedDraft.checkpoint());
         }
-        return result.withResumeCheckpoint(checkpoint);
+        return checkpoint;
     }
 
     /** Convert a verified persisted checkpoint to the server-owned invocation scope. */

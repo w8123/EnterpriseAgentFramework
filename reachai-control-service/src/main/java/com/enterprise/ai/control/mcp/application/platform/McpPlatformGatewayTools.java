@@ -56,7 +56,7 @@ final class McpPlatformGatewayTools {
             CONTEXT, GUIDE, CATALOG, TOOL_SCHEMA, READ, TRIAL, WRITE_DRAFT, APPROVAL);
 
     private static final Set<String> EXTRA_TRIAL_TOOLS = Set.of(
-            "reachai_model_test", "reachai_model_test_draft",
+            "reachai_model_test", "reachai_model_test_draft", "reachai_model_test_connection_model",
             "reachai_model_provider_account_models", "reachai_model_provider_discover_draft",
             "reachai_knowledge_retrieval_test", "reachai_skill_market_probe");
 
@@ -249,22 +249,28 @@ final class McpPlatformGatewayTools {
                 || name.equals("reachai_page_action_effect_review_get") || name.startsWith("reachai_embed_")
                 || name.startsWith("reachai_ai_coding_") || name.startsWith("reachai_retrofit_record")
                 || name.startsWith("reachai_page_workflow_delivery_") || name.startsWith("reachai_business_system_sdk_")
+                || name.startsWith("reachai_project_store_") || name.startsWith("reachai_page_copilot_")
                 || name.equals("reachai_projects_list")) {
             tags.add("project_onboarding");
         }
         if (name.equals("reachai_projects_list") || name.startsWith("reachai_business_system_")
                 || name.startsWith("reachai_business_method") || name.equals("reachai_tools_list")
-                || name.startsWith("reachai_http_api") || name.startsWith("reachai_api_graph_")
+                || name.startsWith("reachai_http_api")
                 || name.startsWith("reachai_api_market_") || name.startsWith("reachai_business_capability_")
                 || name.startsWith("reachai_capability_")) {
             tags.add("capability_api");
         }
         if (name.startsWith("reachai_workflow") || name.startsWith("reachai_page_workflow_delivery_")
-                || name.startsWith("reachai_agent_workflow_") || name.startsWith("reachai_run_workflow_candidate_")) {
+                || name.startsWith("reachai_agent_workflow_") || name.startsWith("reachai_run_workflow_candidate_")
+                || name.startsWith("reachai_flow_evolution_") || name.equals("reachai_agent_learned_flow_draft_create")
+                || name.startsWith("reachai_prompt") || name.startsWith("reachai_project_store_")) {
             tags.add("workflow");
         }
         if (name.startsWith("reachai_agent") || name.equals("reachai_learned_flows_pending")
-                || name.equals("reachai_workflow_agent_references") || name.startsWith("reachai_workflow_page_assistant_")) {
+                || name.startsWith("reachai_page_copilot_") || name.startsWith("reachai_flow_evolution_")
+                || name.equals("reachai_skill_agent_bindings")
+                || name.equals("reachai_workflow_agent_references") || name.startsWith("reachai_workflow_page_assistant_")
+                || name.startsWith("reachai_prompt") || name.startsWith("reachai_project_store_")) {
             tags.add("agent");
         }
         if (name.startsWith("reachai_skill")) {
@@ -282,7 +288,7 @@ final class McpPlatformGatewayTools {
         }
         if (name.startsWith("reachai_run_") || name.equals("reachai_runs_list") || name.equals("reachai_trace_get")
                 || name.equals("reachai_runtime_human_approvals") || name.startsWith("reachai_eval_")
-                || name.equals("reachai_project_evals_summary") || name.startsWith("reachai_automation")) {
+                || name.startsWith("reachai_automation") || name.startsWith("reachai_workflow_execution_")) {
             tags.add("run_eval_automation");
         }
         if (name.startsWith("reachai_platform_") || name.startsWith("reachai_tool_acl_")

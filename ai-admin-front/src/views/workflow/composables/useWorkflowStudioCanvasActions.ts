@@ -84,6 +84,12 @@ export function serializeCanvasEdge(edge: CanvasEdge): CanvasEdge {
     sourceHandle: edge.sourceHandle,
     targetHandle: edge.targetHandle,
     priority: edge.priority,
+    ...(edge.allowLoop === true
+      ? {
+          allowLoop: true,
+          maxTraversals: Math.max(1, Math.min(32, Math.round(Number(edge.maxTraversals || 5)))),
+        }
+      : {}),
     type: edge.type,
     class: classes.length ? classes.join(' ') : undefined,
     animated: edge.animated,
@@ -291,8 +297,12 @@ export function useWorkflowStudioCanvasActions({
     const raw = (condition || '').trim()
     const normalized = raw.toLowerCase()
     const source = edge ? nodes.value.find((node) => node.id === edge.source) : null
+    const loopSuffix = edge?.allowLoop === true
+      ? `↻≤${Math.max(1, Math.min(32, Math.round(Number(edge.maxTraversals || 5))))}`
+      : ''
+    const withLoop = (base: string) => (loopSuffix ? (base ? `${base} · ${loopSuffix}` : `回边 ${loopSuffix}`) : base)
     if (!raw || normalized === 'always' || normalized === 'default') {
-      return source?.data.kind === 'condition'
+      const base = source?.data.kind === 'condition'
         || source?.data.kind === 'classifier'
         || source?.data.kind === 'approval'
         || source?.data.kind === 'loop'
@@ -300,6 +310,7 @@ export function useWorkflowStudioCanvasActions({
         || isRouteCapableInteractionNode(source)
         ? '默认'
         : ''
+      return withLoop(base)
     }
     const labels: Record<string, string> = {
       success: '成功',
@@ -309,13 +320,13 @@ export function useWorkflowStudioCanvasActions({
       empty: '结果为空',
       not_empty: '有结果',
     }
-    if (labels[normalized]) return labels[normalized]
-    if (normalized.startsWith('route:')) return raw.slice('route:'.length).trim() || '分支'
-    if (normalized.startsWith('contains:')) return `包含 ${raw.slice('contains:'.length).trim()}`
-    if (normalized.startsWith('not_contains:')) return `不含 ${raw.slice('not_contains:'.length).trim()}`
-    if (normalized.startsWith('equals:')) return `等于 ${raw.slice('equals:'.length).trim()}`
-    if (normalized.startsWith('not_equals:')) return `不等于 ${raw.slice('not_equals:'.length).trim()}`
-    return raw
+    if (labels[normalized]) return withLoop(labels[normalized])
+    if (normalized.startsWith('route:')) return withLoop(raw.slice('route:'.length).trim() || '分支')
+    if (normalized.startsWith('contains:')) return withLoop(`包含 ${raw.slice('contains:'.length).trim()}`)
+    if (normalized.startsWith('not_contains:')) return withLoop(`不含 ${raw.slice('not_contains:'.length).trim()}`)
+    if (normalized.startsWith('equals:')) return withLoop(`等于 ${raw.slice('equals:'.length).trim()}`)
+    if (normalized.startsWith('not_equals:')) return withLoop(`不等于 ${raw.slice('not_equals:'.length).trim()}`)
+    return withLoop(raw)
   }
 
   function edgeRuntimeClass(edge: CanvasEdge, rawCondition?: string) {
@@ -367,7 +378,7 @@ export function useWorkflowStudioCanvasActions({
       type: normalized.type || 'smoothstep',
       markerEnd: normalized.markerEnd || 'arrowclosed',
       interactionWidth: normalized.interactionWidth || 18,
-      animated: normalized.animated ?? isDynamicCondition(condition),
+      animated: normalized.animated ?? (isDynamicCondition(condition) || normalized.allowLoop === true),
       label: edgeDisplayLabel(condition, normalized) || undefined,
     }
   }
@@ -682,7 +693,7 @@ export function useWorkflowStudioCanvasActions({
     if (!selectedEdge.value) return
     const condition = selectedEdge.value.condition?.trim() || ''
     selectedEdge.value.label = edgeDisplayLabel(condition, selectedEdge.value) || undefined
-    selectedEdge.value.animated = isDynamicCondition(condition)
+    selectedEdge.value.animated = isDynamicCondition(condition) || selectedEdge.value.allowLoop === true
     markCanvasDirty()
   }
 

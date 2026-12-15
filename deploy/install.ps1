@@ -8,7 +8,8 @@
 #   .\install.ps1 -Mode server -Port 8080 -Url https://reachai.example.com -WithMilvus
 #
 # 装好后安装目录里有 reachai.ps1，用来管理：
-#   .\reachai.ps1 status | doctor | logs [服务] | restart [服务] | stop | start | backup | upgrade
+#   .\reachai.ps1 status | doctor | logs [服务] | restart [服务] | stop | start
+#   .\reachai.ps1 backup | restore <备份文件> [-Yes] | upgrade [版本] | version
 #   .\reachai.ps1 uninstall [-KeepData | -Purge] [-Yes]   卸载；不带参数时会问要不要保留数据
 #
 # 重复执行是安全的：已经装过时保留 reachai.env 和数据，只更新镜像并重启。
@@ -182,14 +183,16 @@ function Install-ReachAI {
     Say '  .\reachai.ps1 status     查看各服务状态'
     Say '  .\reachai.ps1 doctor     体检，出问题时先跑它'
     Say '  .\reachai.ps1 logs       查看日志'
-    Say '  .\reachai.ps1 backup     备份数据库和密钥'
+    Say '  .\reachai.ps1 backup     备份数据库、密钥和制品'
+    Say '  .\reachai.ps1 restore    从备份包恢复'
     Say '  .\reachai.ps1 upgrade    升级到最新版本'
+    Say '  .\reachai.ps1 version    查看当前镜像版本'
     Say '  .\reachai.ps1 uninstall  卸载（会问要不要保留数据）'
 }
 
 function Service-Name([string]$Short) {
     if (-not $Short) { return @() }
-    if (@('model', 'knowledge', 'capability', 'runtime', 'control', 'web') -contains $Short) { return @("reachai-$Short") }
+    if (@('model', 'knowledge', 'capability', 'runtime', 'control', 'web', 'sandbox') -contains $Short) { return @("reachai-$Short") }
     return @($Short)
 }
 
@@ -208,16 +211,96 @@ function Backup-ReachAI {
             & docker compose --env-file reachai.env exec -T mysql rm -f /tmp/reach_ai.sql
         } finally { Pop-Location }
     } else {
-        Say '  用的是你自己的 MySQL，请用你平时的方式备份数据库。这里只备份密钥和配置。'
+        Say '  用的是你自己的 MySQL，请用你平时的方式备份数据库。这里只备份密钥、配置和制品文件。'
     }
-    Copy-Item $EnvFile $work
+    Copy-Item $EnvFile (Join-Path $work 'reachai.env')
     $secrets = Join-Path $Dir 'data\secrets.properties'
-    if (Test-Path $secrets) { Copy-Item $secrets $work }
+    if (Test-Path $secrets) { Copy-Item $secrets (Join-Path $work 'secrets.properties') }
+    foreach ($artifactDir in @('knowledge-artifacts', 'skill-artifacts')) {
+        $srcDir = Join-Path $Dir "data\$artifactDir"
+        if (Test-Path -LiteralPath $srcDir) {
+            $dstParent = Join-Path $work 'data'
+            New-Item -ItemType Directory -Force -Path $dstParent | Out-Null
+            Copy-Item -LiteralPath $srcDir -Destination (Join-Path $dstParent $artifactDir) -Recurse -Force
+        }
+    }
     $archive = Join-Path $Dir "backups\reachai-$stamp.zip"
-    Compress-Archive -Path (Join-Path $work '*') -DestinationPath $archive
+    Compress-Archive -Path (Join-Path $work '*') -DestinationPath $archive -Force
     Remove-Item -Recurse -Force $work
     Say "已备份到 $archive"
-    Say '里面有数据库密码和密钥，请放到安全的地方。'
+    Say '里面有数据库密码和密钥，请放到安全的地方；建议另外拷一份到别的机器。'
+    # 只保留最近 10 份
+    Get-ChildItem -Path (Join-Path $Dir 'backups') -Filter 'reachai-*.zip' -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -Skip 10 |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
+function Restore-ReachAI {
+    if (-not $Name -or -not (Test-Path -LiteralPath $Name -PathType Leaf)) {
+        Fail "用法：.\reachai.ps1 restore <备份文件.zip> [-Yes]（备份在 $Dir\backups）"
+    }
+    if (-not $Yes -and $env:REACHAI_YES -ne 'true') {
+        $answer = Read-Host '恢复会覆盖当前的数据库和密钥，继续吗？(y/n)'
+        if (@('y', 'Y', 'yes') -notcontains $answer) { Say '已取消'; return }
+    }
+    $archivePath = (Resolve-Path -LiteralPath $Name).Path
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) "reachai-restore-$stamp-$PID"
+    New-Item -ItemType Directory -Force -Path $work | Out-Null
+    try {
+        Expand-Archive -LiteralPath $archivePath -DestinationPath $work -Force
+        Compose stop reachai-model reachai-knowledge reachai-capability reachai-runtime reachai-control reachai-web
+        $dataDir = Join-Path $Dir 'data'
+        New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+        $extractedSecrets = if (Test-Path -LiteralPath (Join-Path $work 'secrets.properties')) { Join-Path $work 'secrets.properties' }
+                            elseif (Test-Path -LiteralPath (Join-Path $work 'data\secrets.properties')) { Join-Path $work 'data\secrets.properties' }
+                            else { '' }
+        if ($extractedSecrets) {
+            Copy-Item -LiteralPath $extractedSecrets -Destination (Join-Path $dataDir 'secrets.properties') -Force
+        }
+        foreach ($artifactDir in @('knowledge-artifacts', 'skill-artifacts')) {
+            $srcDir = Join-Path $work "data\$artifactDir"
+            if (Test-Path -LiteralPath $srcDir) {
+                $dstDir = Join-Path $dataDir $artifactDir
+                New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+                Get-ChildItem -LiteralPath $srcDir -Force | ForEach-Object {
+                    Copy-Item -LiteralPath $_.FullName -Destination $dstDir -Recurse -Force
+                }
+            }
+        }
+        $sqlFile = Join-Path $work 'reach_ai.sql'
+        if ((Test-Path -LiteralPath $sqlFile) -and ((Get-EnvValue 'COMPOSE_PROFILES') -match '(^|,)mysql(,|$)')) {
+            Say '恢复数据库...'
+            Compose up -d --wait mysql
+            Push-Location $Dir
+            try {
+                # 先拷进容器再导入，避免 PowerShell 管道改动 UTF-8 编码
+                & docker compose --env-file reachai.env cp $sqlFile mysql:/tmp/reach_ai.sql | Out-Null
+                if ($LASTEXITCODE -ne 0) { Fail '复制数据库备份到 mysql 容器失败' }
+                & docker compose --env-file reachai.env exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --default-character-set=utf8mb4 < /tmp/reach_ai.sql'
+                $importExit = $LASTEXITCODE
+                & docker compose --env-file reachai.env exec -T mysql rm -f /tmp/reach_ai.sql *> $null
+                if ($importExit -ne 0) { Fail '数据库恢复失败：确认 mysql 服务正常（.\reachai.ps1 logs mysql）' }
+            } finally { Pop-Location }
+        }
+        Compose up -d --wait
+        Say '已恢复。reachai.env 没有覆盖，备份包里的那份可以手动对照。'
+    } finally {
+        if (Test-Path -LiteralPath $work) {
+            Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Version-ReachAI {
+    $ver = Get-EnvValue 'REACHAI_VERSION'
+    if (-not $ver) { $ver = 'latest' }
+    $reg = Get-EnvValue 'REACHAI_IMAGE_REGISTRY'
+    if (-not $reg) { $reg = 'ghcr.io/w8123' }
+    Say "镜像版本：$ver"
+    $info = & docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{.Created}}' "$reg/reachai-server:$ver" 2>$null
+    if ($LASTEXITCODE -eq 0 -and $info) { Say "镜像构建：$info" }
 }
 
 function Doctor-ReachAI {
@@ -270,7 +353,7 @@ function Uninstall-ReachAI {
         }
     }
     if ((Test-Path $EnvFile) -and (Test-Path (Join-Path $Dir 'docker-compose.yml'))) {
-        $env:COMPOSE_PROFILES = 'mysql,milvus,redis'
+        $env:COMPOSE_PROFILES = 'mysql,milvus,redis,sandbox'
         Push-Location $Dir
         try { & docker compose --env-file reachai.env down --remove-orphans --volumes --timeout 30 *> $null } finally { Pop-Location; Remove-Item Env:COMPOSE_PROFILES }
     }
@@ -278,7 +361,7 @@ function Uninstall-ReachAI {
     $ids = & docker ps -aq --filter "label=com.docker.compose.project=$project"; if ($ids) { & docker rm -f $ids *> $null }
     $ids = & docker network ls -q --filter "label=com.docker.compose.project=$project"; if ($ids) { & docker network rm $ids *> $null }
     Say '  ✓ 已停止并删除所有容器和网络'
-    $ids = @(& docker image ls -q "$registry/reachai-server") + @(& docker image ls -q "$registry/reachai-web") | Where-Object { $_ } | Sort-Object -Unique
+    $ids = @(& docker image ls -q "$registry/reachai-server") + @(& docker image ls -q "$registry/reachai-web") + @(& docker image ls -q "$registry/reachai-sandbox") + @(& docker image ls -q "$registry/reachai-sandbox-office") + @(& docker image ls -q "$registry/reachai-sandbox-full") | Where-Object { $_ } | Sort-Object -Unique
     if ($ids) { & docker image rm -f $ids *> $null; Say '  ✓ 已删除 ReachAI 镜像' }
     if ($purgeAll) {
         $profiles = ",$(Get-EnvValue 'COMPOSE_PROFILES'),"
@@ -309,6 +392,7 @@ switch ($Command) {
     'stop' { Compose stop }
     'start' { Compose up -d --wait }
     'backup' { Backup-ReachAI }
+    'restore' { Restore-ReachAI }
     'upgrade' {
         if ($Name) { Set-EnvValue 'REACHAI_VERSION' $Name }
         Backup-ReachAI
@@ -316,6 +400,7 @@ switch ($Command) {
         Compose up -d --remove-orphans --wait --wait-timeout 600
         Doctor-ReachAI
     }
+    'version' { Version-ReachAI }
     'uninstall' { Uninstall-ReachAI }
-    default { Fail "不认识的命令：$Command（可用：install status doctor logs restart stop start backup upgrade uninstall）" }
+    default { Fail "不认识的命令：$Command（可用：install status doctor logs restart stop start backup restore upgrade version uninstall）" }
 }

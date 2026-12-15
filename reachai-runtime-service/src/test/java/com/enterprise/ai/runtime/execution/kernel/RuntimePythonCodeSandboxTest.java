@@ -101,7 +101,39 @@ class RuntimePythonCodeSandboxTest {
                 RuntimePythonCodeSandbox.runEnvelope("def main(inputs):\n    return {'x': ''.__class__.__mro__}", "{}", 2000));
         assertEquals("RUNTIME_GRAPH_CODE_SANDBOX_DENIED", dunderDenied.code());
 
-        // 4. Wall-clock timeout on infinite loop
+        // 4. [C-01 PoC 1] operator.attrgetter escape bypass must be deterministically rejected
+        RuntimeCodeSandbox.CodeFailure operatorDenied = assertThrows(RuntimeCodeSandbox.CodeFailure.class, () ->
+                RuntimePythonCodeSandbox.runEnvelope(
+                        "import operator\ndef main(inputs):\n    return {'x': operator.attrgetter('__class__.__base__.__subclasses__')('')()}",
+                        "{}", 2000));
+        assertEquals("RUNTIME_GRAPH_CODE_SANDBOX_DENIED", operatorDenied.code());
+
+        RuntimeCodeSandbox.CodeFailure fromOperatorDenied = assertThrows(RuntimeCodeSandbox.CodeFailure.class, () ->
+                RuntimePythonCodeSandbox.runEnvelope(
+                        "from operator import attrgetter\ndef main(inputs):\n    return {'x': attrgetter('__class__')('')}",
+                        "{}", 2000));
+        assertEquals("RUNTIME_GRAPH_CODE_SANDBOX_DENIED", fromOperatorDenied.code());
+
+        // 5. [C-01 PoC 2] generator frame introspection gi_frame.f_back.f_globals & leading underscore attrs must be rejected
+        RuntimeCodeSandbox.CodeFailure giFrameDenied = assertThrows(RuntimeCodeSandbox.CodeFailure.class, () ->
+                RuntimePythonCodeSandbox.runEnvelope(
+                        "def main(inputs):\n    def gen():\n        yield g.gi_frame.f_back.f_globals\n    g = gen()\n    return {'x': str(list(g)[0])}",
+                        "{}", 2000));
+        assertEquals("RUNTIME_GRAPH_CODE_SANDBOX_DENIED", giFrameDenied.code());
+
+        RuntimeCodeSandbox.CodeFailure privateModuleAttrDenied = assertThrows(RuntimeCodeSandbox.CodeFailure.class, () ->
+                RuntimePythonCodeSandbox.runEnvelope(
+                        "import uuid\ndef main(inputs):\n    return {'x': str(uuid._os)}",
+                        "{}", 2000));
+        assertEquals("RUNTIME_GRAPH_CODE_SANDBOX_DENIED", privateModuleAttrDenied.code());
+
+        RuntimeCodeSandbox.CodeFailure codeObjAttrDenied = assertThrows(RuntimeCodeSandbox.CodeFailure.class, () ->
+                RuntimePythonCodeSandbox.runEnvelope(
+                        "def main(inputs):\n    fn = lambda x: x\n    return {'x': str(fn.func_globals)}",
+                        "{}", 2000));
+        assertEquals("RUNTIME_GRAPH_CODE_SANDBOX_DENIED", codeObjAttrDenied.code());
+
+        // 6. Wall-clock timeout on infinite loop
         RuntimeCodeSandbox.CodeFailure timeout = assertThrows(RuntimeCodeSandbox.CodeFailure.class, () ->
                 RuntimePythonCodeSandbox.runEnvelope("def main(inputs):\n    while True:\n        pass", "{}", 400));
         assertEquals("RUNTIME_GRAPH_CODE_TIMEOUT", timeout.code());

@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.internalauth;
 
+import com.enterprise.ai.common.internalauth.InternalHttpPathCanonicalizer;
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -25,6 +26,8 @@ import java.util.Set;
 public class InternalServiceAuthFilter extends OncePerRequestFilter {
 
     private static final Set<String> PROTECTED_PATHS = Set.of(
+            "/internal/runtime/sandbox/admin",
+            "/internal/runtime/office-files",
             "/internal/runtime/capability-references",
             "/internal/runtime/workflows/studio/read-only-trials",
             "/internal/runtime/workflows/ai-coding/page-assistant/smoke-test",
@@ -46,15 +49,23 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = normalizePath(request);
+        if (InternalHttpPathCanonicalizer.isMalformedPath(path)) {
+            return false;
+        }
+        if ("GET".equalsIgnoreCase(request.getMethod()) && "/internal/runtime/health".equals(path)) {
+            return true;
+        }
+        if (isManagedWorkerPath(path)) {
+            return true;
+        }
         return !PROTECTED_PATHS.contains(path)
                 && !isDebugSessionPath(path)
                 && !isWorkflowReleasePath(path)
-                && !path.equals("/internal/runtime/a2a/executions")
-                && !(path.startsWith("/internal/runtime/a2a/executions/")
-                && path.endsWith(":cancel"))
+                && !path.startsWith("/internal/runtime/a2a/")
                 && !path.startsWith("/internal/runtime/managed-executions")
                 && !path.startsWith("/internal/runtime/automations")
-                && !path.startsWith("/internal/runtime/session-retention/")
+                && !("/internal/runtime/session-retention".equals(path)
+                || path.startsWith("/internal/runtime/session-retention/"))
                 && !path.startsWith("/internal/runtime/mcp/tool-executions")
                 && !path.startsWith("/internal/runtime/usage/")
                 && !isConsoleCapabilityInvocationPath(path)
@@ -70,12 +81,9 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
                 && !isPlatformEgressHostPath(path)
                 && !isInternalEgressHostPath(path)
                 && !isLearnedFlowPath(path)
-                && !isHttpApiFlowPath(path)
-                && !isProjectEvalPath(path)
                 && !isWorkflowCredentialPath(path)
                 && sdkDefinitionSyncProjectCode(path) == null
-                && !("DELETE".equalsIgnoreCase(request.getMethod())
-                && path.startsWith("/internal/runtime/agents/sessions/"));
+                && !path.startsWith("/internal/runtime/agents/sessions/");
     }
 
     @Override
@@ -83,11 +91,16 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
         String path = normalizePath(request);
+        if (InternalHttpPathCanonicalizer.isMalformedPath(path)) {
+            writeUnauthorized(response, path);
+            return;
+        }
         byte[] bodyBytes;
         try {
-            bodyBytes = CachedBodyHttpServletRequest.readCapped(request, properties.maxBodyBytes());
+            int limit = "/internal/runtime/office-files".equals(path) ? 6 * 1024 * 1024 : properties.maxBodyBytes();
+            bodyBytes = CachedBodyHttpServletRequest.readCapped(request, limit);
         } catch (IOException ex) {
-            writeUnauthorized(response);
+            writeUnauthorized(response, path);
             return;
         }
         CachedBodyHttpServletRequest cached = new CachedBodyHttpServletRequest(request, bodyBytes);
@@ -108,16 +121,17 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
                 verified.map(VerifiedInternalServiceAuth::caller).orElse(null));
         if (verified.isEmpty()
                 || (capabilityCaller && !isInternalEgressHostPath(path))
-                || (("/internal/runtime/capability-references".equals(path)
+                || (("/internal/runtime/sandbox/admin".equals(path)
+                || "/internal/runtime/capability-references".equals(path)
                 || "/internal/runtime/workflows/studio/read-only-trials".equals(path)
                 || isWorkflowReleasePath(path)
                 || isDebugSessionPath(path) || isConsoleCapabilityInvocationPath(path)
                 || isHttpApiConsolePath(path) || isAgentConfigDraftPath(path) || isRunOpsReplayPath(path)
                 || isWorkflowApprovalPath(path) || isPageAssistantAttachmentPath(path)
                 || isPlatformEgressHostPath(path) || isLearnedFlowPath(path)
-                || isHttpApiFlowPath(path) || isProjectEvalPath(path) || isWorkflowCredentialPath(path))
+                || isWorkflowCredentialPath(path))
                 && !InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION.equals(verified.get().identitySource()))) {
-            writeUnauthorized(response);
+            writeUnauthorized(response, path);
             return;
         }
         String definitionSyncProject = sdkDefinitionSyncProjectCode(path);
@@ -130,7 +144,7 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
         if ((definitionSyncProject != null || projectDraftPath || projectCredential)
                 && (!projectCredential || !projectDraftPath && definitionSyncProject == null
                 || definitionSyncProject != null && !definitionSyncProject.equals(verified.get().identityTenantId()))) {
-            writeUnauthorized(response);
+            writeUnauthorized(response, path);
             return;
         }
         boolean workflowApiKey =
@@ -139,17 +153,21 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
                 || isAutomationWebhookPath(path)
                 || isApprovalWebhookPath(path);
         if ((workflowApiKey || externalWorkflowPath) && !(workflowApiKey && externalWorkflowPath)) {
-            writeUnauthorized(response);
+            writeUnauthorized(response, path);
             return;
         }
         cached.setAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR, verified.get());
         filterChain.doFilter(cached, response);
     }
 
-    private static void writeUnauthorized(HttpServletResponse response) throws IOException {
+    private static void writeUnauthorized(HttpServletResponse response, String path) throws IOException {
         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        if ("/internal/runtime/sandbox/admin".equals(path)) {
+            response.getWriter().write("{\"message\":\"内部服务签名鉴权失败\"}");
+            return;
+        }
         response.getWriter().write(
                 "{\"success\":false,\"code\":\"RUNTIME_INTERNAL_AUTH_REQUIRED\","
                         + "\"answer\":\"internal service authentication failed\"}");
@@ -253,31 +271,17 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
                 || path.matches("/api/agents/[^/]+/learned-flows(?:/(?:draft|enable))?");
     }
 
-    private static boolean isHttpApiFlowPath(String path) {
-        return "/api/workflows/http-api-flows".equals(path)
-                || path.startsWith("/api/workflows/http-api-flows/");
-    }
-
-    private static boolean isProjectEvalPath(String path) {
-        return "/api/runtime/project-evals".equals(path)
-                || path.startsWith("/api/runtime/project-evals/");
-    }
-
     private static boolean isWorkflowCredentialPath(String path) {
         return "/api/workflows/credentials".equals(path)
                 || path.startsWith("/api/workflows/credentials/")
                 || path.startsWith("/internal/runtime/workflows/credentials/");
     }
 
+    private static boolean isManagedWorkerPath(String path) {
+        return path.startsWith("/internal/runtime/managed-worker/");
+    }
+
     private static String normalizePath(HttpServletRequest request) {
-        String uri = request.getRequestURI();
-        String context = request.getContextPath();
-        if (context != null && !context.isEmpty() && uri.startsWith(context)) {
-            uri = uri.substring(context.length());
-        }
-        if (uri == null || uri.isBlank()) {
-            return "";
-        }
-        return uri.endsWith("/") && uri.length() > 1 ? uri.substring(0, uri.length() - 1) : uri;
+        return InternalHttpPathCanonicalizer.canonicalize(request);
     }
 }

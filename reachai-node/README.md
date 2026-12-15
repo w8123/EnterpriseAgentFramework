@@ -50,6 +50,9 @@ process.on('SIGTERM', () => { void reach.stop().finally(() => server.close()) })
 
 业务索引写入使用 `indexUpsert`、`indexBatch`、`indexDelete`。回源能力必须声明 `businessIndexResolver: true` 和业务身份，输入为唯一必需的 `request` 对象，包含三个必需字符串 `resourceType`、`resourceId`、`expectedSourceVersion`。宿主查询真实行并验证用户可见性后，以 `BusinessIndexAccessScope.authorizeRow` 创建作用域，再由 `BusinessIndexResolution.createAuthorized` 返回；SDK 会核对已验证用户、租户、项目和请求对象。宿主负责真实数据权限判断。
 
-工作流侧提供 `ReachWorkflowClient`（基于项目精确正文签名，支持 `run`、`stream`、`start`、`awaitCompletion`、`signal`/`approve`/`reject`、`cancel`、`listByBusinessKey`、`getTrace`、`runBatch` 及 `verifyWebhookSignature`）与 `ReachGraph.workflow(...)` 流式 GraphSpec v2 构建器。
+统一客户端 `ReachAiClient`（组合 `ReachAiResources` 与 `ReachWorkflowClient`，共用项目精确正文签名）提供：
+- **项目资源调用**：`generate`、`generateJson`、多轮 `chat`（支持工具定义、`imageUrls` 多模态图片与 `fallbackAliases` 容灾降级）、`chatStructured`（JSON Schema 校验 + 自动自愈重试）、SSE `streamChat`、`embed` / `embedOne`、`rerank`、`searchKnowledge` 以及版本化提示词库 `getPrompt` / `renderPrompt`。
+- **工作流驱动、代码资产与 CI 评测/埋点**：`ReachWorkflowClient`（支持 `run` 含 `interruptBefore`/`interruptAfter` 动态断点、`stream` 含 `node.reasoning.delta` 与 `node.progress` 自定义进度事件及 `conversationId`、`start`、`awaitCompletion`、`listCheckpoints` / `getCheckpoint` / `updateState` / `recover`、`submitFeedback` / `listFeedback`、`appendClientSpans`、`signal`/`approve`/`reject`、`cancel`、`listByBusinessKey`、`getTrace`、`runBatch` 与 `verifyWebhookSignature`）、`ReachGraph.workflow(...)`（含 `cyclicEdge`、`stateReducer`、`dynamicParallel`、`subWorkflow` `allowPause`、`reviewEdit`）、`ReachAgent.define(...)`（含 `handoff` 同项目移交与 `middleware` 脱敏/护栏/角色工具收敛）、`syncWorkflows` / `syncAgents`，以及 `ReachEvalRunner` 与 `ReachTracer`。
+- **进程内单测运行器（`LocalGraphRunner`）**：默认对平台治理节点 fail-closed；原生支持受控循环、状态归约、`DYNAMIC_MAP`、动态断点与 `forkAndReplay` 本地时间旅行，单测可显式启用 `enableInteractiveTesting`（测试 `REVIEW_EDIT` / `HUMAN_APPROVAL` 挂起与 `resume`）、`allowJavaScriptCode`、`toolAwareLlmBridge` 及 `mockHttp` / `mockMcp` / `subWorkflows`。
 
 开发时在此目录执行 `npm ci`、`npm test`、`npm run build`。共享签名向量和隔离测试不能代替真实业务系统与目标部署环境验收。

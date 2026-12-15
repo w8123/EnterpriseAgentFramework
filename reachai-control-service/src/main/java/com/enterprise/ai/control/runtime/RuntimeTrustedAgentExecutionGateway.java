@@ -262,6 +262,15 @@ public class RuntimeTrustedAgentExecutionGateway {
                              String identityUserId,
                              PersonalMemoryPrincipal memoryOwner) throws IOException {
         Map<String, Object> envelope = new LinkedHashMap<>();
+        // Signed separately from the execution input. Never offer page data to memory recall or workflows.
+        if (body != null && body.containsKey(EmbedPageObservation.KEY)) {
+            body = new LinkedHashMap<>(body);
+            Object raw = body.remove(EmbedPageObservation.KEY);
+            if ("EMBED_SESSION".equalsIgnoreCase(identitySource) && raw instanceof EmbedPageObservation page) {
+                var facts = page.snapshot();
+                if (!facts.isEmpty()) envelope.put("embedPage", facts);
+            }
+        }
         envelope.put("body", body == null ? Map.of() : body);
         Map<String, Object> identity = new LinkedHashMap<>();
         identity.put("source", identitySource == null ? "" : identitySource);

@@ -78,7 +78,7 @@ class RuntimeWorkflowNodeCapabilityRegistryTest {
         assertFalse(item.publishable());
         assertTrue(item.studioEnabled());
         assertTrue(item.aiAuthoringEnabled());
-        assertEquals(List.of("PRESENT_OUTPUT", "COLLECT_INPUT", "USER_CHOICE", "CONFIRM_ACTION"), item.enabledVariants());
+        assertEquals(List.of("PRESENT_OUTPUT", "COLLECT_INPUT", "USER_CHOICE", "CONFIRM_ACTION", "REVIEW_EDIT"), item.enabledVariants());
         assertTrue(registry.isPublishable("INTERACTION", java.util.Map.of(
                 "interactionType", "PRESENT_OUTPUT")));
         assertTrue(registry.isAiAuthoringEnabled("INTERACTION", java.util.Map.of(
@@ -87,8 +87,12 @@ class RuntimeWorkflowNodeCapabilityRegistryTest {
                 "interactionType", "COLLECT_INPUT")));
         assertTrue(registry.isAiAuthoringEnabled("INTERACTION", java.util.Map.of(
                 "interactionType", "CONFIRM_ACTION")));
-        assertFalse(registry.isPublishable("INTERACTION", java.util.Map.of(
+        assertTrue(registry.isPublishable("INTERACTION", java.util.Map.of(
                 "interactionType", "REVIEW_EDIT")));
+        assertTrue(registry.isAiAuthoringEnabled("INTERACTION", java.util.Map.of(
+                "interactionType", "review-edit")));
+        assertFalse(registry.isPublishable("INTERACTION", java.util.Map.of(
+                "interactionType", "CUSTOM")));
         assertFalse(registry.isAiAuthoringEnabled("INTERACTION", java.util.Map.of(
                 "interactionType", "CUSTOM")));
     }
@@ -104,9 +108,9 @@ class RuntimeWorkflowNodeCapabilityRegistryTest {
     }
 
     @Test
-    void allTwentyThreeStudioCatalogNodesAreStable() {
+    void allStudioCatalogNodesAreStable() {
         List<RuntimeWorkflowNodeCapabilityDescriptor> studioNodes = registry.studioCatalog();
-        assertEquals(23, studioNodes.size());
+        assertEquals(26, studioNodes.size());
         for (RuntimeWorkflowNodeCapabilityDescriptor descriptor : studioNodes) {
             assertEquals(WorkflowNodeMaturity.STABLE, descriptor.maturity(),
                     "Expected STABLE maturity for studio node: " + descriptor.type());
@@ -123,7 +127,8 @@ class RuntimeWorkflowNodeCapabilityRegistryTest {
                 .collect(Collectors.toSet());
         assertTrue(studio.contains("INTERACTION"));
         assertTrue(studio.contains("CODE"));
-        assertTrue(studio.contains("KNOWLEDGE_WRITE"));
+        assertTrue(studio.contains("SKILL"));
+        assertTrue(studio.containsAll(java.util.Set.of("KNOWLEDGE_WRITE", "FILE_INPUT", "FILE_OUTPUT")));
         assertTrue(studio.contains("LOOP"));
         assertTrue(authoring.contains("INTERACTION"));
         assertTrue(authoring.contains("HUMAN_APPROVAL"));
@@ -140,13 +145,21 @@ class RuntimeWorkflowNodeCapabilityRegistryTest {
         assertTrue(studio.contains("LIST_OPERATOR"));
         assertTrue(studio.contains("SUB_WORKFLOW"));
         assertTrue(studio.contains("MCP_CALL"));
-        assertEquals(23, studio.size());
+        assertEquals(26, studio.size());
+    }
+
+    @Test
+    void aiMutationCannotAttestSkillOrPromoteCodeToSandbox() {
+        assertFalse(registry.isAiAuthoringEnabled("SKILL", java.util.Map.of("skillSnapshot", java.util.Map.of())));
+        assertFalse(registry.isAiAuthoringEnabled("CODE", java.util.Map.of(
+                "codeConfig", java.util.Map.of("executionMode", "SANDBOX"))));
+        assertTrue(registry.isAiAuthoringEnabled("CODE", java.util.Map.of("executionMode", "LIGHT")));
     }
 
     @Test
     void findsByCanonicalTypeAndCanvasKindOnly() {
         assertEquals("TOOL", registry.find("tool").orElseThrow().type());
-        assertTrue(registry.find("skill").isEmpty());
+        assertEquals("SKILL", registry.find("skill").orElseThrow().type());
         assertEquals("INTENT_CLASSIFIER", registry.find("classifier").orElseThrow().type());
         assertEquals("PAGE_ACTION", registry.find("pageAction").orElseThrow().type());
         assertEquals("LOOP", registry.find("loop").orElseThrow().type());

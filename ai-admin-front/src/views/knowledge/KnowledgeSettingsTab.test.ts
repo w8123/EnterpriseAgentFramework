@@ -8,14 +8,28 @@ import { getKnowledgeSettingsContext, saveKnowledgeSettings } from '@/api/knowle
 vi.mock('@/auth/usePlatformCan', () => ({ usePlatformCan: () => ({ can: () => true, canAny: () => true }) }))
 vi.mock('@/api/knowledge', () => ({ getKnowledgeSettingsContext: vi.fn(), saveKnowledgeSettings: vi.fn() }))
 vi.mock('@/api/model', () => ({ getModelInstances: vi.fn().mockResolvedValue({ data: [] }) }))
+vi.mock('@/api/scanProject', () => ({ getScanProjects: vi.fn().mockResolvedValue({ data: [{ id: 1, name: '订单系统', projectCode: 'orders' }, { id: 2, name: 'ERP 系统', projectCode: 'erp' }] }) }))
 
 const kb = {
-  code: 'kb_test', name: '原名称', description: '原说明', embeddingModelInstanceId: 'embedding', llmModelInstanceId: 'llm', rerankModelInstanceId: 'rerank',
-  chunkSize: 500, chunkOverlap: 50, splitType: 'FIXED', accessMode: 'ALL_CALLERS', searchMode: 'hybrid', topK: 5,
+  code: 'kb_test', name: '原名称', description: '原说明', embeddingModelInstanceId: 'embedding', rerankModelInstanceId: 'rerank',
+  scope: 'PROJECT', projectCode: 'orders', dimension: 1536,
+  chunkSize: 500, chunkOverlap: 50, splitType: 'FIXED', searchMode: 'hybrid', topK: 5,
   similarityThreshold: 0.5, rerankEnabled: false, vectorWeight: 0.7, keywordWeight: 0.3,
 } as KnowledgeBase
+const beforeSettings = {
+  name: kb.name, description: kb.description, rerankModelInstanceId: kb.rerankModelInstanceId,
+  scope: kb.scope, projectCode: kb.projectCode,
+  chunkSize: kb.chunkSize, chunkOverlap: kb.chunkOverlap, splitType: kb.splitType,
+  searchMode: kb.searchMode, topK: kb.topK, similarityThreshold: kb.similarityThreshold,
+  rerankEnabled: kb.rerankEnabled, vectorWeight: kb.vectorWeight, keywordWeight: kb.keywordWeight,
+}
 const revision = 'a'.repeat(64)
-const context = { contractVersion: 1, kbCode: kb.code, knowledgeBaseId: 7, revision, resource: { scope: 'PROJECT', workspaceId: 'team', projectCode: 'orders' }, before: kb }
+const context = {
+  contractVersion: 1, kbCode: kb.code, knowledgeBaseId: 7, revision,
+  dimension: 1536, embeddingModelInstanceId: 'embedding',
+  resource: { scope: 'PROJECT', workspaceId: 'team', projectCode: 'orders' },
+  before: beforeSettings,
+}
 function render() {
   return mount(KnowledgeSettingsTab, {
     props: { kbCode: kb.code, kb: { ...kb }, modelName: (id?: string | null) => id || '未配置' },
@@ -27,20 +41,39 @@ beforeEach(() => {
   vi.restoreAllMocks()
   vi.mocked(getKnowledgeSettingsContext).mockReset().mockResolvedValue({ data: context } as never)
   vi.mocked(saveKnowledgeSettings).mockReset().mockImplementation(async (_code, _revision, changes) => ({
-    data: { ...context, revision: 'b'.repeat(64), before: { ...kb, ...changes } },
+    data: {
+      ...context,
+      revision: 'b'.repeat(64),
+      resource: {
+        scope: String(changes.scope ?? beforeSettings.scope),
+        workspaceId: 'team',
+        projectCode: changes.scope === 'PROJECT' ? (changes.projectCode as string ?? null) : null,
+      },
+      before: { ...beforeSettings, ...changes },
+    },
   }) as never)
 })
 
 describe('KnowledgeSettingsTab', () => {
-  it('saves all settings once with the exact loaded revision and retains the immutable code', async () => {
+  it('saves all settings once with the exact loaded revision and keeps code & embedding model locked', async () => {
     const wrapper = render(); await flushPromises()
     await wrapper.find('input').setValue(' 新名称 ')
     await wrapper.find('textarea').setValue('新的中文说明')
-    expect(wrapper.findAll('input')[1].attributes('disabled')).toBeDefined()
+    const disabledValues = wrapper.findAll('input')
+      .filter(input => input.attributes('disabled') !== undefined)
+      .map(input => (input.element as HTMLInputElement).value)
+    expect(disabledValues).toContain('kb_test')
+    expect(disabledValues).toContain('embedding（1536 维）')
     await saveButton(wrapper).trigger('click'); await flushPromises()
     expect(saveKnowledgeSettings).toHaveBeenCalledTimes(1)
-    expect(saveKnowledgeSettings).toHaveBeenCalledWith('kb_test', revision, expect.objectContaining({ name: '新名称', description: '新的中文说明', chunkSize: 500, topK: 5 }))
-    expect(vi.mocked(saveKnowledgeSettings).mock.calls[0][2]).not.toHaveProperty('code')
+    expect(saveKnowledgeSettings).toHaveBeenCalledWith('kb_test', revision, expect.objectContaining({
+      name: '新名称', description: '新的中文说明', scope: 'PROJECT', projectCode: 'orders', chunkSize: 500, topK: 5,
+    }))
+    const payload = vi.mocked(saveKnowledgeSettings).mock.calls[0][2]
+    expect(payload).not.toHaveProperty('code')
+    expect(payload).not.toHaveProperty('embeddingModelInstanceId')
+    expect(payload).not.toHaveProperty('llmModelInstanceId')
+    expect(payload).not.toHaveProperty('accessMode')
     expect(wrapper.emitted('saved')).toHaveLength(1)
     wrapper.unmount()
   })
@@ -61,15 +94,21 @@ describe('KnowledgeSettingsTab', () => {
     expect(saveKnowledgeSettings).toHaveBeenCalledWith('kb_test', revision, expect.objectContaining({ name: '尚未保存的名称', topK: 5 }))
     wrapper.unmount()
   })
-  it('uses the owner context rather than stale props and saves model and retrieval changes atomically', async () => {
-    vi.mocked(getKnowledgeSettingsContext).mockResolvedValueOnce({ data: { ...context, before: { ...kb, name: '当前服务端名称' } } } as never)
+  it('uses the owner context rather than stale props and saves scope, project, reranker and retrieval changes atomically', async () => {
+    vi.mocked(getKnowledgeSettingsContext).mockResolvedValueOnce({
+      data: { ...context, before: { ...beforeSettings, name: '当前服务端名称' } },
+    } as never)
     const wrapper = render(); await flushPromises()
     expect((wrapper.find('input').element as HTMLInputElement).value).toBe('当前服务端名称')
     const selects = wrapper.findAllComponents({ name: 'ElSelect' })
-    selects[0].vm.$emit('update:modelValue', 'new_embedding'); selects[1].vm.$emit('update:modelValue', 'new_llm')
+    // selects: [0] scope, [1] projectCode, [2] rerankModelInstanceId, [3] splitType
+    selects[1].vm.$emit('update:modelValue', 'erp')
+    selects[2].vm.$emit('update:modelValue', 'new_rerank')
     wrapper.findAllComponents({ name: 'ElInputNumber' })[0].vm.$emit('update:modelValue', 700)
     await saveButton(wrapper).trigger('click'); await flushPromises()
-    expect(saveKnowledgeSettings).toHaveBeenCalledWith('kb_test', revision, expect.objectContaining({ embeddingModelInstanceId: 'new_embedding', llmModelInstanceId: 'new_llm', chunkSize: 700 }))
+    expect(saveKnowledgeSettings).toHaveBeenCalledWith('kb_test', revision, expect.objectContaining({
+      scope: 'PROJECT', projectCode: 'erp', rerankModelInstanceId: 'new_rerank', chunkSize: 700,
+    }))
     wrapper.unmount()
   })
   it('retains inputs after a conflict and requires deliberate reload before another save', async () => {

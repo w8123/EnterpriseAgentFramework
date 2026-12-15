@@ -553,6 +553,66 @@ class WorkflowHttpClientTest {
     }
 
     @Test
+    void employeeWriteAndRequiredOriginMismatchNeverSilentlyDowngradeToSharedCredential() throws Exception {
+        FakeEmployeeTokens own = new FakeEmployeeTokens();
+        WorkflowHttpClient employeeClient = new WorkflowHttpClient(objectMapper,
+                WorkflowHttpEgressPolicy.permissiveForTests(host -> new InetAddress[]{InetAddress.getByName("127.0.0.1")}),
+                new RuntimeWorkflowCredentialService(credentialMapper,
+                        new RuntimeWorkflowCredentialCipher("test-secret-for-workflow-http-client-unit"), objectMapper),
+                own);
+        java.util.List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        server.createContext("/orders", exchange -> {
+            String auth = String.valueOf(exchange.getRequestHeaders().getFirst("Authorization"));
+            seen.add(exchange.getRequestMethod() + " " + auth);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            respond(exchange, 200, "Bearer stale".equals(auth)
+                    ? "{\"code\":401,\"msg\":\"未登录\"}" : "{\"code\":0,\"data\":[1]}");
+        });
+        server.start();
+        stubCredential("cred_shared", "BEARER", "PROJECT", 7L, "mall", Map.of("token", "shared"));
+        WorkflowExecutionIdentity employee = WorkflowExecutionIdentity.fromMcpEmployee(
+                "default", 7L, "mall", "u1", List.of("ops"));
+        String sameOrigin = "http://127.0.0.1:" + server.getAddress().getPort();
+
+        // 1. REQUIRED + origin mismatch fails closed with RUNTIME_HTTP_EMPLOYEE_TOKEN_ORIGIN_MISMATCH
+        own.mode = EmployeeBusinessTokenSource.REQUIRED;
+        own.origins = List.of("https://sso.corp.local:443");
+        own.token = "emp-token-1";
+        var mismatchGet = employeeClient.execute(employeeRequest(url("/orders"), "cred_shared", employee));
+        assertFalse(mismatchGet.success());
+        assertEquals("RUNTIME_HTTP_EMPLOYEE_TOKEN_ORIGIN_MISMATCH", mismatchGet.code());
+        var mismatchPost = employeeClient.execute(new WorkflowHttpClient.HttpExecutionRequest(
+                "POST", url("/orders"), Map.of(), Map.of(), "json", "{}", 5000, "cred_shared", employee));
+        assertFalse(mismatchPost.success());
+        assertEquals("RUNTIME_HTTP_EMPLOYEE_TOKEN_ORIGIN_MISMATCH", mismatchPost.code());
+        assertTrue(seen.isEmpty());
+
+        // 2. PREFERRED + same-origin write with missing token fails closed (never falls back to shared credential)
+        own.mode = EmployeeBusinessTokenSource.PREFERRED;
+        own.origins = List.of(sameOrigin);
+        own.token = null;
+        var missingWrite = employeeClient.execute(new WorkflowHttpClient.HttpExecutionRequest(
+                "POST", url("/orders"), Map.of(), Map.of(), "json", "{}", 5000, "cred_shared", employee));
+        assertFalse(missingWrite.success());
+        assertEquals("RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED", missingWrite.code());
+        assertTrue(seen.isEmpty());
+
+        // 3. PREFERRED + GET 401 clears stale token and falls back on GET, then subsequent POST fails closed
+        own.token = "stale";
+        var safeGetAfter401 = employeeClient.execute(employeeRequest(url("/orders"), "cred_shared", employee));
+        assertTrue(safeGetAfter401.success());
+        assertEquals(List.of("GET Bearer stale", "GET Bearer shared"), seen);
+
+        seen.clear();
+        var postAfterGetRevocation = employeeClient.execute(new WorkflowHttpClient.HttpExecutionRequest(
+                "PUT", url("/orders"), Map.of(), Map.of(), "json", "{}", 5000, "cred_shared", employee));
+        assertFalse(postAfterGetRevocation.success());
+        assertEquals("RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED", postAfterGetRevocation.code());
+        assertTrue(seen.isEmpty());
+        employeeClient.close();
+    }
+
+    @Test
     void tighteningThePolicyStopsSharedCredentialDispatchOnEveryRuntimeImmediately() throws Exception {
         var control = mock(RuntimeControlCatalogClient.class);
         var current = new java.util.concurrent.atomic.AtomicReference<>(

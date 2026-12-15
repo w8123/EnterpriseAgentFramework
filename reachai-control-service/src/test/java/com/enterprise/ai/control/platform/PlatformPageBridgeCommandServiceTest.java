@@ -673,6 +673,22 @@ class PlatformPageBridgeCommandServiceTest {
                 "execution time after confirmation must not consume the confirmation wait budget");
         assertTrue(elapsedMs < 2_500);
     }
+    @Test void navigationToCurrentPageNeverDispatchesTheAnchorAction() {
+        var sessions = mock(PlatformEmbedSessionMapper.class);
+        var events = mock(PlatformPageActionEventMapper.class);
+        var session = new PlatformEmbedSessionEntity();
+        session.setSessionId("embed-1"); session.setTenantId("tenant-a"); session.setExternalUserId("user-a");
+        session.setProjectCode("erp"); session.setAgentId("bot"); session.setPageKey("orders");
+        session.setPageInstanceId("current"); session.setStatus("ACTIVE");
+        when(sessions.selectOne(any())).thenReturn(session);
+        var service = new PlatformPageBridgeCommandService(sessions, events, new ObjectMapper(), activeCatalog());
+        var result = service.execute(new PlatformPageBridgeCommandService.PageBridgeExecutionRequest(
+                "embed-1", "erp", "bot", "orders", "orders", "/orders", "lookup", Map.of(), true,
+                2000, 30000, "EMBED_SESSION", "tenant-a", "user-a"), true);
+        assertEquals("PAGE_BRIDGE_NAVIGATED", result.code());
+        verifyNoInteractions(events);
+    }
+
     private static com.enterprise.ai.control.pageworkbench.application.PageCatalogApplicationService activeCatalog() {
         var catalog = mock(com.enterprise.ai.control.pageworkbench.application.PageCatalogApplicationService.class);
         var action = mock(com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ActionView.class);

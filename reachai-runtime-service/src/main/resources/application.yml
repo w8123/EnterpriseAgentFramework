@@ -25,6 +25,9 @@ spring:
     openfeign:
       client:
         config:
+          reachai-control-assistant-pages:
+            connectTimeout: 5000
+            readTimeout: 165000
           reachai-control-service:
             connectTimeout: 5000
             # Covers navigation plus the separate 90s human-confirmation and action-execution phases.
@@ -82,8 +85,21 @@ reachai:
       enabled: ${REACHAI_MANAGED_EXECUTOR_ENABLED:false}
       auto-route-enabled: ${REACHAI_MANAGED_EXECUTOR_AUTO_ROUTE_ENABLED:false}
       sandbox-backend: ${REACHAI_MANAGED_EXECUTOR_SANDBOX_BACKEND:disabled}
-      allowed-projects: ""
+      allowed-projects: ${REACHAI_MANAGED_EXECUTOR_ALLOWED_PROJECTS:}
       allowed-profiles: ${REACHAI_MANAGED_EXECUTOR_ALLOWED_PROFILES:ANALYZE_READONLY}
+      allowed-providers: ${REACHAI_MANAGED_EXECUTOR_ALLOWED_PROVIDERS:CODEX}
+      docker:
+        api-endpoint: ${REACHAI_MANAGED_EXECUTOR_DOCKER_ENDPOINT:unix:///var/run/docker.sock}
+        api-version: ${REACHAI_MANAGED_EXECUTOR_DOCKER_API_VERSION:v1.43}
+        worker-image: ${REACHAI_MANAGED_EXECUTOR_WORKER_IMAGE:}
+        isolated-network: ${REACHAI_MANAGED_EXECUTOR_DOCKER_NETWORK:reachai-sandbox-net}
+        runtime-base-url: ${REACHAI_MANAGED_EXECUTOR_RUNTIME_BASE_URL:}
+        model-relay-base-url: ${REACHAI_MANAGED_EXECUTOR_MODEL_RELAY_BASE_URL:}
+        allow-plaintext-internal-url: ${REACHAI_MANAGED_EXECUTOR_DOCKER_ALLOW_PLAINTEXT_INTERNAL:false}
+        cpus: ${REACHAI_MANAGED_EXECUTOR_DOCKER_CPUS:1.0}
+        memory-mb: ${REACHAI_MANAGED_EXECUTOR_DOCKER_MEMORY_MB:2048}
+        pids-limit: ${REACHAI_MANAGED_EXECUTOR_DOCKER_PIDS_LIMIT:256}
+        workspace-tmpfs-mb: ${REACHAI_MANAGED_EXECUTOR_DOCKER_WORKSPACE_TMPFS_MB:2048}
       # Operator-owned JSON maps; neither model prompts nor public requests may supply repository URLs or argv.
       workspace-sources-json: '${REACHAI_MANAGED_EXECUTOR_WORKSPACE_SOURCES_JSON:}'
       acceptance-profiles-json: '${REACHAI_MANAGED_EXECUTOR_ACCEPTANCE_PROFILES_JSON:}'
@@ -177,6 +193,31 @@ reachai:
       max-expanded-bytes: 104857600
       max-single-file-bytes: 20971520
       max-files: 1024
+    skill-sandbox:
+      admin-directory: ${RUNTIME_SKILL_SANDBOX_ADMIN_DIR:${REACHAI_SKILL_SANDBOX_ADMIN_DIR:${user.home}/.reachai/runtime-skill-sandbox-admin}}
+      workers-json: '${REACHAI_SKILL_SANDBOX_WORKERS_JSON:}'
+      office-storage: ${REACHAI_OFFICE_STORAGE:local}
+      workspace-root: ${REACHAI_OFFICE_WORKSPACE_ROOT:}
+      # Fail closed by default. Optional backends: disabled | sidecar (reachai-sandbox) | opensandbox (Alibaba OpenSandbox).
+      backend: ${REACHAI_SKILL_SANDBOX_BACKEND:disabled}
+      url: ${REACHAI_SKILL_SANDBOX_URL:http://localhost:18608}
+      shared-secret: ${REACHAI_SKILL_SANDBOX_SECRET:${REACHAI_SANDBOX_SECRET:}}
+      default-timeout-ms: ${REACHAI_SKILL_SANDBOX_TIMEOUT_MS:15000}
+      max-timeout-ms: ${REACHAI_SKILL_SANDBOX_MAX_TIMEOUT_MS:60000}
+      max-output-bytes: ${REACHAI_SKILL_SANDBOX_MAX_OUTPUT_BYTES:262144}
+      max-calls-per-turn: ${REACHAI_SKILL_SANDBOX_MAX_CALLS_PER_TURN:6}
+      allowed-runtimes: ${REACHAI_SKILL_SANDBOX_ALLOWED_RUNTIMES:python,node,shell}
+      opensandbox:
+        url: ${REACHAI_OPENSANDBOX_URL:}
+        api-key: ${REACHAI_OPENSANDBOX_API_KEY:}
+        image: ${REACHAI_OPENSANDBOX_IMAGE:${REACHAI_IMAGE_REGISTRY:ghcr.io/w8123}/reachai-sandbox-full:${REACHAI_VERSION:dev}}
+        ttl-seconds: ${REACHAI_OPENSANDBOX_TTL_SECONDS:120}
+        cpu: ${REACHAI_OPENSANDBOX_CPU:1000m}
+        memory: ${REACHAI_OPENSANDBOX_MEMORY:1024Mi}
+        network-default-action: ${REACHAI_OPENSANDBOX_NETWORK_DEFAULT_ACTION:deny}
+        max-concurrency: ${REACHAI_OPENSANDBOX_MAX_CONCURRENCY:16}
+        dynamic-code: ${REACHAI_OPENSANDBOX_DYNAMIC_CODE:false}
+        allowed-image-prefixes: ${REACHAI_OPENSANDBOX_ALLOWED_IMAGE_PREFIXES:}
     business-index:
       # Only explicit agentReferenceEnabled business-index hits enter this path.
       # Resolver failures strip projection text instead of falling back to stale data.

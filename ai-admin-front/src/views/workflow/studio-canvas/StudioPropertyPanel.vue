@@ -68,6 +68,32 @@
               />
             </el-select>
           </el-form-item>
+          <template v-if="canConfigureCyclicEdge">
+            <el-form-item label="受控循环回边">
+              <div class="edge-loop-switch-row">
+                <el-switch
+                  :model-value="edge.allowLoop === true"
+                  :disabled="readOnly"
+                  data-testid="edge-allow-loop-switch"
+                  @update:model-value="toggleEdgeLoop"
+                />
+                <span>允许此连线在多轮评审或自我修正中跳回上游节点</span>
+              </div>
+            </el-form-item>
+            <el-form-item v-if="edge.allowLoop === true" label="最大回跳次数">
+              <div class="edge-loop-limit-row">
+                <el-input-number
+                  :model-value="edge.maxTraversals ?? 5"
+                  :disabled="readOnly"
+                  :min="1"
+                  :max="32"
+                  data-testid="edge-max-traversals-input"
+                  @update:model-value="updateEdgeMaxTraversals"
+                />
+                <span>上限 1–32 次（超限将安全终止并防止死循环）</span>
+              </div>
+            </el-form-item>
+          </template>
         </el-form>
         <div class="condition-help">
           「失败时」：上一个节点出错时走这条线，可在回答里用 <code v-pre>{{ lastError.message }}</code> 说明原因。「结果为空」「有结果」：按上一个节点的输出是否有数据分流，参数提取没拿到必填值也算为空。
@@ -135,6 +161,59 @@
             </el-select>
           </el-form-item>
         </el-form>
+
+        <div class="property-heading reducer-section-head">
+          <div class="reducer-title-bar">
+            <strong>状态归约策略</strong>
+            <el-button
+              v-if="!readOnly"
+              size="small"
+              type="primary"
+              plain
+              data-testid="add-state-reducer-btn"
+              @click="addReducerRow"
+            >
+              添加归约
+            </el-button>
+          </div>
+          <span>并行分支、动态集合扇出或受控循环写回同一业务变量（如 <code>var.tags</code>）时的合并方式。</span>
+        </div>
+        <div v-if="reducerRows.length" class="reducer-list">
+          <div v-for="(row, idx) in reducerRows" :key="idx" class="reducer-row">
+            <el-input
+              v-model="row.field"
+              size="small"
+              :disabled="readOnly"
+              placeholder="变量名，如 tags"
+              @change="commitReducerRows"
+            />
+            <el-select
+              v-model="row.strategy"
+              size="small"
+              :disabled="readOnly"
+              @change="commitReducerRows"
+            >
+              <el-option
+                v-for="opt in STATE_REDUCER_OPTIONS"
+                :key="opt.value"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </el-select>
+            <el-button
+              v-if="!readOnly"
+              size="small"
+              text
+              type="danger"
+              @click="removeReducerRow(idx)"
+            >
+              删除
+            </el-button>
+          </div>
+        </div>
+        <div v-else class="reducer-empty">
+          未配置专属归约字段（默认后写入覆盖）。
+        </div>
       </div>
 
       <div v-else class="node-property">
@@ -356,6 +435,7 @@ const props = defineProps<{
   debugResult: WorkflowNodeDebugResult | null
   trace: WorkflowNodeTraceState | null
   canReadPublishedRuns: boolean
+  stateReducers?: Record<string, string>
 }>()
 
 const emit = defineEmits<{
@@ -364,6 +444,7 @@ const emit = defineEmits<{
   'update:tab': [value: StudioPropertyTab]
   'update:debugMessage': [value: string]
   'update:debugStateText': [value: string]
+  'update:stateReducers': [value: Record<string, string>]
   'mark-dirty': []
   'edge-condition-change': []
   'delete-node': []
@@ -383,6 +464,79 @@ const nodeModelProvider = computed(() => resolveStudioLlmProvider(props.node?.da
   modelOptions: props.modelOptions,
 }))
 const isBoundary = computed(() => props.node?.data.kind === 'start' || props.node?.data.kind === 'end')
+const canConfigureCyclicEdge = computed(() =>
+  Boolean(props.edge && props.edge.source !== 'start' && props.edge.target !== 'end' && props.edge.source !== 'end' && props.edge.target !== 'start'),
+)
+
+const STATE_REDUCER_OPTIONS = [
+  { label: '列表追加 (append)', value: 'append' },
+  { label: '消息归并 (add_messages)', value: 'add_messages' },
+  { label: '数值累加 (sum)', value: 'sum' },
+  { label: '取最小值 (min)', value: 'min' },
+  { label: '取最大值 (max)', value: 'max' },
+  { label: '字典浅合并 (merge_dict)', value: 'merge_dict' },
+  { label: '字典深合并 (deep_merge)', value: 'deep_merge' },
+  { label: '列表拼接 (concat_list)', value: 'concat_list' },
+  { label: '后写覆盖 (last_value)', value: 'last_value' },
+]
+
+const reducerRows = ref<Array<{ field: string; strategy: string }>>([])
+
+watch(
+  () => props.stateReducers,
+  (next) => {
+    const entries = Object.entries(next || {}).map(([field, strategy]) => ({
+      field,
+      strategy: String(strategy || 'append'),
+    }))
+    const currentNormalized = Object.fromEntries(
+      reducerRows.value.filter((r) => r.field.trim()).map((r) => [r.field.trim(), r.strategy]),
+    )
+    const incomingNormalized = Object.fromEntries(entries.map((r) => [r.field, r.strategy]))
+    if (JSON.stringify(currentNormalized) !== JSON.stringify(incomingNormalized)) {
+      reducerRows.value = entries
+    }
+  },
+  { immediate: true, deep: true },
+)
+
+function addReducerRow() {
+  reducerRows.value = [...reducerRows.value, { field: '', strategy: 'append' }]
+}
+
+function removeReducerRow(index: number) {
+  reducerRows.value = reducerRows.value.filter((_, idx) => idx !== index)
+  commitReducerRows()
+}
+
+function commitReducerRows() {
+  const next: Record<string, string> = {}
+  for (const row of reducerRows.value) {
+    const cleanField = row.field.trim().replace(/^var\./, '')
+    if (!cleanField) continue
+    row.field = cleanField
+    next[cleanField] = row.strategy || 'append'
+  }
+  emit('update:stateReducers', next)
+}
+
+function toggleEdgeLoop(enabled: string | number | boolean) {
+  if (!props.edge) return
+  if (enabled) {
+    props.edge.allowLoop = true
+    props.edge.maxTraversals = Math.max(1, Math.min(32, Math.round(Number(props.edge.maxTraversals || 5))))
+  } else {
+    delete props.edge.allowLoop
+    delete props.edge.maxTraversals
+  }
+  emit('edge-condition-change')
+}
+
+function updateEdgeMaxTraversals(value?: number) {
+  if (!props.edge) return
+  props.edge.maxTraversals = Math.max(1, Math.min(32, Math.round(Number(value || 5))))
+  emit('edge-condition-change')
+}
 const singleNodeLogs = computed<string[]>(() => {
   const direct = props.debugResult?.nodeLogs
   if (Array.isArray(direct) && direct.length) return direct.map(String)
@@ -443,6 +597,7 @@ let stopResize: (() => void) | null = null
 function startResize(event: PointerEvent) {
   if (event.button !== 0) return
   event.preventDefault()
+  stopResize?.()
   const startX = event.clientX
   const startWidth = props.width
   resizing.value = true
@@ -453,10 +608,14 @@ function startResize(event: PointerEvent) {
     resizing.value = false
     window.removeEventListener('pointermove', onMove)
     window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onUp)
+    window.removeEventListener('blur', onUp)
     stopResize = null
   }
   window.addEventListener('pointermove', onMove)
   window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onUp)
+  window.addEventListener('blur', onUp)
   stopResize = onUp
 }
 
@@ -882,5 +1041,46 @@ onBeforeUnmount(() => stopResize?.())
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+}
+
+.edge-loop-switch-row,
+.edge-loop-limit-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.reducer-title-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.reducer-list {
+  display: grid;
+  gap: 8px;
+}
+
+.reducer-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) minmax(130px, 1.2fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-solid-control);
+}
+
+.reducer-empty {
+  padding: 10px 12px;
+  border: 1px dashed var(--border-subtle);
+  border-radius: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
 }
 </style>

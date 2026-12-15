@@ -1,9 +1,46 @@
 """FastAPI integration for the ReachAI business-system protocol."""
+from .agent import ReachAgent, ReachAgentBuilder
+from .business_index import BusinessIndexAccessScope, BusinessIndexRequest, BusinessIndexResolution
 from .client import ReachAIOptions
 from .credentials import CredentialStore, Credentials, EncryptedFileCredentialStore
+from .eval_trace import (
+    CaseResult,
+    EvalCase,
+    EvalOutcome,
+    ReachEvalRunner,
+    ReachTracer,
+    SuiteReport,
+    reach_traceable,
+)
 from .integration import EmbedPrincipal, InvocationContext, ReachAI, current_invocation
-from .business_index import BusinessIndexRequest, BusinessIndexAccessScope, BusinessIndexResolution
+from .local_runner import (
+    LocalGraphRunResult,
+    LocalGraphRunner,
+    LocalLlmTurn,
+    LocalToolCall,
+    StepCheckpoint,
+    SuspendedCheckpoint,
+)
 from .nonce import CallbackNonceStore, InMemoryCallbackNonceStore
+from .resources import (
+    ChatCompletion,
+    ChatMessage,
+    ChatOptions,
+    ChatStreamEvent,
+    EmbeddingResult,
+    KnowledgeEvidence,
+    PromptTemplateView,
+    ReachAiClient,
+    ReachAiResources,
+    RenderedPrompt,
+    RerankItem,
+    StoreItem,
+    StoreNamespaceSummary,
+    StoreSearchHit,
+    TokenUsage,
+    ToolCall,
+    ToolDefinition,
+)
 from .workflow import (
     BatchItemResult,
     ReachGraph,
@@ -14,8 +51,57 @@ from .workflow import (
     verify_webhook_signature,
 )
 
-__all__ = ["ReachAI", "ReachAIOptions", "EmbedPrincipal", "InvocationContext", "current_invocation",
-           "CredentialStore", "Credentials", "EncryptedFileCredentialStore", "BusinessIndexRequest",
-           "BusinessIndexAccessScope", "BusinessIndexResolution", "CallbackNonceStore", "InMemoryCallbackNonceStore",
-           "ReachWorkflowClient", "ReachGraph", "WorkflowRunOptions", "WorkflowExecutionResult",
-           "WorkflowStreamEvent", "BatchItemResult", "verify_webhook_signature"]
+__all__ = [
+    "ReachAI",
+    "ReachAIOptions",
+    "EmbedPrincipal",
+    "InvocationContext",
+    "current_invocation",
+    "CredentialStore",
+    "Credentials",
+    "EncryptedFileCredentialStore",
+    "BusinessIndexRequest",
+    "BusinessIndexAccessScope",
+    "BusinessIndexResolution",
+    "CallbackNonceStore",
+    "InMemoryCallbackNonceStore",
+    "ReachAiClient",
+    "ReachAiResources",
+    "ChatMessage",
+    "ChatOptions",
+    "ChatCompletion",
+    "ChatStreamEvent",
+    "ToolDefinition",
+    "ToolCall",
+    "TokenUsage",
+    "EmbeddingResult",
+    "RerankItem",
+    "KnowledgeEvidence",
+    "PromptTemplateView",
+    "RenderedPrompt",
+    "StoreItem",
+    "StoreSearchHit",
+    "StoreNamespaceSummary",
+    "ReachAgent",
+    "ReachAgentBuilder",
+    "ReachWorkflowClient",
+    "ReachGraph",
+    "WorkflowRunOptions",
+    "WorkflowExecutionResult",
+    "WorkflowStreamEvent",
+    "BatchItemResult",
+    "verify_webhook_signature",
+    "LocalGraphRunner",
+    "LocalGraphRunResult",
+    "LocalLlmTurn",
+    "LocalToolCall",
+    "StepCheckpoint",
+    "SuspendedCheckpoint",
+    "EvalCase",
+    "EvalOutcome",
+    "CaseResult",
+    "SuiteReport",
+    "ReachEvalRunner",
+    "ReachTracer",
+    "reach_traceable",
+]

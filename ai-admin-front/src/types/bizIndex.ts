@@ -1,8 +1,8 @@
 /** 业务索引实体 */
 export interface BizIndex {
   id: number
-  projectId?: number
-  projectCode?: string
+  projectCode?: string | null
+  tenantId?: string | null
   indexCode: string
   indexName: string
   sourceSystem: string
@@ -10,19 +10,17 @@ export interface BizIndex {
   fieldSchema: string
   embeddingModelInstanceId: string
   dimension: number
-  chunkSize: number
-  chunkOverlap: number
-  splitType: string
-  status: string
   remark: string
+  agentReferenceEnabled?: boolean
+  resolverCapabilityKey?: string | null
   recordCount: number
-  attachmentChunkCount: number
   createTime: string
   updateTime: string
 }
 
 /** 业务索引创建/编辑表单 */
 export interface BizIndexForm {
+  projectCode?: string
   indexCode: string
   indexName: string
   sourceSystem: string
@@ -30,9 +28,6 @@ export interface BizIndexForm {
   fieldSchema: string
   embeddingModelInstanceId?: string
   dimension?: number
-  chunkSize?: number
-  chunkOverlap?: number
-  splitType?: string
   remark?: string
 }
 
@@ -41,8 +36,6 @@ export interface BizIndexStats {
   indexCode: string
   indexName: string
   recordCount: number
-  attachmentRecordCount: number
-  attachmentChunkCount: number
   totalVectorCount: number
 }
 
@@ -52,7 +45,6 @@ export interface BizSearchRequest {
   topK?: number
   scoreThreshold?: number
   filters?: Record<string, string[]>
-  includeAttachmentMatch?: boolean
 }
 
 /** 搜索结果条目 */
@@ -60,8 +52,6 @@ export interface BizSearchItem {
   bizId: string
   bizType: string | null
   score: number
-  matchSource: string
-  matchFileName: string | null
   matchContent: string
   metadata: Record<string, unknown> | null
 }

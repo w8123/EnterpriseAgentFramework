@@ -4,12 +4,11 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import lombok.Data;
 
-import java.util.Map;
 import java.time.LocalDateTime;
+import java.util.Map;
 
 /**
- * 业务数据推送请求（JSON 部分）。
- * <p>配合 Multipart 上传，附件通过 file part 传递，此对象通过 "data" part 传递。</p>
+ * 结构化业务数据推送请求。
  */
 @Data
 public class BizUpsertRequest {

@@ -27,18 +27,6 @@
       <template #actions><el-button link type="primary" @click="load">重新加载</el-button></template>
     </LiquidGlassNotice>
 
-    <ProjectOnboardingGuide v-if="scopeReady && projectId && currentProject?.projectCode" :project-id="currentProject.id"
-      :project-code="currentProject.projectCode" :can-write="canWriteProject" :refresh-key="onboardingRefresh"
-      @add="addDialog = true" @accept="showUnaccepted" @auth="authDialog = true" @publish="publishFlowsDialog = true"
-      @accepted-api="projectAcceptedApiId = $event" />
-    <div v-if="scopeReady && projectId && currentProject" class="api-catalog-actions">
-      <PageProjectScopeSelect v-if="scope?.isActive?.value" class="api-project-scope-select" />
-      <span v-else class="api-catalog-actions-label">{{ currentProject.name }}</span>
-      <el-button :disabled="!rows.length && projectAcceptedApiId === null" @click="authDialog = true">接口鉴权</el-button>
-      <el-button v-if="canWriteProject" :disabled="!rows.length && projectAcceptedApiId === null" @click="publishFlowsDialog = true">发布给员工和助手</el-button>
-      <AiHandoffButton scenario="http-api-import" :context="{ projectCode: currentProject.projectCode }" missing-hint="当前项目还没有设置项目编码。" />
-      <el-button v-if="canWriteProject" type="primary" @click="addDialog = true">添加 API</el-button>
-    </div>
     <BusinessCapabilityCatalogList v-if="scopeReady && projectId" :current-page="page" :page-size="size" :total="total"
       :loading="loading" :empty="!loading && !error && rows.length === 0"
       :composing="composing" :has-filters="hasFilters"
@@ -62,18 +50,12 @@
           </template>
           <el-option v-if="classificationSelectionUnavailable" :value="query.filters.value.groupId"
             :label="query.filters.value.groupId === 'unclassified' ? '未分类（待更新）' : classification.index.value ? '所选分类已不可用' : '所选分类待更新'" disabled />
-          <template v-if="selectedClassificationGroup" #footer>
+          <template v-if="selectedClassificationGroup && adjustingClassification" #footer>
             <div class="classification-filter-actions">
-              <el-button text size="small" :aria-label="`查看${selectedClassificationGroup.displayName || selectedClassificationGroup.name}分类说明`"
-                @click="openSelectedClassification('description')">查看分类说明</el-button>
-              <el-button v-if="adjustingClassification" text size="small" :aria-label="`重命名${selectedClassificationGroup.displayName || selectedClassificationGroup.name}分类`"
+              <el-button text size="small" :aria-label="`重命名${selectedClassificationGroup.displayName || selectedClassificationGroup.name}分类`"
                 @click="openSelectedClassification('rename')">重命名分类</el-button>
             </div>
           </template>
-        </LiquidGlassSelect>
-        <LiquidGlassSelect v-model="draft.environment" clearable placeholder="环境" aria-label="环境筛选"
-          class="filter-control" @change="query.applyField('environment')">
-          <el-option v-for="item in environments" :key="item" :label="item" :value="item" />
         </LiquidGlassSelect>
         <LiquidGlassSelect v-model="draft.method" clearable placeholder="HTTP 方法" aria-label="HTTP 方法筛选"
           class="filter-control" @change="query.applyField('method')">
@@ -89,84 +71,86 @@
         :loading="classification.loading.value" :error="classification.error.value" :selected="query.filters.value.groupId"
         :can-write="canWriteClassification" :adjusting="adjustingClassification" :search-key="classificationSearchKey"
         layout="flat" :show-navigation="false" @select="selectClassification" @retry="classification.refresh" @edit="openClassificationEditor" @assign="assignManyClassifications" @create="createClassification">
-      <template #default="{ rows: pageRows, isSelected, toggleRow }">
-      <el-table v-if="rows.length" :data="pageRows" row-key="id" class="api-table">
-        <el-table-column v-if="adjustingClassification" width="56" align="center">
-          <template #default="{ row }"><span @click.stop><el-checkbox :model-value="isSelected(row)"
-            :aria-label="`选择${row.routeTemplate}`" @change="toggleRow(row, !!$event)" /></span></template>
-        </el-table-column>
-        <el-table-column label="API / 完整路径" min-width="350">
-          <template #default="{ row }">
-            <span v-if="adjustingClassification" class="api-identity api-identity--static">
-              <span class="api-method">{{ row.httpMethod }}</span>
-              <span class="api-route">{{ row.routeTemplate }}</span>
-            </span>
-            <router-link v-else class="api-identity" :to="detailLocation(row.id)">
-              <span class="api-method">{{ row.httpMethod }}</span>
-              <span class="api-route">{{ row.routeTemplate }}</span>
-            </router-link>
-            <small v-if="!adjustingClassification" class="api-subline api-qualified-name" :title="row.qualifiedName">{{ row.qualifiedName }}</small>
-            <dl v-if="!adjustingClassification" class="api-compact-summary" aria-label="API 关键状态">
-              <div><dt>来源</dt><dd>{{ row.sourceKinds.map(sourceKindLabel).join('、') || '暂无来源' }} · {{ statusLabel(row.sourceStatus) }}</dd></div>
-            </dl>
-          </template>
-        </el-table-column>
-        <el-table-column :label="adjustingClassification ? '当前归属' : '业务分类'" width="180">
-          <template #default="{ row }">
-            <div v-if="rowClassifications(row)?.length" class="catalog-category-cell">
-              <el-button v-for="group in rowClassifications(row)" :key="group.id" class="catalog-category-link"
-                :aria-label="`查看${group.displayName || group.name}分类详情`"
-                @click.stop="openClassificationEditor(group, 'description')">{{ group.displayName || group.name }}</el-button>
-            </div>
-            <span v-else class="catalog-category-empty">{{ rowClassifications(row) ? '未分类' : '分类待更新' }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="!adjustingClassification" label="环境" width="80" prop="environment" />
-        <el-table-column v-if="!adjustingClassification" label="来源与接纳" min-width="175">
-          <template #default="{ row }">
-            <div class="api-source-cell">
-              <span>{{ row.sourceKinds.map(sourceKindLabel).join('、') || '暂无来源' }}</span>
-              <small class="api-subline">{{ row.activeSourceCount }} 条活动来源</small>
-              <el-tag :type="statusTone(row.sourceStatus)" effect="light" size="small">
-                {{ statusLabel(row.sourceStatus) }}
-              </el-tag>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column :label="adjustingClassification ? '归类' : '操作'" width="102" fixed="right" align="center">
-          <template #default="{ row }">
-            <span class="catalog-row-actions">
-              <router-link v-if="!adjustingClassification" class="api-view-link catalog-row-action"
-                :aria-label="`查看${row.httpMethod} ${row.routeTemplate}`" :to="detailLocation(row.id)">查看<el-icon aria-hidden="true"><ArrowRight /></el-icon></router-link>
-              <el-button v-if="adjustingClassification" class="catalog-row-action" :aria-label="`归类${row.routeTemplate}`" @click="assignClassification(row)">归类</el-button>
-            </span>
-          </template>
-        </el-table-column>
-      </el-table>
-      </template>
+        <template #default="{ rows: pageRows, isSelected, toggleRow }">
+          <el-table v-if="rows.length" :data="pageRows" row-key="id" class="api-table"
+            :class="{ 'api-table--adjusting': adjustingClassification }" @row-click="handleApiRowClick">
+            <el-table-column v-if="adjustingClassification" width="56" align="center">
+              <template #default="{ row }"><span @click.stop><el-checkbox :model-value="isSelected(row)"
+                :aria-label="`选择${row.routeTemplate}`" @change="toggleRow(row, !!$event)" /></span></template>
+            </el-table-column>
+            <el-table-column label="HTTP API" min-width="350">
+              <template #default="{ row }">
+                <span v-if="adjustingClassification" class="api-identity api-identity--static">
+                  <span class="api-method">{{ row.httpMethod }}</span>
+                  <span class="api-route">{{ row.routeTemplate }}</span>
+                </span>
+                <router-link v-else class="api-identity" :to="detailLocation(row.id)" @click.stop>
+                  <span class="api-method">{{ row.httpMethod }}</span>
+                  <span class="api-route">{{ row.routeTemplate }}</span>
+                </router-link>
+                <small v-if="!adjustingClassification" class="api-subline api-qualified-name" :title="row.qualifiedName">{{ row.qualifiedName }}</small>
+              </template>
+            </el-table-column>
+            <el-table-column :label="adjustingClassification ? '当前归属' : '业务分类'" width="180">
+              <template #default="{ row }">
+                <div v-if="rowClassifications(row)?.length" class="catalog-category-cell">
+                  <el-button v-for="group in rowClassifications(row)" :key="group.id" class="catalog-category-link"
+                    :aria-label="`按${group.displayName || group.name}分类筛选`"
+                    @click.stop="selectClassification(String(group.id))">{{ group.displayName || group.name }}</el-button>
+                </div>
+                <span v-else class="catalog-category-empty">{{ rowClassifications(row) ? '未分类' : '分类待更新' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="!adjustingClassification" label="来源" width="140">
+              <template #default="{ row }">
+                <span>{{ row.sourceKinds.map(sourceKindLabel).join('、') || '暂无来源' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="!adjustingClassification" label="状态" width="136">
+              <template #default="{ row }">
+                <el-tag :type="statusTone(row.sourceStatus)" effect="light" size="small">
+                  {{ statusLabel(row.sourceStatus) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column :label="adjustingClassification ? '归类' : '操作'" width="102" fixed="right" align="center">
+              <template #default="{ row }">
+                <span class="catalog-row-actions" @click.stop>
+                  <router-link v-if="!adjustingClassification" class="api-view-link catalog-row-action"
+                    :aria-label="`查看${row.httpMethod} ${row.routeTemplate}`" :to="detailLocation(row.id)">查看<el-icon aria-hidden="true"><ArrowRight /></el-icon></router-link>
+                  <el-button v-if="adjustingClassification" class="catalog-row-action" :aria-label="`归类${row.routeTemplate}`" @click="assignClassification(row)">归类</el-button>
+                </span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </template>
       </CatalogClassificationSections>
       <template #empty-actions>
-        <el-button v-if="canWriteProject" type="primary" @click="addDialog = true">添加 API</el-button>
+        <el-button v-if="canWriteProject" type="primary" @click="openAddApi">添加 API</el-button>
         <el-button v-else type="primary" @click="router.push('/registry/projects')">接入业务项目</el-button>
-        <el-button v-if="currentProject" @click="openProject">查看项目接入与同步</el-button>
+        <el-button v-if="currentProject" @click="openProject">查看项目详情</el-button>
       </template>
     </BusinessCapabilityCatalogList>
+
+    <HttpApiDetailDialog
+      :model-value="selectedApiId !== null"
+      :api-id="selectedApiId"
+      @update:model-value="!$event && closeApiDetail()"
+      @updated="onApiDetailUpdated"
+    />
     <CatalogClassificationEditor ref="classificationEditorRef" v-model:visible="classificationEditorVisible" :project-id="projectId || 0"
       :project-code="currentProject?.projectCode || undefined" :groups="classification.index.value?.groups || []"
       :group="classificationEditorGroup" :mode="classificationEditorMode" :subject="classificationEditorSubject || undefined" :subjects="classificationEditorSubjects"
       @updated="refreshClassifiedCatalog" @close-auto-focus="restoreClassificationFocus" />
     <HttpApiAddDialog v-if="currentProject" v-model="addDialog" :project="currentProject" :can-write="canWriteProject"
       :import-targets="importTargets" :can-configure-auth="canWriteProject" @saved="apiAdded" @configure-auth="configureImportedAuth" />
-    <HttpApiPublishFlowsDialog v-if="currentProject && currentProject.projectCode && publishFlowsDialog" v-model="publishFlowsDialog"
-      :project-id="currentProject.id" :project-code="currentProject.projectCode" />
     <ProjectApiAuthDialog v-if="currentProject && currentProject.projectCode" v-model="authDialog" :project-id="currentProject.id"
-      :project-code="currentProject.projectCode" :base-url="currentProject.baseUrl" :sample-api-id="projectAcceptedApiId ?? rows[0]?.id ?? null"
+      :project-code="currentProject.projectCode" :base-url="currentProject.baseUrl" :sample-api-id="resolvedSampleApiId"
       :can-write="canWriteProject" :can-manage-credential="canManageCredential" />
   </section>
 </template>
 
 <script setup lang="ts">
-import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, type ElSelect } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
@@ -177,17 +161,16 @@ import CatalogClassificationSections from '@/views/capability/components/Catalog
 import CatalogClassificationEditor from '@/views/capability/components/CatalogClassificationEditor.vue'
 import { useCatalogClassification } from '@/views/capability/components/useCatalogClassification'
 import { useCatalogClassificationMode } from '@/views/capability/composables/useCatalogClassificationMode'
+import { useCapabilityWorkbenchActions } from '@/views/capability/composables/useCapabilityWorkbenchActions'
 import { classificationMemberships, classificationNavigationGroups } from '@/views/capability/components/catalogClassification'
 import type { CatalogClassificationGroup, CatalogClassificationSubjectType } from '@/types/semanticDoc'
-import PageProjectScopeSelect from '@/components/common/PageProjectScopeSelect.vue'
 import ProjectScopeState from '@/components/common/ProjectScopeState.vue'
 import HttpApiAddDialog from './components/HttpApiAddDialog.vue'
+import HttpApiDetailDialog from './components/HttpApiDetailDialog.vue'
 import ProjectApiAuthDialog from './components/ProjectApiAuthDialog.vue'
-import ProjectOnboardingGuide from './components/ProjectOnboardingGuide.vue'
-import HttpApiPublishFlowsDialog from './components/HttpApiPublishFlowsDialog.vue'
 import { usePageProjectScope } from '@/composables/usePageProjectScope'
 import { useCatalogQuery } from '@/composables/useCatalogQuery'
-import { BUSINESS_CAPABILITY_SCOPE_QUERY_KEYS, HTTP_API_CATALOG_PATH, catalogQueryMatchesProject, httpApiDetailLocation, projectCapabilityWorkspaceLocation } from '@/views/capability/businessCapabilityRoutes'
+import { BUSINESS_CAPABILITY_SCOPE_QUERY_KEYS, HTTP_API_CATALOG_PATH, catalogQueryMatchesProject, httpApiDetailLocation } from '@/views/capability/businessCapabilityRoutes'
 import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
 import { hasPlatformResourcePermission, PLATFORM_PERMISSION_WRITE, PLATFORM_PERMISSION_WORKFLOW_CREDENTIAL_MANAGE } from '@/auth/platformAccess'
 import { listHttpApis } from '@/api/httpApi'
@@ -196,8 +179,9 @@ import type { HttpApiSourceStatus, HttpApiSummary } from '@/types/httpApi'
 const route = useRoute()
 const router = useRouter()
 const isCatalogRoute = computed(() => route.matched.some(record => record.path === HTTP_API_CATALOG_PATH))
-const query = useCatalogQuery('api', ['keyword', 'environment', 'method', 'sourceStatus', 'groupId'])
+const query = useCatalogQuery('api', ['keyword', 'method', 'sourceStatus', 'groupId'])
 const scope = usePageProjectScope()
+const workbenchActions = useCapabilityWorkbenchActions()
 const projectId = computed(() => {
   const resolution = scope?.resolution?.value
   return resolution?.kind === 'project' ? resolution.project.id : scope?.requestParams.value?.projectId ?? null
@@ -213,9 +197,6 @@ const error = ref('')
 const composing = ref(false)
 let sequence = 0
 const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
-const environments = computed(() => Array.from(new Set((scope?.readableProjects.value || [])
-  .filter((project) => project.id === projectId.value)
-  .map((project) => project.environment).filter((value): value is string => !!value))))
 const statuses: Array<{ value: HttpApiSourceStatus; label: string }> = [
   { value: 'DISCOVERED', label: '契约待接纳' }, { value: 'ACCEPTED', label: '契约已接纳' },
   { value: 'CONTRACT_DRIFT', label: '契约已变化' }, { value: 'CONFLICT', label: '来源冲突' },
@@ -235,19 +216,73 @@ const canManageCredential = computed(() => !!currentProject.value?.projectCode &
 const allProjects = computed(() => scope?.readableProjects.value || [])
 const addDialog = ref(false)
 const authDialog = ref(false)
-const publishFlowsDialog = ref(false)
-const projectAcceptedApiId = ref<number | null>(null)
-watch(projectId, () => { projectAcceptedApiId.value = null })
-/** 接入进度：加了接口、关掉鉴权或发布弹窗后重新读一遍，因为这些弹窗里都可能做完了一步。 */
-const onboardingRefresh = ref(0)
-watch([addDialog, authDialog, publishFlowsDialog], (now, before) => {
-  if (before.some((wasOpen, index) => wasOpen && !now[index])) onboardingRefresh.value += 1
+const projectSampleApiId = ref<number | null>(null)
+let authOpenSeq = 0
+const resolvedSampleApiId = computed(() => projectSampleApiId.value ?? rows.value[0]?.id ?? null)
+watch([projectId, () => platformSessionId.value], () => {
+  authOpenSeq += 1
+  projectSampleApiId.value = null
+  authDialog.value = false
+  addDialog.value = false
 })
-function showUnaccepted() {
-  draft.sourceStatus = 'DISCOVERED'
-  void query.applyField('sourceStatus')
+
+function openAddApi() {
+  if (!canWriteProject.value || !currentProject.value) return
+  addDialog.value = true
 }
-/** 批量导入可以选的「所属系统」：当前用户有写权限的项目 */
+
+async function openApiAuth() {
+  const project = currentProject.value
+  if (!project || !project.projectCode) return
+  const targetProjectId = project.id
+  const targetProjectCode = project.projectCode
+  const targetSession = platformSessionId.value
+  const reqSeq = ++authOpenSeq
+  const isSameAuthContext = () =>
+    reqSeq === authOpenSeq
+    && isCatalogRoute.value
+    && platformSessionId.value === targetSession
+    && projectId.value === targetProjectId
+    && currentProject.value?.projectCode === targetProjectCode
+  if (rows.value[0]?.id && rows.value[0].projectId === targetProjectId) {
+    projectSampleApiId.value = rows.value[0].id
+  } else if (projectSampleApiId.value === null) {
+    try {
+      const { data } = await listHttpApis({ projectId: targetProjectId, current: 1, size: 1 })
+      if (!isSameAuthContext()) return
+      projectSampleApiId.value = data.records?.[0]?.id ?? null
+    } catch {
+      if (!isSameAuthContext()) return
+      projectSampleApiId.value = null
+    }
+  }
+  if (!isSameAuthContext()) return
+  authDialog.value = true
+}
+
+const unregisterHttpApiActions = workbenchActions?.registerHttpApiActions({
+  openAddApi,
+  openApiAuth: () => { void openApiAuth() },
+})
+
+const selectedApiId = computed<number | null>(() => {
+  if (!scopeReady.value || !projectId.value) return null
+  const parsed = Number(route.query.apiDetail)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
+})
+function closeApiDetail() {
+  if (route.query.apiDetail === undefined) return
+  const next = { ...route.query }
+  delete next.apiDetail
+  void router.replace({ path: route.path, query: next, hash: route.hash })
+}
+function onApiDetailUpdated() {
+  void load()
+}
+function handleApiRowClick(row: HttpApiSummary, _column: unknown, event: Event) {
+  if (event.target instanceof Element && event.target.closest('.catalog-category-cell, a')) return
+  if (!adjustingClassification.value) void router.push(detailLocation(row.id))
+}
 const importTargets = computed(() => allProjects.value.filter(project => !!project.projectCode && hasPlatformResourcePermission(
   platformSessionUser.value?.permissionGrants, PLATFORM_PERMISSION_WRITE, 'PROJECT', null, project.projectCode))
   .map(project => ({ id: project.id, name: project.name, contextPath: project.contextPath, projectCode: project.projectCode,
@@ -259,11 +294,12 @@ async function configureImportedAuth(targetId: number) {
     return
   }
   await load()
-  if (rows.value.length) authDialog.value = true
+  if (rows.value.length) void openApiAuth()
 }
 function apiAdded(result: { apiId?: number; imported?: boolean }) {
+  void load()
+  void classification.refresh()
   if (result.apiId) void router.push(detailLocation(result.apiId))
-  else { void load(); void classification.refresh() }
 }
 const classificationMode = useCatalogClassificationMode()
 const adjustingClassification = computed(() => !!classificationMode?.active.value && canWriteClassification.value)
@@ -284,7 +320,7 @@ const unregisterClassificationMode = classificationMode?.register(canWriteClassi
 })
 const classificationEditorSubjects = ref<{ subjectType: CatalogClassificationSubjectType; subjectId: number; title: string }[]>([])
 const classificationEditorVisible = ref(false)
-const classificationEditorMode = ref<'description' | 'rename' | 'assign' | 'create'>('description')
+const classificationEditorMode = ref<'rename' | 'assign' | 'create'>('rename')
 const classificationEditorGroup = ref<CatalogClassificationGroup | null>(null)
 const classificationEditorSubject = ref<{ subjectType: CatalogClassificationSubjectType; subjectId: number; title: string } | null>(null)
 let confirmedProject = projectId.value
@@ -300,7 +336,7 @@ async function load() {
     const ungrouped = query.filters.value.groupId === 'unclassified' ? true : undefined
     const groupId = query.filters.value.groupId && !ungrouped ? Number(query.filters.value.groupId) : undefined
     if (groupId !== undefined && (!Number.isSafeInteger(groupId) || groupId <= 0)) throw new Error('Invalid group scope')
-    const { data } = await listHttpApis({ projectId: id, environment: query.filters.value.environment || undefined,
+    const { data } = await listHttpApis({ projectId: id,
       keyword: query.filters.value.keyword || undefined, method: query.filters.value.method || undefined,
       sourceStatus: query.filters.value.sourceStatus || undefined, groupId, ungrouped, current: page.value, size: size.value })
     if (current !== sequence) return
@@ -310,6 +346,7 @@ async function load() {
     }
     rows.value = data.records
     total.value = data.total
+    if (data.records[0]?.id) projectSampleApiId.value = data.records[0].id
     return true
   } catch {
     if (current !== sequence) return
@@ -326,7 +363,7 @@ function changePage(next: number) { void query.changePage(next) }
 function changeSize(next: number) { void query.changeSize(next) }
 function detailLocation(id: number) { return httpApiDetailLocation(id, route.query) }
 function apiIdentity(row: HttpApiSummary) { return row.id }
-function rowClassifications(row: HttpApiSummary): CatalogClassificationGroup[] | null {
+function rowClassifications(row: HttpApiSummary) {
   const index = classification.index.value
   if (!index || index.projectId !== row.projectId || !index.memberships.some(member => member.subjectId === row.id)) return null
   return classificationMemberships(index, row.id)
@@ -334,12 +371,12 @@ function rowClassifications(row: HttpApiSummary): CatalogClassificationGroup[] |
 function selectClassification(value: string) {
   void query.applyField('groupId', value)
 }
-function openSelectedClassification(mode: 'description' | 'rename') {
-  const group = selectedClassificationGroup.value
-  if (!group) return
+function openSelectedClassification(mode: 'rename') {
+  if (!selectedClassificationGroup.value) return
+  classificationFocusContext = classificationContextKey()
   classificationFilterRef.value?.blur()
-  openClassificationEditor(group, mode)
-  if (classificationEditorVisible.value) classificationFocusContext = classificationContextKey()
+  openClassificationEditor(selectedClassificationGroup.value, mode)
+  classificationFocusContext = classificationContextKey()
 }
 function classificationContextKey() {
   return JSON.stringify([projectId.value, platformSessionId.value, route.path])
@@ -352,8 +389,8 @@ async function restoreClassificationFocus() {
     || classification.loading.value || !classification.index.value || !classificationFilterRef.value) return
   classificationFilterRef.value.focus()
 }
-function openClassificationEditor(group: CatalogClassificationGroup, mode: 'description' | 'rename') {
-  if (!projectId.value || group.projectId !== projectId.value || (mode === 'rename' && !adjustingClassification.value)) return
+function openClassificationEditor(group: CatalogClassificationGroup, mode: 'rename') {
+  if (!projectId.value || group.projectId !== projectId.value || !adjustingClassification.value) return
   classificationFocusContext = null
   classificationEditorSubjects.value = []; classificationEditorGroup.value = group; classificationEditorSubject.value = null; classificationEditorMode.value = mode; classificationEditorVisible.value = true
 }
@@ -383,18 +420,28 @@ async function refreshClassifiedCatalog() {
   }
   await load()
 }
+watch(() => workbenchActions?.refreshRevision.value, revision => {
+  if (revision && scopeReady.value && projectId.value) {
+    void refreshClassifiedCatalog()
+  }
+})
 watch([() => route.query.classificationAction, () => route.query.classificationId, classification.index], () => {
   if (!scopeReady.value || !projectId.value || !classification.index.value) return
   const hasAction = route.query.classificationAction !== undefined
   const group = classification.index.value.groups.find(item => String(item.id) === route.query.classificationId)
-  if (!hasAction && group) openClassificationEditor(group, 'description')
-  else if (!hasAction && route.query.classificationId === undefined) return
-  const next = { ...route.query }; delete next.classificationAction; delete next.classificationId
+  if (!hasAction && route.query.classificationId === undefined) return
+  const next = { ...route.query }
+  delete next.classificationAction
+  delete next.classificationId
+  if (!hasAction && group) {
+    draft.groupId = String(group.id)
+    next.apiGroupId = String(group.id)
+  }
   void router.replace({ path: route.path, query: next, hash: route.hash })
 }, { immediate: true })
 function openProject() {
-  const project = currentProject.value
-  void router.push(project ? projectCapabilityWorkspaceLocation(project, 'sources', 'http-apis') : '/registry/projects')
+  const code = currentProject.value?.projectCode?.trim()
+  void router.push(code ? { name: 'RegistryProjectDetail', params: { projectCode: code } } : '/registry/projects')
 }
 function statusLabel(status: HttpApiSourceStatus) { return statuses.find((item) => item.value === status)?.label || status }
 function statusTone(status: HttpApiSourceStatus) {
@@ -404,7 +451,13 @@ function sourceKindLabel(kind: string) {
   return ({ OPENAPI_SCAN: 'OpenAPI', STARTER_MVC: 'Starter MVC',
     API_MARKET_OPERATION: 'API 市场', MANUAL: '手工添加' } as Record<string, string>)[kind] || kind
 }
-watch([query.requestKey, () => scope?.requestKey.value, projectId, platformSessionId], () => {
+const scopeContextKey = computed(() => JSON.stringify([
+  scopeReady.value,
+  projectId.value,
+  scope?.requestParams.value?.projectCode || '',
+  platformSessionId.value,
+]))
+watch([query.requestKey, scopeContextKey], () => {
   if (!isCatalogRoute.value) return
   sequence += 1; rows.value = []; total.value = 0; error.value = ''; loading.value = false
   const accountChanged = confirmedSession !== platformSessionId.value
@@ -426,13 +479,10 @@ watch([query.requestKey, () => scope?.requestKey.value, projectId, platformSessi
   void load()
 }, { flush: 'sync' })
 onMounted(() => { void load() })
-onBeforeUnmount(() => { unregisterClassificationMode?.(); sequence += 1 })
+onBeforeUnmount(() => { authOpenSeq += 1; unregisterHttpApiActions?.(); unregisterClassificationMode?.(); sequence += 1 })
 </script>
 
 <style scoped lang="scss">
-.api-catalog-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
-.api-catalog-actions-label { margin-right: auto; color: var(--text-secondary); font-size: 13px; }
-.api-catalog-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .api-project-picker { display: grid; gap: 12px; }
 .api-project-picker-lead { margin: 0; color: var(--text-secondary); }
 .api-project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
@@ -442,6 +492,8 @@ onBeforeUnmount(() => { unregisterClassificationMode?.(); sequence += 1 })
 .api-project-card span { color: var(--text-secondary); font-size: 13px; overflow-wrap: anywhere; }
 .api-project-card small { color: var(--text-muted); font-size: 12px; }
 .http-api-catalog { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; gap: var(--layout-page-gap); }
+.api-table :deep(.el-table__row) { cursor: pointer; }
+.api-table--adjusting :deep(.el-table__row) { cursor: default; }
 .api-identity { display: flex; align-items: flex-start; gap: 10px; min-width: 0; color: var(--text-primary); text-decoration: none; }
 .api-identity:not(.api-identity--static):hover .api-route { color: var(--brand-active); text-decoration: underline; }
 .api-identity:focus-visible, .api-view-link:focus-visible { outline: 2px solid var(--brand-active); outline-offset: 3px; }
@@ -450,16 +502,9 @@ onBeforeUnmount(() => { unregisterClassificationMode?.(); sequence += 1 })
 .api-route { min-width: 0; overflow-wrap: anywhere; font: 600 13px/1.8 var(--font-family-mono, ui-monospace, SFMono-Regular, Consolas, monospace); }
 .api-subline { display: block; margin: 3px 0 0; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .api-qualified-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.api-source-cell { display: grid; justify-items: start; gap: 5px; }
-.api-source-cell .api-subline { margin: 0; }
-.api-compact-summary { display: none; }
 .classification-filter-actions { display: grid; gap: 4px; }
 .classification-filter-actions :deep(.el-button) { justify-content: flex-start; margin: 0; }
 @media (max-width: 960px) {
-  .api-compact-summary { display: grid; gap: 4px; margin: 8px 0 0; font-size: 12px; line-height: 1.45; }
-  .api-compact-summary div { display: flex; gap: 7px; min-width: 0; }
-  .api-compact-summary dt { flex: 0 0 72px; color: var(--text-muted); }
-  .api-compact-summary dd { min-width: 0; margin: 0; color: var(--text-primary); overflow-wrap: anywhere; }
   .api-table .api-subline { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .api-qualified-name { white-space: normal; }
 }

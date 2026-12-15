@@ -97,6 +97,51 @@ class ManagedExecutionRunProjectionPersistenceTest {
     }
 
     @Test
+    void finalUnclaimedDispatchReleasesCapacityAndSchedulesCleanupOnlyOnce() {
+        expireDispatch(3);
+        assertEquals(1, service.recoverExpiredProvisioningTokens());
+        assertEquals(0, service.recoverExpiredProvisioningTokens());
+        var failed = executions.selectById(1L);
+        assertEquals("FAILED", failed.getStatus());
+        assertEquals("MANAGED_EXECUTION_PROVISION_FAILED", failed.getErrorCode());
+        assertNotNull(failed.getCompletedAt());
+        assertEquals(0, executions.countActive());
+        assertEquals("FAILED", root().getStatus());
+        assertEquals(1, count("runtime_managed_execution_outbox"));
+        assertEquals("sandbox-test", service.reserveCleanup().sandboxRef());
+    }
+
+    @Test
+    void recoversAlreadyStrandedQueueRowsWithoutFailingAnActiveClaim() {
+        assertEquals(0, service.recoverExpiredProvisioningTokens());
+        expireDispatch(3);
+        database.jdbc().update("UPDATE runtime_managed_execution SET worker_token_digest = NULL, worker_token_expires_at = NULL");
+        assertEquals(1, service.recoverExpiredProvisioningTokens());
+        assertEquals(0, executions.countActive());
+    }
+
+    @Test
+    void retriesUnclaimedDispatchWithSameReferenceAndRejectsStaleToken() {
+        expireDispatch(2);
+        assertEquals(1, service.recoverExpiredProvisioningTokens());
+        var reservation = service.reserveProvisioning();
+        assertNotNull(reservation);
+        assertEquals(0, executions.recordSandboxDispatched(ID, tokens.digest(workerToken), "sandbox-test", LocalDateTime.now()));
+        service.markProvisionDispatched(reservation, new ManagedSandboxProvisioner.SandboxHandle("sandbox-test"));
+        assertEquals(0, service.recoverExpiredProvisioningTokens());
+        assertEquals("QUEUED", executions.selectById(1L).getStatus());
+        assertEquals(1, executions.countActive());
+    }
+
+    private void expireDispatch(int attempts) {
+        database.jdbc().update("""
+                UPDATE runtime_managed_execution SET status = 'QUEUED', lease_owner = NULL, lease_expires_at = NULL,
+                    worker_token_expires_at = ?, provision_attempt_count = ?, provision_max_attempts = 3,
+                    sandbox_ref = 'sandbox-test', started_at = NULL WHERE execution_id = ?
+                """, LocalDateTime.now().minusSeconds(10), attempts, ID);
+    }
+
+    @Test
     void workerStateChangeProjectsTheCommittedSequenceAndTime() throws Exception {
         WorkerEventV1 event = event();
         service.appendEvents(ID, workerToken, "worker-1", new WorkerEventBatchRequest(List.of(event)));
@@ -115,6 +160,16 @@ class ManagedExecutionRunProjectionPersistenceTest {
         assertEquals(1, count("runtime_run"));
         assertEquals(1, count("runtime_managed_execution_event"));
         assertEquals(1, count("runtime_managed_execution_outbox"));
+    }
+
+    @Test
+    void openCodeRunProjectionUsesTheActualProviderAndCorrectsLegacyLabels() {
+        database.jdbc().update("UPDATE runtime_managed_execution SET executor_provider = 'OPENCODE' WHERE execution_id = ?", ID);
+        transaction.executeWithoutResult(ignored -> projector.sync(ID));
+        assertEquals("OPENCODE_HARNESS", root().getRuntimeType());
+        database.jdbc().update("UPDATE runtime_run SET runtime_type = 'CODEX_HARNESS' WHERE trace_id = ?", ID);
+        transaction.executeWithoutResult(ignored -> projector.sync(ID));
+        assertEquals("OPENCODE_HARNESS", root().getRuntimeType());
     }
 
     @Test

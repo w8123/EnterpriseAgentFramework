@@ -15,6 +15,14 @@
         <strong>工作流调试台（当前工作副本）</strong>
         <div class="debug-drawer-head-actions">
           <el-button
+            size="small"
+            plain
+            data-testid="studio-open-time-travel-btn"
+            @click="timeTravelOpen = true"
+          >
+            时间旅行检查点
+          </el-button>
+          <el-button
             v-if="canReadOnlyTrial"
             size="small"
             plain
@@ -204,13 +212,20 @@
         </div>
       </div>
     </div>
+    <WorkflowTimeTravelDrawer
+      v-if="timeTravelOpen"
+      v-model="timeTravelOpen"
+      :project-code="projectCode || null"
+      :initial-execution-id="resolvedRecentExecutionId"
+    />
   </AppDrawer>
 </template>
 
 <script setup lang="ts">
-import { toRef } from 'vue'
+import { computed, ref, toRef } from 'vue'
 import { Operation } from '@element-plus/icons-vue'
 import AppDrawer from '@/components/common/AppDrawer.vue'
+import WorkflowTimeTravelDrawer from '@/views/runops/components/WorkflowTimeTravelDrawer.vue'
 import SendIcon from '@/components/icons/SendIcon.vue'
 import {
   ConversationView,
@@ -277,6 +292,7 @@ const props = defineProps<{
   variableOverrides?: Record<string, unknown>
   pinnableNodes?: Array<{ id: string; label: string }>
   canReadOnlyTrial?: boolean
+  projectCode?: string | null
   runBatchRow?: DebugBatchRowRunner
 }>()
 
@@ -308,6 +324,14 @@ const open = defineModel<boolean>('open', { required: true })
 const replayTraceInput = defineModel<string>('replayTraceInput', { required: true })
 const selectedRecentTraceId = defineModel<string>('selectedRecentTraceId', { required: true })
 const debugMessage = defineModel<string>('debugMessage', { required: true })
+const timeTravelOpen = ref(false)
+const resolvedRecentExecutionId = computed(() => {
+  const activeRun = props.recentRuns.find((r) => r.traceId === selectedRecentTraceId.value)
+    || props.recentRuns.find((r) => r.traceId === props.currentTraceId)
+    || props.recentRuns[0]
+  const raw = activeRun?.metadata?.executionId
+  return typeof raw === 'string' ? raw.trim() : ''
+})
 
 const {
   pinNodeIdInput,

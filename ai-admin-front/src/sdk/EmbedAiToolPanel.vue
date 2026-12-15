@@ -13,6 +13,10 @@
         <span>{{ error }}</span>
         <button v-if="!systems.length && !created" type="button" class="eaf-aitool__link" :disabled="loading" @click="reload">{{ t.retry }}</button>
       </div>
+      <div v-else-if="auxError && !created" class="eaf-aitool__error" data-testid="aux-load-error" role="status">
+        <span>{{ auxError }}</span>
+        <button type="button" class="eaf-aitool__link" :disabled="loading" @click="reload">{{ t.retry }}</button>
+      </div>
       <template v-if="created">
         <div class="eaf-aitool__success-mark" aria-hidden="true">✓</div>
         <p class="eaf-aitool__done" role="status">{{ t.ready }}</p>
@@ -210,6 +214,7 @@ const zh = {
   lastUsed: '最近使用',
   neverUsed: '还未使用',
   failed: '操作失败，请稍后重试',
+  auxFailed: '审批或可用做法（Skill）列表加载失败，可稍后重试',
   approvals: '我的审批',
   comment: '审批备注：',
   skills: '可用的做法（Skill）',
@@ -256,6 +261,7 @@ const en: typeof zh = {
   lastUsed: 'Last used',
   neverUsed: 'Not used yet',
   failed: 'Something went wrong. Try again later.',
+  auxFailed: 'Approvals or ready-made skills could not be loaded. You can retry.',
   approvals: 'My approvals',
   comment: 'Note: ',
   skills: 'Ready-made skills',
@@ -280,6 +286,8 @@ let panelResizeObserver: ResizeObserver | null = null
 
 const loading = ref(false)
 const error = ref('')
+const auxError = ref('')
+let reloadSeq = 0
 const systems = ref<SystemOption[]>([])
 const connections = ref<Connection[]>([])
 const approvals = ref<Approval[]>([])
@@ -295,6 +303,20 @@ const busyId = ref<number | null>(null)
 const openingPortal = ref(false)
 const portalUrl = ref('')
 
+class EmbedApiError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+function isNotFoundError(err: unknown): boolean {
+  const candidate = err as { status?: unknown; code?: unknown; response?: { status?: unknown } } | null | undefined
+  return Number(candidate?.status) === 404 || Number(candidate?.code) === 404 || Number(candidate?.response?.status) === 404
+}
+
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = await props.getToken()
   const response = await fetch(`${props.apiBase}/ai-tool-connections${path}`, {
@@ -305,8 +327,9 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
     },
   })
   const payload = await response.json().catch(() => ({}))
+  const status = response.status || (typeof payload.code === 'number' ? payload.code : 0)
   if (!response.ok || (payload.code && payload.code !== 200 && payload.code !== 0)) {
-    throw new Error(payload.message || t.value.failed)
+    throw new EmbedApiError(payload.message || t.value.failed, status)
   }
   return payload.data as T
 }
@@ -320,25 +343,51 @@ async function guarded(action: () => Promise<void>) {
   }
 }
 
+async function loadOptionalList<T>(path: string, failures: string[]): Promise<T[]> {
+  try {
+    const result = await call<T[]>(path)
+    return Array.isArray(result) ? result : []
+  } catch (failure) {
+    // Older ReachAI backends that do not expose /approvals or /skills return 404 and quietly degrade.
+    if (isNotFoundError(failure)) {
+      return []
+    }
+    const detail = failure instanceof Error && failure.message ? failure.message : t.value.auxFailed
+    failures.push(detail)
+    return []
+  }
+}
+
 async function reload() {
+  const seq = ++reloadSeq
   loading.value = true
-  await guarded(async () => {
+  error.value = ''
+  auxError.value = ''
+  try {
+    const optionalFailures: string[] = []
     const [options, mine, submitted, available] = await Promise.all([
       call<SystemOption[]>('/options'),
       call<Connection[]>(''),
-      // Optional: an older ReachAI without write approval or skills simply shows no list.
-      call<Approval[]>('/approvals').catch(() => [] as Approval[]),
-      call<EmployeeSkill[]>('/skills').catch(() => [] as EmployeeSkill[]),
+      loadOptionalList<Approval>('/approvals', optionalFailures),
+      loadOptionalList<EmployeeSkill>('/skills', optionalFailures),
     ])
+    if (seq !== reloadSeq) return
     systems.value = options
     connections.value = mine
-    approvals.value = submitted ?? []
-    skills.value = available ?? []
+    approvals.value = submitted
+    skills.value = available
+    auxError.value = optionalFailures.length ? (optionalFailures[0] || t.value.auxFailed) : ''
     if (!picked.value.length) {
       picked.value = options.filter((system) => system.current).map((system) => system.projectCode)
     }
-  })
-  loading.value = false
+  } catch (failure) {
+    if (seq !== reloadSeq) return
+    error.value = failure instanceof Error && failure.message ? failure.message : t.value.failed
+  } finally {
+    if (seq === reloadSeq) {
+      loading.value = false
+    }
+  }
 }
 
 async function create() {
@@ -466,6 +515,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  reloadSeq += 1
   panelResizeObserver?.disconnect()
   panelResizeObserver = null
 })

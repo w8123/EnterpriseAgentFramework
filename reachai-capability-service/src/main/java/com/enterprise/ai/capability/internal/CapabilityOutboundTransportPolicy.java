@@ -18,14 +18,12 @@ public class CapabilityOutboundTransportPolicy {
             @Value("${reachai.internal.transport-mode:DEVELOPMENT_PLAINTEXT}") String mode,
             @Value("${services.runtime-service.url}") String runtimeUrl,
             @Value("${services.model-service.url}") String modelUrl,
-            @Value("${services.knowledge-service.url}") String knowledgeUrl,
             Environment environment) {
         boolean production = InternalTransportSecurityPolicy.isProduction(environment.getActiveProfiles())
                 || InternalTransportSecurityPolicy.isProduction(environment.getDefaultProfiles());
         this.policy = new InternalTransportSecurityPolicy(production, mode);
         policy.requireBaseUrl(runtimeUrl, "services.runtime-service.url");
         policy.requireBaseUrl(modelUrl, "services.model-service.url");
-        policy.requireBaseUrl(knowledgeUrl, "services.knowledge-service.url");
     }
 
     public void requireAllowed(String url) {

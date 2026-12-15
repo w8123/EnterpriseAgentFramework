@@ -15,7 +15,7 @@
   <a href="https://scorecard.dev/viewer/?uri=github.com/w8123/EnterpriseAgentFramework"><img src="https://api.scorecard.dev/projects/github.com/w8123/EnterpriseAgentFramework/badge" alt="OpenSSF Scorecard" /></a>
   <a href="https://www.bestpractices.dev/projects/17501"><img src="https://www.bestpractices.dev/projects/17501/badge" alt="OpenSSF Best Practices" /></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/Security-Policy-blue" alt="Security Policy" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/w8123/EnterpriseAgentFramework" alt="MIT License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0_with_Additional_Terms-blue" alt="ReachAI Open Source License" /></a>
 </p>
 
 <p align="center">
@@ -317,7 +317,7 @@ flowchart LR
 
 ### 主要技术栈
 
-- **后端内核**：Java 17、Spring Boot 3.5.16、Spring Cloud 2025.0.3、AgentScope 2.0.0、LangGraph4j 1.8.27、db-scheduler 16.12.0、GraalJS / 隔离 Python 沙箱
+- **后端内核**：Java 17、Spring Boot 3.5.16、Spring Cloud 2025.0.3、AgentScope 2.0.5、LangGraph4j 1.8.27、db-scheduler 16.12.0、GraalJS / 隔离 Python 沙箱
 - **接入与本地运行**：Java 8 SDK & Spring Boot 2/3 Starter、`reachai-workflow-jvm`（JDK 17 本地只读运行器）、C# ASP.NET Core 10、Python FastAPI、Node.js Express、Go、PHP SDK
 - **前端与页面桥**：Vue 3.5、TypeScript 5.9、Element Plus、Pinia、Vue Flow、Vite 6、Embed Chat SDK、Page Bridge
 - **存储与可选依赖**：MySQL 8.0+（单库严格分表所有权，见 [表所有权](docs/contracts/tables.md)）；Milvus 2.4、Docling、MinIO / S3、Redis 按需启用
@@ -346,4 +346,5 @@ flowchart LR
 
 ## License
 
-[MIT License](LICENSE)
+- **平台服务端与管理工作台**：基于 [ReachAI Open Source License（Apache 2.0 含商业附加条款）](LICENSE) 开放源码，支持组织内部免费部署、代码审计与二次扩展；向第三方提供托管云服务 / 商业项目交付或移除品牌标识（白标 OEM）需获取商业授权。
+- **业务系统接入 SDK 与示例**：六语言接入 SDK（Java / C# / Python / Node.js / Go / PHP）及页面桥接 SDK 独立采用宽松的 **MIT License**（详见 [LICENSE](LICENSE) 与各 SDK 目录），对接入方自有业务系统代码零传染、零附加限制。

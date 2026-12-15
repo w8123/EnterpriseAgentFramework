@@ -6,20 +6,11 @@ import { baseParse, NodeTypes } from '@vue/compiler-dom'
 
 const read = path => readFileSync(join(process.cwd(), path), 'utf8')
 const shell = read('src/views/capability/BusinessCapabilityWorkbench.vue')
-const panel = read('src/views/capability/source/SourceWorkbenchPanel.vue')
-const scope = read('src/views/capability/source/BusinessCapabilitySourceWorkbench.vue')
+const changesDrawer = read('src/views/capability/components/CapabilityChangesDrawer.vue')
 const routes = read('src/router/index.ts')
-const sourceActions = read('src/views/capability/source/components/SourceActions.vue')
-const importDialog = read('src/views/capability/source/components/SourceImportDialog.vue')
-const observations = read('src/views/capability/source/components/SourceObservationsPanel.vue')
 const classificationSections = read('src/views/capability/components/CatalogClassificationSections.vue')
 const classificationEditor = read('src/views/capability/components/CatalogClassificationEditor.vue')
 const classificationActions = read('src/views/capability/composables/useCatalogClassificationEditor.ts')
-const semantic = read('src/views/capability/source/composables/useSourceSemanticDocs.ts')
-const graph = read('src/views/capability/source/graph/CapabilityGraphCanvas.vue')
-const enrichment = read('src/views/capability/components/CapabilityEnrichmentPanel.vue')
-const semanticDocsPanel = read('src/views/capability/source/components/SourceSemanticDocsPanel.vue')
-const semanticDocument = read('src/views/capability/components/CapabilitySemanticDocument.vue')
 
 // Inspect the real template tree so moving navigation inside a tab cannot pass via matching text.
 const { descriptor, errors } = parseSfc(shell)
@@ -48,99 +39,93 @@ assert.equal(directive(headers[0].node, 'bind', 'artwork')?.exp?.content, 'false
 assert.equal(attribute(headers[0].node, 'title')?.value?.content, '业务能力')
 assert.equal(attribute(headers[0].node, 'eyebrow'), undefined, '不得重新添加装饰性业务能力重复标题')
 assert.equal(elements.filter(({ node }) => ['h1', 'header'].includes(node.tag)).length, 0, '外层不得另造第二个hero或标题')
-const navigation = withClass('business-capability-workspaces')
-assert.equal(navigation.length, 1, '所有工作视图共用一份局部导航')
-assert.equal(navigation[0].node.tag, 'LiquidGlassNav')
-assert.match(read('src/components/common/LiquidGlassNav.vue'), /<nav\b/, '公共局部导航保留原生 nav 语义')
-assert.equal(attribute(navigation[0].node, 'aria-label')?.value?.content, '业务能力工作视图')
-assert.ok(!navigation[0].ancestors.some(node => ['LiquidGlassTabs', 'el-tab-pane'].includes(node.tag)), '局部导航必须位于分类TAB外')
-assert.equal(directive(navigation[0].node, 'if')?.exp?.content, '!classificationMode.active.value',
-  '工作视图导航仅在分类调整模式隐藏')
-assert.ok(!navigation[0].ancestors.some(node => directive(node, 'if') || directive(node, 'else') || directive(node, 'else-if')),
-  '共享页头与导航容器必须常驻')
-const tools = elements.find(({ node }) => node.tag === 'LiquidGlassDropdown')
-assert.equal(directive(tools.node, 'if')?.exp?.content, "activeWorkspace === 'catalog' && !classificationMode.active.value",
-  '分类调整时不显示无关整理入口')
+assert.equal(withClass('business-capability-workspaces').length, 0, '不得恢复能力目录与接入与变更的双层主导航')
 const catalogActions = withClass('business-capability-catalog-actions')
-assert.equal(catalogActions.length, 1, '目录整理操作只能有一个容器')
+assert.equal(catalogActions.length, 1, '目录操作只能有一个容器')
 assert.ok(catalogActions[0].ancestors.some(node => node.tag === 'PageHeader')
   && !catalogActions[0].ancestors.some(node => ['LiquidGlassTabs', 'el-tab-pane'].includes(node.tag)),
-  '整理操作须集中在公共页头操作区，资产 TAB 只负责类型切换')
-assert.ok(tools.ancestors.includes(catalogActions[0].node), '整理菜单须归属于目录操作容器')
+  '目录同步、变更与分类操作须集中在公共页头操作区，资产 TAB 只负责类型切换')
 const tabs = elements.filter(({ node }) => node.tag === 'LiquidGlassTabs')
 assert.match(read('src/components/common/LiquidGlassTabs.vue'), /<el-tabs v-bind="\$attrs"/, '公共标签页须转交 before-leave 与原生属性')
-assert.equal(tabs.length, 1, 'Java/HTTP分类只能在资产目录出现一份')
-assert.equal(directive(tabs[0].node, 'if')?.exp?.content, "activeWorkspace === 'catalog'", '项目共享来源、分组、语义与图谱不得显示分类TAB')
+assert.equal(tabs.length, 1, '业务方法/HTTP API 分类只能在资产目录出现一份')
 const sharedScope = withClass('business-capability-scope')
 assert.equal(sharedScope.length, 0, '不得恢复已移除的页签右侧项目共享说明')
 assert.doesNotMatch(descriptor.template.content, /项目共享 · (?:Java )?业务方法与 HTTP API/, '不得恢复已移除的页签右侧项目共享说明')
-assert.ok(elements.some(({ node, ancestors }) => node.tag === 'router-view' && directive(node, 'else')
-  && ancestors[ancestors.length - 1]?.tag === 'section'
-  && !ancestors.some(parent => ['el-tabs', 'el-tab-pane'].includes(parent.tag))), '共享工作视图必须直接承接内容，不能嵌入分类TAB')
+assert.ok(elements.some(({ node }) => node.tag === 'CapabilityChangesDrawer'), '工作台必须通过抽屉承接契约变更确认与历史记录')
+assert.match(changesDrawer, /<AppDrawer/, '契约变更必须使用公共 AppDrawer')
+assert.match(changesDrawer, /<CapabilityReviewPanel/, '契约变更抽屉必须复用统一的变更评审面板')
 
-for (const text of ['业务方法', 'HTTP API', '能力目录', '接入与变更', '批量整理说明', '关联分析']) assert.ok(shell.includes(text), `工作台缺少 ${text}`)
-assert.doesNotMatch(shell, /合并业务分类|command="merge"/, '业务分类合并入口必须退场')
-function assertTaskNavigation(source) {
-  const script = compileScript(parseSfc(source).descriptor, { id: 'task-navigation' }).scriptSetupAst || []
+for (const text of ['业务方法', 'HTTP API', '接口鉴权', '添加 API', '同步 SDK', '重新扫描文档', '待确认变更', '变更记录', '分类管理']) {
+  assert.ok(shell.includes(text), `工作台缺少 ${text}`)
+}
+for (const retiredText of ["label: '能力目录'", '接入与变更', '批量整理说明', '关联分析', '合并业务分类', '项目接入与同步', '发布给员工和助手', '接入进度']) {
+  assert.ok(!shell.includes(retiredText), `工作台不得恢复已退场文案：${retiredText}`)
+}
+
+function assertCatalogTabs(source) {
+  const script = compileScript(parseSfc(source).descriptor, { id: 'catalog-tabs' }).scriptSetupAst || []
   const views = script.flatMap(node => node.type === 'VariableDeclaration' ? node.declarations : [])
-    .find(node => node.id.name === 'workspaces')?.init
+    .find(node => node.id.name === 'tabs')?.init
   const array = views?.type === 'TSAsExpression' ? views.expression : views
   assert.equal(array?.type, 'ArrayExpression')
-  assert.deepEqual(array.elements.map(item => Object.fromEntries(item.properties.map(prop => [prop.key.name, prop.value.value]))),
-    [{ value: 'catalog', label: '能力目录' }, { value: 'sources', label: '接入与变更' }], '主导航只能提供目录和接入维护两条任务路径')
+  assert.deepEqual(array.elements.map(item => Object.fromEntries(
+    item.properties
+      .filter(prop => prop.value.type === 'StringLiteral')
+      .map(prop => [prop.key.name, prop.value.value]),
+  )), [
+    { value: 'java-methods', label: '业务方法' },
+    { value: 'http-apis', label: 'HTTP API' },
+  ], '业务能力主标签页只能包含业务方法与 HTTP API')
 }
-assertTaskNavigation(shell)
-assert.throws(() => assertTaskNavigation(shell.replace("{ value: 'sources', label: '接入与变更' }", "{ value: 'sources', label: '接入与变更' }, { value: 'graph', label: '图谱' }")), '守卫必须拒绝恢复五个平级入口')
-assert.doesNotMatch(shell, /项目接入与同步|openProject|FolderOpened/, '不得恢复已移除的页头接入动作')
-assert.match(routes, /:category\(java-methods\|http-apis\)\/:workspace\(sources\|semantics\|graph\)/, '局部视图必须有同一工作台的稳定地址')
+assertCatalogTabs(shell)
+
+assert.match(routes, /BusinessCapabilityLegacyWorkspace/, '旧工作区深链必须平顺回退到能力目录或变更抽屉')
 assert.match(routes, /BusinessCapabilityLegacyGroups/, '原分组链接必须转到能力目录')
-assert.doesNotMatch(panel, /SourceGroupsPanel|openMergeDialog|openRenameDialog/, '来源页不得保留第二套分类管理')
-assert.equal(existsSync(join(process.cwd(), 'src/views/capability/source/components/SourceGroupsPanel.vue')), false)
-assert.equal(existsSync(join(process.cwd(), 'src/views/capability/components/CatalogGroupFilter.vue')), false)
+assert.match(routes, /apiDetail/, '旧独立 HTTP API 详情地址必须转到目录内统一弹窗')
+assert.doesNotMatch(routes, /path: 'scan-project\/:id'|name: 'ScanProjectDetail'/, '旧重复管理页必须退场')
+
+for (const retiredPath of [
+  'src/views/capability/source',
+  'src/views/api/HttpApiDetail.vue',
+  'src/views/api/components/ProjectOnboardingGuide.vue',
+  'src/views/api/projectOnboarding.ts',
+  'src/views/api/components/HttpApiPublishFlowsDialog.vue',
+  'src/api/apiGraph.ts',
+  'src/utils/scanProjectToolExport.ts',
+  'src/utils/scanSensitiveLabels.ts',
+  'src/views/capability/components/CapabilityEnrichmentPanel.vue',
+  'src/views/capability/components/CapabilitySemanticDocument.vue',
+  'src/views/capability/components/CapabilityParamHints.vue',
+  'src/views/capability/components/CatalogGroupFilter.vue',
+  'src/views/scan/ScanProjectDetail.vue',
+  'src/views/capability/components/CapabilityWorkflowHandoff.vue',
+  'src/views/capability/components/useCapabilityWorkflowHandoff.ts',
+  'src/views/workflow/capabilityWorkflowHandoff.ts',
+  'src/views/workflow/composables/useWorkflowCapabilityHandoff.ts',
+]) {
+  assert.equal(existsSync(join(process.cwd(), retiredPath)), false, `${retiredPath} 必须彻底退场`)
+}
+
 assert.match(read('src/views/capability/components/BusinessCapabilityCatalogList.vue'), /preserve-empty-body/, '空结果必须保留分类导航和整理入口')
 assert.match(read('src/styles/_project-list.scss'), /project-list-table-shell--fit:not\(\.data-table-shell--preserve-empty-body\):has/, '空表隐藏规则必须尊重共享持久内容变体')
-assert.doesNotMatch(routes, /path: 'scan-project\/:id'|name: 'ScanProjectDetail'/, '旧重复管理页必须退场')
-assert.equal(existsSync(join(process.cwd(), 'src/views/scan/ScanProjectDetail.vue')), false)
-assert.match(scope, /scope\?\.canLoadData\.value/, '来源工作区必须使用已确认项目')
-assert.match(scope, /platformSessionId/, '来源工作区必须隔离账号')
-assert.match(scope, /:key="contextKey"/, '账号或项目变化必须卸载旧控制器')
-assert.doesNotMatch(panel, /<h1|<PageHeader|<el-tab-pane/, '共享来源组件不能创建第二页头或第三套分类')
-assert.doesNotMatch(panel, /整理整个项目的 (?:Java )?业务方法和 HTTP API|项目共享 · (?:Java )?业务方法与 HTTP API/, '共享内容不得恢复已移除的项目范围说明')
-for (const feature of ['SourceImportDialog', 'SourceObservationsPanel', 'SourceSemanticTasksDrawer',
-  'SourceSemanticDialogs', 'SourceObservationDiffDialog', 'SourceGraphPanel', 'SourceSemanticDocsPanel']) {
-  assert.ok(panel.includes(`<${feature}`), `真实功能未承接：${feature}`)
-}
-for (const operation of ['scanSdkCapabilities', 'handleRescan', 'handleSaveScanSettings', 'handleExportScanToolsExcel',
-  'startSensitiveDataScanFlow', 'regenerateTool', 'regenerateSemanticDoc', 'handleRescanToolFromSource', 'handleReconcile']) {
-  assert.ok(panel.includes(operation), `来源操作未承接：${operation}`)
-}
-assert.match(sourceActions, /批量补充说明/)
-assert.match(sourceActions, /核对来源关联/)
-assert.equal(existsSync(join(process.cwd(), 'src/views/capability/source/components/SourceMaintenanceDrawer.vue')), false,
-  '只承载无效检索索引重建的维护抽屉必须退场')
-for (const [label, source] of [
-  ['source actions', sourceActions],
-  ['source workbench', panel],
-  ['source operations', read('src/views/capability/source/composables/useSourceOperations.ts')],
-]) {
-  assert.doesNotMatch(source, /更新检索索引|rebuild-index|rebuildToolIndex|startToolRetrievalRebuild|ToolRebuildTask/,
-    `${label} 不得恢复已退场的检索索引重建入口或任务状态`)
-}
-assert.match(sourceActions, /v-if="workspace === 'sources'"/, '同步操作不应在整理工具中重复')
-for (const operation of ['SDK 接入指引', '扫描并同步接口', '重新导入 OpenAPI', '来源解析设置', 'ReachAI 将主动调用业务系统', '当前回调地址使用 localhost', '最近一次同步失败']) {
-  assert.ok(importDialog.includes(operation), `接入/设置行为未承接：${operation}`)
-}
-assert.doesNotMatch(importDialog, /onlyRestController|classIncludeRegex|incrementalMode|Javadoc/, '源码扫描专用设置已移除')
-assert.doesNotMatch(importDialog, /AI Coding 扫描|name="ai-coding"/, '取消未实现的扫描占位入口')
+
 for (const file of ['src/views/capability/BusinessMethodCatalog.vue', 'src/views/api/HttpApiCatalog.vue']) {
   const catalog = read(file)
   assert.match(catalog, /<CatalogClassificationSections/, '分类必须融入两类能力的列表')
-  assert.match(catalog, /<CatalogClassificationEditor/, '分类说明和整理必须在目录承接')
+  assert.match(catalog, /<CatalogClassificationEditor/, '分类整理必须在目录承接')
+  assert.doesNotMatch(catalog, /ProjectOnboardingGuide|HttpApiPublishFlowsDialog|AiHandoffButton|method-catalog-actions|api-catalog-actions|发布给员工和助手/,
+    `${file} 不得恢复越界向导、单步流程批量发布或重复中间工具栏`)
 }
+assert.doesNotMatch(read('src/views/api/HttpApiCatalog.vue'), /环境筛选/, 'HTTP API 目录不得保留单项目下无效的环境筛选')
+assert.match(read('src/views/api/HttpApiCatalog.vue'), /<HttpApiDetailDialog/, 'HTTP API 目录必须原位承接统一详情弹窗')
+
 assert.match(classificationSections, /本页/, '分页分类不能冒充全量成员')
 assert.match(classificationSections, /未分类/)
 assert.match(classificationEditor, /onBeforeRouteUpdate\(requestLeave\)/, '离开编辑上下文须保护草稿')
-for (const action of ['createScanModule', 'renameScanModule', 'getClassificationAssignments', 'replaceClassifications', 'getCapabilityEnrichment']) assert.ok(classificationActions.includes(action))
+for (const action of ['createScanModule', 'renameScanModule', 'getClassificationAssignments', 'replaceClassifications']) {
+  assert.ok(classificationActions.includes(action), `分类动作缺少 ${action}`)
+}
+assert.doesNotMatch(classificationActions, /getCapabilityEnrichment|saveSemanticDoc|generateSemanticDoc/, '分类整理不得保留 AI 语义文档读写')
 assert.match(classificationSections, /新增分类/, '调整模式须有独立新增分类入口')
 assert.match(classificationSections, /v-if="canAdjust" class="classification-selection"/, '空结果也必须保留新增分类入口')
 for (const [file, source] of [
@@ -152,134 +137,28 @@ for (const [file, source] of [
   assert.doesNotMatch(source, /mergeScanModules|ModuleMergeRequest|mergeTargetId|selectedSources|mergeConfirmed|groups\/merge|确认合并分类/,
     `${file} 不得保留分类合并状态、请求或契约`)
 }
-assert.match(observations, /扫描敏感数据/)
-assert.match(observations, /导出 EXCEL/)
-assert.doesNotMatch(observations, /promoteTool|pushTool|unpromoteTool|promoteModuleTools|testTool|editTool|batchToggle|toggleEnabled/)
-for (const action of ['confirmEdge', 'rejectEdge', 'submitPendingEdge', 'startApiDrag', 'inferRequestResponse', 'regenerate']) {
-  assert.ok(graph.includes(action), `图谱操作未承接：${action}`)
-}
-assert.match(graph, /qualifiedName/)
-assert.match(graph, /查看所属资产/)
-assert.match(semantic, /subjectType/)
-assert.match(semantic, /sourceObservationIds/)
-assert.match(semantic, /disposed \|\| expected !== taskSequence/)
-assert.match(semantic, /stopPollingSensitiveTask\(\)/)
-assert.doesNotMatch(read('src/api/semanticDoc.ts'), /\/api\/scan-projects|\/api\/scan-modules|\/api\/tools/, '新语义与分组不能回到旧维护入口')
-assert.match(enrichment, /data\.projectId !== props\.projectId/)
-assert.match(enrichment, /semanticStale/)
-assert.match(enrichment, /<CapabilitySemanticDocument/, '资产详情必须复用安全正文组件')
-assert.match(semanticDocsPanel, /<CapabilitySemanticDocument/, '语义阅读器必须复用相同正文排版')
-const { descriptor: documentDescriptor, errors: documentErrors } = parseSfc(semanticDocument)
-assert.deepEqual(documentErrors, [], '共享语义正文模板必须可解析')
-function syntaxNodes(value) {
-  if (!value || typeof value !== 'object') return []
-  return [value, ...Object.entries(value).filter(([key]) => !['loc', 'comments', 'leadingComments', 'trailingComments'].includes(key))
-    .flatMap(([, child]) => Array.isArray(child) ? child.flatMap(syntaxNodes) : syntaxNodes(child))]
-}
-function assertSafeDocumentRenderer(source) {
-  const { descriptor: doc, errors: parseErrors } = parseSfc(source)
-  assert.deepEqual(parseErrors, [])
-  const htmlDirectives = syntaxNodes(baseParse(doc.template?.content || ''))
-    .filter(node => node.type === NodeTypes.DIRECTIVE && node.name === 'html')
-  assert.equal(htmlDirectives.length, 1, '共享正文只能有一个HTML输出')
-  assert.equal(htmlDirectives[0].exp?.content, 'content', '正文必须绑定安全处理后的内容')
-  const ast = compileScript(doc, { id: 'semantic-document-contract' }).scriptSetupAst || []
-  assert.ok(ast.some(node => node.type === 'ImportDeclaration' && node.source.value === '@/utils/safeMarkdown'
-    && node.specifiers.some(item => item.imported?.name === 'renderSafeMarkdown' && item.local.name === 'renderSafeMarkdown')))
-  const content = ast.flatMap(node => node.type === 'VariableDeclaration' ? node.declarations : []).find(node => node.id.name === 'content')?.init
-  assert.equal(content?.callee?.name, 'computed')
-  const body = content.arguments[0]?.body
-  assert.equal(body?.type, 'BlockStatement')
-  assert.equal(body.body.length, 4, '安全清理之后只允许固定的键盘无障碍后处理')
-  const template = body.body.find(node => node.type === 'VariableDeclaration')?.declarations[0]
-  assert.equal(template?.id.name, 'template')
-  assert.equal(template?.init?.callee?.object?.name, 'document')
-  assert.equal(template?.init?.callee?.property?.name, 'createElement')
-  assert.equal(template?.init?.arguments[0]?.value, 'template')
-  const htmlWrites = syntaxNodes(body).filter(node => node.type === 'AssignmentExpression' && node.left?.property?.name === 'innerHTML')
-  assert.equal(htmlWrites.length, 1, '后处理不能覆盖已清理的HTML')
-  assert.equal(htmlWrites[0].left.object.name, 'template')
-  assert.equal(htmlWrites[0].right.callee?.name, 'renderSafeMarkdown', '正文必须先经过安全Markdown渲染器')
-  assert.equal(htmlWrites[0].right.arguments?.[0]?.object?.name, 'props')
-  assert.equal(htmlWrites[0].right.arguments?.[0]?.property?.name, 'contentMd')
-  const postprocess = body.body[2]
-  assert.equal(postprocess.type, 'ForOfStatement')
-  assert.equal(postprocess.left?.kind, 'const')
-  assert.equal(postprocess.left?.declarations?.[0]?.id?.name, 'element')
-  assert.equal(postprocess.right?.callee?.object?.object?.name, 'template')
-  assert.equal(postprocess.right?.callee?.object?.property?.name, 'content')
-  assert.equal(postprocess.right?.callee?.property?.name, 'querySelectorAll')
-  assert.deepEqual(postprocess.right.arguments.map(arg => arg.value), ['pre, table'])
-  assert.equal(postprocess.body?.type, 'BlockStatement')
-  assert.equal(postprocess.body.body.length, 3, '后处理不能添加其他DOM修改')
-  const attributes = ['tabindex', 'role', 'aria-label']
-  for (const [index, statement] of postprocess.body.body.entries()) {
-    assert.equal(statement.type, 'ExpressionStatement')
-    const call = statement.expression
-    assert.equal(call.type, 'CallExpression')
-    assert.equal(call.callee?.object?.name, 'element')
-    assert.equal(call.callee?.property?.name, 'setAttribute')
-    assert.equal(call.arguments.length, 2)
-    assert.equal(call.arguments[0]?.value, attributes[index], '只能补充固定的无障碍属性')
-    if (index < 2) assert.equal(call.arguments[1]?.value, index === 0 ? '0' : 'region')
-    else {
-      const label = call.arguments[1]
-      assert.equal(label.type, 'ConditionalExpression')
-      assert.equal(label.test?.operator, '===')
-      assert.equal(label.test?.left?.object?.name, 'element')
-      assert.equal(label.test?.left?.property?.name, 'tagName')
-      assert.equal(label.test?.right?.value, 'PRE')
-      for (const branch of [label.consequent, label.alternate]) {
-        assert.equal(branch.type, 'StringLiteral', '阅读区域名称只能使用固定文案')
-        assert.ok(branch.value.trim())
-      }
-    }
-  }
-  const returned = body.body.at(-1)
-  assert.equal(returned?.type, 'ReturnStatement')
-  assert.equal(returned?.argument?.object?.name, 'template')
-  assert.equal(returned?.argument?.property?.name, 'innerHTML', '只能返回经过清理与键盘标记的正文')
-}
-assertSafeDocumentRenderer(semanticDocument)
-for (const unsafe of [semanticDocument.replace('v-html="content"', 'v-html="props.contentMd"'),
-  semanticDocument.replace('template.innerHTML = renderSafeMarkdown(props.contentMd)', 'template.innerHTML = props.contentMd'),
-  semanticDocument.replace('return template.innerHTML', 'return props.contentMd'),
-  semanticDocument.replace("element.setAttribute('role', 'region')", "element.setAttribute('onclick', props.contentMd)"),
-  semanticDocument.replace('return template.innerHTML', 'template.content.querySelector("pre")?.setAttribute("onclick", props.contentMd); return template.innerHTML')]) {
-  assert.throws(() => assertSafeDocumentRenderer(unsafe), '正文安全检查必须拒绝未经清理的HTML')
-}
-assert.match(enrichment, /<CapabilityParamHints/)
-assert.match(graph, /<CapabilityEnrichmentPanel/)
-const hints = read('src/views/capability/components/CapabilityParamHints.vue')
-assert.match(hints, /Array\.isArray\(props\.hints\)/)
-assert.doesNotMatch(hints, /getSubjectApiGraphParamHints|onMounted|watch\(/, '参数提示使用同次 enrichment 数据，不能重复发起读取')
-assert.match(enrichment, /:hints="[^"]*paramHints"/)
-assert.match(hints, /graphState === 'STALE'/)
-assert.match(hints, /当前无法判断是否有可用提示/)
-assert.doesNotMatch(hints, /semanticStale/)
+assert.doesNotMatch(read('src/api/semanticDoc.ts'), /\/api\/scan-projects|\/api\/scan-modules|\/api\/tools|semantic-docs|enrichment/, '分类 API 不得保留语义文档或旧维护入口')
+
 assert.match(read('src/composables/useCatalogQuery.ts'), /disposed \|\| leaving \|\| route.path !== ownerPath/)
 for (const [file, referencesApi] of [
-  ['src/views/api/HttpApiDetail.vue', 'getHttpApiReferences'],
+  ['src/views/api/components/HttpApiDetailDialog.vue', 'getHttpApiReferences'],
   ['src/views/capability/components/BusinessMethodDetailDialog.vue', 'getBusinessMethodReferences'],
 ]) {
   const detail = read(file)
-  assert.match(detail, /<CapabilityEnrichmentPanel/)
+  assert.match(detail, /<AppDialog[\s\S]*?class="capability-inspector(?:\s|")/, `${file} 必须使用统一的 capability-inspector 双栏弹窗骨架`)
+  assert.doesNotMatch(detail, /CapabilityEnrichmentPanel|CapabilitySemanticDocument|CapabilityParamHints|业务说明/,
+    `${file} 不得保留业务说明或关系参数提示`)
   assert.doesNotMatch(detail, /WorkflowHandoff|workflowHandoff|workflow-handoff|用于\s*Workflow/,
     `${file} 不得恢复能力详情到 Workflow 的添加入口`)
-  assert.match(detail, /使用位置/, `${file} 必须保留使用位置`)
+  for (const tabLabel of ['输入与返回', '试调用', '使用位置', '接入信息']) {
+    assert.ok(detail.includes(tabLabel), `${file} 必须提供统一的 ${tabLabel} 标签页`)
+  }
   assert.match(detail, new RegExp(`${referencesApi}\\(`), `${file} 必须保留真实使用位置查询`)
   assert.match(detail, /usageRoute\(usage\)/, `${file} 必须保留已有引用的查看入口`)
   assert.match(detail, /runtimeEvidence === 'COMPLETE'[\s\S]*?publicationEvidence === 'COMPLETE'/,
     `${file} 不能将不完整的引用证据视为没有使用方`)
 }
-for (const file of [
-  'src/views/capability/components/CapabilityWorkflowHandoff.vue',
-  'src/views/capability/components/useCapabilityWorkflowHandoff.ts',
-  'src/views/workflow/capabilityWorkflowHandoff.ts',
-  'src/views/workflow/composables/useWorkflowCapabilityHandoff.ts',
-]) {
-  assert.equal(existsSync(join(process.cwd(), file)), false, `${file} 专用添加衔接实现必须退场`)
-}
+
 const workflowStudio = read('src/views/workflow/WorkflowStudio.vue')
 assert.doesNotMatch(workflowStudio, /[Cc]apabilityHandoff|useWorkflowCapabilityHandoff|capability-handoff/,
   'Workflow Studio 不得恢复来自能力详情的添加请求接收逻辑')

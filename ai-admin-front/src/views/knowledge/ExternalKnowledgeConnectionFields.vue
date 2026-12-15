@@ -71,6 +71,8 @@ const props = defineProps<{
   modelValue: ExternalKnowledgeConnectionForm
   /** 已保存的知识库：测试时可沿用它的密钥。 */
   kbCode?: string
+  scope?: string
+  projectCode?: string | null
   apiKeyConfigured?: boolean
   providerLocked?: boolean
 }>()
@@ -149,8 +151,13 @@ async function runTest() {
   testError.value = ''
   testedOk.value = false
   try {
-    const { data } = await testExternalKnowledge({ ...props.modelValue, kbCode: props.kbCode })
-    remoteDatasets.value = Array.isArray(data) ? (data as unknown as ExternalKnowledgeDataset[]) : []
+    const { data } = await testExternalKnowledge({
+      ...props.modelValue,
+      kbCode: props.kbCode,
+      scope: props.scope || props.modelValue.scope,
+      projectCode: props.projectCode ?? props.modelValue.projectCode,
+    })
+    remoteDatasets.value = Array.isArray(data) ? data : []
     testedOk.value = true
     // 只有一个库时直接选上，省一步。
     if (remoteDatasets.value.length === 1 && props.modelValue.datasets.length === 0) {
@@ -167,7 +174,7 @@ onMounted(async () => {
   providersLoading.value = true
   try {
     const { data } = await getExternalKnowledgeProviders()
-    if (Array.isArray(data) && data.length) providers.value = data as unknown as ExternalKnowledgeProvider[]
+    if (Array.isArray(data) && data.length) providers.value = data
   } catch {
     // 读不到时用内置列表。
   } finally {

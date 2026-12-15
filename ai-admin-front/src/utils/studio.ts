@@ -82,6 +82,12 @@ function canvasToGraphSpec(base: AgentForm, snapshot: CanvasSnapshot): WorkflowG
         sourceHandle: sourceKind === 'loop' ? undefined : edge.sourceHandle,
         targetHandle: edge.targetHandle,
         priority: edge.priority,
+        ...(edge.allowLoop === true
+          ? {
+              allowLoop: true,
+              maxTraversals: Math.max(1, Math.min(32, Math.round(Number(edge.maxTraversals || 5)))),
+            }
+          : {}),
       }
     })
     .filter((edge) => edge.from !== 'END' && edge.to !== 'START')
@@ -294,6 +300,12 @@ function graphSpecToCanvas(graphSpec: WorkflowGraphSpec, def: WorkflowCanvasSour
         sourceHandle: edge.sourceHandle,
         targetHandle: edge.targetHandle,
         priority: edge.priority,
+        ...(edge.allowLoop === true
+          ? {
+              allowLoop: true,
+              maxTraversals: Math.max(1, Math.min(32, Math.round(Number(edge.maxTraversals || 5)))),
+            }
+          : {}),
       })
     }),
   }
@@ -375,8 +387,11 @@ function graphNodeKindToCanvas(type: string): CanvasNodeKind {
   if (type === 'LIST_OPERATOR') return 'listOperator'
   if (type === 'SUB_WORKFLOW') return 'subWorkflow'
   if (type === 'KNOWLEDGE_WRITE') return 'knowledgeWrite'
+  if (type === 'FILE_INPUT') return 'fileInput'
+  if (type === 'FILE_OUTPUT') return 'fileOutput'
   if (type === 'DOCUMENT_EXTRACT') return 'documentExtract'
   if (type === 'MCP_CALL') return 'mcp'
+  if (type === 'SKILL') return 'skill'
   if (type === 'PARAMETER_EXTRACT') return 'parameter'
   if (type === 'HTTP_REQUEST') return 'http'
   if (type === 'KNOWLEDGE_RETRIEVAL') return 'knowledge'

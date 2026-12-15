@@ -12,7 +12,9 @@
       >
         <template #tags>
           <el-tag type="success" effect="light">运行治理</el-tag>
-          <el-tag type="success" effect="light">当前 {{ automations.length }} 个自动化</el-tag>
+          <el-tag :type="loadError ? 'danger' : 'success'" effect="light">
+            {{ loadError ? '列表加载失败' : `当前 ${automations.length} 个自动化` }}
+          </el-tag>
           <el-tag :type="readiness?.enabled ? 'success' : readiness ? 'warning' : 'info'" effect="light">
             {{ readiness ? `${readiness.engine} ${readiness.engineVersion}` : '执行引擎检查中' }}
           </el-tag>
@@ -80,6 +82,7 @@
 
       <div class="automation-table-shell">
         <el-table
+          v-if="!loadError"
           :data="automations"
           :class="['automation-table', { 'is-empty': !loading && automations.length === 0 }]"
           empty-text=" "
@@ -185,7 +188,29 @@
         </el-table>
 
         <div
-          v-if="!loading && automations.length === 0"
+          v-if="!loading && loadError"
+          class="automation-empty-state"
+          role="alert"
+        >
+          <div class="automation-empty-icon" aria-hidden="true">
+            <el-icon><Clock /></el-icon>
+          </div>
+          <div class="automation-empty-copy">
+            <h3>{{ loadErrorForbidden ? '无权查看当前范围的自动化任务' : '自动化任务加载失败' }}</h3>
+            <p>{{ loadError }}</p>
+          </div>
+          <LiquidGlassButton
+            class="automation-empty-action"
+            type="primary"
+            :loading="loading"
+            @click="loadAutomations"
+          >
+            重试
+          </LiquidGlassButton>
+        </div>
+
+        <div
+          v-else-if="!loading && !loadError && automations.length === 0"
           class="automation-empty-state"
         >
           <div class="automation-empty-icon" aria-hidden="true">
@@ -209,7 +234,7 @@
 
       <template #pagination>
         <div class="automation-table-footer">
-          <span>共 {{ automations.length }} 条</span>
+          <span>{{ loadError ? '加载异常' : `共 ${automations.length} 条` }}</span>
           <span>{{ filters.projectCode ? '当前项目范围' : '全部可访问项目' }}</span>
         </div>
       </template>
@@ -528,7 +553,7 @@
             </p>
           </div>
           <div class="history-actions">
-            <el-select v-model="historyStatus" clearable placeholder="全部状态" style="width: 130px">
+            <el-select v-model="historyStatus" clearable placeholder="全部状态" style="width: 130px" @change="loadHistory">
               <el-option v-for="status in occurrenceStatuses" :key="status" :label="occurrenceStatusLabel(status)" :value="status" />
             </el-select>
             <el-button :icon="Refresh" :loading="historyLoading" @click="loadHistory">刷新</el-button>
@@ -590,7 +615,18 @@
           </div>
         </div>
 
-        <el-table v-loading="historyLoading" :data="history" class="history-table" stripe>
+        <LiquidGlassNotice
+          v-if="historyLoadError"
+          type="error"
+          :title="historyLoadError"
+          source="backdrop"
+        >
+          <template #actions>
+            <LiquidGlassButton size="small" :loading="historyLoading" @click="loadHistory">重试</LiquidGlassButton>
+          </template>
+        </LiquidGlassNotice>
+
+        <el-table v-if="!historyLoadError" v-loading="historyLoading" :data="history" class="history-table" stripe>
           <el-table-column type="expand" width="40">
             <template #default="{ row }">
               <div class="attempt-panel">
@@ -657,7 +693,18 @@
           </el-table-column>
         </el-table>
 
-        <el-empty v-if="!historyLoading && history.length === 0" :image-size="64" description="暂无运行记录" />
+        <el-empty v-if="!historyLoading && !historyLoadError && history.length === 0" :image-size="64" description="暂无运行记录" />
+      </template>
+      <template v-else-if="historyLoadError">
+        <LiquidGlassNotice
+          type="error"
+          :title="historyLoadError"
+          source="backdrop"
+        >
+          <template #actions>
+            <LiquidGlassButton size="small" :loading="historyLoading" @click="retryOpenHistory">重试</LiquidGlassButton>
+          </template>
+        </LiquidGlassNotice>
       </template>
     </AppDrawer>
   </LiquidGlassPage>
@@ -665,7 +712,7 @@
 
 <script setup lang="ts">
 import AppDrawer from '@/components/common/AppDrawer.vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowDown, Clock, MoreFilled, Plus, Refresh, Search } from '@element-plus/icons-vue'
@@ -740,10 +787,19 @@ const route = useRoute()
 const router = useRouter()
 const projectStore = useProjectStore()
 const loading = ref(false)
+const loadError = ref<string | null>(null)
+const loadErrorForbidden = ref(false)
 const saving = ref(false)
 const editorVisible = ref(false)
 const historyVisible = ref(false)
 const historyLoading = ref(false)
+const historyLoadError = ref<string | null>(null)
+const activeHistoryKey = ref('')
+let automationsReqSeq = 0
+let historyDetailReqSeq = 0
+let historyListReqSeq = 0
+let targetsReqSeq = 0
+let versionsReqSeq = 0
 const targetsLoading = ref(false)
 const versionsLoading = ref(false)
 const advancedOpen = ref(false)
@@ -852,20 +908,20 @@ const automationMetrics = computed<MetricStripItem[]>(() => [
   {
     key: 'total',
     label: '自动化总数',
-    value: automations.value.length,
-    hint: filters.projectCode ? '当前项目' : '全部项目',
+    value: loadError.value ? '—' : automations.value.length,
+    hint: loadError.value ? '加载异常' : (filters.projectCode ? '当前项目' : '全部项目'),
   },
   {
     key: 'active',
     label: '运行中',
-    value: activeCount.value,
-    hint: activeCount.value ? '已调度' : '待启用',
+    value: loadError.value ? '—' : activeCount.value,
+    hint: loadError.value ? '待重试' : (activeCount.value ? '已调度' : '待启用'),
   },
   {
     key: 'attention',
     label: '需关注',
-    value: attentionCount.value,
-    hint: attentionCount.value ? `待处理 ${attentionCount.value}` : '稳定',
+    value: loadError.value ? '—' : attentionCount.value,
+    hint: loadError.value ? '待重试' : (attentionCount.value ? `待处理 ${attentionCount.value}` : '稳定'),
   },
   {
     key: 'engine',
@@ -900,21 +956,46 @@ async function loadReadiness() {
   }
 }
 
+onBeforeUnmount(() => {
+  automationsReqSeq += 1
+  historyDetailReqSeq += 1
+  historyListReqSeq += 1
+  targetsReqSeq += 1
+  versionsReqSeq += 1
+})
+
+function isForbiddenError(err: unknown): boolean {
+  const candidate = err as { status?: unknown; code?: unknown; response?: { status?: unknown } } | null | undefined
+  return Number(candidate?.status) === 403 || Number(candidate?.code) === 403 || Number(candidate?.response?.status) === 403
+}
+
 async function loadAutomations() {
+  const seq = ++automationsReqSeq
+  const projectSnapshot = filters.projectCode
   loading.value = true
+  loadError.value = null
+  loadErrorForbidden.value = false
   try {
     const { data } = await listAutomations({
-      projectCode: filters.projectCode || undefined,
+      projectCode: projectSnapshot || undefined,
       status: filters.status,
       keyword: filters.keyword.trim() || undefined,
       limit: 500,
     })
+    if (seq !== automationsReqSeq) return
     automations.value = Array.isArray(data) ? data : []
-    if (filters.projectCode) await loadTargetAssets(filters.projectCode, false)
-  } catch {
+    if (projectSnapshot) await loadTargetAssets(projectSnapshot, false)
+  } catch (err) {
+    if (seq !== automationsReqSeq) return
     automations.value = []
+    loadErrorForbidden.value = isForbiddenError(err)
+    loadError.value = loadErrorForbidden.value
+      ? '当前账号无权读取该项目的自动化任务，请切换项目范围或联系管理员。'
+      : messageOf(err, '自动化任务列表加载失败，请检查网络或服务状态后重试。')
   } finally {
-    loading.value = false
+    if (seq === automationsReqSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -1053,18 +1134,24 @@ async function onTargetChanged() {
 
 async function loadTargetAssets(projectCode: string, clearSelection: boolean) {
   if (!projectCode) {
+    targetsReqSeq += 1
+    targetsLoading.value = false
     targetOptions.value = []
     return
   }
+  const seq = ++targetsReqSeq
+  const targetTypeSnapshot = form.targetType
   targetsLoading.value = true
   try {
-    if (form.targetType === 'AGENT') {
+    if (targetTypeSnapshot === 'AGENT') {
       const { data } = await listAgents({ projectCode })
+      if (seq !== targetsReqSeq) return
       targetOptions.value = (Array.isArray(data) ? data : [])
         .filter((item: Agent) => item.enabled !== false)
         .map((item: Agent) => ({ id: item.id, keySlug: item.keySlug, name: item.name }))
     } else {
       const { data } = await listWorkflows({ projectCode, status: 'ACTIVE' })
+      if (seq !== targetsReqSeq) return
       targetOptions.value = (Array.isArray(data) ? data : [])
         .filter((item: WorkflowWorkingCopy) => item.status === 'ACTIVE')
         .map((item: WorkflowWorkingCopy) => ({ id: item.id, keySlug: item.keySlug, name: item.name }))
@@ -1075,21 +1162,27 @@ async function loadTargetAssets(projectCode: string, clearSelection: boolean) {
       versionOptions.value = []
     }
   } catch {
-    targetOptions.value = []
+    if (seq === targetsReqSeq) targetOptions.value = []
   } finally {
-    targetsLoading.value = false
+    if (seq === targetsReqSeq) targetsLoading.value = false
   }
 }
 
 async function loadTargetVersions(clearSelection: boolean) {
-  if (!form.targetId) {
+  const targetIdSnapshot = form.targetId
+  if (!targetIdSnapshot) {
+    versionsReqSeq += 1
+    versionsLoading.value = false
     versionOptions.value = []
     return
   }
+  const seq = ++versionsReqSeq
+  const targetTypeSnapshot = form.targetType
   versionsLoading.value = true
   try {
-    if (form.targetType === 'AGENT') {
-      const { data } = await listAgentConfigVersions(form.targetId)
+    if (targetTypeSnapshot === 'AGENT') {
+      const { data } = await listAgentConfigVersions(targetIdSnapshot)
+      if (seq !== versionsReqSeq || form.targetId !== targetIdSnapshot) return
       versionOptions.value = (Array.isArray(data) ? data : [])
         .filter((item: AgentConfigVersion) => ['ACTIVE', 'ARCHIVED'].includes(item.status))
         .map((item: AgentConfigVersion) => ({
@@ -1097,7 +1190,8 @@ async function loadTargetVersions(clearSelection: boolean) {
           label: `v${item.versionNo} · ${item.status === 'ACTIVE' ? '当前发布' : '历史发布'}${item.publishedAt ? ` · ${formatTime(item.publishedAt)}` : ''}`,
         }))
     } else {
-      const { data } = await listWorkflowVersions(form.targetId)
+      const { data } = await listWorkflowVersions(targetIdSnapshot)
+      if (seq !== versionsReqSeq || form.targetId !== targetIdSnapshot) return
       versionOptions.value = (Array.isArray(data) ? data : [])
         .filter((item: WorkflowVersion) => ['ACTIVE', 'RETIRED'].includes(String(item.status || '').toUpperCase()))
         .map((item: WorkflowVersion) => ({
@@ -1109,9 +1203,9 @@ async function loadTargetVersions(clearSelection: boolean) {
       form.targetVersionId = undefined
     }
   } catch {
-    versionOptions.value = []
+    if (seq === versionsReqSeq) versionOptions.value = []
   } finally {
-    versionsLoading.value = false
+    if (seq === versionsReqSeq) versionsLoading.value = false
   }
 }
 
@@ -1344,30 +1438,69 @@ function handleMore(command: string, row: AutomationSummary) {
 }
 
 async function openHistory(row: AutomationSummary) {
+  activeHistoryKey.value = row.automationKey
+  await loadHistoryDrawerByKey(row.automationKey)
+}
+
+async function retryOpenHistory() {
+  if (activeHistoryKey.value) {
+    await loadHistoryDrawerByKey(activeHistoryKey.value)
+  }
+}
+
+async function loadHistoryDrawerByKey(targetKey: string) {
+  const detailSeq = ++historyDetailReqSeq
+  historyListReqSeq += 1
   historyVisible.value = true
   revealedWebhookSecret.value = null
   historyStatus.value = ''
+  historyLoadError.value = null
+  selectedDetail.value = undefined
+  history.value = []
   historyLoading.value = true
   try {
-    const { data } = await getAutomation(row.automationKey)
+    const { data } = await getAutomation(targetKey)
+    if (detailSeq !== historyDetailReqSeq) return
     selectedDetail.value = data
     await loadHistory()
+  } catch (err) {
+    if (detailSeq !== historyDetailReqSeq) return
+    historyLoadError.value = messageOf(err, '读取自动化详情与运行历史失败')
   } finally {
-    historyLoading.value = false
+    if (detailSeq === historyDetailReqSeq) {
+      historyLoading.value = false
+    }
   }
 }
 
 async function loadHistory() {
-  if (!selectedDetail.value) return
+  const targetKey = selectedDetail.value?.automation.automationKey
+  if (!targetKey) return
+  const listSeq = ++historyListReqSeq
+  const statusSnapshot = historyStatus.value
+  historyLoadError.value = null
   historyLoading.value = true
   try {
-    const { data } = await listAutomationOccurrences(selectedDetail.value.automation.automationKey, {
-      status: historyStatus.value || undefined,
+    const { data } = await listAutomationOccurrences(targetKey, {
+      status: statusSnapshot || undefined,
       limit: 500,
     })
+    if (
+      listSeq !== historyListReqSeq
+      || selectedDetail.value?.automation.automationKey !== targetKey
+      || historyStatus.value !== statusSnapshot
+    ) {
+      return
+    }
     history.value = Array.isArray(data) ? data : []
+  } catch (err) {
+    if (listSeq !== historyListReqSeq || selectedDetail.value?.automation.automationKey !== targetKey) return
+    history.value = []
+    historyLoadError.value = messageOf(err, '读取运行历史记录失败')
   } finally {
-    historyLoading.value = false
+    if (listSeq === historyListReqSeq) {
+      historyLoading.value = false
+    }
   }
 }
 

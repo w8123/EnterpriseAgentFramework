@@ -45,8 +45,8 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import org.springframework.http.MediaType;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -295,29 +295,23 @@ class AgentSkillControllerTest {
     }
 
     @Test
-    void createDownloadLinkIssuesProxyAwareSignedUrlForPublishedVersion() throws Exception {
+    void downloadPackageReturnsAttachmentZipWithSha256HeaderForAuthorizedReader() throws Exception {
         SkillSummary projectSkill = skill(11L, "erp-query", "PROJECT", null, "finance-core");
         VersionView published = version(21L, 11L, "1.0.0", "PUBLISHED");
+        byte[] zipBytes = repositoryBundle();
         when(catalogService.detail(11L)).thenReturn(new SkillDetail(projectSkill, List.of(published)));
         when(catalogService.version(11L, 21L)).thenReturn(published);
+        when(catalogService.packageBytes(11L, 21L)).thenReturn(zipBytes);
 
         PlatformAuthenticatedSession reader = session(7L, "skill:read", "PROJECT", "finance-core");
-        mockMvc.perform(post("/api/skills/11/versions/21/download-links")
-                        .header("X-Forwarded-Proto", "https")
-                        .header("X-Forwarded-Host", "reachaiconsole.example.com:9443")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"ttlSeconds\":86400}")
+        mockMvc.perform(get("/api/skills/11/versions/21/package")
                         .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, reader))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.version").value("1.0.0"))
-                .andExpect(jsonPath("$.publicLink").value(false))
-                .andExpect(jsonPath("$.ttlSeconds").value(86400))
-                .andExpect(jsonPath("$.url").value(org.hamcrest.Matchers.startsWith(
-                        "https://reachaiconsole.example.com:9443/api/skills/downloads/")))
-                .andExpect(jsonPath("$.url").value(org.hamcrest.Matchers.endsWith("/erp-query-1.0.0.zip")));
-
-        verify(auditService).record(eq(reader), eq("AGENT_SKILL_DOWNLOAD_LINK_CREATED"),
-                eq("AGENT_SKILL_VERSION"), eq("21"), any());
+                .andExpect(header().string("Content-Type", "application/zip"))
+                .andExpect(header().string("X-ReachAI-Skill-SHA256", published.sourceSha256()))
+                .andExpect(header().string("Content-Disposition",
+                        org.hamcrest.Matchers.containsString("erp-query-1.0.0.zip")))
+                .andExpect(content().bytes(zipBytes));
     }
 
     private PlatformAuthenticatedSession session(Long userId,

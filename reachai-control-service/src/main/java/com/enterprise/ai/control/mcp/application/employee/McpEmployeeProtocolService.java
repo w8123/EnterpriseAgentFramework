@@ -229,6 +229,26 @@ public class McpEmployeeProtocolService {
      * Write tools that wait for approval say so, and the approval-status tool is listed with them.
      */
     public List<Map<String, Object>> visibleTools(EmployeeSession session) {
+        return visibleTools(session, false);
+    }
+
+    /** Embedded assistants have one verified system. Avoid projecting personal MCP/browser helpers. */
+    List<Map<String, Object>> assistantTools(EmployeeSession session) {
+        if (session.systems().size() != 1) return List.of();
+        var system = session.systems().get(0);
+        var targets = session.exposed().values().stream()
+                .map(t -> new ControlToolAclDecisionService.Target("TOOL", t.tool().sourceRef())).distinct().toList();
+        var decisions = aclDecisionService.decideAll(system.account().roles(), system.access().projectId(),
+                system.access().projectCode(), targets);
+        Map<String, ExposedTool> permitted = new LinkedHashMap<>();
+        session.exposed().forEach((name, target) -> {
+            if (ControlToolAclDecisionService.DECISION_ALLOW.equals(decisions.get(target.tool().sourceRef())))
+                permitted.put(name, target);
+        });
+        return visibleTools(new EmployeeSession(session.connection(), session.systems(), permitted), true);
+    }
+
+    private List<Map<String, Object>> visibleTools(EmployeeSession session, boolean embedded) {
         List<Map<String, Object>> tools = new ArrayList<>();
         boolean anyApproval = false;
         for (Map.Entry<String, ExposedTool> entry : session.exposed().entrySet()) {
@@ -265,6 +285,7 @@ public class McpEmployeeProtocolService {
             view.put("_meta", metadata);
             tools.add(view);
         }
+        if (embedded) return tools;
         if (anyApproval && !session.exposed().containsKey(APPROVAL_STATUS_TOOL)) {
             tools.add(approvalStatusTool());
         }
@@ -433,39 +454,7 @@ public class McpEmployeeProtocolService {
                 result.runId(), result.traceId());
     }
 
-    /**
-     * The account an administrator created so a system with no employees synced (one connected only
-     * through its HTTP APIs) can still be evaluated. It is not a person in the business system.
-     */
-    public static final String PLATFORM_EVAL_USER = "reachai-eval";
-    public static final String PLATFORM_EVAL_ROLE = "reachai_eval";
-
-    static boolean platformEvalAccount(BusinessSystemAccount account) {
-        return account != null && PLATFORM_EVAL_USER.equals(account.externalUserId())
-                && account.roles() != null && account.roles().contains(PLATFORM_EVAL_ROLE);
-    }
-
-    /**
-     * Creates (or returns) the platform evaluation account of a system. It may call every read-only
-     * capability the system publishes to employees and nothing else, so it needs no call-permission rule.
-     */
-    public String ensurePlatformEvalAccount(String tenantId, String projectCode) {
-        if (projectCode == null || projectCode.isBlank()) {
-            throw new McpDomainException("MCP_PROJECT_REQUIRED", "projectCode is required");
-        }
-        String system = projectCode.trim();
-        if (accessRepository.findByProjectCode(system).filter(McpEmployeeAccess::enabled).isEmpty()) {
-            throw new McpDomainException("MCP_EMPLOYEE_ACCESS_DISABLED",
-                    "业务系统 " + system + " 还没有打开「员工使用」：请先在「MCP 互联中心」发布该系统的能力并打开员工使用。");
-        }
-        String tenant = tenantId == null || tenantId.isBlank() ? "default" : tenantId.trim().toLowerCase(Locale.ROOT);
-        businessUserSyncService.sync(new BusinessUserSyncService.AttestedBusinessUser(
-                tenant, system, PLATFORM_EVAL_USER, null, "ReachAI 评测账号", List.of(PLATFORM_EVAL_ROLE)));
-        return PLATFORM_EVAL_USER;
-    }
-
     private boolean allowed(SystemSession system, McpToolProjection tool) {
-        if (platformEvalAccount(system.account())) return "READ".equals(riskLevel(tool));
         return ControlToolAclDecisionService.DECISION_ALLOW.equals(aclDecisionService.decide(
                 system.account().roles(), system.access().projectId(), system.access().projectCode(), "TOOL", tool.sourceRef()));
     }

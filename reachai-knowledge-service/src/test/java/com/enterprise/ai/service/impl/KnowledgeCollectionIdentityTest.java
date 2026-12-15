@@ -85,7 +85,7 @@ class KnowledgeCollectionIdentityTest {
     private void create() {
         var request = new KnowledgeBaseRequest();
         request.setCode("reused-code"); request.setName("中文知识库"); request.setDimension(2);
-        request.setEmbeddingModelInstanceId("fixture-embedding"); request.setLlmModelInstanceId("fixture-chat");
+        request.setEmbeddingModelInstanceId("fixture-embedding");
         transactions.executeWithoutResult(status -> service.create(request));
     }
 
@@ -93,20 +93,18 @@ class KnowledgeCollectionIdentityTest {
     void pipelineResolvesPhysicalTargetFromDatabaseAndPublishesThatSameIdentity() {
         create();
         var bases = db.mapper(KnowledgeBaseRepository.class);
-        var factory = mock(PipelineFactory.class);
-        var pipeline = new KnowledgeImportPipeline("reused-code");
         var executions = KnowledgeIndexTestSupport.executions(db);
-        pipeline.addStep(new VectorStoreStep(vectors, executions));
         var metadata = KnowledgeIndexTestSupport.metadata(db, executions);
-        pipeline.addStep(new PipelineStep() {
-            public String getName() { return "METADATA_PERSIST"; }
-            public void process(PipelineContext context) { transactions.executeWithoutResult(status -> metadata.process(context)); }
-        });
-        when(factory.create("reused-code")).thenReturn(pipeline);
+        List<PipelineStep> steps = List.of(
+                new VectorStoreStep(vectors, executions),
+                new PipelineStep() {
+                    public String getName() { return "METADATA_PERSIST"; }
+                    public void process(PipelineContext context) { transactions.executeWithoutResult(status -> metadata.process(context)); }
+                });
         var context = new PipelineContext(); context.setKnowledgeBaseCode("reused-code");
         context.setVectorCollectionName("untrusted-target"); context.setFileId("file"); context.setFileName("中文文件.txt");
         context.setChunks(List.of("中文正文")); context.setVectors(List.of(List.of(1.0f, 0.0f)));
-        var result = new PipelineImportServiceImpl(factory, new KnowledgeBaseLookup(bases), KnowledgeIndexTestSupport.executions(db)).execute(context);
+        var result = new PipelineImportServiceImpl(steps, new KnowledgeBaseLookup(bases), KnowledgeIndexTestSupport.executions(db)).execute(context);
         assertEquals("SUCCESS", result.getStatus());
         assertEquals("reused-code", result.getKnowledgeBaseCode());
         assertEquals(createdCollections.get(0), context.getVectorCollectionName());
@@ -126,11 +124,15 @@ class KnowledgeCollectionIdentityTest {
         create();
         var context = new PipelineContext(); context.setKnowledgeBaseCode("reused-code"); context.setKnowledgeBaseId(oldId);
         context.setVectorCollectionName(oldCollection); context.setImportJobId("old-job"); context.setFileId("old-file");
-        var factory = mock(PipelineFactory.class);
         var bases = db.mapper(KnowledgeBaseRepository.class);
-        var result = new PipelineImportServiceImpl(factory, new KnowledgeBaseLookup(bases), KnowledgeIndexTestSupport.executions(db)).execute(context);
+        var executed = new ArrayList<String>();
+        List<PipelineStep> steps = List.of(new PipelineStep() {
+            public String getName() { return "METADATA_PERSIST"; }
+            public void process(PipelineContext c) { executed.add(c.getKnowledgeBaseCode()); }
+        });
+        var result = new PipelineImportServiceImpl(steps, new KnowledgeBaseLookup(bases), KnowledgeIndexTestSupport.executions(db)).execute(context);
         assertEquals("FAILED", result.getStatus());
-        verifyNoInteractions(factory);
+        assertTrue(executed.isEmpty());
         var metadata = new MetadataPersistStep(bases, db.mapper(FileInfoRepository.class), db.mapper(ChunkRepository.class),
                 new com.fasterxml.jackson.databind.ObjectMapper(), mock(DocumentImportPublicationGuard.class));
         assertThrows(PipelineException.class, () -> transactions.executeWithoutResult(status -> metadata.process(context)));

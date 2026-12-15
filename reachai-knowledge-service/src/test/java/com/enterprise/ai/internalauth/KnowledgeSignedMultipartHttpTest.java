@@ -98,11 +98,9 @@ class KnowledgeSignedMultipartHttpTest {
     private HttpResponse<String> send(byte[] actual, byte[] signed, boolean project) throws Exception {
         var nonce = mock(KnowledgeInternalNonceStore.class);
         when(nonce.tryConsume(any(), any(), any())).thenReturn(true);
-        var filter = new KnowledgeBizIndexConsoleAuthFilter(SECRET, "", 300, 4_194_304, nonce);
+        var filter = new KnowledgeInternalAuthFilter(SECRET, "", 300, 4_194_304, nonce);
         var multipartConfig = new MultipartConfigElement(temporary.toString(), 2_097_152, 3_145_728, 1024);
         filter.configureMultipart(multipartConfig);
-        var projectFilter = new KnowledgeProjectIngressAuthFilter(SECRET, "", 300, 4_194_304, nonce);
-        projectFilter.configureMultipart(multipartConfig);
         String route = project ? "/internal/knowledge/project-ingress/projects/orders/biz-index/orders_idx/batch" : ROUTE;
         String identitySource = project ? InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL
                 : InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION;
@@ -117,7 +115,7 @@ class KnowledgeSignedMultipartHttpTest {
             servlet.setLoadOnStartup(1);
             servlet.addMapping("/");
             servlet.setMultipartConfig(multipartConfig);
-            servletContext.addFilter("signature", project ? projectFilter : filter)
+            servletContext.addFilter("signature", filter)
                     .addMappingForUrlPatterns(EnumSet.of(DispatcherType.REQUEST), false, "/*");
         });
         try {
@@ -172,8 +170,8 @@ class KnowledgeSignedMultipartHttpTest {
         Map<String, String> upload(@RequestParam("file") MultipartFile file,
                                    @RequestParam("knowledgeBaseCode") String code,
                                    jakarta.servlet.http.HttpServletRequest request) throws Exception {
-            Object actor = request.getAttribute(KnowledgeBizIndexConsoleAuthFilter.VERIFIED_ACTOR_ATTRIBUTE);
-            if (actor == null) actor = request.getAttribute(KnowledgeProjectIngressAuthFilter.VERIFIED_CREDENTIAL_ATTRIBUTE);
+            Object actor = request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_ACTOR_ATTRIBUTE);
+            if (actor == null) actor = request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_CREDENTIAL_ATTRIBUTE);
             return Map.of("content", new String(file.getBytes(), StandardCharsets.UTF_8), "code", code,
                     "filename", file.getOriginalFilename(), "actor", String.valueOf(actor));
         }

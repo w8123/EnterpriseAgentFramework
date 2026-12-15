@@ -6,7 +6,6 @@ import com.enterprise.ai.domain.dto.FileInfoVO;
 import com.enterprise.ai.domain.entity.Chunk;
 import com.enterprise.ai.domain.entity.FileInfo;
 import com.enterprise.ai.domain.entity.KnowledgeBase;
-import com.enterprise.ai.domain.vo.SimilarItem;
 import com.enterprise.ai.repository.ChunkRepository;
 import com.enterprise.ai.repository.FileInfoRepository;
 import com.enterprise.ai.repository.KnowledgeBaseLookup;
@@ -26,16 +25,6 @@ public class KnowledgeContentQuery {
     private final FileInfoRepository fileInfoRepository;
     private final ChunkRepository chunkRepository;
     private final KnowledgeBaseLookup knowledgeBaseLookup;
-
-    public void enrichFileName(List<SimilarItem> items) {
-        if (items == null || items.isEmpty()) return;
-        Set<String> fileIds = items.stream().map(SimilarItem::getFileId).collect(Collectors.toSet());
-        List<FileInfo> files = fileInfoRepository.selectList(
-                new LambdaQueryWrapper<FileInfo>().in(FileInfo::getFileId, fileIds));
-        Map<String, String> fileNameMap = files.stream()
-                .collect(Collectors.toMap(FileInfo::getFileId, FileInfo::getFileName, (a, b) -> a));
-        items.forEach(item -> item.setFileName(fileNameMap.getOrDefault(item.getFileId(), "未知文件")));
-    }
 
     public List<FileInfoVO> getFilesByKbCode(String kbCode) {
         KnowledgeBase kb = knowledgeBaseLookup.requireByCode(kbCode);

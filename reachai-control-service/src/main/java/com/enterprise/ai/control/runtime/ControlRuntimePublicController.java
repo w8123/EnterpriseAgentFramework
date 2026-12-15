@@ -55,6 +55,23 @@ public class ControlRuntimePublicController {
     final PersonalMemoryIdentityResolver personalMemoryIdentityResolver;
     final RuntimeAgentBindingGuard agentBindingGuard;
     RuntimeManagementAccess runtimeManagementAccess;
+    @Autowired
+    private WorkflowSandboxBindingGuard workflowSandboxGuard;
+
+    Map<String, Object> guardWorkflow(Map<String, Object> body, Object owner, boolean aiCoding) {
+        if (workflowSandboxGuard == null || body == null) return body;
+        String project = runtimeManagementAccess == null ? null : runtimeManagementAccess.projectCode(owner);
+        if (aiCoding) return workflowSandboxGuard.guardAiCodingWorkflowPayload(body, project);
+        return workflowSandboxGuard.guardConsoleWorkflowPayload(runtimeManagementAccess.currentRequest(), body, project);
+    }
+
+    private Map<String, Object> guardDebugGraph(Map<String, Object> body) {
+        if (workflowSandboxGuard == null || body == null) return body;
+        Object id = body.get("workflowId");
+        Object owner = id instanceof String key && !key.isBlank()
+                ? runtimeProxyClient.getWorkflow(key).getBody() : body;
+        return guardWorkflow(body, owner, false);
+    }
     RuntimeWorkflowReleaseGateway workflowReleaseGateway;
     RuntimeDebugSessionGateway debugSessionGateway;
     RuntimeTrustedRunOpsReplayGateway runOpsReplayGateway;
@@ -63,6 +80,12 @@ public class ControlRuntimePublicController {
     ControlPageAssistantSmokeGateway pageAssistantSmokeGateway;
     McpEmployeeProtocolService employeeProtocol;
     WorkflowExternalApiAccessService workflowExternalApiAccessService;
+    com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort knowledgeCatalogPort;
+
+    @Autowired(required = false)
+    void setKnowledgeCatalogPort(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort port) {
+        this.knowledgeCatalogPort = port;
+    }
 
     @Autowired(required = false)
     void setWorkflowExternalApiAccessService(WorkflowExternalApiAccessService service) {
@@ -343,7 +366,7 @@ public class ControlRuntimePublicController {
     public ResponseEntity<Object> createWorkflow(@RequestBody Map<String, Object> body) {
         PlatformAuthenticatedSession session = requireRuntimePermission(this, PlatformPermissions.WORKFLOW_WRITE);
         requireRuntimeBodyProject(this, session, PlatformPermissions.WORKFLOW_WRITE, body);
-        return runtimeProxyClient.createWorkflow(body);
+        return runtimeProxyClient.createWorkflow(guardWorkflow(body, body, false));
     }
 
     @GetMapping("/api/workflows/{id}")
@@ -381,7 +404,7 @@ public class ControlRuntimePublicController {
     public ResponseEntity<Object> validateWorkflowRuntime(@RequestBody Map<String, Object> body) {
         PlatformAuthenticatedSession session = requireRuntimePermission(this, PlatformPermissions.WORKFLOW_READ);
         requireWorkflowPayload(this, session, PlatformPermissions.WORKFLOW_READ, body);
-        return runtimeProxyClient.validateWorkflowRuntime(body);
+        return runtimeProxyClient.validateWorkflowRuntime(guardDebugGraph(body));
     }
 
     @GetMapping("/api/workflows/{id}/working-copy")
@@ -399,8 +422,10 @@ public class ControlRuntimePublicController {
                                                           @RequestBody Map<String, Object> body) {
         if (runtimeManagementAccess != null) {
             PlatformAuthenticatedSession session = requireRuntimePermission(this, PlatformPermissions.WORKFLOW_WRITE);
-            requireRuntimeResponseProject(
-                    this, session, PlatformPermissions.WORKFLOW_WRITE, runtimeProxyClient.getWorkflow(id));
+            var owner = runtimeProxyClient.getWorkflow(id);
+            requireRuntimeResponseProject(this, session, PlatformPermissions.WORKFLOW_WRITE, owner);
+            if (!owner.getStatusCode().is2xxSuccessful()) return owner;
+            body = guardWorkflow(body, owner.getBody(), false);
         }
         return runtimeProxyClient.saveWorkflowWorkingCopy(id, body);
     }
@@ -409,14 +434,14 @@ public class ControlRuntimePublicController {
     public ResponseEntity<Object> debugWorkflowNode(@RequestBody Map<String, Object> body) {
         PlatformAuthenticatedSession session = requireRuntimePermission(this, PlatformPermissions.WORKFLOW_DEBUG);
         requireWorkflowPayload(this, session, PlatformPermissions.WORKFLOW_DEBUG, body);
-        return runtimeProxyClient.debugWorkflowNode(body);
+        return runtimeProxyClient.debugWorkflowNode(guardDebugGraph(body));
     }
 
     @PostMapping("/api/workflows/studio/debug-run")
     public ResponseEntity<Object> debugWorkflowRun(@RequestBody Map<String, Object> body) {
         PlatformAuthenticatedSession session = requireRuntimePermission(this, PlatformPermissions.WORKFLOW_DEBUG);
         requireWorkflowPayload(this, session, PlatformPermissions.WORKFLOW_DEBUG, body);
-        return runtimeProxyClient.debugWorkflowRun(body);
+        return runtimeProxyClient.debugWorkflowRun(guardDebugGraph(body));
     }
 
     @PostMapping("/api/workflows/ai-coding/workflows")
@@ -426,7 +451,7 @@ public class ControlRuntimePublicController {
         if (aiCodingAccessGuard != null) {
             aiCodingAccessGuard.requireWorkflowCreateAccess(body, aiCodingKey);
         }
-        return runtimeProxyClient.createWorkflowAiCodingWorkflow(body);
+        return runtimeProxyClient.createWorkflowAiCodingWorkflow(guardWorkflow(body, body, true));
     }
 
     @GetMapping("/api/workflows/{workflowId}/ai-coding/context")
@@ -444,19 +469,19 @@ public class ControlRuntimePublicController {
     @PostMapping("/api/workflows/{workflowId}/ai-coding/validate")
     public ResponseEntity<Object> validateWorkflowAiCoding(@PathVariable String workflowId,
                                                            @RequestBody Map<String, Object> body) {
-        return runtimeProxyClient.validateWorkflowAiCoding(workflowId, body);
+        return runtimeProxyClient.validateWorkflowAiCoding(workflowId, guardWorkflow(body, null, true));
     }
 
     @PostMapping("/api/workflows/{workflowId}/ai-coding/patch")
     public ResponseEntity<Object> patchWorkflowAiCoding(@PathVariable String workflowId,
                                                         @RequestBody Map<String, Object> body) {
-        return runtimeProxyClient.patchWorkflowAiCoding(workflowId, body);
+        return runtimeProxyClient.patchWorkflowAiCoding(workflowId, guardWorkflow(body, null, true));
     }
 
     @PostMapping("/api/workflows/{workflowId}/ai-coding/run")
     public ResponseEntity<Object> runWorkflowAiCoding(@PathVariable String workflowId,
                                                       @RequestBody Map<String, Object> body) {
-        return runtimeProxyClient.runWorkflowAiCoding(workflowId, body);
+        return runtimeProxyClient.runWorkflowAiCoding(workflowId, guardWorkflow(body, null, true));
     }
 
     @GetMapping("/api/workflows/{workflowId}/ai-coding/versions")
@@ -467,7 +492,7 @@ public class ControlRuntimePublicController {
     @PostMapping("/api/workflows/{workflowId}/ai-coding/publish")
     public ResponseEntity<Object> publishWorkflowAiCoding(@PathVariable String workflowId,
                                                           @RequestBody Map<String, Object> body) {
-        return runtimeProxyClient.publishWorkflowAiCoding(workflowId, body);
+        return runtimeProxyClient.publishWorkflowAiCoding(workflowId, guardWorkflow(body, null, true));
     }
 
     @GetMapping("/api/workflows/{workflowId}/ai-coding/runs")
@@ -516,8 +541,15 @@ public class ControlRuntimePublicController {
     public ResponseEntity<Object> publishWorkflowVersion(@PathVariable String workflowId,
                                                          @RequestBody Map<String, Object> body) {
         PlatformAuthenticatedSession session = requireRuntimePermission(this, PlatformPermissions.WORKFLOW_PUBLISH);
-        requireRuntimeResponseProject(
-                this, session, PlatformPermissions.WORKFLOW_PUBLISH, runtimeProxyClient.getWorkflow(workflowId));
+        var owner = runtimeProxyClient.getWorkflow(workflowId);
+        requireRuntimeResponseProject(this, session, PlatformPermissions.WORKFLOW_PUBLISH, owner);
+        if (workflowSandboxGuard != null) {
+            if (!owner.getStatusCode().is2xxSuccessful()) return owner;
+            var current = runtimeProxyClient.workflowWorkingCopy(workflowId);
+            if (!current.getStatusCode().is2xxSuccessful()) return current;
+            workflowSandboxGuard.revalidate(runtimeManagementAccess.currentRequest(), current.getBody(),
+                    runtimeManagementAccess.projectCode(owner.getBody()));
+        }
         return workflowReleaseGateway.publish(workflowId, body, session);
     }
 
@@ -646,6 +678,19 @@ public class ControlRuntimePublicController {
                     this, session, PlatformPermissions.AGENT_EVALUATE, runtimeProxyClient.getEvalOpsDataset(datasetId));
         }
         return runtimeProxyClient.createEvalOpsDatasetVersionFromTrace(datasetId, attestedEvalBody(request, body));
+    }
+
+    @PostMapping("/api/runtime/evals/v2/datasets/{datasetId}/versions/from-feedback")
+    public ResponseEntity<Object> createEvalOpsDatasetVersionFromFeedback(
+            HttpServletRequest request,
+            @PathVariable Long datasetId,
+            @RequestBody Map<String, Object> body) {
+        if (runtimeManagementAccess != null) {
+            PlatformAuthenticatedSession session = requireRuntimePermission(this, PlatformPermissions.AGENT_EVALUATE);
+            requireRuntimeResponseProject(
+                    this, session, PlatformPermissions.AGENT_EVALUATE, runtimeProxyClient.getEvalOpsDataset(datasetId));
+        }
+        return runtimeProxyClient.createEvalOpsDatasetVersionFromFeedback(datasetId, attestedEvalBody(request, body));
     }
 
     @GetMapping("/api/runtime/evals/v2/dataset-versions/{versionId}")
@@ -923,48 +968,6 @@ public class ControlRuntimePublicController {
         return ControlRuntimeGovernanceSupport.updateFlowEvolutionAutoEnable(this, request, projectCode, body);
     }
 
-    @PostMapping("/api/workflows/http-api-flows")
-    public ResponseEntity<Object> generateHttpApiFlows(@RequestBody Map<String, Object> body) {
-        return ControlRuntimeGovernanceSupport.generateHttpApiFlows(this, body);
-    }
-
-    @GetMapping("/api/runtime/project-evals")
-    public ResponseEntity<Map<String, Object>> projectEvalSummary(@RequestParam(required = false) String projectCode) {
-        return ControlRuntimeExecutionAndEvalSupport.projectEvalSummary(this, projectCode);
-    }
-
-    @GetMapping("/api/runtime/project-evals/{projectCode}/setting")
-    public ResponseEntity<Object> projectEvalSetting(@PathVariable String projectCode) {
-        requireRuntimeProject(this, PlatformPermissions.AGENT_EVALUATE, null, projectCode);
-        return runtimeProxyClient.projectEvalSetting(projectCode);
-    }
-
-    @PutMapping("/api/runtime/project-evals/{projectCode}/setting")
-    public ResponseEntity<Object> saveProjectEvalSetting(HttpServletRequest request,
-                                                         @PathVariable String projectCode,
-                                                         @RequestBody Map<String, Object> body) {
-        return ControlRuntimeExecutionAndEvalSupport.saveProjectEvalSetting(this, request, projectCode, body);
-    }
-
-    @PostMapping("/api/runtime/project-evals/{projectCode}/questions")
-    public ResponseEntity<Object> generateProjectEvalQuestions(HttpServletRequest request,
-                                                               @PathVariable String projectCode) {
-        requireRuntimeProject(this, PlatformPermissions.AGENT_EVALUATE, null, projectCode);
-        return runtimeProxyClient.generateProjectEvalQuestions(projectCode, Map.of("actor", consoleActor(request)));
-    }
-
-    @PostMapping("/api/runtime/project-evals/{projectCode}/runs")
-    public ResponseEntity<Object> runProjectEval(HttpServletRequest request, @PathVariable String projectCode) {
-        requireRuntimeProject(this, PlatformPermissions.AGENT_EVALUATE, null, projectCode);
-        return runtimeProxyClient.runProjectEval(projectCode, Map.of("actor", consoleActor(request)));
-    }
-
-    @PostMapping("/api/runtime/project-evals/{projectCode}/platform-account")
-    public ResponseEntity<Object> createProjectEvalPlatformAccount(HttpServletRequest request,
-                                                                   @PathVariable String projectCode) {
-        return ControlRuntimeExecutionAndEvalSupport.createProjectEvalPlatformAccount(this, request, projectCode);
-    }
-
     @GetMapping("/api/platform/http-egress-hosts")
     public ResponseEntity<Object> listHttpEgressHosts() {
         requireRuntimePermission(this, PlatformPermissions.PLATFORM_ADMIN);
@@ -980,16 +983,6 @@ public class ControlRuntimePublicController {
     public ResponseEntity<Object> removeHttpEgressHost(@PathVariable Long id) {
         requireRuntimePermission(this, PlatformPermissions.PLATFORM_ADMIN);
         return runtimeProxyClient.removeHttpEgressHost(id);
-    }
-
-    @PostMapping("/api/workflows/http-api-flows/credential-refresh")
-    public ResponseEntity<Object> refreshHttpApiFlowCredential(@RequestBody Map<String, Object> body) {
-        return ControlRuntimeGovernanceSupport.refreshHttpApiFlowCredential(this, body);
-    }
-
-    @PostMapping("/api/workflows/http-api-flows/names")
-    public ResponseEntity<Object> suggestHttpApiFlowNames(@RequestBody Map<String, Object> body) {
-        return ControlRuntimeGovernanceSupport.suggestHttpApiFlowNames(this, body);
     }
 
     @GetMapping("/api/workflows/knowledge-usage")

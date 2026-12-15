@@ -35,7 +35,7 @@ updates:
       - dependency-name: "com.baomidou:mybatis-plus-spring-boot3-starter"
         versions: [">= 3.5.7"]
       - dependency-name: "io.agentscope:*"
-        versions: [">= 2.0.1"]
+        versions: [">= 2.1.0"]
       - dependency-name: "org.mozilla:rhino"
         versions: [">= 1.8.0"]
       - dependency-name: "org.apache.maven.plugins:*"

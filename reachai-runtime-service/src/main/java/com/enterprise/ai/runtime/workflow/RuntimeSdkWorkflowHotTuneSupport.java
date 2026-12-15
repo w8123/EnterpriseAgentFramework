@@ -194,8 +194,8 @@ public final class RuntimeSdkWorkflowHotTuneSupport {
             }
             case "topK" -> {
                 int n = requireInteger(nodeId, key, value);
-                if (n < 1 || n > 50) {
-                    throw invalidValue(nodeId, key, "必须为 1 到 50 之间的整数");
+                if (n < 1 || n > 20) {
+                    throw invalidValue(nodeId, key, "必须为 1 到 20 之间的整数");
                 }
                 yield n;
             }

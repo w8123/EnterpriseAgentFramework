@@ -36,7 +36,7 @@
           />
         </section>
 
-        <LiquidGlassTabs v-model="tab" class="inspector-tabs" :before-leave="() => !descriptionBusy">
+        <LiquidGlassTabs v-model="tab" class="inspector-tabs">
           <el-tab-pane label="输入与返回" name="contract">
             <section class="inspector-section">
               <header class="section-heading"><h3>输入参数 <span>{{ capabilityParameterCount(parameters.inputs) }}</span></h3><el-button v-if="parameters.inputs.length" text :icon="CopyDocument" @click="copyText(businessMethodInputContract(method), '输入契约')">复制输入契约</el-button></header>
@@ -48,13 +48,6 @@
               <CapabilityParameterTable v-if="parameters.outputs.length" :parameters="parameters.outputs" output />
               <div v-else class="response-definition"><code>{{ method.responseType || '未声明返回类型' }}</code><p>来源尚未提供返回字段说明。</p></div>
             </section>
-          </el-tab-pane>
-
-          <el-tab-pane label="业务说明" name="description" lazy>
-            <CapabilityEnrichmentPanel v-if="method.projectId && method.assetId" :project-id="method.projectId" :project-code="method.projectCode"
-              subject-type="BUSINESS_METHOD" :subject-id="method.assetId" :subject-key="method.qualifiedName" :navigate="navigate"
-              @busy-change="descriptionBusy = $event" @dirty-change="descriptionDirty = $event" />
-            <p v-else class="section-hint">尚未取得方法所属项目，无法读取补充说明。</p>
           </el-tab-pane>
 
           <el-tab-pane label="试调用" name="invocation">
@@ -108,7 +101,7 @@
 
       <aside class="inspector-aside" aria-label="调用条件与来源">
         <section class="readiness-panel" :class="`is-${readiness.tone}`">
-          <div class="aside-label">调用状态 <el-button text :icon="Refresh" :disabled="descriptionBusy" :aria-label="`重新读取${assetLabel}状态`" @click="loadDetail" /></div>
+          <div class="aside-label">调用状态 <el-button text :icon="Refresh" :aria-label="`重新读取${assetLabel}状态`" @click="loadDetail" /></div>
           <div class="readiness-title"><el-icon><component :is="readiness.tone === 'success' ? CircleCheck : Warning" /></el-icon><strong>{{ readiness.title }}</strong></div>
           <p>{{ readiness.description }}</p>
           <el-button v-if="method.projectCode && readiness.tone !== 'success' && method.enabled" text type="primary" :icon="ArrowRight" @click="openChanges">检查当前{{ assetLabel }}变化</el-button>
@@ -137,7 +130,7 @@
     :close-on-click-modal="false"
     @update:model-value="closeDiscardConfirmation"
   >
-    <p class="discard-copy">当前试调用或业务说明输入尚未提交。放弃后会从页面内存中清除；最近调用记录只保留调用 ID 和时间。</p>
+    <p class="discard-copy">当前试调用输入尚未提交。放弃后会从页面内存中清除；最近调用记录只保留调用 ID 和时间。</p>
     <template #footer>
       <LiquidGlassButton ref="discardCancel" native-type="button" @click="cancelDiscard">继续编辑</LiquidGlassButton>
       <LiquidGlassButton native-type="button" type="danger" @click="confirmDiscard">放弃输入</LiquidGlassButton>
@@ -157,9 +150,9 @@ import type { AssetReferences } from '@/types/assetReferences'
 import { isBusinessMethodInfo, type BusinessMethodInfo } from '@/types/businessMethod'
 import { copyAiCodingText } from '@/utils/aiCodingClipboard'
 import { withProjectScopeQuery } from '@/utils/projectScope'
+import { BUSINESS_METHOD_CATALOG_PATH } from '../businessCapabilityRoutes'
 import { capabilityDescription, capabilityDescriptionHasEncodingIssue, capabilityDisplayName, capabilityEndpoint, capabilityParameterCount, capabilitySideEffectLabel, capabilitySideEffectTone, capabilitySourceLabel, capabilityStableName } from '../capabilityGovernance'
 import { capabilityExecutionFacts, businessMethodInputContract, businessMethodReadiness, splitAssetParameters } from '../businessMethodDetail'
-import CapabilityEnrichmentPanel from './CapabilityEnrichmentPanel.vue'
 import { referenceKindLabel, referenceStage, usageRoute } from '../referenceUsage'
 import CapabilityParameterTable from './CapabilityParameterTable.vue'
 import BusinessMethodInvocationPanel from './BusinessMethodInvocationPanel.vue'
@@ -185,8 +178,6 @@ const references = ref<AssetReferences | null>(null)
 const referencesLoading = ref(false)
 const referencesError = ref('')
 const invocationDirty = ref(false)
-const descriptionDirty = ref(false)
-const descriptionBusy = ref(false)
 const discardConfirmation = ref(false)
 const discardCancel = ref<{ $el?: HTMLElement } | null>(null)
 const pendingNavigation = ref<RouteLocationRaw | null>(null)
@@ -223,7 +214,6 @@ function errorText(error: unknown) {
   return status === 404 ? `这项${assetLabel}已不存在或不在当前项目中，请刷新${catalogLabel}。` : status === 403 ? `当前账号无权读取这项${assetLabel}，请联系项目管理员。` : '服务暂时未能返回详情，请稍后重试。'
 }
 async function loadDetail() {
-  if (descriptionBusy.value) return
   const name = props.method?.name
   if (!props.modelValue || !name) return
   const current = ++sequence
@@ -260,14 +250,13 @@ async function copyText(value: string, label: string) {
   else ElMessage.warning('复制未成功，请选择内容后手动复制。')
 }
 function shouldConfirmDiscard() {
-  return invocationDirty.value || descriptionDirty.value
+  return invocationDirty.value
 }
 function openDiscardConfirmation() {
   discardConfirmation.value = true
   nextTick(() => discardCancel.value?.$el?.focus?.())
 }
 function requestDialogModelValue(value: boolean) {
-  if (!value && descriptionBusy.value) return
   if (!value && shouldConfirmDiscard()) {
     openDiscardConfirmation()
     return
@@ -275,7 +264,6 @@ function requestDialogModelValue(value: boolean) {
   emit('update:modelValue', value)
 }
 function handleDetailBeforeClose(done: () => void) {
-  if (descriptionBusy.value) return
   if (shouldConfirmDiscard()) {
     openDiscardConfirmation()
     return
@@ -289,14 +277,12 @@ function cancelDiscard() { discardConfirmation.value = false; pendingNavigation.
 function confirmDiscard() {
   discardConfirmation.value = false
   invocationDirty.value = false
-  descriptionDirty.value = false
   const target = pendingNavigation.value
   pendingNavigation.value = null
   emit('update:modelValue', false)
   if (target) void router.push(target)
 }
 function navigate(target: RouteLocationRaw) {
-  if (descriptionBusy.value) return
   if (shouldConfirmDiscard()) {
     pendingNavigation.value = target
     openDiscardConfirmation()
@@ -305,22 +291,44 @@ function navigate(target: RouteLocationRaw) {
   emit('update:modelValue', false)
   void router.push(target)
 }
-function openSourceProject(showChanges = false) {
+function ownerScopeQuery(owner: BusinessMethodInfo): LocationQueryRaw {
+  const query = withProjectScopeQuery(route.query, {
+    kind: 'project',
+    project: {
+      id: owner.projectId,
+      projectCode: owner.projectCode,
+      name: owner.sourceProjectName || owner.projectCode,
+    },
+  }) as LocationQueryRaw
+  delete query.subjectType
+  delete query.subjectId
+  delete query.subjectKey
+  return query
+}
+function openSourceProject() {
   const owner = method.value
   if (!owner?.projectCode) return
-  const query = withProjectScopeQuery(route.query, { kind: 'project', project: {
-    id: owner.projectId, projectCode: owner.projectCode, name: owner.sourceProjectName || owner.projectCode,
-  } }) as LocationQueryRaw
-  navigate({ name: 'RegistryProjectDetail', params: { projectCode: owner.projectCode }, query: { ...query,
-    subjectType: 'BUSINESS_METHOD', subjectId: String(owner.assetId), subjectKey: owner.qualifiedName,
-    ...(showChanges ? { section: 'source-changes', changeSearch: capabilityStableName(owner) } : {}),
-  } })
+  navigate({
+    name: 'RegistryProjectDetail',
+    params: { projectCode: owner.projectCode },
+    query: ownerScopeQuery(owner),
+  })
 }
-function openChanges() { openSourceProject(true) }
+function openChanges() {
+  const owner = method.value
+  if (!owner?.projectCode) return
+  navigate({
+    path: BUSINESS_METHOD_CATALOG_PATH,
+    query: {
+      ...ownerScopeQuery(owner),
+      changes: 'open',
+      changeSearch: capabilityStableName(owner),
+    },
+  })
+}
 watch([() => props.modelValue, () => props.method?.name, () => props.contextKey], (_next, previous) => {
   ++sequence; ++referenceSequence
   invocationDirty.value = false
-  descriptionDirty.value = false; descriptionBusy.value = false
   discardConfirmation.value = false
   pendingNavigation.value = null
   if (!props.modelValue) return

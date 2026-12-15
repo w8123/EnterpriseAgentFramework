@@ -10,8 +10,6 @@ import { BUSINESS_METHOD_CATALOG_PATH, HTTP_API_CATALOG_PATH } from '@/views/cap
 import { businessMethodFixture } from '@/test/fixtures/businessMethod'
 
 const mocks = vi.hoisted(() => ({ list: vi.fn(), methods: vi.fn(), classifications: vi.fn(), store: null as any, auth: null as any }))
-// 接入进度自己读一遍接口数，这里测的是目录的导航，所以换成空组件。
-vi.mock('@/views/api/components/ProjectOnboardingGuide.vue', () => ({ default: { name: 'ProjectOnboardingGuide', render: () => null } }))
 vi.mock('@/api/httpApi', () => ({ listHttpApis: mocks.list }))
 vi.mock('@/api/businessMethod', () => ({ getBusinessMethods: mocks.methods, getBusinessMethod: vi.fn() }))
 vi.mock('@/api/semanticDoc', () => ({ getCatalogClassificationIndex: mocks.classifications }))
@@ -24,6 +22,7 @@ vi.mock('@/auth/platformSession', async () => {
 vi.mock('@/views/capability/composables/useCatalogClassificationMode', () => ({ useCatalogClassificationMode: () => null }))
 vi.mock('@/views/capability/components/CatalogClassificationEditor.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/views/capability/components/BusinessMethodDetailDialog.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@/views/api/components/HttpApiDetailDialog.vue', () => ({ default: { props: ['modelValue', 'apiId'], template: '<div class="api-detail-dialog" :data-open="modelValue" :data-id="apiId" />' } }))
 
 const meta = { projectScope: { permission: 'platform:read', resourceLabel: '业务能力', requiresProjectCode: true } }
 let wrapper: ReturnType<typeof mount> | undefined
@@ -139,12 +138,13 @@ describe('catalog navigation with the real shared project scope', () => {
     expect(starts).toEqual([`${HTTP_API_CATALOG_PATH}/`])
   })
 
-  it('does not query the previous HTTP catalog when a detail link commits before catalog unmount', async () => {
-    const { router, list, starts, destination, view } = await setup()
+  it('does not reload the HTTP catalog list when opening an API detail dialog in place', async () => {
+    const { router, list, starts, view } = await setup()
     await view.get('a.api-identity').trigger('click')
     await flushPromises()
-    expect(router.currentRoute.value.path).toBe(destination)
-    expect(view.find('.destination').exists()).toBe(true)
+    expect(router.currentRoute.value.path).toBe(HTTP_API_CATALOG_PATH)
+    expect(router.currentRoute.value.query.apiDetail).toBe('4')
+    expect(view.find('.api-detail-dialog').attributes('data-open')).toBe('true')
     expect(list).toHaveBeenCalledTimes(1)
     expect(starts).toEqual([HTTP_API_CATALOG_PATH])
   })

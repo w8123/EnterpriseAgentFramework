@@ -53,17 +53,23 @@ final class RuntimeLlmToolLoopSupport {
                            String errorCode,
                            String errorMessage,
                            ModelChatData finalData,
-                           Map<String, Object> toolLoopTrace) {
+                           Map<String, Object> toolLoopTrace,
+                           boolean emittedIncrementalDeltas,
+                           int streamedReasoningLength) {
         static ToolLoopOutcome cancelledOutcome() {
-            return new ToolLoopOutcome(true, "RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled", null, Map.of());
+            return new ToolLoopOutcome(true, "RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled",
+                    null, Map.of(), false, 0);
         }
 
         static ToolLoopOutcome error(String code, String message) {
-            return new ToolLoopOutcome(false, code, message, null, Map.of());
+            return new ToolLoopOutcome(false, code, message, null, Map.of(), false, 0);
         }
 
-        static ToolLoopOutcome ok(ModelChatData data, Map<String, Object> trace) {
-            return new ToolLoopOutcome(false, null, null, data, trace);
+        static ToolLoopOutcome ok(ModelChatData data,
+                                  Map<String, Object> trace,
+                                  boolean emittedDeltas,
+                                  int reasoningLen) {
+            return new ToolLoopOutcome(false, null, null, data, trace, emittedDeltas, reasoningLen);
         }
     }
 
@@ -80,7 +86,21 @@ final class RuntimeLlmToolLoopSupport {
                             String modelInstanceId,
                             List<ChatMessage> initialMessages,
                             Map<String, Object> options) {
+        return execute(node, config, context, execution, modelInstanceId, initialMessages, options, false, false, false);
+    }
+
+    ToolLoopOutcome execute(GraphSpec.Node node,
+                            Map<String, Object> config,
+                            Map<String, Object> context,
+                            RuntimeNodeExecutionContext execution,
+                            String modelInstanceId,
+                            List<ChatMessage> initialMessages,
+                            Map<String, Object> options,
+                            boolean publicUserOutput,
+                            boolean structuredRequested,
+                            boolean streamReasoning) {
         RuntimeGraphSpecExecutionCancellation cancel = execution.cancellation();
+        var eventSink = execution.eventSink();
         if (toolExecutor == null) {
             return ToolLoopOutcome.error("RUNTIME_GRAPH_LLM_TOOL_LOOP_UNAVAILABLE",
                     "LLM tool loop requires a configured TOOL executor");
@@ -105,14 +125,19 @@ final class RuntimeLlmToolLoopSupport {
         int completionTokens = 0;
         int totalTokens = 0;
         int totalCalls = 0;
+        int streamedReasoningLength = 0;
+        boolean[] sawContentDelta = new boolean[]{false};
         ModelChatData lastData = null;
         int iterations = 0;
+        boolean useStream = models.supportsStreaming();
+        boolean emitPublicDeltas = publicUserOutput && !structuredRequested && eventSink != null;
 
         for (int turn = 0; turn <= maxIterations; turn++) {
             if (cancel.isCancelled()) {
                 return ToolLoopOutcome.cancelledOutcome();
             }
             iterations++;
+            final int currentTurn = iterations;
             boolean allowMoreTools = turn < maxIterations && totalCalls < MAX_TOTAL_TOOL_CALLS;
             ModelChatRequest req = ModelChatRequest.builder()
                     .modelInstanceId(modelInstanceId)
@@ -121,11 +146,43 @@ final class RuntimeLlmToolLoopSupport {
                     .tools(allowMoreTools ? openAiTools : null)
                     .toolChoice(allowMoreTools ? toolChoice : null)
                     .build();
-            ModelChatResult res = models.chat(context, req);
-            if (cancel.isCancelled()) {
-                return ToolLoopOutcome.cancelledOutcome();
+            if (useStream) {
+                RuntimeModelUsageTap.StreamedChatResult streamed = models.streamChatFull(
+                        context,
+                        req,
+                        cancel,
+                        chunk -> {
+                            if (emitPublicDeltas && chunk != null && !chunk.isEmpty() && !cancel.isCancelled()) {
+                                Map<String, Object> deltaPayload = new LinkedHashMap<>();
+                                deltaPayload.put("nodeId", node.getId());
+                                deltaPayload.put("nodeType", "LLM");
+                                deltaPayload.put("publicUserOutput", true);
+                                deltaPayload.put("streaming", true);
+                                deltaPayload.put("toolLoopTurn", currentTurn);
+                                eventSink.onNodeDelta(node.getId(), "LLM", chunk, deltaPayload);
+                                sawContentDelta[0] = true;
+                            }
+                        },
+                        reasoningChunk -> {
+                            if (streamReasoning && eventSink != null
+                                    && reasoningChunk != null && !reasoningChunk.isEmpty() && !cancel.isCancelled()) {
+                                Map<String, Object> rPayload = new LinkedHashMap<>();
+                                rPayload.put("toolLoopTurn", currentTurn);
+                                eventSink.onNodeReasoningDelta(node.getId(), "LLM", reasoningChunk, rPayload);
+                            }
+                        });
+                if (cancel.isCancelled() || streamed == null) {
+                    return ToolLoopOutcome.cancelledOutcome();
+                }
+                lastData = streamed.data();
+                streamedReasoningLength += streamed.reasoningLength();
+            } else {
+                ModelChatResult res = models.chat(context, req);
+                if (cancel.isCancelled()) {
+                    return ToolLoopOutcome.cancelledOutcome();
+                }
+                lastData = res == null ? null : res.getData();
             }
-            lastData = res == null ? null : res.getData();
             if (lastData == null) {
                 return ToolLoopOutcome.error("RUNTIME_GRAPH_LLM_EMPTY",
                         "Model service returned empty response during tool loop at turn " + iterations);
@@ -144,6 +201,7 @@ final class RuntimeLlmToolLoopSupport {
             conversation.add(ChatMessage.builder()
                     .role("assistant")
                     .content(lastData.getContent())
+                    .reasoningContent(lastData.getReasoningContent())
                     .toolCalls(toolCalls)
                     .build());
 
@@ -165,6 +223,15 @@ final class RuntimeLlmToolLoopSupport {
                 record.put("callId", callId);
                 record.put("tool", fnName);
 
+                if (eventSink != null) {
+                    Map<String, Object> startProgress = new LinkedHashMap<>();
+                    startProgress.put("phase", "tool_call.started");
+                    startProgress.put("turn", iterations);
+                    startProgress.put("callId", callId);
+                    startProgress.put("tool", fnName);
+                    eventSink.onNodeProgress(node.getId(), "LLM", startProgress);
+                }
+
                 String toolResponseContent;
                 if (allowed == null) {
                     record.put("status", "DENIED_NOT_IN_ALLOWLIST");
@@ -184,6 +251,15 @@ final class RuntimeLlmToolLoopSupport {
                             ? (structured != null ? toJson(structured) : String.valueOf(toolRes.answer()))
                             : toJson(Map.of("success", false, "code", toolRes.code(), "message", String.valueOf(toolRes.answer()))));
                 }
+                if (eventSink != null) {
+                    Map<String, Object> endProgress = new LinkedHashMap<>();
+                    endProgress.put("phase", "tool_call.completed");
+                    endProgress.put("turn", iterations);
+                    endProgress.put("callId", callId);
+                    endProgress.put("tool", fnName);
+                    endProgress.put("status", record.get("status"));
+                    eventSink.onNodeProgress(node.getId(), "LLM", endProgress);
+                }
                 callRecords.add(record);
                 conversation.add(ChatMessage.builder()
                         .role("tool")
@@ -202,8 +278,9 @@ final class RuntimeLlmToolLoopSupport {
         trace.put("toolCallCount", callRecords.size());
         trace.put("maxToolIterations", maxIterations);
         trace.put("readOnlyEnforced", true);
+        trace.put("streamed", useStream);
         trace.put("toolCalls", callRecords);
-        return ToolLoopOutcome.ok(lastData, trace);
+        return ToolLoopOutcome.ok(lastData, trace, sawContentDelta[0], streamedReasoningLength);
     }
 
     private RuntimeGraphSpecExecutionResult invokeGovernedReadOnlyTool(GraphSpec.Node llmNode,

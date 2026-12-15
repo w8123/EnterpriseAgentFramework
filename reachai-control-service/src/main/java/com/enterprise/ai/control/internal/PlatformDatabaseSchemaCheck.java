@@ -62,7 +62,12 @@ public class PlatformDatabaseSchemaCheck {
             new SchemaRequirement("control_mcp_platform_upload", List.of(), "sql/upgrade-20261208-control-ha-state.sql"),
             new SchemaRequirement("control_project_retrofit_record", List.of(), "sql/upgrade-20261208-project-retrofit-record.sql"),
             new SchemaRequirement("control_project_onboarding_checkpoint", List.of("stage", "last_heartbeat_at", "checkpoint_json"), "sql/upgrade-20261209-onboarding-module-checkpoint.sql"),
-            new SchemaRequirement("control_page_action", List.of("submit_policy"), "sql/upgrade-20261209-onboarding-module-checkpoint.sql"));
+            new SchemaRequirement("control_page_action", List.of("submit_policy"), "sql/upgrade-20261209-onboarding-module-checkpoint.sql"),
+            new SchemaRequirement("runtime_workflow_checkpoint", List.of("checkpoint_id", "execution_id", "project_code", "state_json", "side_effect_committed"), "sql/upgrade-20261212-p1-developer-platform.sql"),
+            new SchemaRequirement("runtime_execution_feedback", List.of("feedback_id", "execution_id", "project_code", "feedback_key"), "sql/upgrade-20261212-p1-developer-platform.sql"),
+            new SchemaRequirement("control_prompt_template", List.of("project_code", "prompt_key", "latest_version", "labels_json"), "sql/upgrade-20261212-p1-developer-platform.sql"),
+            new SchemaRequirement("control_prompt_version", List.of("template_id", "project_code", "prompt_key", "version_number", "content_digest"), "sql/upgrade-20261212-p1-developer-platform.sql"),
+            new SchemaRequirement("control_project_entity_store", List.of("project_code", "namespace_path", "item_key", "value_json", "content_digest"), "sql/upgrade-20261212-p2-developer-platform.sql"));
 
     private final DataSource dataSource;
     private final List<SchemaRequirement> requirements;

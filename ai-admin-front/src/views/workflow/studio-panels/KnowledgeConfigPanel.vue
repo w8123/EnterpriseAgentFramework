@@ -103,6 +103,44 @@
         未配置元数据过滤，将检索所选知识库中的全部可用文档。
       </div>
     </ConfigSection>
+    <ConfigSection
+      title="上下文扩展与多查询增强"
+      description="父子相邻段落拼接与多查询改写融合 (RRF)"
+      collapsible
+      :default-open="Boolean((config.contextWindowChunks && config.contextWindowChunks > 0) || config.queryRewriteEnabled)"
+    >
+      <el-form-item label="父子/相邻段落扩展">
+        <el-select
+          :model-value="config.contextWindowChunks || 0"
+          style="width: 100%"
+          @update:model-value="setContextWindow($event)"
+        >
+          <el-option :value="0" label="不扩展（仅返回命中切片）" />
+          <el-option :value="1" label="前后各 1 段（推荐：完整段落上下文）" />
+          <el-option :value="2" label="前后各 2 段（宽章节上下文）" />
+          <el-option :value="3" label="前后各 3 段（最大父文档窗口）" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="多查询改写融合 (RRF)">
+        <el-switch
+          :model-value="Boolean(config.queryRewriteEnabled)"
+          active-text="开启多视角子查询融合"
+          @update:model-value="setQueryRewriteEnabled(Boolean($event))"
+        />
+      </el-form-item>
+      <template v-if="config.queryRewriteEnabled">
+        <el-form-item label="扩展子查询上限">
+          <el-input-number v-model="config.maxRewriteQueries" :min="1" :max="4" />
+        </el-form-item>
+        <el-form-item label="改写模型实例 ID（可选）">
+          <el-input
+            v-model="config.queryRewriteModelInstanceId"
+            clearable
+            placeholder="留空则沿用默认模型或自动子句拆解"
+          />
+        </el-form-item>
+      </template>
+    </ConfigSection>
     <ConfigSection title="无结果时怎么处理" description="决定是否要求检索证据与分支连线">
       <el-form-item label="证据策略">
         <el-select v-model="config.evidencePolicy" style="width: 100%">
@@ -195,6 +233,28 @@ function addMetadataFilter() {
 function removeMetadataFilter(index: number) {
   if (!config.value.metadataFilters) return
   config.value.metadataFilters.splice(index, 1)
+}
+
+function setContextWindow(val: unknown) {
+  const n = Number(val)
+  if (!Number.isFinite(n) || n <= 0) {
+    delete config.value.contextWindowChunks
+  } else {
+    config.value.contextWindowChunks = Math.min(3, Math.round(n))
+  }
+}
+
+function setQueryRewriteEnabled(enabled: boolean) {
+  if (!enabled) {
+    delete config.value.queryRewriteEnabled
+    delete config.value.maxRewriteQueries
+    delete config.value.queryRewriteModelInstanceId
+    return
+  }
+  config.value.queryRewriteEnabled = true
+  if (!config.value.maxRewriteQueries) {
+    config.value.maxRewriteQueries = 3
+  }
 }
 
 watch(

@@ -1,7 +1,7 @@
 package com.enterprise.ai.service.impl;
 
 import com.enterprise.ai.bizindex.domain.dto.BizIndexRequest;
-import com.enterprise.ai.bizindex.repository.BusinessIndexAttachmentRepository;
+import com.enterprise.ai.bizindex.domain.entity.BusinessIndexRecord;
 import com.enterprise.ai.bizindex.repository.BusinessIndexRecordRepository;
 import com.enterprise.ai.bizindex.repository.BusinessIndexRepository;
 import com.enterprise.ai.bizindex.service.impl.BizIndexServiceImpl;
@@ -22,16 +22,19 @@ class BizIndexDimensionTest {
     private KnowledgeQueryTestDatabase db;
     private EmbeddingService embeddings;
     private BizVectorService vectors;
+    private BusinessIndexRecordRepository records;
     private BizIndexServiceImpl service;
 
     @BeforeEach
     void setup() throws Exception {
-        db = new KnowledgeQueryTestDatabase(List.of("knowledge_business_index"), BusinessIndexRepository.class);
+        db = new KnowledgeQueryTestDatabase(
+                List.of("knowledge_business_index", "knowledge_business_index_record"),
+                BusinessIndexRepository.class, BusinessIndexRecordRepository.class);
         embeddings = mock(EmbeddingService.class);
         vectors = mock(BizVectorService.class);
+        records = db.mapper(BusinessIndexRecordRepository.class);
         service = new BizIndexServiceImpl(db.mapper(BusinessIndexRepository.class),
-                mock(BusinessIndexRecordRepository.class), mock(BusinessIndexAttachmentRepository.class),
-                vectors, embeddings, new TemplateEngine());
+                records, vectors, embeddings, new TemplateEngine());
     }
 
     @AfterEach
@@ -71,6 +74,35 @@ class BizIndexDimensionTest {
         assertThrows(IllegalArgumentException.class, () -> service.create(request()));
         assertEquals(0, count());
         verifyNoInteractions(vectors);
+    }
+
+    @Test
+    void changingEmbeddingModelRecreatesCollectionWhenEmptyAndRejectsWhenRecordsExist() {
+        var create = request();
+        create.setDimension(1024);
+        service.create(create);
+        reset(vectors);
+
+        var switchEmpty = request();
+        switchEmpty.setEmbeddingModelInstanceId("embedding-v2");
+        switchEmpty.setDimension(1536);
+        service.update("dimension_probe", switchEmpty);
+        var afterEmptySwitch = db.mapper(BusinessIndexRepository.class).selectOne(null);
+        assertEquals("embedding-v2", afterEmptySwitch.getEmbeddingModelInstanceId());
+        assertEquals(1536, afterEmptySwitch.getDimension());
+        verify(vectors).dropCollection("dimension_probe");
+        verify(vectors).ensureCollection("dimension_probe", 1536);
+
+        var record = new BusinessIndexRecord();
+        record.setIndexCode("dimension_probe");
+        record.setBizId("BIZ-1");
+        record.setSearchText("任务：测试");
+        records.insert(record);
+
+        var switchNonEmpty = request();
+        switchNonEmpty.setEmbeddingModelInstanceId("embedding-v3");
+        switchNonEmpty.setDimension(768);
+        assertThrows(IllegalArgumentException.class, () -> service.update("dimension_probe", switchNonEmpty));
     }
 
     private int count() {

@@ -11,6 +11,7 @@ import {
   Finished,
   Files,
   Filter,
+  Guide,
   Link,
   MagicStick,
   Operation,
@@ -67,8 +68,11 @@ const nodeIconMap: Record<CanvasNodeKind, Component> = {
   listOperator: Filter,
   subWorkflow: Operation,
   knowledgeWrite: Collection,
+  fileInput: Files,
+  fileOutput: Files,
   documentExtract: Files,
   mcp: Connection,
+  skill: Guide,
 }
 
 const groupIconMap: Record<string, Component> = {
@@ -80,7 +84,7 @@ const groupIconMap: Record<string, Component> = {
   Document,
 }
 
-const kindColorMap: Record<'start'|'end'|'answer'|'approval'|'llm'|'classifier'|'tool'|'http'|'mcp'|'knowledge'|'knowledgeWrite'|'documentExtract'|'condition'|'variable'|'aggregate'|'loop'|'parallel'|'listOperator'|'subWorkflow', { border: string; bg: string }> = {
+const kindColorMap: Record<'start'|'end'|'answer'|'approval'|'llm'|'classifier'|'tool'|'http'|'mcp'|'skill'|'knowledge'|'knowledgeWrite'|'fileInput'|'fileOutput'|'documentExtract'|'condition'|'variable'|'aggregate'|'loop'|'parallel'|'listOperator'|'subWorkflow', { border: string; bg: string }> = {
   start: { border: '#34d399', bg: 'rgba(52, 211, 153, 0.12)' },
   end: { border: '#34d399', bg: 'rgba(52, 211, 153, 0.12)' },
   answer: { border: '#34d399', bg: 'rgba(52, 211, 153, 0.12)' },
@@ -90,8 +94,11 @@ const kindColorMap: Record<'start'|'end'|'answer'|'approval'|'llm'|'classifier'|
   tool: { border: '#5b8def', bg: 'rgba(91, 141, 239, 0.12)' },
   http: { border: '#5b8def', bg: 'rgba(91, 141, 239, 0.12)' },
   mcp: { border: '#5b8def', bg: 'rgba(91, 141, 239, 0.12)' },
+  skill: { border: '#10b981', bg: 'rgba(16, 185, 129, 0.12)' },
   knowledge: { border: '#22c55e', bg: 'rgba(34, 197, 94, 0.12)' },
   knowledgeWrite: { border: '#22c55e', bg: 'rgba(34, 197, 94, 0.12)' },
+  fileInput: { border: '#0d9488', bg: 'rgba(13, 148, 136, 0.12)' },
+  fileOutput: { border: '#0369a1', bg: 'rgba(3, 105, 161, 0.12)' },
   documentExtract: { border: '#22c55e', bg: 'rgba(34, 197, 94, 0.12)' },
   condition: { border: '#f59e0b', bg: 'rgba(245, 158, 11, 0.12)' },
   variable: { border: '#f59e0b', bg: 'rgba(245, 158, 11, 0.12)' },

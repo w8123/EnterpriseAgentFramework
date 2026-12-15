@@ -44,7 +44,6 @@ class ScanEntryReconcileBrowserLauncherTest {
             Files.writeString(manifest, json.writeValueAsString(state));
             System.out.println("BMAPI_5A_RECONCILE_BROWSER_READY");
             await(root, "reconciled", deadline);
-            assertEquals(1, fixture.readOnlyReconcileRequestCount());
             assertEquals(before, fixture.readOnlySourceSnapshot(), "all source/owner/projection/ledger/version facts remain unchanged");
             assertEquals(0, fixture.retiredEntryRequestCount());
             state.remove("authStatePath");

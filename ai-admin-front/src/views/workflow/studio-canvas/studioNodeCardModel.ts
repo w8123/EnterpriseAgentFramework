@@ -434,9 +434,15 @@ function buildStudioNodeCardModel(
     }
     case 'code': {
       const lang = (data.codeConfig?.language || '').toLowerCase()
-      const stateLabel = ['python', 'python3', 'py'].includes(lang)
+      const scripted = ['python', 'python3', 'py', 'javascript', 'js'].includes(lang)
+      const langLabel = ['python', 'python3', 'py'].includes(lang)
         ? 'Python'
         : (['javascript', 'js'].includes(lang) ? 'JavaScript' : '表达式')
+      const stateLabel = data.codeConfig?.executionMode === 'MANAGED'
+        ? `委派分析 · ${data.codeConfig.executorProvider || '未选择执行器'}`
+        : scripted && data.codeConfig?.executionMode === 'SANDBOX'
+        ? `${langLabel} · 独立沙箱`
+        : langLabel
       return {
         ...base('code-node', 'Document', data, id),
         kind: '代码',
@@ -514,6 +520,15 @@ function buildStudioNodeCardModel(
         description: data.knowledgeWriteConfig?.knowledgeBaseCode || '未选择知识库',
         showAlias: false,
       }
+    case 'fileInput':
+    case 'fileOutput':
+      return {
+        ...base('document-extract-node', 'Files', data, id),
+        kind: data.kind === 'fileOutput' ? '文件输出' : '文件输入',
+        state: data.fileConfig?.fileName || '读取文件',
+        description: data.fileConfig?.sourceExpression || '',
+        showAlias: true,
+      }
     case 'documentExtract':
       return {
         ...base('document-extract-node', 'Files', data, id),
@@ -530,5 +545,26 @@ function buildStudioNodeCardModel(
         description: data.mcpConfig?.toolName || '未配置工具',
         showAlias: false,
       }
+    case 'skill': {
+      const cfg = data.skillConfig
+      const meta = data.skillMeta
+      const isAi = cfg?.mode === 'AI'
+      const versionSuffix = meta?.version ? ` v${meta.version}` : ''
+      const skillName = meta?.displayName
+        || (meta?.publisher && meta?.name ? `${meta.publisher}/${meta.name}` : '')
+        || (cfg?.skillId ? `Skill #${cfg.skillId}` : '')
+      const description = !cfg?.skillId
+        ? '未选择 Skill'
+        : isAi
+          ? `${skillName}${versionSuffix} · ≤${cfg.maxIterations || 4} 轮`
+          : `${skillName}${versionSuffix}${cfg.scriptPath ? ` · ${cfg.scriptPath}` : ' · 未选择脚本'}`
+      return {
+        ...base('skill-node', 'Guide', data, id),
+        kind: 'Skill',
+        state: isAi ? 'AI 驱动' : '脚本模式',
+        description,
+        needsConfig: data.needsConfiguration === true || !cfg?.skillId || !cfg?.skillVersionId,
+      }
+    }
   }
 }

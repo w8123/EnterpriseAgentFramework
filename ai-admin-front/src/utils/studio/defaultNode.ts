@@ -19,6 +19,7 @@ import {
   defaultLlmConfig,
   defaultLoopConfig,
   defaultMcpConfig,
+  defaultSkillConfig,
   defaultOutputAlias,
   defaultPageActionConfig,
   defaultParameterConfig,
@@ -95,8 +96,11 @@ export function createDefaultNodeData(kind: CanvasNodeKind, label: string, base?
   if (kind === 'listOperator') return { ...common, listConfig: defaultListOperatorConfig() }
   if (kind === 'subWorkflow') return { ...common, subWorkflowConfig: defaultSubWorkflowConfig() }
   if (kind === 'knowledgeWrite') return { ...common, knowledgeWriteConfig: defaultKnowledgeWriteConfig() }
+  if (kind === 'fileInput') return { ...common, fileConfig: { sourceExpression: 'params.file' } }
+  if (kind === 'fileOutput') return { ...common, fileConfig: { sourceExpression: 'lastOutput', fileName: 'report.txt' } }
   if (kind === 'documentExtract') return { ...common, documentExtractConfig: defaultDocumentExtractConfig() }
   if (kind === 'mcp') return { ...common, mcpConfig: defaultMcpConfig() }
+  if (kind === 'skill') return { ...common, skillConfig: defaultSkillConfig() }
   if (kind === 'variable') return { ...common, assignments: { value: 'lastOutput' } }
   if (kind === 'template') return { ...common, template: '{{ lastOutput }}', writeToAnswer: true }
   return { ...common }

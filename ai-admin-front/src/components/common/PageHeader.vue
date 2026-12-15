@@ -118,7 +118,7 @@ if (import.meta.env.DEV) {
       </p>
 
       <div class="app-page-header__title-row">
-        <h1 :id="titleId" class="app-page-header__title" :title="props.title">{{ props.title }}</h1>
+        <h1 :id="titleId" class="app-page-header__title" :title="props.title"><slot name="title">{{ props.title }}</slot></h1>
         <PageHeaderTags
           v-if="$slots.tags && props.tagPlacement === 'title'"
           class="app-page-header__title-tags"

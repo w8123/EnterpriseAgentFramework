@@ -13,8 +13,9 @@
       <template #tags>
         <el-tag effect="plain" size="small">{{ indexDetail?.indexCode || indexCode }}</el-tag>
         <StatusTag
-          :label="indexDetail?.status === 'ACTIVE' ? '启用' : '停用'"
-          :tone="indexDetail?.status === 'ACTIVE' ? 'success' : 'danger'"
+          v-if="indexDetail?.projectCode"
+          :label="`项目 · ${indexDetail.projectCode}`"
+          tone="info"
         />
       </template>
       <template #meta>
@@ -59,6 +60,9 @@
         </div>
         <el-table v-if="searchResults.length > 0" :data="searchResults" stripe class="search-results">
           <el-table-column prop="bizId" label="业务ID" min-width="140" />
+          <el-table-column prop="bizType" label="业务类型" width="130">
+            <template #default="{ row }">{{ row.bizType || '-' }}</template>
+          </el-table-column>
           <el-table-column prop="score" label="相似度" width="100" align="center">
             <template #default="{ row }">
               <el-tag :type="row.score >= 0.8 ? 'success' : row.score >= 0.6 ? 'warning' : 'info'" size="small">
@@ -66,22 +70,12 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="matchSource" label="匹配来源" width="110" align="center">
-            <template #default="{ row }">
-              <el-tag :type="row.matchSource === 'FIELD' ? 'primary' : 'success'" size="small" effect="plain">
-                {{ row.matchSource === 'FIELD' ? '业务字段' : '附件' }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column prop="matchContent" label="匹配内容" min-width="300" show-overflow-tooltip />
-          <el-table-column prop="matchFileName" label="附件名" min-width="120">
-            <template #default="{ row }">{{ row.matchFileName || '-' }}</template>
-          </el-table-column>
+          <el-table-column prop="matchContent" label="匹配内容" min-width="340" show-overflow-tooltip />
         </el-table>
         <div v-else class="search-empty" role="status" aria-live="polite">
           <el-icon class="search-empty__icon"><Search /></el-icon>
           <h3>{{ searchLoading ? '正在检索业务记录' : searchError ? '搜索未完成' : indexEmpty ? '尚未同步业务记录' : searchExecuted ? '未找到匹配记录' : '用业务描述查找记录' }}</h3>
-          <p>{{ searchLoading ? '结果将按相似度从高到低展示。' : searchError ? '请稍后重试，或检查索引和检索服务状态。' : indexEmpty ? '先通过 SDK 同步业务数据，再在这里验证检索效果。' : searchExecuted ? '换个描述试试，或检查已同步数据的文本模板。' : '输入任务、订单等业务描述，查看命中的字段或附件。' }}</p>
+          <p>{{ searchLoading ? '结果将按相似度从高到低展示。' : searchError ? '请稍后重试，或检查索引和检索服务状态。' : indexEmpty ? '先通过 SDK 同步业务数据，再在这里验证检索效果。' : searchExecuted ? '换个描述试试，或检查已同步数据的文本模板。' : '输入任务、订单等业务描述，查看命中的结构化摘要。' }}</p>
           <LiquidGlassButton v-if="indexEmpty && !searchLoading" @click="guideVisible = true">查看接入指南</LiquidGlassButton>
         </div>
       </LiquidGlassCard>
@@ -92,6 +86,7 @@
             <h2 id="biz-index-info-title">索引配置</h2>
           </header>
           <dl class="info-list">
+            <div class="is-wide"><dt>所属项目</dt><dd>{{ indexDetail?.projectCode || '未绑定项目' }}</dd></div>
             <div class="is-wide"><dt>文本模板</dt><dd><code class="template-code">{{ indexDetail?.textTemplate || '-' }}</code></dd></div>
             <div class="is-wide"><dt>来源系统</dt><dd>{{ indexDetail?.sourceSystem || '-' }}</dd></div>
             <div class="is-wide"><dt>备注</dt><dd>{{ indexDetail?.remark || '-' }}</dd></div>
@@ -101,8 +96,6 @@
             <dl class="info-list">
               <div class="is-wide"><dt>Embedding 实例 ID</dt><dd class="instance-id">{{ indexDetail?.embeddingModelInstanceId || '-' }}</dd></div>
               <div><dt>向量维度</dt><dd>{{ indexDetail?.dimension || '-' }}</dd></div>
-              <div><dt>切分策略</dt><dd>{{ indexDetail?.splitType === 'FIXED' ? '固定长度' : indexDetail?.splitType || '-' }}</dd></div>
-              <div class="is-wide"><dt>切分大小 / 重叠</dt><dd>{{ indexDetail?.chunkSize ?? '-' }} / {{ indexDetail?.chunkOverlap ?? '-' }}</dd></div>
               <div class="is-wide"><dt>创建时间</dt><dd>{{ indexDetail?.createTime?.replace('T', ' ') || '-' }}</dd></div>
             </dl>
           </details>
@@ -168,9 +161,8 @@ const indexEmpty = computed(() => stats.value !== null && stats.value.recordCoun
 
 const statMetrics = computed<MetricStripItem[]>(() => [
   { key: 'records', label: '索引记录', value: statsLoading.value && !stats.value ? '…' : stats.value?.recordCount ?? 0 },
-  { key: 'attachments', label: '含附件记录', value: stats.value?.attachmentRecordCount ?? 0 },
-  { key: 'chunks', label: '附件 Chunk', value: stats.value?.attachmentChunkCount ?? 0 },
   { key: 'vectors', label: '总向量数', value: stats.value?.totalVectorCount ?? 0, tone: 'brand' },
+  { key: 'dimension', label: '向量维度', value: indexDetail.value?.dimension ?? '—' },
 ])
 
 const guideTab = ref('http')
@@ -178,14 +170,14 @@ const guideVisible = ref(false)
 
 async function loadDetail() {
   const { data } = await getBizIndexDetail(indexCode)
-  indexDetail.value = data as unknown as BizIndex
+  indexDetail.value = data
 }
 
 async function loadStats() {
   statsLoading.value = true
   try {
     const { data } = await getBizIndexStats(indexCode)
-    stats.value = data as unknown as BizIndexStats
+    stats.value = data
   } finally {
     statsLoading.value = false
   }
@@ -216,7 +208,7 @@ async function handleSearch() {
       topK: 10,
       scoreThreshold: 0.3,
     })
-    searchResults.value = (data as unknown as { results?: BizSearchItem[] })?.results ?? []
+    searchResults.value = data?.results ?? []
   } catch {
     searchError.value = true
   } finally {
@@ -246,6 +238,7 @@ function buildExampleFields(): Record<string, string> {
 
 const curlExample = computed(() => {
   const fields = buildExampleFields()
+  const project = indexDetail.value?.projectCode || 'your-project-code'
   const data = {
     bizId: 'YOUR_BIZ_ID',
     bizType: 'YOUR_TYPE',
@@ -257,9 +250,8 @@ const curlExample = computed(() => {
 
   return `# 业务系统入口只接受结构化 JSON，并要求 REACHAI_PROJECT_REQUEST_V1。
 # body SHA-256 和签名必须基于发送的精确字节；请优先使用 Java Starter 生成下列值。
-# 项目凭证入口暂不支持附件自动同步。
 
-curl -X POST "https://your-reachai-host/api/knowledge-ingress/projects/your-project-code/biz-index/${indexCode}/upsert" \\
+curl -X POST "https://your-reachai-host/api/knowledge-ingress/projects/${project}/biz-index/${indexCode}/upsert" \\
   -H "Content-Type: application/json" \\
   -H "X-ReachAI-App-Key: <app-key>" \\
   -H "X-ReachAI-Timestamp: <epoch-millis>" \\
@@ -312,8 +304,7 @@ curl -X POST "https://your-reachai-host/api/knowledge/biz-index/${indexCode}/sea
     "scoreThreshold": 0.5,
     "filters": {
       "owner_org_id": ["org_001"]
-    },
-    "includeAttachmentMatch": true
+    }
   }'`
 })
 

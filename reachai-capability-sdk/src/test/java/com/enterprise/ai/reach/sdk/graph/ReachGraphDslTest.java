@@ -440,6 +440,136 @@ class ReachGraphDslTest {
         assertEquals(23, serializedNodes.size());
     }
 
+    @Test
+    void buildsFileInputOutputNestedLlmSchemaMemoryMessagesInteractionExtrasAndWebhookSecret() throws Exception {
+        Map<String, Object> subProp = new LinkedHashMap<String, Object>();
+        subProp.put("name", "sku");
+        subProp.put("type", "string");
+        subProp.put("required", Boolean.TRUE);
+
+        Map<String, Object> nestedArrayField = new LinkedHashMap<String, Object>();
+        nestedArrayField.put("name", "items");
+        nestedArrayField.put("type", "array");
+        nestedArrayField.put("required", Boolean.TRUE);
+        nestedArrayField.put("itemType", "object");
+        nestedArrayField.put("itemProperties", Collections.<Object>singletonList(subProp));
+
+        Map<String, Object> msgSys = new LinkedHashMap<String, Object>();
+        msgSys.put("id", "sys_1");
+        msgSys.put("role", "system");
+        msgSys.put("content", "你是审计专家");
+        msgSys.put("enabled", Boolean.TRUE);
+
+        Map<String, Object> msgUser = new LinkedHashMap<String, Object>();
+        msgUser.put("id", "usr_1");
+        msgUser.put("role", "user");
+        msgUser.put("content", "核查 {{ nodeOutput.f_in }}");
+        msgUser.put("enabled", Boolean.TRUE);
+
+        Map<String, Object> actionBtn = new LinkedHashMap<String, Object>();
+        actionBtn.put("id", "submit");
+        actionBtn.put("label", "确认提交");
+
+        Map<String, Object> binding = new LinkedHashMap<String, Object>();
+        binding.put("sourceKind", "TOOL");
+        binding.put("qualifiedName", "erp:order.confirm");
+
+        Map<String, Object> dataSources = new LinkedHashMap<String, Object>();
+        dataSources.put("warehouses", "nodeOutput.mcp_sync");
+
+        ReachAgentGraph graph = ReachGraph.workflow("s4-file-and-nested-llm")
+                .fileInput("f_in", "params.contractFile")
+                .nodeName("上传合同")
+                .outputAlias("contract_text")
+                .llm("llm_nested")
+                .outputSchema(Collections.<Object>singletonList(nestedArrayField))
+                .strictJsonSchema(true)
+                .schemaRepairRetries(2)
+                .memory(true, 10)
+                .promptTemplateMode("messages")
+                .messages(Arrays.<Object>asList(msgSys, msgUser))
+                .mcpCall("mcp_sync", "https://mcp.example.com/v1", "warehouse.list")
+                .serverRef("erp-mcp")
+                .retryAllowNonIdempotent(true)
+                .retry(3, 800L)
+                .dynamicParallel("dyn_par", "params.topics", "topic", "idx", 16, 4, "ui_review")
+                .failureMode("CONTINUE")
+                .interaction("ui_review", "REVIEW_EDIT", "复核清单")
+                .interactionActions(Collections.<Object>singletonList(actionBtn))
+                .interactionProtectedAction("orders.forceConfirm")
+                .interactionBinding(binding)
+                .interactionDataSources(dataSources)
+                .humanApproval("app_null_secret", "空环境变量测试", "确认？")
+                .defaultRoute("rejected")
+                .notifyWebhookUrl("https://hook.example.com/1")
+                .notifyWebhookSecret(null)
+                .humanApproval("app_with_secret", "带密钥测试", "确认？")
+                .notifyWebhookSecret("env-injected-secret")
+                .fileOutput("f_out", "audit-report.xlsx", "nodeOutput.llm_nested")
+                .nodeName("导出审计表")
+                .outputAlias("report_file")
+                .customNode("ext_future", "FUTURE_CUSTOM")
+                .config("customKey", "customVal")
+                .edge("f_in", "llm_nested")
+                .edge("llm_nested", "mcp_sync")
+                .edge("mcp_sync", "dyn_par")
+                .edge("dyn_par", "ui_review")
+                .edge("ui_review", "app_null_secret")
+                .routeEdge("app_null_secret", "approved", "app_with_secret")
+                .routeEdge("app_with_secret", "approved", "f_out")
+                .edge("f_out", "ext_future")
+                .entry("f_in")
+                .exit("f_out", "ext_future")
+                .build();
+
+        ReachGraphSpec spec = graph.getGraphSpec();
+        assertEquals("f_in", spec.getEntryNodeId());
+        assertEquals(Arrays.asList("f_out", "ext_future"), spec.getExitNodeIds());
+
+        ReachGraphSpec.Node fileIn = findNode(spec, "f_in");
+        assertEquals("FILE_INPUT", fileIn.getType());
+        assertEquals("上传合同", fileIn.getName());
+        assertEquals("params.contractFile", fileIn.getConfig().get("sourceExpression"));
+        assertEquals("contract_text", fileIn.getConfig().get("outputAlias"));
+
+        ReachGraphSpec.Node llm = findNode(spec, "llm_nested");
+        assertEquals(Integer.valueOf(2), llm.getConfig().get("schemaRepairRetries"));
+        assertEquals(Boolean.TRUE, llm.getConfig().get("memoryEnabled"));
+        assertEquals(Integer.valueOf(10), llm.getConfig().get("memoryWindowSize"));
+        assertEquals("messages", llm.getConfig().get("promptTemplateMode"));
+        assertEquals(2, ((List<?>) llm.getConfig().get("messages")).size());
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> savedSchema = (List<Map<String, Object>>) llm.getConfig().get("outputSchema");
+        assertEquals("object", savedSchema.get(0).get("itemType"));
+        assertEquals(1, ((List<?>) savedSchema.get(0).get("itemProperties")).size());
+
+        ReachGraphSpec.Node dynPar = findNode(spec, "dyn_par");
+        assertEquals("CONTINUE", dynPar.getConfig().get("failureMode"));
+
+        ReachGraphSpec.Node interaction = findNode(spec, "ui_review");
+        assertEquals("orders.forceConfirm", interaction.getConfig().get("protectedAction"));
+        assertEquals(1, ((List<?>) interaction.getConfig().get("actions")).size());
+        assertEquals("TOOL", ((Map<?, ?>) interaction.getConfig().get("binding")).get("sourceKind"));
+        assertEquals("nodeOutput.mcp_sync", ((Map<?, ?>) interaction.getConfig().get("dataSources")).get("warehouses"));
+
+        ReachGraphSpec.Node appNull = findNode(spec, "app_null_secret");
+        assertEquals("rejected", appNull.getConfig().get("defaultRoute"));
+        assertFalse(appNull.getConfig().containsKey("notifyWebhookSecret"));
+
+        ReachGraphSpec.Node appWithSecret = findNode(spec, "app_with_secret");
+        assertEquals("env-injected-secret", appWithSecret.getConfig().get("notifyWebhookSecret"));
+
+        ReachGraphSpec.Node fileOut = findNode(spec, "f_out");
+        assertEquals("FILE_OUTPUT", fileOut.getType());
+        assertEquals("audit-report.xlsx", fileOut.getConfig().get("fileName"));
+        assertEquals("nodeOutput.llm_nested", fileOut.getConfig().get("sourceExpression"));
+        assertEquals("report_file", fileOut.getConfig().get("outputAlias"));
+
+        ReachGraphSpec.Node ext = findNode(spec, "ext_future");
+        assertEquals("FUTURE_CUSTOM", ext.getType());
+        assertEquals("customVal", ext.getConfig().get("customKey"));
+    }
+
     private static ReachGraphSpec.Node findNode(ReachGraphSpec spec, String id) {
         for (ReachGraphSpec.Node node : spec.getNodes()) {
             if (id.equals(node.getId())) {

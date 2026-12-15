@@ -3,9 +3,15 @@ package com.enterprise.ai.control.compat;
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
 import com.enterprise.ai.common.internalauth.InternalServiceHmac;
 import com.enterprise.ai.common.internalauth.ModelServiceRequestAuth;
+import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
+import com.enterprise.ai.control.identity.PlatformConsoleAuthInterceptor;
+import com.enterprise.ai.control.identity.PlatformPermissionGrant;
+import com.enterprise.ai.control.identity.PlatformPrincipal;
+import com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.*;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -16,9 +22,14 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -31,7 +42,7 @@ class ModelConsoleAuthenticationTest {
     void replacesBrowserSuppliedSignaturesAndSignsExactForwardedQuery() throws Exception {
         RestTemplate http = new RestTemplate();
         MockRestServiceServer upstream = MockRestServiceServer.createServer(http);
-        var controller = new KnowledgeModelConsoleProxyController(http, HttpClient.newHttpClient(), "http://knowledge", "http://model");
+        var controller = new KnowledgeModelConsoleProxyController(http, HttpClient.newHttpClient(), "http://model");
         controller.configureModelServiceSecret(SECRET);
         upstream.expect(requestTo("http://model/model/templates?modelType=LLM"))
                 .andExpect(request -> assertTrue(valid(request.getMethod().name(), request.getURI().toString(),
@@ -60,10 +71,25 @@ class ModelConsoleAuthenticationTest {
         server.start();
         try {
             String base = "http://127.0.0.1:" + server.getAddress().getPort();
-            var controller = new KnowledgeModelConsoleProxyController(new RestTemplate(), HttpClient.newHttpClient(), "http://knowledge", base);
+            var controller = new KnowledgeModelConsoleProxyController(new RestTemplate(), HttpClient.newHttpClient(), base);
             controller.configureModelServiceSecret(SECRET);
+            McpPlatformModelCatalogPort catalog = mock(McpPlatformModelCatalogPort.class);
+            PlatformAuthenticatedSession session = new PlatformAuthenticatedSession(
+                    new PlatformPrincipal(1L, "admin", "Admin"),
+                    "console",
+                    LocalDateTime.now().plusHours(1),
+                    List.of(),
+                    List.of("model:read"),
+                    List.of(new PlatformPermissionGrant("model:read", "PROJECT", "orders")));
+            doReturn(ResponseEntity.ok(Map.of("data", Map.of("id", "m-orders", "projectCode", "orders"))))
+                    .when(catalog).get(session, "m-orders");
+            controller.setModelScope(catalog);
+            MockHttpServletRequest servletRequest = new MockHttpServletRequest("POST", "/model/chat/stream/events");
+            servletRequest.setAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session);
             var response = controller.modelStream(RequestEntity.post(URI.create(base + "/model/chat/stream/events"))
-                    .body("{}".getBytes(StandardCharsets.UTF_8)), new MockHttpServletResponse());
+                    .body("{\"modelInstanceId\":\"m-orders\"}".getBytes(StandardCharsets.UTF_8)),
+                    servletRequest,
+                    new MockHttpServletResponse());
             ByteArrayOutputStream output = new ByteArrayOutputStream();
             response.getBody().writeTo(output);
             assertTrue(signed.get());

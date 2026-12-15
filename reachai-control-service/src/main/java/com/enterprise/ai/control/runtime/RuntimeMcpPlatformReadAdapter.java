@@ -165,11 +165,6 @@ final class RuntimeMcpPlatformReadAdapter implements McpPlatformReadPort {
     }
 
     @Override
-    public ResponseEntity<?> getProjectEvalSummary(PlatformAuthenticatedSession actor, String projectCode) {
-        return actorScope.run(actor, () -> runtime.projectEvalSummary(projectCode));
-    }
-
-    @Override
     public ResponseEntity<?> listEvalEvaluatorSuites(PlatformAuthenticatedSession actor) {
         return actorScope.run(actor, runtime::listEvalOpsEvaluatorSuites);
     }

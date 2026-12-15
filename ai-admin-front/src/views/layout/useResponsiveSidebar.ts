@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 interface ResponsiveSidebarOptions {
+  compactByDefault?: () => boolean
   compactOnNarrow: () => boolean
   collapsedPreference: () => boolean
   togglePreference: () => void
@@ -11,7 +12,7 @@ export function useResponsiveSidebar(options: ResponsiveSidebarOptions) {
   const media = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
     ? window.matchMedia('(max-width: 768px)') : null
   const narrow = ref(media?.matches ?? false)
-  const compact = computed(() => options.compactOnNarrow() && narrow.value)
+  const compact = computed(() => options.compactByDefault?.() || (options.compactOnNarrow() && narrow.value))
   const narrowCollapsed = ref(true)
   const isSidebarCollapsed = computed(() => compact.value ? narrowCollapsed.value : options.collapsedPreference())
 

@@ -137,24 +137,20 @@ final class RuntimeActionNodeHandlers {
             }
             return executeHttpApiTool(node, qualifiedName, context);
         }
+        String declaredSideEffect = resolveCapabilitySideEffect(node, qualifiedName, evaluation.requiresReadOnlyCapability());
         if (evaluation.requiresReadOnlyCapability()) {
-            Map<String, Object> definition;
-            try {
-                definition = capabilityClient.getToolDefinition(qualifiedName);
-            } catch (Exception lookupFailure) {
+            if (declaredSideEffect == null) {
                 return evalSideEffectBlocked(node, nodeType,
                         "Eval could not verify the Capability side-effect declaration: " + qualifiedName,
                         evaluation);
             }
-            String sideEffect = text(definition == null ? null : definition.get("sideEffect"));
-            String normalizedSideEffect = StringUtils.hasText(sideEffect)
-                    ? sideEffect.toUpperCase(Locale.ROOT) : "";
-            if (!"READ".equals(normalizedSideEffect) && !"READ_ONLY".equals(normalizedSideEffect)) {
+            if (!"READ".equals(declaredSideEffect) && !"READ_ONLY".equals(declaredSideEffect)) {
                 return evalSideEffectBlocked(node, nodeType,
                         "Eval permits only explicitly READ_ONLY Capabilities; blocked " + qualifiedName,
                         evaluation);
             }
         }
+        boolean writeCapability = isWriteCapabilitySideEffect(declaredSideEffect);
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("input", buildToolInput(node, context));
         request.put("context", toolExecutionContext(node, nodeType, context));
@@ -189,6 +185,13 @@ final class RuntimeActionNodeHandlers {
             Object output = firstPresent(businessOutput, result == null ? null : result.toLegacyMap());
             Map<String, Object> metadata = nodeMetadata(node, nodeType);
             metadata.put("qualifiedName", qualifiedName);
+            if (StringUtils.hasText(declaredSideEffect)) {
+                metadata.put("sideEffect", declaredSideEffect);
+            }
+            if (writeCapability && (result == null || result.status() != CapabilityInvocationStatus.REJECTED)) {
+                metadata.put("nonRecoverableWrite", true);
+                metadata.put("sideEffectCommitted", true);
+            }
             if (result != null && result.publicReadRefusal() != null) {
                 metadata.put("retryableFailure", false);
                 metadata.put("failureCategory", result.failureCategory().name());
@@ -234,9 +237,56 @@ final class RuntimeActionNodeHandlers {
             if (cancel.isCancelled()) {
                 return cancelled(node.getId(), nodeType);
             }
+            if (writeCapability) {
+                Map<String, Object> metadata = nodeMetadata(node, nodeType);
+                metadata.put("qualifiedName", qualifiedName);
+                metadata.put("sideEffect", declaredSideEffect);
+                metadata.put("retryableFailure", false);
+                metadata.put("nonRecoverableWrite", true);
+                metadata.put("sideEffectCommitted", true);
+                return new RuntimeGraphSpecExecutionResult(
+                        false, "RUNTIME_GRAPH_TOOL_FAILED",
+                        nodeType + " node execution failed: " + ex.getMessage(),
+                        node.getId(), nodeType, List.of(step("execute-node", node.getId())), metadata);
+            }
             return failure("RUNTIME_GRAPH_TOOL_FAILED",
                     nodeType + " node execution failed: " + ex.getMessage(), node.getId(), nodeType);
         }
+    }
+
+    private String resolveCapabilitySideEffect(GraphSpec.Node node,
+                                               String qualifiedName,
+                                               boolean strictLookup) {
+        if (capabilityClient != null) {
+            try {
+                Map<String, Object> definition = capabilityClient.getToolDefinition(qualifiedName);
+                String fromDef = text(definition == null ? null : definition.get("sideEffect"));
+                if (StringUtils.hasText(fromDef)) {
+                    return fromDef.toUpperCase(Locale.ROOT);
+                }
+                if (strictLookup) {
+                    return "";
+                }
+            } catch (Exception ex) {
+                if (strictLookup) {
+                    return null;
+                }
+            }
+        } else if (strictLookup) {
+            return null;
+        }
+        Map<String, Object> config = node == null || node.getConfig() == null ? Map.of() : node.getConfig();
+        String fromConfig = text(config.get("sideEffect"));
+        return StringUtils.hasText(fromConfig) ? fromConfig.toUpperCase(Locale.ROOT) : "";
+    }
+
+    private static boolean isWriteCapabilitySideEffect(String normalizedSideEffect) {
+        if (!StringUtils.hasText(normalizedSideEffect)) {
+            return false;
+        }
+        return !"NONE".equals(normalizedSideEffect)
+                && !"READ".equals(normalizedSideEffect)
+                && !"READ_ONLY".equals(normalizedSideEffect);
     }
 
     private RuntimeGraphSpecExecutionResult executeHttpApiTool(GraphSpec.Node node,
@@ -501,7 +551,8 @@ final class RuntimeActionNodeHandlers {
         Map<String, Object> controls;
         Object existingControls = context.get(CAPABILITY_INVOCATION_CONTROLS_KEY);
         if (existingControls instanceof Map<?, ?> raw) {
-            controls = (Map<String, Object>) raw;
+            controls = new LinkedHashMap<>((Map<String, Object>) raw);
+            context.put(CAPABILITY_INVOCATION_CONTROLS_KEY, controls);
         } else {
             controls = new LinkedHashMap<>();
             context.put(CAPABILITY_INVOCATION_CONTROLS_KEY, controls);

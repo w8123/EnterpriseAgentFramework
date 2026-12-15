@@ -13,6 +13,7 @@ const statusTag = '.sdk-heartbeat-signal__status-tag'
 function renderSignal(options: {
   recordedAt?: string
   state?: 'connected' | 'disconnected' | 'unknown'
+  observedAt?: number | null
   active?: boolean
 } = {}) {
   return mount(SdkBusinessHeartbeatSignal, {
@@ -92,6 +93,25 @@ describe('business heartbeat signal', () => {
 
     await signal.setProps({ state: 'disconnected', recordedAt: record(observedAt - 11 * 60_000) })
     expect(signal.find(marker).exists()).toBe(false)
+  })
+
+  it('uses the waiting state while heartbeat observation is still loading', async () => {
+    const signal = renderSignal({ observedAt: null })
+    expect(signal.attributes('data-state')).toBe('unknown')
+    expect(signal.attributes('data-live')).toBe('false')
+    expect(signal.get(statusTag).text()).toBe('等待信号')
+    expect(signal.findAll(axis).map((tick) => tick.text())).toEqual(['—', '—', '—'])
+    expect(signal.find(line).exists()).toBe(false)
+    expect(signal.find(marker).exists()).toBe(false)
+    expect(signal.find(sweep).exists()).toBe(false)
+
+    await signal.setProps({ observedAt })
+    expect(signal.attributes('data-state')).toBe('connected')
+    expect(signal.attributes('data-live')).toBe('true')
+    expect(signal.get(statusTag).text()).toBe('实时心跳')
+    expect(signal.find(line).exists()).toBe(true)
+    expect(signal.find(marker).exists()).toBe(true)
+    expect(signal.find(sweep).exists()).toBe(false)
   })
 
   it('tolerates minor forward clock skew without hiding the online waveform or marker', () => {

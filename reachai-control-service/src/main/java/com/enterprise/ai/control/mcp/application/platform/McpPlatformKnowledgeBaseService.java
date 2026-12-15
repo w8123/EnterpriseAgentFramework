@@ -33,7 +33,7 @@ public class McpPlatformKnowledgeBaseService {
     private static final TypeReference<LinkedHashMap<String, Object>> MAP = new TypeReference<>() { };
     private static final String IDENTIFIER = "[A-Za-z0-9][A-Za-z0-9._:-]{0,63}";
     private static final Set<String> CREATE_FIELDS = Set.of("code", "name", "description", "embeddingModelInstanceId",
-            "rerankModelInstanceId", "llmModelInstanceId", "scope", "workspaceId", "projectCode");
+            "rerankModelInstanceId", "scope", "workspaceId", "projectCode");
     private static final List<String> BASE_FROZEN = List.of("code", "name", "scope", "workspaceId", "projectCode");
     // Parse progress and chunk counts move on their own; what the owner approves is which document disappears.
     private static final List<String> FILE_FROZEN = List.of("fileId", "fileName", "fileType", "fileSize");

@@ -13,12 +13,12 @@ import java.util.Map;
 import java.util.Set;
 
 /** Describes Jackson wire properties without constructing or invoking business objects. */
-final class WorkflowSchemas {
+public final class WorkflowSchemas {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private WorkflowSchemas() { }
 
-    static Map<String, Object> describe(Class<?> type, boolean input) {
+    public static Map<String, Object> describe(Class<?> type, boolean input) {
         return describe(JSON.constructType(type), input, new HashSet<Class<?>>());
     }
 

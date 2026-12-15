@@ -44,6 +44,10 @@ const forbiddenRoutes = [
   {
     pattern: /(?<![A-Za-z0-9_-])\/ai\/biz-index(?:\/|$|\?|#|['"`])/,
     target: '/api/knowledge/biz-index/** for the platform console or signed /api/knowledge-ingress/** for business systems'
+  },
+  {
+    pattern: /(?<![A-Za-z0-9_-])\/ai\/(?:knowledge|file|retrieval)(?:\/|$|\?|#|['"`])/,
+    target: '/api/knowledge/** through reachai-control-service'
   }
 ]
 

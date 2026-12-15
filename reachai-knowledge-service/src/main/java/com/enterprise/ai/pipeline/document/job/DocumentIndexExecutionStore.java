@@ -1,6 +1,7 @@
 package com.enterprise.ai.pipeline.document.job;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.enterprise.ai.domain.entity.Chunk;
 import com.enterprise.ai.domain.entity.FileInfo;
@@ -143,6 +144,26 @@ public class DocumentIndexExecutionStore {
         if (context.getImportJobId() == null && context.getIndexExecutionId() != null) {
             independent.executeWithoutResult(status -> executions.abandonStandalone(context.getIndexExecutionId()));
         }
+    }
+
+    public java.util.List<DocumentIndexExecution> findReclaimable(int limit) {
+        int boundedLimit = Math.max(1, limit);
+        return executions.selectList(new QueryWrapper<DocumentIndexExecution>()
+                .apply("next_cleanup_at <= CURRENT_TIMESTAMP")
+                .apply("(cleanup_lease_until IS NULL OR cleanup_lease_until <= CURRENT_TIMESTAMP)")
+                .apply("(state = 'RECLAIMING' OR (state = 'REGISTERED' AND ("
+                        + "(operation_type = 'JOB' AND NOT EXISTS ("
+                        + "SELECT 1 FROM knowledge_document_import_job j "
+                        + "WHERE j.job_id = knowledge_document_index_execution.job_id "
+                        + "AND j.status = 'INDEXING' "
+                        + "AND j.lease_owner IS NOT NULL "
+                        + "AND j.lease_owner = knowledge_document_index_execution.lease_owner "
+                        + "AND j.lease_until IS NOT NULL "
+                        + "AND j.lease_until > CURRENT_TIMESTAMP)) "
+                        + "OR (operation_type <> 'JOB' AND (publication_deadline IS NULL OR publication_deadline <= CURRENT_TIMESTAMP))"
+                        + ")))")
+                .orderByAsc("next_cleanup_at", "update_time", "lease_owner")
+                .last("LIMIT " + boundedLimit));
     }
 
     public DocumentIndexExecution claim(DocumentIndexExecution candidate, int leaseSeconds) {

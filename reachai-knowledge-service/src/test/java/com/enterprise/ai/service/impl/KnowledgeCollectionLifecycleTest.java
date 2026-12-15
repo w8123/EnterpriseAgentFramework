@@ -27,15 +27,15 @@ class KnowledgeCollectionLifecycleTest {
 
     @BeforeEach
     void setup()throws Exception {
-        db=new KnowledgeQueryTestDatabase(List.of("knowledge_base","knowledge_file_info","knowledge_chunk","knowledge_document_import_job","knowledge_document_index_execution","knowledge_user_file_permission","knowledge_collection_lifecycle"),
-                KnowledgeCollectionLifecycleRepository.class, KnowledgeBaseRepository.class,FileInfoRepository.class,ChunkRepository.class,DocumentImportJobRepository.class,DocumentIndexExecutionRepository.class,UserFilePermissionRepository.class);
+        db=new KnowledgeQueryTestDatabase(List.of("knowledge_base","knowledge_file_info","knowledge_chunk","knowledge_document_import_job","knowledge_document_index_execution","knowledge_collection_lifecycle"),
+                KnowledgeCollectionLifecycleRepository.class, KnowledgeBaseRepository.class,FileInfoRepository.class,ChunkRepository.class,DocumentImportJobRepository.class,DocumentIndexExecutionRepository.class);
         vectors=mock(VectorService.class);
         doAnswer(call->{remote.add(call.getArgument(0));return null;}).when(vectors).ensureCollection(anyString(),anyInt());
         doAnswer(call->{remote.remove(call.getArgument(0));return null;}).when(vectors).dropCollection(anyString());
         doAnswer(call->{if(!remote.contains(call.getArgument(0)))throw new IllegalStateException("Collection missing");return null;}).when(vectors).upsert(anyString(),anyList(),anyList(),anyList(),anyList());
         tx=new TransactionTemplate(new DataSourceTransactionManager(db.jdbc().getDataSource()));
         var bases=db.mapper(KnowledgeBaseRepository.class);var artifacts=mock(DocumentArtifactStore.class);
-        service=KnowledgeManagementTestServices.create(db.mapper(FileInfoRepository.class), db.mapper(ChunkRepository.class), mock(KnowledgeOperationsQuery.class), KnowledgeIndexTestSupport.writer(db,mock(EmbeddingService.class),vectors), new KnowledgeBaseLookup(bases), mock(KnowledgeRetrievalEngine.class), KnowledgeIndexTestSupport.deletion(db,artifacts,db.mapper(UserFilePermissionRepository.class)), KnowledgeIndexTestSupport.baseLifecycle(db,vectors,KnowledgeIndexTestSupport.deletion(db,artifacts,db.mapper(UserFilePermissionRepository.class))));
+        service=KnowledgeManagementTestServices.create(db.mapper(FileInfoRepository.class), db.mapper(ChunkRepository.class), mock(KnowledgeOperationsQuery.class), KnowledgeIndexTestSupport.writer(db,mock(EmbeddingService.class),vectors), new KnowledgeBaseLookup(bases), mock(KnowledgeRetrievalEngine.class), KnowledgeIndexTestSupport.deletion(db,artifacts), KnowledgeIndexTestSupport.baseLifecycle(db,vectors,KnowledgeIndexTestSupport.deletion(db,artifacts)));
     }
     @AfterEach void close(){if(db!=null)db.close();}
 
@@ -79,11 +79,10 @@ class KnowledgeCollectionLifecycleTest {
         create();long kb=db.jdbc().queryForObject("SELECT id FROM knowledge_base",Long.class);
         db.jdbc().update("INSERT INTO knowledge_file_info(file_id,knowledge_base_id,file_name) VALUES ('file',?,'原文件.txt')",kb);
         db.jdbc().update("INSERT INTO knowledge_chunk(file_id,knowledge_base_id,content,chunk_index,vector_id,collection_name) VALUES ('file',?,'保留边界测试',0,'legacy',?)",kb,physical());
-        db.jdbc().update("INSERT INTO knowledge_user_file_permission(user_id,file_id) VALUES ('测试用户','file')");
         db.jdbc().update("INSERT INTO knowledge_document_import_job(job_id,file_id,knowledge_base_id,knowledge_base_code,file_name,file_type,source_object_key,provider_type,status,stage) VALUES ('old-job','pending',?,'kb','任务.txt','txt','source','JAVA_FAST','QUEUED','QUEUED')",kb);
         tx.executeWithoutResult(status->service.deleteByCode("kb"));
         assertEquals("CANCELLED",db.jdbc().queryForObject("SELECT status FROM knowledge_document_import_job",String.class),"Knowledge-base deletion must revoke every pending import");
-        for(String table:List.of("knowledge_base","knowledge_file_info","knowledge_chunk","knowledge_user_file_permission"))assertEquals(0,count(table),table);
+        for(String table:List.of("knowledge_base","knowledge_file_info","knowledge_chunk"))assertEquals(0,count(table),table);
     }
 
     @Test
@@ -211,10 +210,9 @@ class KnowledgeCollectionLifecycleTest {
         long current=db.jdbc().queryForObject("SELECT id FROM knowledge_base WHERE code='other'",Long.class);
         db.jdbc().update("INSERT INTO knowledge_document_import_job(job_id,file_id,knowledge_base_id,knowledge_base_code,file_name,file_type,source_object_key,provider_type,status,stage) VALUES ('history','shared',?,'kb','旧任务.txt','txt','source','JAVA_FAST','COMPLETED','COMPLETED')",retired);
         db.jdbc().update("INSERT INTO knowledge_file_info(file_id,knowledge_base_id,file_name) VALUES ('shared',?,'其他知识库文件.txt')",current);
-        db.jdbc().update("INSERT INTO knowledge_user_file_permission(user_id,file_id) VALUES ('other-user','shared')");
         service.deleteByCode("kb");reclaimer().reclaimPending();
         assertEquals("其他知识库文件.txt",db.jdbc().queryForObject("SELECT file_name FROM knowledge_file_info",String.class));
-        assertEquals(1,count("knowledge_user_file_permission"));assertEquals("COMPLETED",db.jdbc().queryForObject("SELECT status FROM knowledge_document_import_job",String.class));
+        assertEquals("COMPLETED",db.jdbc().queryForObject("SELECT status FROM knowledge_document_import_job",String.class));
     }
 
     KnowledgeCollectionLifecycleStore store(){return KnowledgeIndexTestSupport.collectionStore(db);}
@@ -222,7 +220,7 @@ class KnowledgeCollectionLifecycleTest {
     String state(String collection){return db.jdbc().queryForObject("SELECT state FROM knowledge_collection_lifecycle WHERE collection_name=?",String.class,collection);}
     void due(){db.jdbc().update("UPDATE knowledge_collection_lifecycle SET next_cleanup_at='2000-01-01 00:00:00' WHERE state='RECLAIMING'");}
     void create(){create("kb");}
-    void create(String code){var request=new KnowledgeBaseRequest();request.setName("生命周期测试知识库");request.setCode(code);request.setDimension(2);request.setEmbeddingModelInstanceId("model");request.setLlmModelInstanceId("chat");tx.executeWithoutResult(status->service.create(request));}
+    void create(String code){var request=new KnowledgeBaseRequest();request.setName("生命周期测试知识库");request.setCode(code);request.setDimension(2);request.setEmbeddingModelInstanceId("model");tx.executeWithoutResult(status->service.create(request));}
     String physical(){return db.jdbc().queryForObject("SELECT vector_collection_name FROM knowledge_base",String.class);}
     int count(String table){return db.jdbc().queryForObject("SELECT COUNT(*) FROM "+table,Integer.class);}
 

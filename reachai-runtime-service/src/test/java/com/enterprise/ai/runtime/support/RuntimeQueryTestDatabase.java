@@ -46,13 +46,14 @@ public final class RuntimeQueryTestDatabase implements AutoCloseable {
                     + "`\\s*\\(.*?^\\)\\s*ENGINE=[^\\r\\n]*;").matcher(baseline);
             if (!definition.find()) throw new IllegalArgumentException("Table missing from baseline: " + table);
             jdbc.execute(definition.group().replaceAll("(?im)^\\)\\s*ENGINE=[^\\r\\n]*;", ");")
-                    .replaceAll("(?i)COLLATE \\w+", "")
+                    .replaceAll("(?i)CHARACTER SET \\w+|COLLATE \\w+", "")
                     .replaceAll("(?i)KEY `([^`]+)`", "KEY `" + table + "_$1`"));
             var additions = Pattern.compile("CALL add_col_if_absent\\('" + table
                     + "', '([^']+)', '((?:''|[^'])*)'\\);").matcher(baseline);
             while (additions.find()) {
                 jdbc.execute("ALTER TABLE " + table + " ADD COLUMN IF NOT EXISTS `" + additions.group(1) + "` "
-                        + additions.group(2).replace("''", "'").replaceAll("(?i) AFTER `[^`]+`", ""));
+                        + additions.group(2).replace("''", "'").replaceAll("(?i)CHARACTER SET \\w+|COLLATE \\w+", "")
+                        .replaceAll("(?i) AFTER `[^`]+`", ""));
             }
         }
         session = createSession(source, mapperTypes);

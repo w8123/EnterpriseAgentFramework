@@ -82,12 +82,12 @@ export const managerShots = [
   }),
   {
     name: 'manager-skill-publish',
-    title: '评审并发布 Skill',
+    title: '审核并发布 Skill',
     async run({ page, context, env }) {
       await openAs(page, context, env, '/skills')
       await page.getByText('在芋道 ERP 中查询产品库存').first().click()
-      await settle(page, 2000)
-      await mark(page.getByText('治理', { exact: true }).last(), '评审通过 → 发布')
+      await page.locator('.skill-detail-page').first().waitFor()
+      await settle(page, 1800)
     },
   },
   managerPage('manager-run-center', '运行中心：每一次对话', '/run-center'),
@@ -101,4 +101,6 @@ export const managerShots = [
     await settle(page, 1500)
   }),
   managerPage('manager-tool-acl', '调用权限', '/settings/tool-acl'),
+  managerPage('manager-my-approvals', '待办与审核', '/me/ai-approvals'),
+  managerPage('manager-evolution', '流程进化', '/evolution'),
 ]

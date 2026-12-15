@@ -186,6 +186,17 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
                                 Map<String, Object> input,
                                 List<RuntimeAgentSkillBindingSnapshot> activeBindings,
                                 List<SkippedSkill> skippedSkills) {
+        skillActivation(trace, agent, config, input, activeBindings, skippedSkills, false, null);
+    }
+
+    public void skillActivation(TraceHandle trace,
+                                RuntimeAgentView agent,
+                                RuntimeAgentConfigSnapshot config,
+                                Map<String, Object> input,
+                                List<RuntimeAgentSkillBindingSnapshot> activeBindings,
+                                List<SkippedSkill> skippedSkills,
+                                boolean scriptExecutionEnabled,
+                                String sandboxBackend) {
         if (trace == null) return;
         List<RuntimeAgentSkillBindingSnapshot> active = activeBindings == null ? List.of() : activeBindings;
         List<SkippedSkill> skipped = skippedSkills == null ? List.of() : skippedSkills;
@@ -214,13 +225,115 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
         metadata.put("stage", "AGENTSCOPE_REPOSITORY_BOUND");
         metadata.put("skills", snapshots);
         metadata.put("skippedSkills", skippedSnapshots);
-        metadata.put("scriptExecutionEnabled", false);
+        metadata.put("scriptExecutionEnabled", scriptExecutionEnabled);
+        if (scriptExecutionEnabled && StringUtils.hasText(sandboxBackend)) {
+            metadata.put("sandboxBackend", sandboxBackend);
+        }
         span.metadataJson(json(metadata));
         span.latencyMs(0);
         span.startedAt(now);
         span.endedAt(now);
         span.createdAt(now);
         safe(() -> evidence.appendChild(span.build()), "insert Agent Skill context span");
+    }
+
+    /** Records an isolated Skill script execution without persisting raw stdin/stdout business data. */
+    public void skillScriptExecution(TraceHandle trace,
+                                     RuntimeAgentView agent,
+                                     RuntimeAgentConfigSnapshot config,
+                                     Map<String, Object> input,
+                                     RuntimeAgentSkillBindingSnapshot binding,
+                                     String scriptPath,
+                                     int argCount,
+                                     com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor.ExecutionResult result,
+                                     long elapsedMs) {
+        if (trace == null || binding == null || result == null) return;
+        LocalDateTime endedAt = LocalDateTime.now();
+        LocalDateTime startedAt = endedAt.minus(Math.max(0L, elapsedMs), ChronoUnit.MILLIS);
+        String skillIdentity = binding.getPublisher() + "/" + binding.getStandardName();
+        ChildSpan.ChildSpanBuilder span = baseSpan(trace, id(16), trace.rootSpanId(),
+                "SKILL_SCRIPT", agent, config, input);
+        Map<String, Object> safeInput = new LinkedHashMap<>();
+        safeInput.put("skill", skillIdentity);
+        safeInput.put("version", binding.getVersion());
+        safeInput.put("scriptPath", scriptPath);
+        safeInput.put("argCount", argCount);
+        Map<String, Object> safeOutput = new LinkedHashMap<>();
+        safeOutput.put("ok", result.ok());
+        safeOutput.put("sandboxBackend", result.backend());
+        safeOutput.put("runtime", result.runtime());
+        safeOutput.put("exitCode", result.exitCode());
+        safeOutput.put("timedOut", result.timedOut());
+        safeOutput.put("stdoutLength", result.stdout() == null ? 0 : result.stdout().length());
+        safeOutput.put("stderrLength", result.stderr() == null ? 0 : result.stderr().length());
+        putIfPresent(safeOutput, "errorCode", result.errorCode());
+        span.toolName(SupervisorSkillScriptToolbox.TOOL_NAME);
+        span.nodeId(limit(skillIdentity + "@" + binding.getVersion() + ":" + scriptPath, 128));
+        span.status(status(result.ok(), result.errorCode()));
+        span.inputSummary(limit(json(safeInput), 4000));
+        span.outputSummary(limit(json(safeOutput), 4000));
+        Map<String, Object> metadata = new LinkedHashMap<>(safeInput);
+        metadata.putAll(safeOutput);
+        metadata.put("packageSha256", binding.getSourceSha256());
+        span.metadataJson(json(metadata));
+        span.latencyMs(toInt(elapsedMs));
+        span.startedAt(startedAt);
+        span.endedAt(endedAt);
+        span.createdAt(endedAt);
+        safe(() -> evidence.appendChild(span.build()), "insert Skill script execution span");
+    }
+
+    /** Records an isolated dynamic Agent code execution without persisting raw source code or business stdin/stdout. */
+    public void sandboxCodeExecution(TraceHandle trace,
+                                     RuntimeAgentView agent,
+                                     RuntimeAgentConfigSnapshot config,
+                                     Map<String, Object> input,
+                                     String source,
+                                     String environmentId,
+                                     String runtime,
+                                     int codeBytes,
+                                     int stdinLength,
+                                     int artifactCount,
+                                     com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor.ExecutionResult result,
+                                     long elapsedMs) {
+        if (trace == null || result == null) return;
+        LocalDateTime endedAt = LocalDateTime.now();
+        LocalDateTime startedAt = endedAt.minus(Math.max(0L, elapsedMs), ChronoUnit.MILLIS);
+        String resolvedSource = StringUtils.hasText(source) ? source.trim() : "agent/supervisor";
+        String scriptFile = StringUtils.hasText(result.scriptPath())
+                ? result.scriptPath()
+                : ("python".equals(runtime) ? "main.py" : "main.js");
+        ChildSpan.ChildSpanBuilder span = baseSpan(trace, id(16), trace.rootSpanId(),
+                "SANDBOX_CODE", agent, config, input);
+        Map<String, Object> safeInput = new LinkedHashMap<>();
+        safeInput.put("source", resolvedSource);
+        safeInput.put("environmentId", StringUtils.hasText(environmentId) ? environmentId.trim() : "auto");
+        safeInput.put("runtime", runtime);
+        safeInput.put("codeBytes", Math.max(0, codeBytes));
+        safeInput.put("stdinLength", Math.max(0, stdinLength));
+        Map<String, Object> safeOutput = new LinkedHashMap<>();
+        safeOutput.put("ok", result.ok());
+        safeOutput.put("sandboxBackend", result.backend());
+        safeOutput.put("runtime", result.runtime());
+        safeOutput.put("exitCode", result.exitCode());
+        safeOutput.put("timedOut", result.timedOut());
+        safeOutput.put("stdoutLength", result.stdout() == null ? 0 : result.stdout().length());
+        safeOutput.put("stderrLength", result.stderr() == null ? 0 : result.stderr().length());
+        safeOutput.put("artifactCount", Math.max(0, artifactCount));
+        putIfPresent(safeOutput, "errorCode", result.errorCode());
+        span.toolName(SupervisorSkillScriptToolbox.CODE_TOOL_NAME);
+        span.nodeId(limit(resolvedSource + ":" + scriptFile, 128));
+        span.status(status(result.ok(), result.errorCode()));
+        span.inputSummary(limit(json(safeInput), 4000));
+        span.outputSummary(limit(json(safeOutput), 4000));
+        Map<String, Object> metadata = new LinkedHashMap<>(safeInput);
+        metadata.putAll(safeOutput);
+        span.metadataJson(json(metadata));
+        span.latencyMs(toInt(elapsedMs));
+        span.startedAt(startedAt);
+        span.endedAt(endedAt);
+        span.createdAt(endedAt);
+        safe(() -> evidence.appendChild(span.build()), "insert sandbox code execution span");
     }
 
     public void plan(TraceHandle trace,

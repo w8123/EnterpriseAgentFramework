@@ -19,8 +19,6 @@ services:
     url: ${RUNTIME_SERVICE_URL:http://localhost:18604}
   model-service:
     url: ${MODEL_SERVICE_URL:http://localhost:18601}
-  knowledge-service:
-    url: ${KNOWLEDGE_SERVICE_URL:http://localhost:18602}
 
 reachai:
   internal:

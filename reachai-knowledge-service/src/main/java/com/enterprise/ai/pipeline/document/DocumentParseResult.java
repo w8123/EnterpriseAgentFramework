@@ -21,7 +21,6 @@ public class DocumentParseResult {
     private String providerVersion;
     private String normalizedText;
     private String markdown;
-    private String rawProviderJson;
 
     @Builder.Default
     private List<ParsedDocumentElement> elements = new ArrayList<>();

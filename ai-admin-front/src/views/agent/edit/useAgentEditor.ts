@@ -7,6 +7,7 @@ import type {
   AgentConfigDraft,
   AgentConfigVersion,
   AgentMemoryPolicy,
+  AgentSandboxConfig,
   Agent,
   AgentA2aRemoteBindingConfig,
   AgentIdentityForm,
@@ -26,6 +27,7 @@ import {
   getAgent,
   getAgentDraftEditContext,
   listAgentConfigVersions,
+  listAgents,
   listWorkflowVersions,
   publishAgentConfigIfUnchanged,
   saveAgentDraftIfUnchanged,
@@ -33,12 +35,25 @@ import {
   updateAgent,
 } from '@/api/workflow'
 import {
+  createEmptyMiddlewareForm,
+  mergeAgentP1Config,
+  parseAgentP1Config,
+  type AgentHandoffItem,
+  type AgentMiddlewareForm,
+} from './agentP1Config'
+import {
   agentWorkflowFreshnessFailure,
   formatWorkflowVersionLabel,
   getAgentWorkflowFreshness,
   publishLatestAgentWorkflowVersions,
 } from '@/api/agentWorkflowFreshness'
-import { listBindableAgentSkillVersions } from '@/api/skill'
+import { getAgentSkill, listBindableAgentSkillVersions } from '@/api/skill'
+import { useSandboxOptions } from '@/composables/useSandboxOptions'
+import {
+  evaluateSandboxSelection,
+  parseSkillSandboxContract,
+  type ParsedSkillSandboxInfo,
+} from '@/utils/sandboxConsumer'
 import { attachKnowledgeToAgent, getKnowledgeList } from '@/api/knowledge'
 import type { KnowledgeBase } from '@/types/knowledge'
 import { getA2aRemoteAgent, listA2aPrincipals, listA2aRemoteAgents } from '@/api/a2aHub'
@@ -47,6 +62,7 @@ import type {
   A2aRemoteAgent,
   A2aRemoteAgentDetail,
 } from '@/types/a2aHub'
+import { newBusinessDiscovery, summarizeBusinessDiscovery } from './businessDiscovery'
 import { getModelInstances } from '@/api/model'
 import { canLoadModelCatalog } from '@/auth/modelCatalogAccess'
 import type { ScanProject } from '@/types/scanProject'
@@ -72,7 +88,8 @@ import {
 /* Agent 编辑页的全部状态和操作。AgentEdit.vue 创建并 provide，各配置分区组件 inject 使用。 */
 
 export type AgentPageSection = 'overview' | 'config' | 'versions' | 'embed'
-export type AgentConfigSection = 'basic' | 'decision' | 'workflows' | 'knowledge' | 'remote' | 'skills' | 'memory'
+const validConfigSections = ['basic', 'decision', 'business', 'workflows', 'skills', 'knowledge', 'remote', 'sandbox', 'executor', 'memory', 'middleware', 'suggestions'] as const
+export type AgentConfigSection = typeof validConfigSections[number]
 export interface SkillPickerRow {
   rowKey: string
   skill: AgentSkillSummary
@@ -116,12 +133,16 @@ export function useAgentEditor() {
       ? 'versions'
       : route.query.tab === 'embed'
         ? 'embed'
-        : 'overview'
+        : 'config'
   const activeSection = ref<AgentPageSection>(isNew ? 'config' : initialSection)
-  const activeConfigSection = ref<AgentConfigSection>('basic')
+  const queryConfigSection = typeof route.query.section === 'string' && validConfigSections.includes(route.query.section as AgentConfigSection)
+    ? (route.query.section as AgentConfigSection)
+    : 'decision'
+  const activeConfigSection = ref<AgentConfigSection>(queryConfigSection === 'basic' ? 'decision' : queryConfigSection)
+  const basicDialog = ref<'edit' | 'save' | 'publish' | null>(null)
 
   const formRef = ref<FormInstance>()
-  const pageLoading = ref(false)
+  const pageLoading = ref(true)
   const saving = ref(false)
   const publishing = ref(false)
   const publishingLatestWorkflows = ref(false)
@@ -191,7 +212,80 @@ export function useAgentEditor() {
   const codeDefined = computed(() => sourceDefinition.value !== null)
   const sdkReadinessRefresh = ref(0)
   const createdAgentId = ref<string | null>(null)
-  const entryConfigText = ref('{}')
+  const slugEditable = computed(() => isNew && !createdAgentId.value)
+  const entryConfigText = ref(isNew ? JSON.stringify({ businessDiscovery: newBusinessDiscovery }, null, 2) : '{}')
+  const middlewareForm = reactive<AgentMiddlewareForm>(createEmptyMiddlewareForm())
+  const handoffAgents = ref<AgentHandoffItem[]>([])
+  const sameProjectAgents = ref<Agent[]>([])
+  const sameProjectAgentsLoading = ref(false)
+  let sameProjectAgentsReqSeq = 0
+  let knowledgeOptionsReqSeq = 0
+  let a2aDetailReqSeq = 0
+  let skillPickerReqSeq = 0
+  let configVersionsReqSeq = 0
+  const handoffDraft = reactive<{ agentCode: string; description: string }>({
+    agentCode: '',
+    description: '',
+  })
+
+  function syncAgentP1ToEntryConfig() {
+    entryConfigText.value = mergeAgentP1Config(entryConfigText.value, middlewareForm, handoffAgents.value)
+  }
+
+  async function loadSameProjectAgents() {
+    const projectCode = form.projectCode
+    if (!projectCode) {
+      sameProjectAgentsReqSeq += 1
+      sameProjectAgents.value = []
+      sameProjectAgentsLoading.value = false
+      return
+    }
+    const seq = ++sameProjectAgentsReqSeq
+    sameProjectAgentsLoading.value = true
+    try {
+      const { data } = await listAgents({ projectCode })
+      if (seq !== sameProjectAgentsReqSeq || form.projectCode !== projectCode) return
+      const rows = Array.isArray(data) ? data : []
+      sameProjectAgents.value = rows.filter(
+        (item) => item.id !== agentId && item.id !== createdAgentId.value && item.enabled !== false,
+      )
+    } catch {
+      if (seq !== sameProjectAgentsReqSeq || form.projectCode !== projectCode) return
+      sameProjectAgents.value = []
+    } finally {
+      if (seq === sameProjectAgentsReqSeq) {
+        sameProjectAgentsLoading.value = false
+      }
+    }
+  }
+
+  function addSameProjectHandoff() {
+    const code = handoffDraft.agentCode.trim()
+    if (!code) return
+    if (handoffAgents.value.some((item) => item.agentCode === code)) {
+      ElMessage.warning(`同项目移交目标 ${code} 已存在`)
+      return
+    }
+    if (handoffAgents.value.length >= 16) {
+      ElMessage.warning('最多可添加 16 个同项目移交目标')
+      return
+    }
+    const matched = sameProjectAgents.value.find(
+      (item) => item.sourceCode === code || item.keySlug === code || item.id === code,
+    )
+    handoffAgents.value.push({
+      agentCode: code,
+      description: handoffDraft.description.trim() || matched?.description || '',
+    })
+    handoffDraft.agentCode = ''
+    handoffDraft.description = ''
+    syncAgentP1ToEntryConfig()
+  }
+
+  function removeSameProjectHandoff(index: number) {
+    handoffAgents.value.splice(index, 1)
+    syncAgentP1ToEntryConfig()
+  }
   const sourceDependencies = computed<{ workflows: string[]; executor?: string }>(() => {
     if (!codeDefined.value) return { workflows: [] }
     try {
@@ -227,6 +321,8 @@ export function useAgentEditor() {
     set: (enabled: boolean) => { supervisor.toolCatalogMode = enabled ? 'PROJECT_CAPABILITIES' : 'ALLOW_LIST' },
   })
 
+  const businessSummary = computed(() => summarizeBusinessDiscovery(useProjectCapabilities.value, entryConfigText.value))
+
   const DEFAULT_MEMORY_POLICY: AgentMemoryPolicy = {
     sessionMemoryEnabled: true,
     sessionMemoryWindow: 40,
@@ -238,6 +334,129 @@ export function useAgentEditor() {
     const personal = memoryPolicy.personalMemoryRead || memoryPolicy.personalMemoryWrite !== 'OFF'
     if (personal) return '个人'
     return memoryPolicy.sessionMemoryEnabled ? '会话' : '关'
+  })
+
+  const DEFAULT_SANDBOX_CONFIG: AgentSandboxConfig = {
+    enabled: false,
+    environmentId: '',
+    python: false,
+    javascript: false,
+    readFiles: false,
+    writeFiles: false,
+    reuseFiles: false,
+  }
+  const sandboxConfig = reactive<AgentSandboxConfig>({ ...DEFAULT_SANDBOX_CONFIG })
+  const {
+    options: sandboxOptions,
+    loading: sandboxOptionsLoading,
+    errorMessage: sandboxOptionsError,
+    isPlatformAdmin: isSandboxPlatformAdmin,
+    canSelect: canSelectSandboxEnv,
+    canApprove: canApproveSkillScripts,
+    canGenerate: canGenerateDynamicCode,
+    reload: reloadSandboxOptions,
+  } = useSandboxOptions()
+
+  const boundSkillVersionMap = ref<Record<number, AgentSkillVersion>>({})
+  const loadingSkillContractIds = new Set<number>()
+
+  async function ensureBoundSkillContractLoaded(skillId: number) {
+    if (!skillId || loadingSkillContractIds.has(skillId)) return
+    loadingSkillContractIds.add(skillId)
+    try {
+      const res = await getAgentSkill(skillId)
+      const versions = res.data?.versions ?? []
+      if (versions.length > 0) {
+        const nextMap = { ...boundSkillVersionMap.value }
+        for (const ver of versions) {
+          nextMap[ver.id] = ver
+        }
+        boundSkillVersionMap.value = nextMap
+      }
+    } catch {
+      // Best-effort contract enrichment; backend still performs authoritative verification.
+    } finally {
+      loadingSkillContractIds.delete(skillId)
+    }
+  }
+
+  watch(
+    () => skillBindings.value.map(item => `${item.skillId}:${item.skillVersionId}:${item.hasScripts}:${item.scriptPolicy}`),
+    () => {
+      for (const binding of skillBindings.value) {
+        if (!binding.skillId || !binding.skillVersionId) continue
+        if (!binding.hasScripts && binding.scriptPolicy !== 'SANDBOX_REVIEWED') continue
+        if (boundSkillVersionMap.value[binding.skillVersionId]) continue
+        void ensureBoundSkillContractLoaded(binding.skillId)
+      }
+    },
+    { immediate: true },
+  )
+
+  function boundSkillSandboxInfo(binding: Pick<AgentSkillBindingConfig, 'skillVersionId' | 'hasScripts'>): ParsedSkillSandboxInfo {
+    const version = boundSkillVersionMap.value[binding.skillVersionId]
+    return parseSkillSandboxContract(version ?? { hasScripts: Boolean(binding.hasScripts), packageManifest: null })
+  }
+
+  const activeReviewedSkillBindings = computed(() => (
+    skillBindings.value.filter(item => item.enabled !== false && item.scriptPolicy === 'SANDBOX_REVIEWED')
+  ))
+
+  const sandboxExecutionActive = computed(() => (
+    Boolean(sandboxConfig.enabled)
+  ))
+
+  const sandboxRequiresDynamicCode = computed(() => (
+    Boolean(sandboxConfig.enabled && (sandboxConfig.python || sandboxConfig.javascript))
+  ))
+
+  const sandboxRequiredLanguages = computed(() => {
+    const langs = new Set<string>()
+    if (sandboxConfig.enabled && sandboxConfig.python) langs.add('python')
+    if (sandboxConfig.enabled && sandboxConfig.javascript) langs.add('node')
+    for (const binding of activeReviewedSkillBindings.value) {
+      const info = boundSkillSandboxInfo(binding)
+      for (const rt of info.inferredRuntimes) {
+        langs.add(rt)
+      }
+    }
+    return [...langs]
+  })
+
+  const sandboxRequiredComponents = computed(() => {
+    const comps = new Set<string>()
+    for (const binding of activeReviewedSkillBindings.value) {
+      const info = boundSkillSandboxInfo(binding)
+      for (const req of info.required) {
+        comps.add(req)
+      }
+    }
+    return [...comps]
+  })
+
+  const sandboxSkillIdentities = computed(() => (
+    activeReviewedSkillBindings.value
+      .map(item => (item.publisher && item.name ? `${item.publisher}/${item.name}` : ''))
+      .filter(Boolean)
+  ))
+
+  const sandboxEvaluation = computed(() => evaluateSandboxSelection({
+    options: sandboxOptions.value,
+    loading: sandboxOptionsLoading.value,
+    loadError: sandboxOptionsError.value,
+    environmentId: sandboxConfig.environmentId,
+    executionEnabled: sandboxExecutionActive.value,
+    requiredLanguages: sandboxRequiredLanguages.value,
+    requiredComponents: sandboxRequiredComponents.value,
+    skillIdentities: sandboxSkillIdentities.value,
+    requiresDynamicCode: sandboxRequiresDynamicCode.value,
+  }))
+
+  const sandboxSummaryLabel = computed(() => {
+    if (!sandboxExecutionActive.value) return '关'
+    if (sandboxEvaluation.value.blocking) return '异常'
+    if (sandboxRequiresDynamicCode.value) return '代码'
+    return '已开'
   })
 
   const totalTimeoutSeconds = computed({
@@ -252,22 +471,18 @@ export function useAgentEditor() {
     get: () => Math.round(supervisor.pageBridgeTimeoutMs / 1000),
     set: (value: number) => { supervisor.pageBridgeTimeoutMs = value * 1000 },
   })
-  const writableScanProjects = computed(() => scanProjects.value.filter((project) => (
-    hasPlatformResourcePermission(
+  function canWriteProject(projectCode?: string | null) {
+    return hasPlatformResourcePermission(
       platformSessionUser.value?.permissionGrants,
       PLATFORM_PERMISSION_AGENT_WRITE,
       'PROJECT',
       null,
-      project.projectCode,
+      projectCode,
     )
-  )))
-  const canWriteAgent = computed(() => !codeDefined.value && hasPlatformResourcePermission(
-    platformSessionUser.value?.permissionGrants,
-    PLATFORM_PERMISSION_AGENT_WRITE,
-    'PROJECT',
-    null,
-    form.projectCode,
-  ))
+  }
+  const writableScanProjects = computed(() => scanProjects.value.filter(project => canWriteProject(project.projectCode)))
+  const canWriteGlobalAgent = computed(() => canWriteProject(null))
+  const canWriteAgent = computed(() => !codeDefined.value && canWriteProject(form.projectCode))
   const canDebugAgent = computed(() => hasPlatformResourcePermission(
     platformSessionUser.value?.permissionGrants,
     PLATFORM_PERMISSION_AGENT_DEBUG,
@@ -294,14 +509,6 @@ export function useAgentEditor() {
     const permissions = platformSessionUser.value?.permissions || []
     return permissions.includes('*') || permissions.includes('skill:bind')
   })
-  const systemPromptPreviewHasContent = computed(() => Boolean((supervisor.systemPrompt || '').trim()))
-  const systemPromptPreview = computed(() => {
-    const text = (supervisor.systemPrompt || '').replace(/\s+/g, ' ').trim()
-    return text
-      ? `已填写工作要求（${text.length} 字），点击查看或修改`
-      : '点击填写工作要求，说明职责、判断规则和回答边界'
-  })
-
   function openSystemPromptEditor() {
     systemPromptDraft.value = supervisor.systemPrompt || ''
     systemPromptDialogVisible.value = true
@@ -313,7 +520,7 @@ export function useAgentEditor() {
   }
   const isDevelopmentPolicy = computed(() => supervisor.policyProfile === 'DEV_ALLOW_ALL')
   function openPolicySettings() {
-    activeSection.value = 'config'
+    showConfigSection('decision')
     advancedSettingsVisible.value = true
   }
   const policyProfileHint = computed(() => supervisor.policyProfile === 'DEV_ALLOW_ALL'
@@ -339,8 +546,8 @@ export function useAgentEditor() {
   })
 
   const rules: FormRules = {
-    name: [{ required: true, message: '请输入智能体名称', trigger: 'blur' }],
-    keySlug: [{ required: true, message: '请输入唯一标识', trigger: 'blur' }],
+    name: [{ required: true, whitespace: true, message: '请输入智能体名称', trigger: 'blur' }],
+    keySlug: [{ required: true, whitespace: true, message: '请输入唯一标识', trigger: 'blur' }],
   }
 
   const activeConfig = computed(() => configVersions.value.find((item) => item.status === 'ACTIVE') || null)
@@ -382,7 +589,7 @@ export function useAgentEditor() {
       const { data } = await publishLatestAgentWorkflowVersions(agentId, expected, 'admin-ui', { errorFeedback: 'local' })
       const hadDraft = Boolean(draftConfig.value)
       await refreshConfigVersions()
-      if (!hadDraft && data.published) await loadAgentConfig()
+      if (!hadDraft && data.published && !hasChanges.value) await loadAgentConfig()
       ElMessage.success(data.published
         ? `已发布配置 v${data.config.versionNo}，开始使用最新 Workflow 版本`
         : '线上配置已在使用最新 Workflow 版本')
@@ -406,6 +613,10 @@ export function useAgentEditor() {
   })
   function showConfigSection(section: AgentConfigSection) {
     activeSection.value = 'config'
+    if (section === 'basic') {
+      basicDialog.value = 'edit'
+      return
+    }
     activeConfigSection.value = section
   }
 
@@ -664,6 +875,7 @@ export function useAgentEditor() {
   const knowledgePickerVisible = ref(false)
   const knowledgeOptions = ref<KnowledgeBase[]>([])
   const knowledgeOptionsLoading = ref(false)
+  const knowledgeLoadError = ref('')
   const knowledgeAddingCode = ref('')
 
   function isKnowledgeQaTool(row: AgentWorkflowToolConfig) {
@@ -688,17 +900,28 @@ export function useAgentEditor() {
     return workflowTools.value.some((row) => row.workflowKeySlug === slug)
   }
 
-  async function openKnowledgePicker() {
-    knowledgePickerVisible.value = true
+  async function loadKnowledgeOptions() {
+    const seq = ++knowledgeOptionsReqSeq
     knowledgeOptionsLoading.value = true
+    knowledgeLoadError.value = ''
     try {
       const { data } = await getKnowledgeList()
+      if (seq !== knowledgeOptionsReqSeq) return
       knowledgeOptions.value = Array.isArray(data) ? data : []
     } catch {
+      if (seq !== knowledgeOptionsReqSeq) return
       knowledgeOptions.value = []
+      knowledgeLoadError.value = '知识库列表加载失败，请稍后重试。'
     } finally {
-      knowledgeOptionsLoading.value = false
+      if (seq === knowledgeOptionsReqSeq) {
+        knowledgeOptionsLoading.value = false
+      }
     }
+  }
+
+  async function openKnowledgePicker() {
+    knowledgePickerVisible.value = true
+    await loadKnowledgeOptions()
   }
 
   /** 准备好知识问答 Workflow 后只加入草稿，保存草稿、调试后再随 Agent 一起发布。 */
@@ -806,6 +1029,7 @@ export function useAgentEditor() {
       localAgentPrincipals.value = (principalResult.data?.items ?? []).filter((principal) =>
         principal.principalType === 'LOCAL_AGENT' && principal.attributes?.runtimeAgentId === agentId,
       )
+      a2aDetailReqSeq += 1
       selectedRemoteAgentDetail.value = null
       Object.assign(a2aBindingForm, {
         principalId: localAgentPrincipals.value[0]?.id ?? 0,
@@ -826,15 +1050,26 @@ export function useAgentEditor() {
     }
   }
 
-  async function handleA2aRemoteAgentChanged(remoteAgentId: number) {
+  async function handleA2aRemoteAgentChanged(remoteAgentId?: number) {
+    const seq = ++a2aDetailReqSeq
     selectedRemoteAgentDetail.value = null
     a2aBindingForm.remoteAgentRevisionId = 0
     a2aBindingForm.allowedSkillIds = []
+    a2aBindingForm.toolName = ''
+    a2aBindingForm.permissionKey = ''
+    if (!remoteAgentId) {
+      a2aBindingLoading.value = false
+      return
+    }
     const remote = trustedRemoteAgents.value.find((item) => item.id === remoteAgentId)
-    if (!remote?.currentRevisionId) return
+    if (!remote?.currentRevisionId) {
+      a2aBindingLoading.value = false
+      return
+    }
     a2aBindingLoading.value = true
     try {
       const { data } = await getA2aRemoteAgent(remoteAgentId)
+      if (seq !== a2aDetailReqSeq || a2aBindingForm.remoteAgentId !== remoteAgentId) return
       selectedRemoteAgentDetail.value = data
       const revision = data.revisions.find((item) => item.id === remote.currentRevisionId
         && item.reviewStatus === 'APPROVED')
@@ -844,9 +1079,12 @@ export function useAgentEditor() {
       a2aBindingForm.toolName = safeA2aToolName(remote.remoteAgentKey)
       a2aBindingForm.permissionKey = `a2a:remote-agent:${remote.remoteAgentKey}:invoke`
     } catch {
+      if (seq !== a2aDetailReqSeq || a2aBindingForm.remoteAgentId !== remoteAgentId) return
       ElMessage.error('加载外部 Agent 可用版本失败')
     } finally {
-      a2aBindingLoading.value = false
+      if (seq === a2aDetailReqSeq) {
+        a2aBindingLoading.value = false
+      }
     }
   }
 
@@ -902,22 +1140,29 @@ export function useAgentEditor() {
   }
 
   async function loadSkillPicker() {
+    const seq = ++skillPickerReqSeq
+    const search = skillPickerKeyword.value.trim() || undefined
+    const agentProjectCode = form.projectCode || projectCodeById(form.projectId) || undefined
     skillPickerLoading.value = true
     try {
       const { data } = await listBindableAgentSkillVersions({
-        search: skillPickerKeyword.value.trim() || undefined,
-        agentProjectCode: form.projectCode || projectCodeById(form.projectId) || undefined,
+        search,
+        agentProjectCode,
       })
+      if (seq !== skillPickerReqSeq) return
       skillPickerRows.value = (Array.isArray(data) ? data : []).map(({ skill, version }) => ({
         rowKey: `${skill.id}:${version.id}`,
         skill,
         version,
       }))
     } catch {
+      if (seq !== skillPickerReqSeq) return
       skillPickerRows.value = []
       ElMessage.error('加载可添加的 Skill 失败')
     } finally {
-      skillPickerLoading.value = false
+      if (seq === skillPickerReqSeq) {
+        skillPickerLoading.value = false
+      }
     }
   }
 
@@ -939,6 +1184,11 @@ export function useAgentEditor() {
     if (!canChooseSkillRow(row)) return
     const replaceIndex = skillReplaceTargetIndex.value
     const previous = replaceIndex == null ? null : skillBindings.value[replaceIndex]
+    const wasReviewed = previous?.scriptPolicy === 'SANDBOX_REVIEWED' && previous.skillVersionId !== row.version.id
+    boundSkillVersionMap.value = {
+      ...boundSkillVersionMap.value,
+      [row.version.id]: row.version,
+    }
     const next: AgentSkillBindingConfig = {
       skillId: row.skill.id,
       skillVersionId: row.version.id,
@@ -962,7 +1212,42 @@ export function useAgentEditor() {
       skillBindings.value = bindings
     }
     skillPickerVisible.value = false
-    ElMessage.success(replaceIndex == null ? 'Skill 已添加到当前草稿' : 'Skill 版本已更换')
+    if (wasReviewed) {
+      ElMessage.warning('Skill 版本已更换，脚本执行策略已重置为暂不执行，请核对新版本后重新授权')
+    } else {
+      ElMessage.success(replaceIndex == null ? 'Skill 已添加到当前草稿' : 'Skill 版本已更换')
+    }
+  }
+
+  function toggleSkillScriptPolicy(binding: AgentSkillBindingConfig, approved: boolean) {
+    if (!binding.hasScripts) return
+    if (!canWriteAgent.value || !canApproveSkillScripts.value) {
+      ElMessage.warning('需要当前项目 Agent 写权限与全局 skill:script:approve 权限才能修改脚本执行策略')
+      return
+    }
+    binding.scriptPolicy = approved ? 'SANDBOX_REVIEWED' : 'DENY'
+    if (approved && !sandboxConfig.enabled) {
+      sandboxConfig.enabled = true
+    }
+  }
+
+  function openSkillDetail(binding: Pick<AgentSkillBindingConfig, 'skillId' | 'skillVersionId'>) {
+    if (!binding.skillId) return
+    router.push({
+      path: `/skills/${binding.skillId}`,
+      query: binding.skillVersionId ? { versionId: String(binding.skillVersionId) } : undefined,
+    })
+  }
+
+  function openSandboxRecords() {
+    const slugOrId = form.keySlug?.trim() || (!isNew ? agentId : '')
+    router.push({
+      path: '/sandbox',
+      query: {
+        tab: 'tasks',
+        ...(slugOrId ? { keyword: `agent/${slugOrId}` } : {}),
+      },
+    })
   }
 
   function handleSkillRequiredChange(binding: AgentSkillBindingConfig) {
@@ -1000,6 +1285,10 @@ export function useAgentEditor() {
 
   function buildConfigDraft(): AgentConfigDraft {
     validateJson(entryConfigText.value, '扩展配置')
+    const executor = JSON.parse(entryConfigText.value.trim() || '{}')?.managedExecutor
+    if (executor?.enabled === true && executor.executorProvider === '') {
+      throw new Error('请在任务委派中选择托管执行器，或选择禁用委派')
+    }
     const toolNames = new Set<string>()
     for (const tool of workflowTools.value) {
       if (!tool.riskLevel) throw new Error(`请确认 Workflow“${tool.workflowName || tool.workflowId}”的操作类型`)
@@ -1019,6 +1308,9 @@ export function useAgentEditor() {
       toolNames.add(binding.toolName)
       if (!binding.allowedSkillIds.length) throw new Error(`${binding.toolName} 至少需要选择一项可委派任务`)
     }
+    if (sandboxExecutionActive.value && sandboxEvaluation.value.blocking) {
+      throw new Error(`沙箱运行要求未满足：${sandboxEvaluation.value.title}（${sandboxEvaluation.value.detail}）`)
+    }
     return {
       runtimeType: 'AGENTSCOPE',
       systemPrompt: supervisor.systemPrompt || null,
@@ -1033,7 +1325,16 @@ export function useAgentEditor() {
       policyProfile: supervisor.policyProfile,
       toolCatalogMode: supervisor.toolCatalogMode,
       memory: { ...memoryPolicy },
-      configJson: entryConfigText.value.trim() || null,
+      sandbox: {
+        enabled: Boolean(sandboxConfig.enabled),
+        environmentId: String(sandboxConfig.environmentId ?? '').trim(),
+        python: Boolean(sandboxConfig.enabled && sandboxConfig.python),
+        javascript: Boolean(sandboxConfig.enabled && sandboxConfig.javascript),
+        readFiles: Boolean(sandboxConfig.enabled && sandboxConfig.readFiles),
+        writeFiles: Boolean(sandboxConfig.enabled && sandboxConfig.writeFiles),
+        reuseFiles: Boolean(sandboxConfig.enabled && sandboxConfig.reuseFiles),
+      },
+      configJson: mergeAgentP1Config(entryConfigText.value, middlewareForm, handoffAgents.value).trim() || null,
       tools: workflowTools.value.map((tool, priority) => ({ ...tool, priority })),
       remoteAgents: remoteAgentBindings.value.map((binding, priority) => ({
         principalId: binding.principalId,
@@ -1052,7 +1353,7 @@ export function useAgentEditor() {
         skillId: binding.skillId,
         skillVersionId: binding.skillVersionId,
         activationMode: binding.activationMode || 'MODEL_SELECTED',
-        scriptPolicy: 'DENY',
+        scriptPolicy: binding.scriptPolicy === 'SANDBOX_REVIEWED' ? 'SANDBOX_REVIEWED' : 'DENY',
         required: Boolean(binding.required),
         enabled: binding.enabled !== false,
         priority,
@@ -1064,27 +1365,40 @@ export function useAgentEditor() {
     form.projectCode = projectCodeById(projectId)
   }
 
+  const snapshot = computed(() => JSON.stringify([
+    form, supervisor, workflowTools.value, skillBindings.value, remoteAgentBindings.value,
+    entryConfigText.value, middlewareForm, handoffAgents.value, memoryPolicy, sandboxConfig,
+  ]))
+  const baseline = ref<string>()
+  const hasChanges = computed(() => baseline.value !== undefined && baseline.value !== snapshot.value)
+  const debugRevision = ref(0)
+  function markSaved(value = snapshot.value) {
+    baseline.value = value
+    debugRevision.value++
+  }
+
   function handleSave() {
     return saveDraft()
   }
 
-  /** 调试跑的是草稿，所以配置页的「调试」先保存草稿再打开调试页。 */
-  async function handleSaveAndDebug() {
-    if (await saveDraft({ keepSection: true })) openDebug()
+  function requireIdentity(action: 'save' | 'publish') {
+    if (form.name.trim() && form.keySlug.trim()) return true
+    basicDialog.value = action
+    return false
   }
 
-  async function saveDraft(options: { keepSection?: boolean } = {}): Promise<boolean> {
+  async function saveDraft(): Promise<boolean> {
+    if (saving.value || !requireIdentity('save')) return false
     if (!canWriteAgent.value) {
       ElMessage.warning('当前账号没有该项目的 Agent 写权限')
       return false
     }
-    const valid = await formRef.value?.validate().catch(() => false)
-    if (!valid) return false
     saving.value = true
     let identitySaved = false
     try {
       const payload = buildPayload()
       const changes = buildConfigDraft()
+      const submitted = snapshot.value
       if (isNew) {
         if (!createdAgentId.value) {
           const { data } = await createAgent(payload)
@@ -1099,8 +1413,10 @@ export function useAgentEditor() {
         if (!data.base) throw new Error('配置保存结果无效，请重新打开 Agent 核对。')
         draftRevision.value = data.revision
         currentConfig.value = data.base
+        markSaved(submitted)
         ElMessage.success('Agent 已创建，配置已保存为草稿')
-        await router.push('/agent')
+        const section = activeConfigSection.value === 'decision' ? '' : `?section=${activeConfigSection.value}`
+        await router.replace(`/agent/${createdAgentId.value}/edit${section}`)
       } else {
         if (!draftRevision.value) throw new Error('尚未读取当前草稿，请重新加载后再保存。')
         await updateAgent(agentId, payload)
@@ -1110,7 +1426,7 @@ export function useAgentEditor() {
         draftRevision.value = data.revision
         currentConfig.value = data.base
         try { await refreshConfigVersions() } catch { ElMessage.warning('草稿已保存，但版本列表刷新失败。') }
-        if (!options.keepSection) activeSection.value = 'overview'
+        markSaved(submitted)
         ElMessage.success(`配置草稿 v${data.base.versionNo} 已保存，线上版本未改变`)
       }
       return true
@@ -1133,7 +1449,7 @@ export function useAgentEditor() {
   async function handlePublish() {
     if (!canPublishAgent.value) return
     if (isNew || publishing.value) return
-    if (!codeDefined.value && !await formRef.value?.validate().catch(() => false)) return
+    if (!codeDefined.value && !requireIdentity('publish')) return
     const reviewedDraft = draftConfig.value
     let reviewedRevision = draftRevision.value
     publishing.value = true
@@ -1164,7 +1480,7 @@ export function useAgentEditor() {
       try { await loadAgentConfig() } catch { ElMessage.warning('配置已发布，但编辑器刷新失败，请重新加载。') }
       sdkReadinessRefresh.value++
       void refreshWorkflowFreshness()
-      activeSection.value = 'overview'
+      activeSection.value = codeDefined.value ? 'overview' : 'config'
       ElMessage.success(`Agent 配置 v${active.versionNo} 已发布`)
     } catch (error) {
       if (error !== 'cancel' && error !== 'close') {
@@ -1218,7 +1534,9 @@ export function useAgentEditor() {
 
   async function refreshConfigVersions() {
     if (isNew) return
+    const seq = ++configVersionsReqSeq
     const { data } = await listAgentConfigVersions(agentId)
+    if (seq !== configVersionsReqSeq) return
     configVersions.value = Array.isArray(data) ? data : []
   }
 
@@ -1239,6 +1557,9 @@ export function useAgentEditor() {
     })
     Object.assign(memoryPolicy, { ...DEFAULT_MEMORY_POLICY, ...(config.memory || {}) })
     entryConfigText.value = config.configJson || '{}'
+    const parsedP1 = parseAgentP1Config(entryConfigText.value)
+    Object.assign(middlewareForm, parsedP1.middleware)
+    handoffAgents.value = parsedP1.handoffAgents
     workflowTools.value = (config.tools || []).map((tool, priority) => ({ ...tool, priority }))
     remoteAgentBindings.value = (config.remoteAgents || []).map((binding, priority) => ({
       ...binding,
@@ -1249,18 +1570,42 @@ export function useAgentEditor() {
     skillBindings.value = (config.skills || []).map((binding, priority) => ({
       ...binding,
       activationMode: binding.activationMode || 'MODEL_SELECTED',
-      scriptPolicy: 'DENY',
+      scriptPolicy: binding.scriptPolicy === 'SANDBOX_REVIEWED' ? 'SANDBOX_REVIEWED' : 'DENY',
       required: Boolean(binding.required),
       enabled: binding.enabled !== false,
       priority,
     }))
+    const hasLegacyReviewedSkill = skillBindings.value.some(
+      binding => binding.scriptPolicy === 'SANDBOX_REVIEWED',
+    )
+    if (config.sandbox) {
+      Object.assign(sandboxConfig, {
+        enabled: Boolean(config.sandbox.enabled),
+        environmentId: String(config.sandbox.environmentId ?? '').trim(),
+        python: Boolean(config.sandbox.python),
+        javascript: Boolean(config.sandbox.javascript),
+        readFiles: Boolean(config.sandbox.readFiles),
+        writeFiles: Boolean(config.sandbox.writeFiles),
+        reuseFiles: Boolean(config.sandbox.reuseFiles),
+      })
+    } else {
+      Object.assign(sandboxConfig, {
+        enabled: hasLegacyReviewedSkill,
+        environmentId: '',
+        python: false,
+        javascript: false,
+        readFiles: hasLegacyReviewedSkill,
+        writeFiles: hasLegacyReviewedSkill,
+        reuseFiles: hasLegacyReviewedSkill,
+      })
+    }
   }
 
   async function handleCopyVersion(config: AgentConfigVersion) {
     if (!canWriteAgent.value) return
     try {
       await ElMessageBox.confirm(
-        `将 v${config.versionNo} 复制为新的可编辑草稿；现有草稿会被替换。确认继续？`,
+        `将 v${config.versionNo} 复制为新的可编辑草稿；现有草稿和未保存的配置会被替换。确认继续？`,
         '复制配置版本',
         { type: 'warning' },
       )
@@ -1269,6 +1614,7 @@ export function useAgentEditor() {
       if (!data.base) throw new Error('草稿复制结果无效，请重新加载后核对。')
       draftRevision.value = data.revision
       loadConfigToForm(data.base)
+      markSaved()
       try { await refreshConfigVersions() } catch { ElMessage.warning('草稿已复制，但版本列表刷新失败。') }
       activeSection.value = 'config'
       activeConfigSection.value = 'decision'
@@ -1311,6 +1657,9 @@ export function useAgentEditor() {
     try {
       const { data } = await getAgent(agentId)
       entryToForm(data)
+      if (codeDefined.value || (!canWriteAgent.value && !route.query.tab && !route.query.section)) {
+        if (activeSection.value === 'config') activeSection.value = 'overview'
+      }
       await loadAgentConfig()
     } catch {
       ElMessage.error('加载 Agent 失败')
@@ -1327,8 +1676,8 @@ export function useAgentEditor() {
     draftRevision.value = context.revision
     const config = context.base
       || configVersions.value[0]
-    if (!config) return
-    loadConfigToForm(config)
+    if (config) loadConfigToForm(config)
+    markSaved()
   }
 
   async function loadScanProjects() {
@@ -1372,12 +1721,23 @@ export function useAgentEditor() {
   }
 
   onMounted(async () => {
-    await Promise.all([loadScanProjects(), loadModelInstances()])
-    await loadAgent()
+    try {
+      await Promise.all([loadScanProjects(), loadModelInstances()])
+      await loadAgent()
+      if (isNew) markSaved()
+      if (queryConfigSection === 'basic' && !codeDefined.value) showConfigSection('basic')
+    } finally {
+      pageLoading.value = false
+    }
   })
 
   onUnmounted(() => {
     workflowSelectionRequest++
+    sameProjectAgentsReqSeq++
+    knowledgeOptionsReqSeq++
+    a2aDetailReqSeq++
+    skillPickerReqSeq++
+    configVersionsReqSeq++
     if (workflowPickerSearchTimer) clearTimeout(workflowPickerSearchTimer)
   })
 
@@ -1394,12 +1754,15 @@ export function useAgentEditor() {
     knowledgePickerVisible,
     knowledgeOptions,
     knowledgeOptionsLoading,
+    knowledgeLoadError,
     knowledgeAddingCode,
     knowledgeTools,
     generalWorkflowEntries,
     useProjectCapabilities,
+    businessSummary,
     knowledgeToolLabel,
     knowledgeOptionAttached,
+    loadKnowledgeOptions,
     openKnowledgePicker,
     addKnowledgeBase,
     removeWorkflowToolById,
@@ -1423,6 +1786,8 @@ export function useAgentEditor() {
     activeSection,
     activeConfigSection,
     formRef,
+    basicDialog,
+    slugEditable,
     pageLoading,
     saving,
     publishing,
@@ -1459,10 +1824,32 @@ export function useAgentEditor() {
     supervisor,
     memoryPolicy,
     memorySummaryLabel,
+    sandboxConfig,
+    sandboxOptions,
+    sandboxOptionsLoading,
+    sandboxOptionsError,
+    isSandboxPlatformAdmin,
+    canSelectSandboxEnv,
+    canApproveSkillScripts,
+    canGenerateDynamicCode,
+    reloadSandboxOptions,
+    boundSkillSandboxInfo,
+    activeReviewedSkillBindings,
+    sandboxExecutionActive,
+    sandboxRequiresDynamicCode,
+    sandboxRequiredLanguages,
+    sandboxRequiredComponents,
+    sandboxSkillIdentities,
+    sandboxEvaluation,
+    sandboxSummaryLabel,
+    toggleSkillScriptPolicy,
+    openSkillDetail,
+    openSandboxRecords,
     totalTimeoutSeconds,
     workflowTimeoutSeconds,
     pageBridgeTimeoutSeconds,
     writableScanProjects,
+    canWriteGlobalAgent,
     canWriteAgent,
     codeDefined,
     sdkReadinessRefresh,
@@ -1473,8 +1860,6 @@ export function useAgentEditor() {
     canReadEmbed,
     canManageEmbed,
     canBindSkills,
-    systemPromptPreviewHasContent,
-    systemPromptPreview,
     openSystemPromptEditor,
     applySystemPromptDraft,
     isDevelopmentPolicy,
@@ -1527,6 +1912,15 @@ export function useAgentEditor() {
     addA2aBinding,
     removeA2aBinding,
     moveA2aBinding,
+    middlewareForm,
+    handoffAgents,
+    sameProjectAgents,
+    sameProjectAgentsLoading,
+    handoffDraft,
+    syncAgentP1ToEntryConfig,
+    loadSameProjectAgents,
+    addSameProjectHandoff,
+    removeSameProjectHandoff,
     openSkillPicker,
     loadSkillPicker,
     canChooseSkillRow,
@@ -1538,8 +1932,9 @@ export function useAgentEditor() {
     validateJson,
     buildConfigDraft,
     handleProjectChange,
+    hasChanges,
+    debugRevision,
     handleSave,
-    handleSaveAndDebug,
     saveDraft,
     handlePublish,
     openDebug,

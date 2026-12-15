@@ -20,7 +20,12 @@ import com.enterprise.ai.runtime.agent.RuntimeAgentWorkflowFreshnessViews.Workfl
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowToolCatalogQuery;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowToolCatalogQuery.Entry;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowToolCatalogQuery.Reference;
+import com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract;
+import com.enterprise.ai.runtime.sandbox.SandboxConsumerService;
+import com.enterprise.ai.runtime.sandbox.SandboxSkillContract;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
+import com.enterprise.ai.runtime.prompt.RuntimePromptReferences;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -65,7 +70,57 @@ public class RuntimeAgentConfigService {
     private final RuntimeAgentMapper agentMapper;
     private final RuntimeWorkflowToolCatalogQuery workflowCatalog;
     private final ObjectMapper objectMapper;
+    private RuntimeControlCatalogClient promptCatalog;
+
+    @Autowired
+    void setPromptCatalog(RuntimeControlCatalogClient promptCatalog) {
+        this.promptCatalog = promptCatalog;
+    }
+
     private RuntimeAgentDraftRevision draftRevision;
+    private SandboxConsumerService sandboxConsumer;
+
+    @Autowired
+    void setSandboxConsumer(SandboxConsumerService sandboxConsumer) {
+        this.sandboxConsumer = sandboxConsumer;
+    }
+
+    void verifySandbox(RuntimeAgentConfigVersionEntity target) {
+        if (!StringUtils.hasText(target.getConfigJson())) return;
+        try {
+            var sandbox = objectMapper.readTree(target.getConfigJson()).path("sandbox");
+            if (!sandbox.path("enabled").asBoolean(false)) return;
+            if (sandboxConsumer == null) throw new IllegalStateException("沙箱服务不可用");
+            String env = sandbox.path("environmentId").asText("");
+            String source = "agent/" + target.getAgentId();
+            boolean python = sandbox.path("python").asBoolean(false);
+            boolean javascript = sandbox.path("javascript").asBoolean(false);
+            if (python) sandboxConsumer.verifyCode(source, env, "python");
+            if (javascript) sandboxConsumer.verifyCode(source, env, "node");
+            boolean reviewed = false;
+            for (var skill : skillBindingMapper.selectList(Wrappers.<RuntimeAgentSkillBindingEntity>lambdaQuery()
+                    .eq(RuntimeAgentSkillBindingEntity::getAgentConfigVersionId, target.getId())
+                    .eq(RuntimeAgentSkillBindingEntity::getAgentId, target.getAgentId()))) {
+                if (Boolean.FALSE.equals(skill.getEnabled()) || !"SANDBOX_REVIEWED".equals(skill.getScriptPolicy())) continue;
+                var requirements = SandboxSkillContract.parse(skill.getPackageManifestJson()).required();
+                var runtimes = new java.util.LinkedHashSet<String>();
+                for (var file : objectMapper.readTree(skill.getPackageManifestJson()).path("files")) {
+                    String path = file.path("path").asText("");
+                    if (!path.startsWith("scripts/") || !"SCRIPT".equals(file.path("kind").asText())) continue;
+                    var runtime = WorkflowSandboxNodeContract.resolveRuntimeForScriptPath(path);
+                    if (runtime != null) runtimes.add(runtime);
+                }
+                if (runtimes.isEmpty()) throw new IllegalArgumentException("Skill 未登记可执行脚本：" + skill.getStandardName());
+                for (var runtime : runtimes) {
+                    sandboxConsumer.verify(skill.getPublisher() + "/" + skill.getStandardName(), env, runtime, requirements);
+                }
+                reviewed = true;
+            }
+            if (!reviewed && !python && !javascript) sandboxConsumer.verify(source, env, null, List.of());
+        } catch (com.fasterxml.jackson.core.JsonProcessingException ex) {
+            throw new IllegalArgumentException("无法读取 Agent 沙箱配置或 Skill 清单", ex);
+        }
+    }
 
     @Autowired
     void setDraftRevision(RuntimeAgentDraftRevision draftRevision) {
@@ -464,12 +519,14 @@ public class RuntimeAgentConfigService {
             throw new IllegalArgumentException("only DRAFT Agent config can be published");
         }
         RuntimeAgentConfigValidator.validatePublishable(objectMapper, target);
+        new RuntimePromptReferences(promptCatalog).agent(agent.getProjectId(), target.getSystemPrompt());
         if ("SDK".equals(agent.getDefinitionAuthority())) {
             replaceTools(agent.getId(), target, sdkWorkflowTools(agent, target));
         }
         if (refreshAllWorkflowPins) pinWorkflowVersions(target, expectedWorkflowVersions);
         RuntimeAgentConfigValidator.validatePinnedApiRisk(toolMapper, workflowCatalog, target);
         RuntimeAgentConfigValidator.validateSkillBindings(objectMapper, skillBindingMapper, target, agent.getProjectCode());
+        verifySandbox(target);
         RuntimeAgentConfigValidator.validateRemoteAgentBindings(
                 objectMapper, remoteAgentBindingMapper, toolMapper, target);
         List<RuntimeAgentConfigVersionEntity> activeVersions = configMapper.selectList(

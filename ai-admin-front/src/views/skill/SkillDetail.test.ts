@@ -13,6 +13,7 @@ const listAgentSkillAgentBindingsMock = vi.fn()
 const updateAgentSkillMetadataMock = vi.fn()
 const approveAndPublishAgentSkillMock = vi.fn()
 const editAgentSkillVersionFileMock = vi.fn()
+const downloadAgentSkillPackageMock = vi.fn()
 const getScanProjectsMock = vi.fn()
 const getBusinessMethodsMock = vi.fn()
 const listHttpApisMock = vi.fn()
@@ -33,6 +34,7 @@ vi.mock('@/api/skill', async () => {
     updateAgentSkillMetadata: (...args: unknown[]) => updateAgentSkillMetadataMock(...args),
     approveAndPublishAgentSkill: (...args: unknown[]) => approveAndPublishAgentSkillMock(...args),
     editAgentSkillVersionFile: (...args: unknown[]) => editAgentSkillVersionFileMock(...args),
+    downloadAgentSkillPackage: (...args: unknown[]) => downloadAgentSkillPackageMock(...args),
   }
 })
 
@@ -120,7 +122,7 @@ function buildSkillDetail(overrides?: Partial<AgentSkillDetail>): AgentSkillDeta
 }
 
 describe('SkillDetail', () => {
-  it('renders SKILL.md prose, active Agent pinned bindings, and supports inline metadata edit', async () => {
+  it('renders SKILL.md prose, active Agent pinned bindings, top ZIP download button, and supports inline metadata edit', async () => {
     const detail = buildSkillDetail()
     getScanProjectsMock.mockResolvedValue({ data: [{ id: 1, name: 'ERP 系统', projectCode: 'erp' }] })
     getAgentSkillMock.mockResolvedValue({ data: detail })
@@ -152,6 +154,12 @@ describe('SkillDetail', () => {
     updateAgentSkillMetadataMock.mockResolvedValue({
       data: { ...detail.skill, displayName: '订单退款标准指引', description: '已更新简介' },
     })
+    downloadAgentSkillPackageMock.mockResolvedValue({
+      data: new Blob(['PK'], { type: 'application/zip' }),
+    })
+
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:skill-zip')
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
 
     wrapper = mount(SkillDetail, { global: { plugins: [ElementPlus] } })
     await flushPromises()
@@ -161,6 +169,17 @@ describe('SkillDetail', () => {
     expect(wrapper.text()).toContain('员工个人页与助手已开放下载')
     expect(wrapper.text()).toContain('客服退款助手')
     expect(wrapper.text()).toContain('去升至 v1.1.0')
+    expect(wrapper.text()).not.toContain('给外部 AI 工具安装')
+
+    const topDownloadBtn = wrapper.get('.skill-hero-actions').findAll('button').find(btn => btn.text().includes('下载 ZIP'))
+    expect(topDownloadBtn).toBeTruthy()
+    await topDownloadBtn!.trigger('click')
+    await flushPromises()
+    expect(downloadAgentSkillPackageMock).toHaveBeenCalledWith(11, 22)
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:skill-zip')
+    createObjectUrlSpy.mockRestore()
+    revokeObjectUrlSpy.mockRestore()
 
     const editMetaBtn = wrapper.findAll('button').find(btn => btn.text().includes('编辑名称与简介'))
     await editMetaBtn!.trigger('click')

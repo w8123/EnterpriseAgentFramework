@@ -40,14 +40,6 @@ public final class AgentSkillContracts {
             String operator) {
     }
 
-    public record DownloadLinkView(
-            String url,
-            String version,
-            boolean publicLink,
-            LocalDateTime expiresAt,
-            long ttlSeconds) {
-    }
-
     public record AuthorSkillCommand(
             String publisher,
             String name,
@@ -106,7 +98,31 @@ public final class AgentSkillContracts {
             LocalDateTime updatedAt,
             String latestVersion,
             String latestVersionStatus,
-            String defaultVersion) {
+            String defaultVersion,
+            Boolean hasScripts,
+            JsonNode packageManifest) {
+
+        public SkillSummary(
+                Long id,
+                String publisher,
+                String name,
+                String displayName,
+                String description,
+                String visibility,
+                Long ownerUserId,
+                String projectCode,
+                String status,
+                Long latestVersionId,
+                Long defaultVersionId,
+                long versionCount,
+                LocalDateTime updatedAt,
+                String latestVersion,
+                String latestVersionStatus,
+                String defaultVersion) {
+            this(id, publisher, name, displayName, description, visibility, ownerUserId, projectCode, status,
+                    latestVersionId, defaultVersionId, versionCount, updatedAt,
+                    latestVersion, latestVersionStatus, defaultVersion, null, null);
+        }
 
         public SkillSummary(
                 Long id,
@@ -121,7 +137,7 @@ public final class AgentSkillContracts {
                 long versionCount,
                 LocalDateTime updatedAt) {
             this(id, publisher, name, displayName, description, visibility, null, null, status,
-                    latestVersionId, defaultVersionId, versionCount, updatedAt, null, null, null);
+                    latestVersionId, defaultVersionId, versionCount, updatedAt, null, null, null, null, null);
         }
     }
 

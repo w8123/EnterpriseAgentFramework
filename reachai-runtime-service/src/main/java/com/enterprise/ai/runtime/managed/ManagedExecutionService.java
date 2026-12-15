@@ -42,7 +42,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class ManagedExecutionService {
 
-    private static final Set<String> SOURCE_TYPES = Set.of("AI_CODING_TASK", "AGENT_DELEGATION", "OPERATOR");
+    private static final Set<String> SOURCE_TYPES = Set.of("AI_CODING_TASK", "AGENT_DELEGATION", "WORKFLOW_NODE", "OPERATOR");
     private static final Set<String> ARTIFACT_TYPES = ManagedArtifactVerifier.REQUIRED_TYPES;
     private static final Set<String> REQUIRED_ARTIFACT_TYPES = ManagedArtifactVerifier.REQUIRED_TYPES;
 
@@ -76,7 +76,7 @@ public class ManagedExecutionService {
         String objective = requiredContent(request.objective(), "objective", properties.maxObjectiveCharacters());
         String objectiveSha256 = sha256(objective);
         String provider = enumValue(defaultText(request.executorProvider(), "CODEX"),
-                Set.of("CODEX"), "executorProvider");
+                Set.of("CODEX", "OPENCODE", "DEEPSEEK_HARNESS", "ANTIGRAVITY"), "executorProvider");
         String modelRef = optionalIdentifier(request.modelRef(), "modelRef", 128);
         String acceptanceProfile = identifier(
                 defaultText(request.acceptanceProfile(), "PROJECT_DEFAULT"), "acceptanceProfile", 128);
@@ -91,6 +91,9 @@ public class ManagedExecutionService {
             return new CreatedView(toView(replay));
         }
 
+        if (Set.of("DEEPSEEK_HARNESS", "ANTIGRAVITY").contains(provider) && !"ANALYZE_READONLY".equals(profile)) {
+            throw invalid("Headless executors require ANALYZE_READONLY");
+        }
         requireCreationEnabled();
         if (!properties.allowsProject(projectCode)) {
             throw new ManagedExecutionException(403, "MANAGED_EXECUTOR_PROJECT_NOT_ALLOWED",
@@ -99,6 +102,10 @@ public class ManagedExecutionService {
         if (!properties.allowsProfile(profile)) {
             throw new ManagedExecutionException(403, "MANAGED_EXECUTOR_PROFILE_NOT_ALLOWED",
                     "Managed Executor profile is not enabled");
+        }
+        if (!properties.allowsProvider(provider)) {
+            throw new ManagedExecutionException(403, "MANAGED_EXECUTOR_PROVIDER_NOT_ALLOWED",
+                    "Managed Executor provider is not enabled: " + provider);
         }
         if (executionMapper.countActive() >= properties.maxClusterConcurrency()) {
             throw new ManagedExecutionException(429, "MANAGED_EXECUTOR_CAPACITY_EXHAUSTED",
@@ -146,6 +153,7 @@ public class ManagedExecutionService {
                     acceptanceProfile, objectiveSha256, maxWallTime, approvalTimeout);
             return new CreatedView(toView(concurrent));
         }
+        sandboxProvisioner.prepare(executionId, projectCode, provider, acceptanceProfile);
         appendOutbox(entity, "MANAGED_EXECUTION_QUEUED", Map.of("status", entity.getStatus()), now);
         return new CreatedView(toView(entity));
     }
@@ -269,7 +277,16 @@ public class ManagedExecutionService {
 
     @Transactional
     public int recoverExpiredProvisioningTokens() {
-        return executionMapper.recoverExpiredProvisioningTokens(LocalDateTime.now());
+        LocalDateTime now = LocalDateTime.now();
+        int recovered = executionMapper.recoverExpiredProvisioningTokens(now);
+        for (Long id : executionMapper.findExhaustedProvisioningIds(now)) {
+            if (executionMapper.failExhaustedProvisioning(id, now) == 1) {
+                ManagedExecutionEntity entity = executionMapper.selectById(id);
+                appendOutbox(entity, "MANAGED_EXECUTION_PROVISION_FAILED", Map.of("status", entity.getStatus()), now);
+                recovered++;
+            }
+        }
+        return recovered;
     }
 
     @Transactional
@@ -837,6 +854,15 @@ public class ManagedExecutionService {
             throw new ManagedExecutionException(404, "MANAGED_EXECUTION_NOT_FOUND",
                     "Managed execution was not found");
         }
+    }
+
+    public void checkWorkflowDelegation(String projectCode, String provider) {
+        requireCreationEnabled();
+        if (!properties.allowsProject(projectCode) || !properties.allowsProvider(provider)
+                || !properties.allowsProfile("ANALYZE_READONLY")) {
+            throw new ManagedExecutionException(403, "MANAGED_WORKFLOW_NOT_ALLOWED", "项目或执行器未获只读委派授权");
+        }
+        sandboxProvisioner.checkWorkflow(projectCode, provider);
     }
 
     private void requireCreationEnabled() {

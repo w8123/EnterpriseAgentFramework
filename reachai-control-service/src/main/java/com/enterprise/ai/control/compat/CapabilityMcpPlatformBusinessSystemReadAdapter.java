@@ -23,29 +23,19 @@ final class CapabilityMcpPlatformBusinessSystemReadAdapter implements McpPlatfor
     private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
     private static final Map<Operation, Set<String>> QUERY = Map.of(
             Operation.PROJECT, Set.of(),
-            Operation.OPERATION_BLOCKERS, Set.of("operation"),
-            Operation.TOOLS, Set.of("view"),
-            Operation.TOOL, Set.of(),
-            Operation.SOURCES, Set.of("current", "size", "keyword", "moduleId", "ungrouped"),
-            Operation.SENSITIVE_DATA_STATUS, Set.of("taskId"));
+            Operation.OPERATION_BLOCKERS, Set.of("operation"));
     private final CapabilityCompatibilityProxyController proxy;
     private final ObjectMapper json;
 
     @Override
     public ResponseEntity<?> act(PlatformAuthenticatedSession actor, Action action, long projectId, Long scanToolId, Map<String, String> query) {
-        boolean needsTool = action == Action.TOOL_RESCAN_FROM_SOURCE;
-        boolean needsModel = action == Action.SENSITIVE_DATA_SCAN;
-        if (projectId < 1 || needsTool != (scanToolId != null) || needsTool && scanToolId < 1
-                || !(needsModel ? query.keySet().equals(Set.of("modelInstanceId")) : query.isEmpty())) {
+        if (projectId < 1 || scanToolId != null || !query.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid business system action");
         }
         String path = "/api/scan-projects/" + projectId + switch (action) {
             case RESCAN -> "/rescan";
-            case RECONCILE_TOOLS -> "/tools/reconcile";
             case SDK_ACCESS_CHECK -> "/sdk-access-check";
             case SDK_SYNC_SCAN -> "/sdk-sync/scan";
-            case TOOL_RESCAN_FROM_SOURCE -> "/scan-tools/" + scanToolId + "/rescan-from-source";
-            case SENSITIVE_DATA_SCAN -> "/sensitive-data/scan";
         };
         var rule = PlatformConsolePermissionPolicy.ruleFor(path).orElseThrow();
         if (actor == null || actor.user() == null || !PlatformConsolePermissionPolicy.admits(rule, "POST", path, actor)
@@ -143,7 +133,6 @@ final class CapabilityMcpPlatformBusinessSystemReadAdapter implements McpPlatfor
         return switch (change) {
             case CREATE -> "/api/scan-projects";
             case UPDATE, DELETE -> "/api/scan-projects/" + projectId;
-            case SCAN_SETTINGS -> "/api/scan-projects/" + projectId + "/scan-settings";
             case REGISTRY_CREDENTIAL -> "/api/scan-projects/" + projectId + "/registry-credential";
         };
     }
@@ -152,24 +141,19 @@ final class CapabilityMcpPlatformBusinessSystemReadAdapter implements McpPlatfor
         return switch (change) {
             case CREATE -> HttpMethod.POST;
             case UPDATE -> HttpMethod.PUT;
-            case SCAN_SETTINGS, REGISTRY_CREDENTIAL -> HttpMethod.PATCH;
+            case REGISTRY_CREDENTIAL -> HttpMethod.PATCH;
             case DELETE -> HttpMethod.DELETE;
         };
     }
 
     @Override
     public ResponseEntity<?> read(PlatformAuthenticatedSession actor, Operation operation, long projectId, Long scanToolId, Map<String, String> query) {
-        if (projectId < 1 || operation == Operation.TOOL && (scanToolId == null || scanToolId < 1)
-                || !QUERY.get(operation).containsAll(query.keySet())) {
+        if (projectId < 1 || scanToolId != null || !QUERY.get(operation).containsAll(query.keySet())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid business system read");
         }
         String path = "/api/scan-projects/" + projectId + switch (operation) {
             case PROJECT -> "";
             case OPERATION_BLOCKERS -> "/operation-blockers";
-            case TOOLS -> "/tools";
-            case TOOL -> "/scan-tools/" + scanToolId;
-            case SOURCES -> "/sources";
-            case SENSITIVE_DATA_STATUS -> "/sensitive-data/status";
         };
         var rule = PlatformConsolePermissionPolicy.ruleFor(path).orElseThrow();
         if (actor == null || actor.user() == null || !PlatformConsolePermissionPolicy.admits(rule, "GET", path, actor)

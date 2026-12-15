@@ -11,38 +11,67 @@
         <el-form-item label="编码">
           <el-input :model-value="kb?.code || kbCode" disabled />
         </el-form-item>
+        <el-form-item label="可见范围">
+          <el-select v-model="basicForm.scope" style="width: 100%" @change="handleScopeChange">
+            <el-option label="工作区共享" value="WORKSPACE" />
+            <el-option label="指定项目" value="PROJECT" />
+            <el-option v-if="basicForm.scope === 'SHARED'" label="全局共享" value="SHARED" />
+          </el-select>
+          <div class="field-hint">{{ scopeHint }}</div>
+        </el-form-item>
+        <el-form-item v-if="basicForm.scope === 'PROJECT'" label="所属项目" required :error="basicErrors.projectCode">
+          <el-select
+            v-model="basicForm.projectCode"
+            filterable
+            allow-create
+            default-first-option
+            placeholder="请选择所属项目"
+            :loading="projectsLoading"
+            style="width: 100%"
+            @visible-change="(visible: boolean) => visible && scanProjects.length === 0 && fetchProjects()"
+          >
+            <el-option
+              v-for="proj in projectOptions"
+              :key="proj.code"
+              :label="proj.label"
+              :value="proj.code"
+            />
+          </el-select>
+        </el-form-item>
         <el-form-item label="说明" prop="description">
           <el-input v-model="basicForm.description" type="textarea" :rows="3" placeholder="简要说明知识范围或用途（可选）" />
         </el-form-item>
-        <el-form-item v-for="field in (isExternal ? [] : modelFields)" :key="field.key" :label="field.label" :required="field.type !== 'RERANKER'" :error="basicErrors[field.key]">
+        <el-form-item v-if="!isExternal" label="向量模型">
+          <el-input :model-value="lockedEmbeddingDisplay" disabled />
+          <div class="field-hint">向量模型与向量集合维度在创建后锁定；如需更换请新建知识库。</div>
+        </el-form-item>
+        <el-form-item v-if="!isExternal" label="重排模型">
           <el-select
-            v-model="basicForm[field.key]"
+            v-model="basicForm.rerankModelInstanceId"
             filterable
-            :clearable="field.type === 'RERANKER'"
-            :placeholder="`请选择${field.label}`"
-            :loading="modelLoading[field.type]"
-            @visible-change="(visible: boolean) => visible && fetchModels(field.type)"
+            clearable
+            placeholder="请选择重排模型（可选）"
+            :loading="modelLoading"
+            style="width: 100%"
+            @visible-change="(visible: boolean) => visible && fetchRerankModels()"
           >
             <el-option
-              v-if="basicForm[field.key] && !models[field.type].some(item => item.id === basicForm[field.key])"
-              :value="basicForm[field.key]!"
-              :label="modelName(basicForm[field.key])"
+              v-if="basicForm.rerankModelInstanceId && !rerankModels.some(item => item.id === basicForm.rerankModelInstanceId)"
+              :value="basicForm.rerankModelInstanceId"
+              :label="modelName(basicForm.rerankModelInstanceId)"
               disabled
             />
-            <el-option v-for="item in models[field.type]" :key="item.id" :label="`${item.name} / ${item.modelName}`" :value="item.id" />
+            <el-option v-for="item in rerankModels" :key="item.id" :label="`${item.name} / ${item.modelName}`" :value="item.id" />
             <template #empty>
               <ModelSelectEmptyState
-                :model-type="field.type"
-                :option-count="models[field.type].length"
-                :loading="modelLoading[field.type]"
-                :load-error="modelLoadError[field.type]"
-                @retry="fetchModels(field.type)"
+                model-type="RERANKER"
+                :option-count="rerankModels.length"
+                :loading="modelLoading"
+                :load-error="modelLoadError"
+                @retry="fetchRerankModels"
               />
             </template>
           </el-select>
-        </el-form-item>
-        <el-form-item v-if="!isExternal">
-          <div class="field-hint">更换向量模型后，需要重新解析已有文件。</div>
         </el-form-item>
       </el-form>
     </WorkbenchPanel>
@@ -61,17 +90,7 @@
             </el-form-item>
           </el-col>
         </el-row>
-        <div class="panel-hint">外部知识库对所有调用方开放检索。相似度下限会传给外部系统（ima 不返回相似度，按它自己的排序给分）；切分、向量模型等在外部系统里设置。</div>
-      </WorkbenchPanel>
-
-      <WorkbenchPanel v-if="!isExternal" class="glass-workspace-adaptive" title="谁能检索" density="compact">
-        <el-form-item label="检索范围">
-          <el-radio-group v-model="form.accessMode">
-            <el-radio value="ALL_CALLERS">所有调用方</el-radio>
-            <el-radio value="FILE_GRANTS">仅授权文件</el-radio>
-          </el-radio-group>
-          <div class="field-hint">{{ accessModeHint(form.accessMode) }}</div>
-        </el-form-item>
+        <div class="panel-hint">相似度下限会传给外部系统（ima 不返回相似度，按它自己的排序给分）；切分、向量模型等在外部系统里设置。</div>
       </WorkbenchPanel>
 
       <WorkbenchPanel v-if="!isExternal" class="glass-workspace-adaptive" title="切分" density="compact">
@@ -91,12 +110,12 @@
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="24" :md="12" :lg="8">
-            <el-form-item label="前后重叠（字）">
+            <el-form-item label="前后重叠（字）" :error="chunkOverlapError">
               <el-input-number v-model="form.chunkOverlap" :min="0" :max="1000" :step="10" style="width: 100%" />
             </el-form-item>
           </el-col>
         </el-row>
-        <div class="panel-hint">Markdown 和 Word 总是先按标题切；改动只对之后上传或重新解析的文件生效。</div>
+        <div class="panel-hint">Markdown 和 Word 总是先按标题切；改动只对之后上传、工作流写入或重新解析的文件生效。</div>
       </WorkbenchPanel>
 
       <WorkbenchPanel v-if="!isExternal" class="glass-workspace-adaptive" title="检索" density="compact">
@@ -154,11 +173,12 @@ import ModelSelectEmptyState from '@/components/model/ModelSelectEmptyState.vue'
 import { getKnowledgeSettingsContext, saveKnowledgeSettings } from '@/api/knowledge'
 import type { KnowledgeSettingsContext } from '@/api/knowledge'
 import { getModelInstances } from '@/api/model'
+import { getScanProjects } from '@/api/scanProject'
 import { canLoadModelCatalog } from '@/auth/modelCatalogAccess'
-import type { KbConfig, KnowledgeBase, KnowledgeBaseForm } from '@/types/knowledge'
-import type { ModelInstance, ModelType } from '@/types/model'
+import type { KbConfig, KnowledgeBase } from '@/types/knowledge'
+import type { ModelInstance } from '@/types/model'
+import type { ScanProject } from '@/types/scanProject'
 import { normalizeActiveModelInstances } from '@/utils/modelSelection'
-import { accessModeHint } from './knowledgeDetailModel'
 import { usePlatformCan } from '@/auth/usePlatformCan'
 import { PLATFORM_PERMISSION_KNOWLEDGE_WRITE } from '@/auth/platformAccess'
 const { can } = usePlatformCan()
@@ -174,6 +194,12 @@ const emit = defineEmits<{
   saved: []
 }>()
 
+const REQUIRED_BEFORE_KEYS = [
+  'name', 'description', 'rerankModelInstanceId', 'scope', 'projectCode',
+  'chunkSize', 'chunkOverlap', 'splitType', 'searchMode', 'topK',
+  'similarityThreshold', 'rerankEnabled', 'vectorWeight', 'keywordWeight',
+] as const
+
 const isExternal = computed(() => props.kb?.sourceType === 'EXTERNAL')
 const searchModeOptions = [{ label: '混合', value: 'hybrid' }, { label: '语义', value: 'vector' }, { label: '关键词', value: 'keyword' }]
 const saving = ref(false)
@@ -181,45 +207,111 @@ const loadingContext = ref(false)
 const settingsRevision = ref('')
 const hasLoadedContext = ref(false)
 const contextError = ref('')
+const lockedEmbeddingId = ref<string | null>(null)
+const lockedDimension = ref<number | null>(null)
 let loadGeneration = 0
 let loadedState = ''
 const basicValidationAttempted = ref(false)
-const basicForm = reactive<KnowledgeBaseForm>({
-  name: '', code: '', description: '', embeddingModelInstanceId: '', llmModelInstanceId: '', rerankModelInstanceId: '',
+const basicForm = reactive({
+  name: '',
+  code: '',
+  description: '',
+  scope: 'WORKSPACE',
+  projectCode: '',
+  rerankModelInstanceId: '',
 })
 const basicErrors = computed(() => ({
   name: basicValidationAttempted.value && !basicForm.name.trim() ? '请输入知识库名称' : '',
-  embeddingModelInstanceId: basicValidationAttempted.value && !isExternal.value && !basicForm.embeddingModelInstanceId ? '请选择向量模型' : '',
-  llmModelInstanceId: basicValidationAttempted.value && !isExternal.value && !basicForm.llmModelInstanceId ? '请选择回答模型' : '',
-  rerankModelInstanceId: '',
+  projectCode: basicValidationAttempted.value && basicForm.scope === 'PROJECT' && !basicForm.projectCode.trim()
+    ? '请选择所属项目'
+    : '',
 }))
-const modelFields = [
-  { key: 'embeddingModelInstanceId', label: '向量模型', type: 'EMBEDDING' },
-  { key: 'llmModelInstanceId', label: '回答模型', type: 'LLM' },
-  { key: 'rerankModelInstanceId', label: '重排模型', type: 'RERANKER' },
-] as const
-const models = reactive<Record<ModelType, ModelInstance[]>>({ EMBEDDING: [], LLM: [], RERANKER: [] })
-const modelLoading = reactive<Record<ModelType, boolean>>({ EMBEDDING: false, LLM: false, RERANKER: false })
-const modelLoadError = reactive<Record<ModelType, boolean>>({ EMBEDDING: false, LLM: false, RERANKER: false })
+const chunkOverlapError = computed(() =>
+  basicValidationAttempted.value && !isExternal.value && form.chunkOverlap >= form.chunkSize
+    ? '前后重叠必须小于段落长度'
+    : '')
 
-async function fetchModels(type: ModelType) {
+const lockedEmbeddingDisplay = computed(() => {
+  const id = lockedEmbeddingId.value || props.kb?.embeddingModelInstanceId || ''
+  const label = props.modelName(id)
+  const dim = lockedDimension.value ?? props.kb?.dimension
+  return dim && dim > 0 ? `${label}（${dim} 维）` : label
+})
+
+const scopeHint = computed(() => {
+  if (basicForm.scope === 'PROJECT') {
+    return '仅对所选项目可见，且支持同一项目的 Workflow 知识写入节点写入内容。'
+  }
+  if (basicForm.scope === 'SHARED') {
+    return '全局共享知识库，所有有知识库读取权限的项目与工作区均可检索。'
+  }
+  return '在当前工作区内共享检索；如需在 Workflow 中使用知识写入节点，请改为「指定项目」。'
+})
+
+const rerankModels = ref<ModelInstance[]>([])
+const modelLoading = ref(false)
+const modelLoadError = ref(false)
+const scanProjects = ref<ScanProject[]>([])
+const projectsLoading = ref(false)
+
+const projectOptions = computed(() => {
+  const seen = new Set<string>()
+  const options: Array<{ code: string; label: string }> = []
+  for (const proj of scanProjects.value) {
+    const code = proj.projectCode?.trim()
+    if (!code || seen.has(code)) continue
+    seen.add(code)
+    options.push({ code, label: proj.name ? `${proj.name}（${code}）` : code })
+  }
+  const current = basicForm.projectCode.trim()
+  if (current && !seen.has(current)) {
+    options.unshift({ code: current, label: current })
+  }
+  return options
+})
+
+async function fetchRerankModels() {
   if (!canLoadModelCatalog()) return
-  modelLoading[type] = true
-  modelLoadError[type] = false
+  modelLoading.value = true
+  modelLoadError.value = false
   try {
-    const { data } = await getModelInstances({ modelType: type })
-    models[type] = normalizeActiveModelInstances(data, type)
+    const { data } = await getModelInstances({ modelType: 'RERANKER' })
+    rerankModels.value = normalizeActiveModelInstances(data, 'RERANKER')
   } catch {
-    models[type] = []
-    modelLoadError[type] = true
+    rerankModels.value = []
+    modelLoadError.value = true
   } finally {
-    modelLoading[type] = false
+    modelLoading.value = false
   }
 }
 
-onMounted(() => { modelFields.forEach(field => { void fetchModels(field.type) }) })
+async function fetchProjects() {
+  if (projectsLoading.value) return
+  projectsLoading.value = true
+  try {
+    const { data } = await getScanProjects({}, { errorFeedback: 'local' })
+    scanProjects.value = Array.isArray(data) ? data : []
+  } catch {
+    scanProjects.value = []
+  } finally {
+    projectsLoading.value = false
+  }
+}
+
+function handleScopeChange(nextScope: string) {
+  if (nextScope !== 'PROJECT') {
+    basicForm.projectCode = ''
+  } else {
+    void fetchProjects()
+  }
+}
+
+onMounted(() => {
+  void fetchRerankModels()
+  void fetchProjects()
+})
+
 const form = reactive<KbConfig>({
-  accessMode: 'ALL_CALLERS',
   splitType: 'FIXED',
   chunkSize: 500,
   chunkOverlap: 50,
@@ -234,17 +326,22 @@ const form = reactive<KbConfig>({
 function applyContext(context: KnowledgeSettingsContext) {
   if (context?.contractVersion !== 1 || context.kbCode !== props.kbCode || !/^[a-f0-9]{64}$/.test(context.revision)
     || !context.before || typeof context.before !== 'object' || typeof context.before.name !== 'string'
-    || !['description', 'embeddingModelInstanceId', 'llmModelInstanceId', 'rerankModelInstanceId', 'accessMode', 'chunkSize', 'chunkOverlap',
-      'splitType', 'searchMode', 'topK', 'similarityThreshold', 'rerankEnabled', 'vectorWeight', 'keywordWeight']
-      .every(key => Object.prototype.hasOwnProperty.call(context.before, key))) throw new Error('设置响应不完整')
+    || !REQUIRED_BEFORE_KEYS.every(key => Object.prototype.hasOwnProperty.call(context.before, key))) {
+    throw new Error('设置响应不完整')
+  }
   const kb = context.before
+  lockedEmbeddingId.value = context.embeddingModelInstanceId ?? props.kb?.embeddingModelInstanceId ?? null
+  lockedDimension.value = context.dimension ?? props.kb?.dimension ?? null
+  const scope = (kb.scope || context.resource?.scope || 'WORKSPACE').toUpperCase()
   Object.assign(basicForm, {
-    name: kb.name || '', code: props.kbCode, description: kb.description || '',
-    embeddingModelInstanceId: kb.embeddingModelInstanceId || '', llmModelInstanceId: kb.llmModelInstanceId || '',
+    name: kb.name || '',
+    code: props.kbCode,
+    description: kb.description || '',
+    scope,
+    projectCode: scope === 'PROJECT' ? (kb.projectCode || context.resource?.projectCode || '') : '',
     rerankModelInstanceId: kb.rerankModelInstanceId || '',
   })
   Object.assign(form, {
-    accessMode: kb.accessMode || 'ALL_CALLERS',
     splitType: kb.splitType || 'FIXED',
     chunkSize: kb.chunkSize || 500,
     chunkOverlap: kb.chunkOverlap ?? 50,
@@ -288,15 +385,32 @@ watch(() => props.kbCode, () => { hasLoadedContext.value = false; void loadSetti
 async function handleSave() {
   if (!props.kb || saving.value || loadingContext.value || !settingsRevision.value) return
   basicForm.name = basicForm.name.trim()
+  basicForm.projectCode = basicForm.projectCode.trim()
   basicValidationAttempted.value = true
-  if (Object.values(basicErrors.value).some(Boolean)) return
+  if (Object.values(basicErrors.value).some(Boolean) || Boolean(chunkOverlapError.value)) return
+  const normalizedProjectCode = basicForm.scope === 'PROJECT' ? basicForm.projectCode : null
   const changes = isExternal.value ? {
-    name: basicForm.name, description: basicForm.description, topK: form.topK, similarityThreshold: form.similarityThreshold,
+    name: basicForm.name,
+    description: basicForm.description,
+    scope: basicForm.scope,
+    projectCode: normalizedProjectCode,
+    topK: form.topK,
+    similarityThreshold: form.similarityThreshold,
   } : {
-    name: basicForm.name, description: basicForm.description,
-    embeddingModelInstanceId: basicForm.embeddingModelInstanceId, llmModelInstanceId: basicForm.llmModelInstanceId,
+    name: basicForm.name,
+    description: basicForm.description,
+    scope: basicForm.scope,
+    projectCode: normalizedProjectCode,
     rerankModelInstanceId: basicForm.rerankModelInstanceId || null,
-    ...form, rerankEnabled: Boolean(basicForm.rerankModelInstanceId) && form.rerankEnabled,
+    splitType: form.splitType,
+    chunkSize: form.chunkSize,
+    chunkOverlap: form.chunkOverlap,
+    searchMode: form.searchMode,
+    topK: form.topK,
+    similarityThreshold: form.similarityThreshold,
+    rerankEnabled: Boolean(basicForm.rerankModelInstanceId) && form.rerankEnabled,
+    vectorWeight: form.vectorWeight,
+    keywordWeight: form.keywordWeight,
   }
   saving.value = true
   try {
@@ -308,6 +422,8 @@ async function handleSave() {
     if (error?.response?.status === 409) {
       settingsRevision.value = ''
       contextError.value = '设置已被其他人或 AI 修改，当前输入已保留。请核对后重新读取设置。'
+    } else if (error?.response?.status === 400 && error?.response?.data?.message) {
+      contextError.value = String(error.response.data.message)
     } else {
       settingsRevision.value = ''
       contextError.value = '保存结果未确认，当前输入已保留。可重新读取设置核对实际结果。'

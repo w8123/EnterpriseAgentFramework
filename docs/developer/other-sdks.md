@@ -113,6 +113,8 @@ $reach->capability('order.query', [$orders, 'find'], [
 
 挂载的 `/reachai/**` 路径由 SDK 验签保护，业务系统的登录中间件要放行它。
 
+Python（`reachai-fastapi`）与 Node.js（`@reachai/node-sdk`）除上述服务端接入能力外，还提供与 Java 对齐的统一门面 **`ReachAiClient`**（含 `ReachAiResources` 多轮 `chat` 与 `fallbackAliases` 容灾降级、独立提示词库 `get_prompt`/`render_prompt`、项目隔离跨会话实体存储 `ReachStore` `store_put`/`storePut` / `store_get`/`storeGet` / `store_delete`/`storeDelete` / `store_search`/`storeSearch` / `store_namespaces`/`storeNamespaces`、Pydantic/JSON Schema 强类型结构化输出与自愈重试、SSE `stream_chat`/`streamChat`、`embed`、`rerank`、支持多查询 RRF 与相邻段落父上下文扩展的 `search_knowledge`/`searchKnowledge`，以及 `ReachWorkflowClient` 断点/检查点/Time-Travel/崩溃续跑/反馈与客户端 Span、`ReachAgent.define(...)` 同项目移交与钩子管线、`ReachGraph.workflow(...)` 含受控回边/状态归约/动态扇出/知识检索多查询改写与上下文窗口/`review_edit` 构建器与代码资产同步）、进程内单测运行器 **`LocalGraphRunner`**（含断点与 `fork_and_replay`）以及 CI 评测与链路埋点工具 **`ReachEvalRunner`** / **`ReachTracer`**。C#（`ReachAI.AspNetCore`）、Go（`reachai-go`）与 PHP（`reachai/php-sdk`）同样内置项目签名消费客户端 **`ReachAiResources`**（Go 为 `client.Resources()`，PHP 为 `$reach->resources()`）与 **`ReachWorkflowClient`**（Go 为 `client.Workflows()`，PHP 为 `$reach->workflows()`），覆盖模型生成/对话/向量/重排、高级知识检索、提示词中心、`ReachStore` 及工作流运行/检查点/时间旅行/反馈上报。用法见各自目录下的 README。
+
 ## 多实例部署要注意
 
 - 一次性令牌只能用一次。多个进程或副本时，先让**一个**实例完成注册，其他实例共用同一份受保护的凭据。
@@ -121,7 +123,7 @@ $reach->capability('order.query', [$orders, 'find'], [
 
 ## 核对结果
 
-启动后回 ReachAI，项目接入工作台里「后端 SDK」「业务服务校验」变绿，「业务能力」里出现你声明的方法。见 [核对业务能力](capabilities.md)。
+启动后回 ReachAI，项目接入工作台里的 **平台接入检查** 与 **业务服务心跳**（手动接入模式下为 **后端 SDK** 与 **启动、同步与自检**）变绿，「业务能力」里出现你声明的方法。见 [核对业务能力](capabilities.md)。
 
 ## 遇到问题
 

@@ -9,10 +9,12 @@ import org.springframework.mock.web.MockHttpServletResponse;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -26,13 +28,14 @@ class KnowledgeBizIndexConsoleAuthFilterTest {
     private static final String PATH = "/internal/knowledge/console/biz-index/orders/search";
     private static final String DOCUMENT_IMPORT_PATH =
             "/internal/knowledge/console/document-import/jobs/dij_test/commit";
+    private static final String RETRIEVAL_PATH = "/internal/knowledge/retrieval/query";
 
     @Test
     void acceptsExactBodySignatureAndReplaysBodyToController() throws Exception {
         KnowledgeInternalNonceStore nonceStore = mock(KnowledgeInternalNonceStore.class);
         when(nonceStore.tryConsume(eq(InternalServiceAuthHeaders.CALLER_CONTROL), any(), any(Duration.class)))
                 .thenReturn(true);
-        KnowledgeBizIndexConsoleAuthFilter filter = filter(nonceStore, 1_048_576);
+        KnowledgeInternalAuthFilter filter = filter(nonceStore, 1_048_576);
         byte[] body = "{\"query\":\"order\"}".getBytes(StandardCharsets.UTF_8);
         MockHttpServletRequest request = signedRequest(body, body);
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -51,7 +54,7 @@ class KnowledgeBizIndexConsoleAuthFilterTest {
     void rejectsUnsignedAndTamperedRequests() throws Exception {
         KnowledgeInternalNonceStore nonceStore = mock(KnowledgeInternalNonceStore.class);
         when(nonceStore.tryConsume(any(), any(), any())).thenReturn(true);
-        KnowledgeBizIndexConsoleAuthFilter filter = filter(nonceStore, 1_048_576);
+        KnowledgeInternalAuthFilter filter = filter(nonceStore, 1_048_576);
 
         MockHttpServletRequest unsigned = request("POST", "{}".getBytes(StandardCharsets.UTF_8));
         MockHttpServletResponse unsignedResponse = new MockHttpServletResponse();
@@ -109,9 +112,85 @@ class KnowledgeBizIndexConsoleAuthFilterTest {
         assertEquals("42", chain.actor);
     }
 
-    private KnowledgeBizIndexConsoleAuthFilter filter(KnowledgeInternalNonceStore nonceStore,
-                                                       long maxBodyBytes) {
-        return new KnowledgeBizIndexConsoleAuthFilter(
+    @Test
+    void protectsRuntimeRetrievalQueryAndRejectsUnsignedOrControlCaller() throws Exception {
+        KnowledgeInternalNonceStore nonceStore = mock(KnowledgeInternalNonceStore.class);
+        when(nonceStore.tryConsume(eq(InternalServiceAuthHeaders.CALLER_RUNTIME), any(), any(Duration.class)))
+                .thenReturn(true);
+        KnowledgeInternalAuthFilter filter = filter(nonceStore, 1_048_576);
+        byte[] body = "{\"query\":\"refund\",\"knowledgeBaseCodes\":[\"kb\"]}".getBytes(StandardCharsets.UTF_8);
+
+        MockHttpServletResponse unsignedResponse = new MockHttpServletResponse();
+        filter.doFilter(request("POST", body, RETRIEVAL_PATH), unsignedResponse, new MockFilterChain());
+        assertEquals(401, unsignedResponse.getStatus());
+
+        MockHttpServletResponse controlCallerResponse = new MockHttpServletResponse();
+        filter.doFilter(signedRequest(body, body, RETRIEVAL_PATH), controlCallerResponse, new MockFilterChain());
+        assertEquals(401, controlCallerResponse.getStatus());
+
+        MockHttpServletRequest runtimeRequest = request("POST", body, RETRIEVAL_PATH);
+        String timestamp = String.valueOf(System.currentTimeMillis());
+        String nonce = UUID.randomUUID().toString();
+        String digest = InternalServiceHmac.bodySha256Hex(body);
+        String canonical = InternalServiceHmac.canonical(
+                "POST",
+                RETRIEVAL_PATH,
+                InternalServiceAuthHeaders.CALLER_RUNTIME,
+                KnowledgeInternalAuthFilter.SOURCE_WORKFLOW_RETRIEVAL,
+                "default",
+                "runtime-workflow-retrieval",
+                timestamp,
+                nonce,
+                digest);
+        runtimeRequest.addHeader(InternalServiceAuthHeaders.CALLER, InternalServiceAuthHeaders.CALLER_RUNTIME);
+        runtimeRequest.addHeader(InternalServiceAuthHeaders.IDENTITY_SOURCE,
+                KnowledgeInternalAuthFilter.SOURCE_WORKFLOW_RETRIEVAL);
+        runtimeRequest.addHeader(InternalServiceAuthHeaders.IDENTITY_TENANT_ID, "default");
+        runtimeRequest.addHeader(InternalServiceAuthHeaders.IDENTITY_USER_ID, "runtime-workflow-retrieval");
+        runtimeRequest.addHeader(InternalServiceAuthHeaders.TIMESTAMP, timestamp);
+        runtimeRequest.addHeader(InternalServiceAuthHeaders.NONCE, nonce);
+        runtimeRequest.addHeader(InternalServiceAuthHeaders.BODY_SHA256, digest);
+        runtimeRequest.addHeader(InternalServiceAuthHeaders.SIGNATURE, InternalServiceHmac.sign(SECRET, canonical));
+
+        MockHttpServletResponse runtimeResponse = new MockHttpServletResponse();
+        CapturingChain chain = new CapturingChain();
+        filter.doFilter(runtimeRequest, runtimeResponse, chain);
+        assertEquals(200, runtimeResponse.getStatus());
+        assertArrayEquals(body, chain.body);
+    }
+
+    @Test
+    void blocksMatrixParameterPercentEncodingSlashCollapseDotSegmentAndMalformedUriBypasses() throws Exception {
+        KnowledgeInternalNonceStore nonceStore = mock(KnowledgeInternalNonceStore.class);
+        when(nonceStore.tryConsume(any(), any(), any())).thenReturn(true);
+        KnowledgeInternalAuthFilter filter = filter(nonceStore, 1_048_576);
+        byte[] body = "{\"query\":\"refund\"}".getBytes(StandardCharsets.UTF_8);
+
+        for (String bypassUri : List.of(
+                "/ai/internal;v=1/knowledge/retrieval/query",
+                "/ai/%69nternal/knowledge/retrieval/query",
+                "/%61i/%69nternal/knowledge/workflow-write/text",
+                "/ai//internal//knowledge/./retrieval/query",
+                "/ai/public/../internal/knowledge/retrieval/query",
+                "/ai/internal%3Bv=1/knowledge/workflow-files/tmp-1",
+                "/ai/%69nternal/knowledge/retrieval/query;bad=%ZZ")) {
+            MockHttpServletRequest attempt = new MockHttpServletRequest("POST", bypassUri);
+            attempt.setContextPath("/ai");
+            attempt.setContent(body);
+            attempt.setContentType("application/json");
+
+            assertFalse(filter.shouldNotFilter(attempt), bypassUri);
+            MockHttpServletResponse denied = new MockHttpServletResponse();
+            CapturingChain chain = new CapturingChain();
+            filter.doFilter(attempt, denied, chain);
+            assertEquals(401, denied.getStatus(), bypassUri);
+            assertEquals(null, chain.body, bypassUri);
+        }
+    }
+
+    private KnowledgeInternalAuthFilter filter(KnowledgeInternalNonceStore nonceStore,
+                                               long maxBodyBytes) {
+        return new KnowledgeInternalAuthFilter(
                 SECRET, "", 300, maxBodyBytes, nonceStore);
     }
 
@@ -167,8 +246,8 @@ class KnowledgeBizIndexConsoleAuthFilterTest {
         public void doFilter(jakarta.servlet.ServletRequest request,
                              jakarta.servlet.ServletResponse response) throws java.io.IOException {
             body = request.getInputStream().readAllBytes();
-            tenant = request.getAttribute(KnowledgeBizIndexConsoleAuthFilter.VERIFIED_TENANT_ATTRIBUTE);
-            actor = request.getAttribute(KnowledgeBizIndexConsoleAuthFilter.VERIFIED_ACTOR_ATTRIBUTE);
+            tenant = request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_TENANT_ATTRIBUTE);
+            actor = request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_ACTOR_ATTRIBUTE);
         }
     }
 }

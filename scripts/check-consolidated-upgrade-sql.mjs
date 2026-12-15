@@ -86,7 +86,6 @@ const columns = {
   runtime_agent_config_version: ['session_memory_enabled', 'session_memory_window', 'personal_memory_read', 'personal_memory_write'],
   knowledge_business_index: ['agent_reference_enabled'],
   control_embed_session: ['external_user_name'],
-  knowledge_base: ['access_mode'],
   knowledge_hit_log: ['source'],
 }
 for (const [table, names] of Object.entries(columns)) {
@@ -110,6 +109,7 @@ for (const table of [
   'control_context_audit_event', 'control_context_memory_candidate', 'control_context_memory_outbox',
   'control_context_runtime_user_mapping', 'runtime_agent_eval_dataset', 'runtime_agent_eval_case',
   'runtime_agent_eval_run', 'runtime_agent_eval_case_result', 'knowledge_tag', 'knowledge_question',
+  'knowledge_user_file_permission', 'knowledge_business_index_attachment',
 ]) {
   if (baselineTables.has(table) || upgradeTables.has(table)) fail(`retired table must not be recreated: ${table}`)
 }

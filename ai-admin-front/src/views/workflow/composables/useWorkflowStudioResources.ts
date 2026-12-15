@@ -27,6 +27,8 @@ export function useWorkflowStudioResources(deps: UseWorkflowStudioResourcesDeps)
   const modelOptionsLoading = ref(false)
   const modelOptionsLoadError = ref(false)
   const knowledgeOptions = ref<KnowledgeBase[]>([])
+  const knowledgeOptionsLoading = ref(false)
+  const knowledgeOptionsLoadError = ref(false)
   const toolOptions = ref<BusinessMethodInfo[]>([])
   const toolOptionsLoading = ref(false)
   const toolOptionsLoadError = ref(false)
@@ -63,12 +65,15 @@ export function useWorkflowStudioResources(deps: UseWorkflowStudioResourcesDeps)
     toolOptionsLoadError.value = false
     modelOptionsLoading.value = false
     modelOptionsLoadError.value = false
+    knowledgeOptionsLoading.value = false
+    knowledgeOptionsLoadError.value = false
   }
   // Observe real switches synchronously, including away/back in one Vue tick.
   watch(resourceScope, resetGraphResourceScope, { flush: 'sync' })
   if (getCurrentScope()) onScopeDispose(() => {
     invalidateCatalogRequests()
     modelOptionsLoading.value = false
+    knowledgeOptionsLoading.value = false
     toolOptionsLoading.value = false
   })
 
@@ -154,14 +159,26 @@ export function useWorkflowStudioResources(deps: UseWorkflowStudioResourcesDeps)
     const sequence = ++knowledgeOptionsSequence
     const scope = resourceScope()
     const isCurrent = () => sequence === knowledgeOptionsSequence && scope === resourceScope()
+    knowledgeOptionsLoading.value = true
+    knowledgeOptionsLoadError.value = false
     try {
       const { data } = await getKnowledgeList()
       if (!isCurrent()) return
       knowledgeOptions.value = Array.isArray(data) ? data : []
+      knowledgeOptionsLoadError.value = false
     } catch {
       if (!isCurrent()) return
       knowledgeOptions.value = []
+      knowledgeOptionsLoadError.value = true
+      graphKnowledgeRequested = false
+    } finally {
+      if (sequence === knowledgeOptionsSequence) knowledgeOptionsLoading.value = false
     }
+  }
+
+  async function reloadKnowledgeOptions() {
+    graphKnowledgeRequested = true
+    await loadKnowledgeOptions()
   }
 
   // A deterministic method/API graph does not use these optional catalogs.
@@ -175,7 +192,7 @@ export function useWorkflowStudioResources(deps: UseWorkflowStudioResourcesDeps)
       resetGraphResourceScope(scope)
     }
     const requests: Promise<void>[] = []
-    if (!graphModelsRequested && kinds.some((kind) => ['llm', 'classifier', 'parameter'].includes(kind))) {
+    if (!graphModelsRequested && kinds.some((kind) => ['llm', 'classifier', 'parameter', 'skill'].includes(kind))) {
       graphModelsRequested = true
       requests.push(loadModelOptions())
     }
@@ -223,6 +240,8 @@ export function useWorkflowStudioResources(deps: UseWorkflowStudioResourcesDeps)
     modelOptionsLoading,
     modelOptionsLoadError,
     knowledgeOptions,
+    knowledgeOptionsLoading,
+    knowledgeOptionsLoadError,
     credentialOptions,
     toolOptionsLoading,
     toolOptionsLoadError,
@@ -234,6 +253,7 @@ export function useWorkflowStudioResources(deps: UseWorkflowStudioResourcesDeps)
     loadToolOptions,
     loadModelOptions,
     loadKnowledgeOptions,
+    reloadKnowledgeOptions,
     loadGraphResourceOptions,
     loadCredentialOptions,
     handleCredentialCreated,

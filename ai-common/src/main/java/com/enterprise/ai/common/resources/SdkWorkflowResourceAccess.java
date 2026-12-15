@@ -9,6 +9,10 @@ public final class SdkWorkflowResourceAccess {
 
     public static boolean requiresModel(String type, JsonNode config) {
         if ("LLM".equals(type)) return true;
+        if ("SKILL".equals(type)) {
+            String mode = value(config, "skillConfig", "mode");
+            return "AI".equalsIgnoreCase(mode);
+        }
         if ("INTENT_CLASSIFIER".equals(type)) {
             String strategy = value(config, "classifierConfig", "strategy");
             return "LLM".equalsIgnoreCase(strategy) || "HYBRID".equalsIgnoreCase(strategy);

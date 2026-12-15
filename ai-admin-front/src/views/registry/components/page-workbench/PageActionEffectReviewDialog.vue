@@ -141,9 +141,9 @@ async function revoke() {
             <div><dt>目录风险及确认</dt><dd>{{ preview.riskLevel }} · {{ preview.confirmRequired ? '声明需要用户确认' : '未声明确认' }}；实际确认要求以运行时为准</dd></div>
           </dl>
           <details><summary>查看输入契约</summary><pre>{{ schemaText }}</pre></details>
-          <p v-if="preview.approval">当前声明：{{ preview.approval.effect === 'PAGE_LOCAL_DRAFT' ? '仅填写页面草稿' : '可能持久化业务数据' }}；业务目标：{{ preview.approval.targetAlias }}；声明版本：{{ preview.approval.implementationVersion }}；审核修订 {{ preview.approval.revision }}。</p>
+          <p v-if="preview.approval">当前声明：{{ preview.approval.effect === 'PAGE_READ' ? '仅查询页面' : preview.approval.effect === 'PAGE_LOCAL_DRAFT' ? '仅填写页面草稿' : '可能持久化业务数据' }}；业务目标：{{ preview.approval.targetAlias }}；声明版本：{{ preview.approval.implementationVersion }}；审核修订 {{ preview.approval.revision }}。</p>
           <dl v-if="preview.approval?.fieldLabels"><div v-for="(label, key) in preview.approval.fieldLabels" :key="key"><dt>{{ key }}</dt><dd>{{ label }}</dd></div></dl>
-          <p>审核不等于已接入对话。还需发布并绑定符合要求的 Workflow；输入契约或流程不兼容时，平台仍会拒绝执行。</p>
+          <p>开启页面操作的 Agent 可按权限查找已审核的只读和草稿动作。持久化动作仍需通过受控流程执行。</p>
           <p>动作版本或范围变化后，原审核失效，需要重新查看并审核。</p>
         </section>
         <section class="effect-review__section" aria-label="审核声明">
@@ -164,6 +164,7 @@ async function revoke() {
           </template>
           <p v-else>当前输入契约没有属性字段，不能审核为页面草稿；如可能写入业务数据，可以声明持久化效果。</p>
           <el-radio-group v-model="effect" :disabled="saving">
+            <el-radio value="PAGE_READ" :disabled="!['READ', 'READ_ONLY'].includes(preview.riskLevel || '')">仅查询页面</el-radio>
             <el-radio value="PAGE_LOCAL_DRAFT" :disabled="!schemaFields?.length">仅填写页面草稿</el-radio>
             <el-radio value="PERSISTENT">可能持久化业务数据</el-radio>
           </el-radio-group>

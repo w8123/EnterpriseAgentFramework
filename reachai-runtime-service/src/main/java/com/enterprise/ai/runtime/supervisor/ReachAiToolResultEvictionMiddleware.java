@@ -69,6 +69,11 @@ final class ReachAiToolResultEvictionMiddleware implements MiddlewareBase {
     }
 
     @Override
+    public int order() {
+        return 20;
+    }
+
+    @Override
     public Flux<AgentEvent> onReasoning(
             Agent agent,
             RuntimeContext context,

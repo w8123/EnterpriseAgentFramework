@@ -9,12 +9,12 @@ let wrapper: ReturnType<typeof mount> | undefined
 afterEach(() => wrapper?.unmount())
 
 describe('project workspace capability navigation', () => {
-  it('redirects a legacy changes bookmark only after its own project is confirmed and keeps the exact change search', async () => {
+  it('redirects a legacy changes bookmark into the unified catalog changes drawer only after its own project is confirmed', async () => {
     const project = ref<ScanProject | null>(null)
     const projectCode = ref('orders')
     const router = createRouter({ history: createMemoryHistory(), routes: [
       { path: '/projects/:projectCode', component: { template: '<div />' } },
-      { path: '/business-capabilities/:category/:workspace?', component: { template: '<div />' } },
+      { path: '/business-capabilities/:category', component: { template: '<div />' } },
     ] })
     await router.push('/projects/orders?section=source-changes&changeSearch=orders%3Aread&methodKeyword=read')
     await router.isReady()
@@ -28,16 +28,21 @@ describe('project workspace capability navigation', () => {
     expect(router.currentRoute.value.path).toBe('/projects/orders')
     project.value = { id: 7, projectCode: 'orders' } as ScanProject
     await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/business-capabilities/java-methods/sources')
-    expect(router.currentRoute.value.query).toEqual({ projectId: '7', projectCode: 'orders', sourceSection: 'changes',
-      changeSearch: 'orders:read', methodKeyword: 'read' })
+    expect(router.currentRoute.value.path).toBe('/business-capabilities/java-methods')
+    expect(router.currentRoute.value.query).toEqual({
+      projectId: '7',
+      projectCode: 'orders',
+      changes: 'open',
+      changeSearch: 'orders:read',
+      methodKeyword: 'read',
+    })
     expect(navigation.projectSection.value).toBe('overview')
 
     navigation.goCapabilitySources(); await flushPromises()
     expect(router.currentRoute.value.path).toBe('/business-capabilities/java-methods')
     expect(router.currentRoute.value.query).toEqual({ projectId: '7', projectCode: 'orders' })
     navigation.goCapabilitySync(); await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/business-capabilities/java-methods/sources')
-    expect(router.currentRoute.value.query.sourceSection).toBe('changes')
+    expect(router.currentRoute.value.path).toBe('/business-capabilities/java-methods')
+    expect(router.currentRoute.value.query).toEqual({ projectId: '7', projectCode: 'orders', changes: 'open' })
   })
 })

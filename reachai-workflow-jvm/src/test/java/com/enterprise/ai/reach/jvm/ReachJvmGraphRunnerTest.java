@@ -197,4 +197,123 @@ class ReachJvmGraphRunnerTest {
                 .build();
         assertEquals("JVM_GRAPH_PLATFORM_SANDBOX_REQUIRED", runner.run(pyCodeGraph, Map.of()).code());
     }
+
+    @Test
+    void supportsOptInInteractiveTestingWithReviewEditAndHumanApprovalPauseResume() {
+        ReachAgentGraph graph = ReachGraph.workflow("review-and-approve")
+                .reviewEdit("review_draft", "审阅退款方案", "params.draft")
+                .interactionField("orderId", "string", true, "订单号")
+                .interactionField("refundAmount", "number", true, "退款金额")
+                .outputAlias("reviewed")
+                .humanApproval("manager_gate", "主管终审", "请审批 {{ var.reviewed.orderId }} 金额 {{ var.reviewed.refundAmount }}")
+                .answer("approved_done", "APPROVED={{ var.reviewed.orderId }}:{{ var.reviewed.refundAmount }}")
+                .answer("review_rejected", "REVIEW_REJECTED")
+                .answer("manager_rejected", "MANAGER_REJECTED")
+                .edge("review_draft", "manager_gate")
+                .routeEdge("review_draft", "reject", "review_rejected")
+                .edge("manager_gate", "approved_done")
+                .routeEdge("manager_gate", "rejected", "manager_rejected")
+                .exit("approved_done", "review_rejected", "manager_rejected")
+                .build();
+
+        ReachJvmGraphRunner runner = ReachJvmGraphRunner.builder()
+                .enableInteractiveTesting()
+                .build();
+
+        ReachJvmGraphRunner.GraphRunResult pausedReview = runner.run(graph, Map.of(
+                "draft", Map.of("orderId", "ORD-301", "refundAmount", 88.0)));
+        assertTrue(pausedReview.waiting());
+        assertEquals("review_draft", pausedReview.waitingNodeId());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> prefilled = (Map<String, Object>) pausedReview.uiRequest().get("prefilled");
+        assertEquals("ORD-301", prefilled.get("orderId"));
+        assertEquals(88.0, ((Number) prefilled.get("refundAmount")).doubleValue(), 0.001);
+
+        // Reject directly from REVIEW_EDIT -> routes strictly to review_rejected without falling through always edge
+        ReachJvmGraphRunner.GraphRunResult reviewRej = runner.resume(pausedReview, "reject", Map.of());
+        assertTrue(reviewRej.success(), reviewRej.errorMessage());
+        assertEquals("REVIEW_REJECTED", reviewRej.answer());
+
+        // Submit edited refundAmount -> advances to HUMAN_APPROVAL and pauses again
+        ReachJvmGraphRunner.GraphRunResult pausedManager = runner.resume(
+                pausedReview, "submit", Map.of("refundAmount", 66.5));
+        assertTrue(pausedManager.waiting());
+        assertEquals("manager_gate", pausedManager.waitingNodeId());
+        assertEquals("请审批 ORD-301 金额 66.5", pausedManager.uiRequest().get("prompt"));
+
+        // Approve at manager_gate -> completes workflow with edited value
+        ReachJvmGraphRunner.GraphRunResult completed = runner.resume(pausedManager, "approved", Map.of());
+        assertTrue(completed.success(), completed.errorMessage());
+        assertEquals("APPROVED=ORD-301:66.5", completed.answer());
+
+        // Reject at manager_gate -> routes to manager_rejected
+        ReachJvmGraphRunner.GraphRunResult mgrRej = runner.resume(pausedManager, "rejected", Map.of());
+        assertTrue(mgrRej.success(), mgrRej.errorMessage());
+        assertEquals("MANAGER_REJECTED", mgrRej.answer());
+    }
+
+    @Test
+    void supportsLocalAgentToolsLoopStructuredRepairAndOptInExternalMocks() {
+        ReachAgentGraph childGraph = ReachGraph.workflow("tax-child")
+                .code("calc_tax", "def main(inputs): return {'tax': inputs['amount'] * 0.1}")
+                .language("python")
+                .codeInput("amount", "params.amount")
+                .answer("child_ans", "{{ nodeOutput.calc_tax.tax }}")
+                .edge("calc_tax", "child_ans")
+                .exit("child_ans")
+                .build();
+
+        ReachAgentGraph parentGraph = ReachGraph.workflow("full-mock-suite")
+                .httpRequest("fetch_fx", "GET", "https://fx.internal/rate")
+                .queryParam("currency", "{{ params.currency }}")
+                .mcpCall("mcp_stock", "https://mcp.internal/rpc", "stock.reserve")
+                .mcpInput("sku", "params.sku")
+                .subWorkflow("sub_tax", "tax-child", 1L)
+                .input("amount", "params.amount")
+                .llm("agent_calc", "m-pro", "核算订单 {{ params.orderId }}")
+                .agentTools(3, "erp:order.detail")
+                .outputSchemaField("summary", "string", true, "摘要")
+                .outputSchemaField("total", "number", true, "总额")
+                .schemaRepairRetries(1)
+                .answer("done", "{{ nodeOutput.agent_calc.summary }}|TOTAL={{ nodeOutput.agent_calc.total }}|TAX={{ nodeOutput.sub_tax.answer }}|FX={{ nodeOutput.fetch_fx.rate }}|MCP={{ nodeOutput.mcp_stock.reserved }}")
+                .edge("fetch_fx", "mcp_stock")
+                .edge("mcp_stock", "sub_tax")
+                .edge("sub_tax", "agent_calc")
+                .edge("agent_calc", "done")
+                .exit("done")
+                .build();
+
+        java.util.concurrent.atomic.AtomicInteger llmTurns = new java.util.concurrent.atomic.AtomicInteger();
+        ReachJvmGraphRunner runner = ReachJvmGraphRunner.builder()
+                .mockHttpHandler((method, url, headers, query, body) -> Map.of("rate", "USD".equals(query.get("currency")) ? 7.2 : 1.0))
+                .mockMcpHandler((server, tool, args) -> Map.of("reserved", true, "sku", args.get("sku")))
+                .mockSubWorkflow("tax-child", childGraph)
+                .codeRunner((lang, code, inputs) -> {
+                    double amt = ((Number) inputs.get("amount")).doubleValue();
+                    return Map.of("tax", amt * 0.1, "__progress", List.of("tax_computed"));
+                })
+                .readOnlyTool("erp:order.detail", args -> Map.of("orderId", args.get("orderId"), "base", 200))
+                .toolAwareLlmBridge((modelId, messages, tools, ctx) -> {
+                    int turn = llmTurns.incrementAndGet();
+                    if (turn == 1) {
+                        return ReachJvmGraphRunner.LocalLlmTurn.callTools(List.of(
+                                new ReachJvmGraphRunner.LocalToolCall("tc_1", "erp_order_detail", Map.of("orderId", "ORD-500"))));
+                    }
+                    if (turn == 2) {
+                        // Missing required 'total' field -> triggers automatic local schema repair turn 3!
+                        return ReachJvmGraphRunner.LocalLlmTurn.text("{\"summary\":\"缺少总额\"}");
+                    }
+                    return ReachJvmGraphRunner.LocalLlmTurn.text("{\"summary\":\"订单ORD-500已核算\",\"total\":220}");
+                })
+                .build();
+
+        ReachJvmGraphRunner.GraphRunResult res = runner.run(parentGraph, Map.of(
+                "orderId", "ORD-500",
+                "currency", "USD",
+                "sku", "SKU-9",
+                "amount", 200));
+        assertTrue(res.success(), res.errorMessage());
+        assertEquals(3, llmTurns.get());
+        assertEquals("订单ORD-500已核算|TOTAL=220|TAX=20.0|FX=7.2|MCP=true", res.answer());
+    }
 }

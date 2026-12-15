@@ -28,6 +28,12 @@ final class ReachAI
     private $catalog;
     /** @var RegistryClient */
     private $registry;
+    /** @var Transport */
+    private $transport;
+    /** @var ReachAiResources|null */
+    private $resources;
+    /** @var ReachWorkflowClient|null */
+    private $workflows;
     /** @var callable|null */
     private $principalResolver;
     /** @var callable|null */
@@ -59,6 +65,7 @@ final class ReachAI
         if (!$transport instanceof Transport || !$nonceStore instanceof NonceStore) {
             throw new \InvalidArgumentException('transport/nonceStore have the wrong type');
         }
+        $this->transport = $transport;
         $this->registry = new RegistryClient($options, $store, $this->catalog, $transport, $nonceStore);
         foreach (['principalResolver', 'securityBridge', 'logger'] as $name) {
             if (isset($dependencies[$name]) && !is_callable($dependencies[$name])) {
@@ -108,6 +115,24 @@ final class ReachAI
     public function registry(): RegistryClient
     {
         return $this->registry;
+    }
+
+    /** Project-signed client for model, knowledge, Prompt Registry, and ReachStore resources. */
+    public function resources(): ReachAiResources
+    {
+        if ($this->resources === null) {
+            $this->resources = new ReachAiResources($this->options, null, $this->transport, $this->registry);
+        }
+        return $this->resources;
+    }
+
+    /** Project-signed client for published Workflow execution, checkpoints, time-travel, and feedback. */
+    public function workflows(): ReachWorkflowClient
+    {
+        if ($this->workflows === null) {
+            $this->workflows = new ReachWorkflowClient($this->options, null, $this->transport, $this->registry);
+        }
+        return $this->workflows;
     }
 
     public function register(): void

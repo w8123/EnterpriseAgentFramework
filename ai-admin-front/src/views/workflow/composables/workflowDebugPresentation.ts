@@ -42,7 +42,10 @@ export const DEBUG_NODE_TYPE_LABELS: Record<string, string> = {
   SUB_WORKFLOW: '子流程',
   HUMAN_APPROVAL: '人工确认',
   DOCUMENT_EXTRACT: '文档抽取',
+  FILE_INPUT: '文件输入',
+  FILE_OUTPUT: '文件输出',
   MCP_CALL: 'MCP 调用',
+  SKILL: 'Skill 节点',
 }
 
 export interface VariableGroup {
@@ -186,11 +189,68 @@ export function extractStructuredOutput(step: WorkflowDebugStepResult): Record<s
 }
 
 export function extractStepLogs(step: WorkflowDebugStepResult): string[] {
-  const out = step.output as Record<string, unknown> | null | undefined
-  if (out && typeof out === 'object' && Array.isArray(out.logs)) {
-    return out.logs.map((line) => String(line))
+  const candidates = [step.output, step.rawOutput, step.artifact]
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue
+    const record = candidate as Record<string, unknown>
+    if (Array.isArray(record.logs) && record.logs.length > 0) {
+      return record.logs.map((line) => String(line))
+    }
   }
   return []
+}
+
+export function extractStepTraceSummary(step: WorkflowDebugStepResult): Record<string, unknown> | null {
+  const candidates = [step.rawOutput, step.artifact, step.output]
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue
+    const record = candidate as Record<string, unknown>
+    if (
+      record.traceSummary
+      && typeof record.traceSummary === 'object'
+      && !Array.isArray(record.traceSummary)
+    ) {
+      return record.traceSummary as Record<string, unknown>
+    }
+  }
+  return null
+}
+
+export function formatStepSandboxBadges(step: WorkflowDebugStepResult): string[] {
+  const summary = extractStepTraceSummary(step)
+  if (!summary) return []
+  const badges: string[] = []
+  const nodeType = String(step.nodeType || '').toUpperCase()
+  if (nodeType === 'SKILL') {
+    if (typeof summary.skill === 'string' && summary.skill) {
+      const ver = typeof summary.version === 'string' && summary.version ? `@v${summary.version}` : ''
+      badges.push(`Skill ${summary.skill}${ver}`)
+    }
+    if (typeof summary.mode === 'string' && summary.mode) {
+      badges.push(summary.mode === 'AI' ? 'AI 驱动' : '脚本模式')
+    }
+    if (typeof summary.scriptPath === 'string' && summary.scriptPath) {
+      badges.push(`脚本 ${summary.scriptPath}`)
+    }
+    if (typeof summary.rounds === 'number') {
+      badges.push(`推理 ${summary.rounds} 轮`)
+    }
+    if (typeof summary.scriptCallCount === 'number' && summary.scriptCallCount > 0) {
+      badges.push(`脚本调用 ${summary.scriptCallCount} 次`)
+    }
+    if (typeof summary.outputFileCount === 'number' && summary.outputFileCount > 0) {
+      badges.push(`产物 ${summary.outputFileCount} 个`)
+    }
+  } else if (nodeType === 'CODE' && summary.executionMode === 'SANDBOX') {
+    badges.push('独立沙箱')
+  }
+  if (typeof summary.environmentId === 'string' && summary.environmentId) {
+    badges.push(`环境 ${summary.environmentId}`)
+  }
+  if (typeof summary.sandboxBackend === 'string' && summary.sandboxBackend) {
+    badges.push(`后端 ${summary.sandboxBackend}`)
+  }
+  return badges
 }
 
 /** Loop bodies run the same node several times; number each repeat. */

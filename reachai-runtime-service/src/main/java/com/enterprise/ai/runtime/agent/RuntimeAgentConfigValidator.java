@@ -26,7 +26,7 @@ final class RuntimeAgentConfigValidator {
     static final Set<String> MANAGED_EXECUTOR_TOOLS = Set.of(
             "managed_executor.start", "managed_executor.status", "managed_executor.read_result");
     static final Set<String> MANAGED_EXECUTOR_CONFIG_FIELDS = Set.of(
-            "enabled", "autoRouteEnabled", "allowedTools", "sandboxProfile", "modelRef",
+            "enabled", "autoRouteEnabled", "allowedTools", "executorProvider", "sandboxProfile", "modelRef",
             "acceptanceProfile", "priority", "maxWallTimeSeconds", "approvalTimeoutSeconds",
             "maxDelegationsPerRun");
     static final Pattern MANAGED_EXECUTOR_IDENTIFIER = Pattern.compile("[A-Za-z0-9._:-]+");
@@ -61,12 +61,32 @@ final class RuntimeAgentConfigValidator {
             if (!root.isObject()) {
                 throw new IllegalArgumentException("Agent configJson must be a JSON object");
             }
+            validateBusinessDiscovery(root.get("businessDiscovery"));
             validateManagedExecutorConfig(root.get("managedExecutor"));
+            validateHandoffAgentsConfig(root.get("handoffAgents"));
+            validateMiddlewareConfig(root.get("middleware"));
         } catch (IllegalArgumentException ex) {
             throw ex;
         } catch (Exception ex) {
             throw new IllegalArgumentException("Agent configJson must be valid JSON", ex);
         }
+    }
+
+    private static void validateBusinessDiscovery(JsonNode config) {
+        if (config == null) return;
+        if (!config.isObject()) throw new IllegalArgumentException("businessDiscovery must be an object");
+        config.fields().forEachRemaining(entry -> {
+            JsonNode value = entry.getValue();
+            boolean valid = switch (entry.getKey()) {
+                case "interfaces", "pages", "actions", "hybrid" -> value.isBoolean();
+                case "limit" -> value.isIntegralNumber() && value.canConvertToInt()
+                        && value.intValue() >= 1 && value.intValue() <= 8;
+                case "embeddingModelInstanceId", "rerankModelInstanceId" ->
+                        value.isTextual() && value.asText().length() <= 160;
+                default -> false;
+            };
+            if (!valid) throw new IllegalArgumentException("Invalid businessDiscovery field " + entry.getKey());
+        });
     }
 
     static void validateManagedExecutorConfig(JsonNode config) {
@@ -81,6 +101,12 @@ final class RuntimeAgentConfigValidator {
         });
         if (!config.path("enabled").isBoolean()) {
             throw new IllegalArgumentException("Agent managedExecutor.enabled must be boolean");
+        }
+        if (config.hasNonNull("executorProvider")) {
+            String provider = requiredManagedIdentifier(config, "executorProvider", 32).toUpperCase(Locale.ROOT);
+            if (!Set.of("CODEX", "OPENCODE", "DEEPSEEK_HARNESS", "ANTIGRAVITY").contains(provider)) {
+                throw new IllegalArgumentException("Agent managedExecutor.executorProvider is invalid");
+            }
         }
         if (!config.path("enabled").asBoolean()) return;
         if (config.has("autoRouteEnabled") && !config.path("autoRouteEnabled").isBoolean()) {
@@ -98,6 +124,10 @@ final class RuntimeAgentConfigValidator {
             }
         }
         String profile = requiredManagedIdentifier(config, "sandboxProfile", 128);
+        if (Set.of("ANTIGRAVITY", "DEEPSEEK_HARNESS").contains(config.path("executorProvider").asText("").trim().toUpperCase(Locale.ROOT))
+                && !"ANALYZE_READONLY".equals(profile)) {
+            throw new IllegalArgumentException("Headless agents require ANALYZE_READONLY");
+        }
         if (!Set.of("ANALYZE_READONLY", "WORKSPACE_PATCH").contains(profile)) {
             throw new IllegalArgumentException("Agent managedExecutor.sandboxProfile is invalid");
         }
@@ -135,6 +165,58 @@ final class RuntimeAgentConfigValidator {
 
     private static void optionalManagedInteger(JsonNode config, String field, int minimum, int maximum) {
         if (config.has(field)) requiredManagedInteger(config, field, minimum, maximum);
+    }
+
+    static void validateHandoffAgentsConfig(JsonNode handoff) {
+        if (handoff == null || handoff.isMissingNode() || handoff.isNull()) return;
+        if (!handoff.isArray() || handoff.size() > 16) {
+            throw new IllegalArgumentException("Agent handoffAgents must be a JSON array with at most 16 targets");
+        }
+        for (JsonNode item : handoff) {
+            if (item.isTextual()) {
+                if (item.asText().trim().isEmpty()) {
+                    throw new IllegalArgumentException("Agent handoffAgents entry cannot be blank");
+                }
+            } else if (item.isObject()) {
+                boolean hasTarget = item.hasNonNull("agentCode") || item.hasNonNull("agentId") || item.hasNonNull("keySlug");
+                if (!hasTarget) {
+                    throw new IllegalArgumentException("Agent handoffAgents object requires agentCode, agentId, or keySlug");
+                }
+            } else {
+                throw new IllegalArgumentException("Agent handoffAgents items must be strings or objects");
+            }
+        }
+    }
+
+    static void validateMiddlewareConfig(JsonNode mw) {
+        if (mw == null || mw.isMissingNode() || mw.isNull()) return;
+        if (!mw.isObject()) {
+            throw new IllegalArgumentException("Agent middleware config must be a JSON object");
+        }
+        if (mw.hasNonNull("blockedRegexes")) {
+            JsonNode arr = mw.get("blockedRegexes");
+            if (!arr.isArray() || arr.size() > 16) {
+                throw new IllegalArgumentException("Agent middleware.blockedRegexes must be an array of <= 16 patterns");
+            }
+            for (JsonNode p : arr) {
+                if (!p.isTextual() || p.asText().length() > 256) {
+                    throw new IllegalArgumentException("Agent middleware.blockedRegexes pattern is invalid");
+                }
+                Pattern.compile(p.asText());
+            }
+        }
+        if (mw.hasNonNull("redactRegexes")) {
+            JsonNode arr = mw.get("redactRegexes");
+            if (!arr.isArray() || arr.size() > 16) {
+                throw new IllegalArgumentException("Agent middleware.redactRegexes must be an array of <= 16 rules");
+            }
+            for (JsonNode r : arr) {
+                if (!r.isObject() || !r.path("pattern").isTextual()) {
+                    throw new IllegalArgumentException("Agent middleware.redactRegexes entry requires string pattern");
+                }
+                Pattern.compile(r.path("pattern").asText());
+            }
+        }
     }
 
     static void assertApiRisk(String ownerFloor, String risk, Boolean readOnly) {

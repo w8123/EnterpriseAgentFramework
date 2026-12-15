@@ -4,6 +4,18 @@ public interface ManagedSandboxProvisioner {
 
     boolean available();
 
+    default void checkWorkflow(String projectCode, String provider) {
+        if (!"CODEX".equals(provider) && !"OPENCODE".equals(provider)) {
+            throw new ManagedExecutionException(403, "MANAGED_EXECUTOR_PROVIDER_NOT_SUPPORTED",
+                    "This provider requires a dedicated local Worker");
+        }
+    }
+
+    /** Resolve the executable before enqueueing. Legacy workers use their pinned image. */
+    default void prepare(String executionId, String projectCode, String provider, String acceptanceProfile) {
+        checkWorkflow(projectCode, provider);
+    }
+
     SandboxHandle provision(ProvisioningRequest request) throws Exception;
 
     void cleanup(CleanupRequest request) throws Exception;

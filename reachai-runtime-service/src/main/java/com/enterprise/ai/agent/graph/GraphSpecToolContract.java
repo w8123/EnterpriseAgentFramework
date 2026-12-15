@@ -13,7 +13,23 @@ public final class GraphSpecToolContract {
             if (graph == null || graph.getNodes() == null) throw new IllegalArgumentException("GraphSpec nodes 缺失");
             for (GraphSpec.Node node : graph.getNodes()) {
                 if (node == null) throw new IllegalArgumentException("GraphSpec node 无效");
-                if (!"TOOL".equals(AgentGraphNodeType.normalize(node.getType()))) continue;
+                String normalizedType = AgentGraphNodeType.normalize(node.getType());
+                if ("SKILL".equals(normalizedType)) {
+                    Map<String, Object> cfg = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                            .effectiveSkillConfig(node.getConfig());
+                    Long skillId = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                            .positiveLong(cfg.get("skillId"));
+                    Long versionId = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract
+                            .positiveLong(cfg.get("skillVersionId"));
+                    var pin = com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.AttestedSkillSnapshot
+                            .fromMap(cfg.get(com.enterprise.ai.common.workflow.WorkflowSandboxNodeContract.ATTESTED_SNAPSHOT_KEY));
+                    if (skillId == null || versionId == null || pin == null
+                            || !skillId.equals(pin.skillId()) || !versionId.equals(pin.skillVersionId())) {
+                        throw new IllegalArgumentException("SKILL_PUBLISHED_PIN_REQUIRED: 已发布 Workflow 的 Skill 节点缺少受控版本快照");
+                    }
+                    continue;
+                }
+                if (!"TOOL".equals(normalizedType)) continue;
                 String hash = node.getRef() == null ? null : node.getRef().getContractHash();
                 if (hash == null || !hash.matches("[0-9a-f]{64}")) {
                     throw new IllegalArgumentException("CAPABILITY_PUBLISHED_CONTRACT_REQUIRED: 请重新校验并发布 Workflow");

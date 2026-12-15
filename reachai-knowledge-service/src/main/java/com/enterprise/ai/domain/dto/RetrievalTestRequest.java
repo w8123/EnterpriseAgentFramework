@@ -1,12 +1,14 @@
 package com.enterprise.ai.domain.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 
 import java.util.List;
+import java.util.Set;
 
 /**
- * 检索测试请求 DTO
+ * 检索请求 DTO（供管理端检索测试与核心检索共享，严禁从外部请求接受内部过滤条件）
  */
 @Data
 public class RetrievalTestRequest {
@@ -34,21 +36,12 @@ public class RetrievalTestRequest {
     private Boolean recordHit;
 
     /** Hit log source set by the server (RUNTIME / CONSOLE); never accepted from an HTTP request. */
-    @com.fasterxml.jackson.annotation.JsonIgnore
+    @JsonIgnore
     private String hitSource;
 
     private String traceId;
 
     private String userId;
-
-    /**
-     * Optional ACL file ids for Workflow/internal retrieval. When present, vector/keyword hits
-     * are constrained to these files. Does not mutate KnowledgeBase persisted config.
-     */
-    private List<String> accessibleFileIds;
-
-    /** Optional Milvus filter expression built from accessibleFileIds. */
-    private String fileIdFilterExpression;
 
     /** Optional metadata filter predicates applied to candidates prior to topK truncation. */
     private List<com.enterprise.ai.retrieval.KnowledgeMetadataFilter> metadataFilters;
@@ -56,7 +49,13 @@ public class RetrievalTestRequest {
     /** AND (default) or OR combination logic for metadataFilters. */
     private String metadataFilterLogic;
 
-    /** Set only by the production retrieval core, never accepted from an HTTP request. */
-    @com.fasterxml.jackson.annotation.JsonIgnore
-    private com.enterprise.ai.security.FileAccessSnapshot accessSnapshot;
+    /** Optional additional rewritten/sub-queries fused via Reciprocal Rank Fusion (up to 4). */
+    private List<String> queries;
+
+    /** Optional Parent-Document / neighbor section window expansion (0..3 adjacent chunks). */
+    private Integer contextWindowChunks;
+
+    /** Optional pinned knowledge base row IDs enforced by server-side project bindings. */
+    @JsonIgnore
+    private Set<Long> allowedKnowledgeBaseIds;
 }

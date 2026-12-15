@@ -99,7 +99,7 @@ public class RuntimeBusinessIndexResolutionService implements RuntimeBusinessInd
         // a Workflow from bypassing eligibility simply by calling an older search route.
         return map.containsKey("bizId")
                 && map.containsKey("matchContent")
-                && map.containsKey("matchSource");
+                && (map.containsKey("score") || map.containsKey("matchSource"));
     }
 
     private Map<String, Object> hydrateHit(Map<String, Object> hit,

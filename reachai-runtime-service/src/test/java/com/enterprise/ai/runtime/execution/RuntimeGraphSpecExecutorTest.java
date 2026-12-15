@@ -36,6 +36,35 @@ import static org.mockito.Mockito.when;
 class RuntimeGraphSpecExecutorTest {
 
     @Test
+    void llmExpandsOnlyAuthoredReferencesAndUsesTrustedProject() {
+        var control = mock(RuntimeControlCatalogClient.class);
+        var request = new RuntimeControlCatalogClient.PromptRequest(7L, List.of(
+                new RuntimeControlCatalogClient.PromptReference("rules", 2),
+                new RuntimeControlCatalogClient.PromptReference("style", null)));
+        when(control.resolvePrompts(request)).thenReturn(List.of(
+                new RuntimeControlCatalogClient.PromptFragment("rules", 2, "固定规则"),
+                new RuntimeControlCatalogClient.PromptFragment("style", 5, "简明")));
+        var runner = new RuntimeGraphSpecExecutor(new ObjectMapper(), modelClient, capabilityClient, control);
+        String graph = """
+                {"entryNodeId":"llm","exitNodeIds":["llm"],"nodes":[{"id":"llm","type":"LLM",
+                 "config":{"llmConfig":{"modelInstanceId":"model-1","systemPrompt":"遵守{{prompt:rules@v2}}",
+                    "messages":[{"role":"system","content":"遵守{{prompt:rules@v2}}"},
+                                {"role":"user","content":"{{prompt:style@production}} {{input}}"},
+                                {"role":"assistant","enabled":false,"content":"{{prompt:skipped}}"}]}}}]}
+                """;
+        var input = Map.<String, Object>of("message", "{{prompt:spoof}}", "projectId", 77L);
+        assertEquals("RUNTIME_GRAPH_PROMPT_REFERENCE_INVALID", runner.execute(graph, input).code());
+        verifyNoInteractions(control);
+        assertTrue(modelClient.requests.isEmpty());
+        var result = runner.execute(graph, input, WorkflowExecutionIdentity.fromAgent(7L, "orders"));
+        assertTrue(result.success(), result.code());
+        verify(control).resolvePrompts(request);
+        var messages = modelClient.requests.get(0).getMessages();
+        assertMessage(messages.get(0), "system", "遵守固定规则");
+        assertMessage(messages.get(1), "user", "简明 {{prompt:spoof}}");
+    }
+
+    @Test
     void sdkModelChecksCurrentGrantOnEveryRunBeforeTheModelReceivesAnyRequest() {
         var guard = mock(com.enterprise.ai.runtime.client.control.RuntimeSdkResourceGuard.class);
         var executor = new RuntimeGraphSpecExecutor(new ObjectMapper(), modelClient, capabilityClient, mock(RuntimeControlCatalogClient.class));

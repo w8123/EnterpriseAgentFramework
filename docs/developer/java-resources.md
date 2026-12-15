@@ -4,8 +4,8 @@
 
 ## 让管理员给项目授权
 
-1. 在 ReachAI 查看已经接入的项目编码与数字 ID，在模型中心选择启用的对话模型实例，记下实例 ID。模型可以归属本项目，也可以是平台全局模型。直接通过 `ReachAiResources` 生成文本或 JSON 时，选择使用 OpenAI 兼容协议的实例。
-2. 知识库请选择本项目或明确授权工作区的本地知识库，确认它已启用，访问模式为 `ALL_CALLERS`，文件已经解析。记录知识库的数字 ID。删除后重新用相同编码创建知识库，需要重新授权新的数字 ID。
+1. 在 ReachAI 查看已经接入的项目编码与数字 ID，在模型中心选择启用的对话（`LLM`）、向量（`EMBEDDING`）或重排（`RERANKER`）模型实例，记下实例 ID。模型可以归属本项目，也可以是平台全局模型。通过 `ReachAiClient` / `ReachAiResources` 生成结构化 JSON、调用工具或流式对话时，选择使用 OpenAI 兼容协议的实例。
+2. 知识库请选择可见范围为当前项目（`PROJECT`）或明确授权工作区共享（`WORKSPACE`）的本地知识库，确认它已启用且文件已经解析。记录知识库的数字 ID。删除后重新用相同编码创建知识库，需要重新授权新的数字 ID。
 3. 在 **Control 服务** 的 Spring Boot 配置中添加别名映射。以下项目、资源 ID 为示例，替换成当前环境的实际值。
 
 ```yaml
@@ -17,6 +17,8 @@ reachai:
         workspace-id: default
         models:
           order-summary: "llm-instance-actual-id"
+          order-embed: "embedding-instance-actual-id"
+          order-rerank: "reranker-instance-actual-id"
         knowledge:
           return-policy: 17
 ```
@@ -73,9 +75,11 @@ public class ReturnPolicyService {
 
 原有直接注入 `ReachAiResources` 与 `ReachWorkflowClient` 的写法继续保持完全兼容。
 
-`generate(alias, prompt)` 返回文本。`generateJson(alias, prompt, type)` 要求供应商支持 JSON 对象输出，在应用侧映射到 DTO；字段必填、金额范围等业务约束由业务方法校验。生成的 JSON 无法解析或映射时抛出异常。单次生成输入最多 16,000 个 UTF-16 代码单元，输出最多 2,048 个 token，有更小的实例上限时使用实例上限。
+`generate(alias, prompt)` 返回文本；`generateJson(alias, prompt, type)` 在应用侧映射到 DTO。需要完整多轮对话、函数工具绑定（`ToolDefinition.fromInputType(...)`）、多模态图片（`ChatMessage.userWithImages(...)`）、容灾降级链路（`ChatOptions.fallbackAliases(...)` 以及模型实例配置的 `fallbackInstanceIds`，遇 `408`/`429`/`5xx`/网络超时自动切主备，流式仅在首块输出前切备，`400` 校验错误不切换）、服务端 JSON Schema 强校验加自动自愈重试（`schemaRepairRetries`，默认 `1` 次，上限 `2` 次）时，使用 `chat(alias, messages, options)` 或一步强类型 `chatStructured(alias, messages, OutputDto.class)`；需要逐 Token 实时输出（含 `content.delta`、`reasoning.delta`、`tool_call.delta` 与 `usage`）时，使用 `streamChat(alias, messages, options, listener)`。对于混合检索与业务侧 RAG，还可调用 `embed(alias, texts[, fallbackAliases])` / `embedOne(alias, text)`（对应 `EMBEDDING` 实例）与 `rerank(alias, query, documents, topN[, fallbackAliases])`（对应 `RERANKER` 实例）。需要解耦发版管理提示词时，可在管理台左侧 **「智能体开发 → 提示词库」**（`/prompts`）发布不可变提示词版本、对比双版本 Diff、在线校验变量渲染效果并一键切换 `production` / `staging` / `canary` 环境标签，业务代码通过 `getPrompt(promptKey, version, label)` 与 `renderPrompt(promptKey, variables, version, label)`（配合 `RenderedPrompt.toChatMessages()`，或直接复制抽屉内的 Java / Python / Node.js 代码片段）拉取渲染。单次文本生成输入最多 16,000 个 UTF-16 代码单元，多轮对话最多 64 条消息，单次请求输出 Token 受平台与模型实例较小上限约束。
 
-`search(alias, query, topK)` 返回证据段列表，包含 `fileId`、`chunkId`、标题、评分和正文。问题长度上限 2,000，`topK` 取 1 到 20。没有命中返回空列表，检索服务失败则抛出异常。平台单次最多释放 24,000 个正文字符，每段最多 4,000。此入口使用项目身份，逐文件授权、个人私有知识库和外部知识源不在可检索范围。业务系统提交当前员工的数据给模型前，仍须通过自己的业务鉴权。
+`search(alias, query, topK)`（及高级重载 `search(alias, query, topK, queries, contextWindowChunks)` / `reachAi.searchKnowledge(...)`）返回证据段列表，包含 `fileId`、`chunkId`、标题、评分、正文以及可选 `sectionPath`（章节路径）与 `parentContext`（开启 `contextWindowChunks` 1–3 时按同文档相邻切片拼接并自动去除首尾重叠边界的父段落上下文）；传入 `queries`（最多 6 条改写查询）时由知识服务执行多查询 RRF（Reciprocal Rank Fusion）融合排序。问题长度上限 2,000，`topK` 取 1 到 20。没有命中返回空列表，检索服务失败则抛出异常。平台单次最多释放 24,000 个正文字符，每段最多 4,000。此入口使用项目身份，个人私有知识库和外部知识源不在可检索范围。业务系统提交当前员工的数据给模型前，仍须通过自己的业务鉴权。
+
+需要跨会话保存客户偏好、工单摘要或业务实体长期记忆时，可直接调用项目隔离的 **`ReachStore`** 接口：`storePut(namespace, key, value[, indexText, embeddingAlias, ttlSeconds])`、`storeGet(namespace, key[, valueType])`、`storeDelete(namespace, key)`、`storeSearch(StoreSearchOptions)` 与 `storeNamespaces(prefix, maxDepth, limit)`。命名空间支持 `1..6` 级层级路径（如 `Arrays.asList("customer", "cust_1024")`），单条 JSON 值上限 64 KB，支持点分路径元数据过滤（如 `tier`、`profile.region`）、中英文词法打分以及绑定已授权 `EMBEDDING` 别名的余弦向量混合检索，所有数据严格按项目数字 ID 隔离在 `control_project_entity_store`。
 
 普通 Java 项目可以只引入 `com.enterprise.ai:reachai-capability-sdk`，自己创建同一个客户端。
 

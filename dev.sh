@@ -4,7 +4,7 @@
 #   ./dev.sh up [--build] [--no-front]   启动 MySQL（Docker）、5 个服务和管理端
 #   ./dev.sh down [--all]                停止服务；--all 连 Docker 里的 MySQL 一起停
 #   ./dev.sh status                      查看各服务状态
-#   ./dev.sh logs <model|knowledge|capability|runtime|control|front>
+#   ./dev.sh logs <model|knowledge|capability|runtime|control|sandbox|front>
 #
 # 第一次运行会从 reachai.env.example 生成 reachai.env，并随机生成数据库密码。
 # 空库自动建表、密钥自动生成，都由服务启动时自己完成，这个脚本只负责按顺序拉起进程。
@@ -20,7 +20,21 @@ SERVICES=(model knowledge capability runtime control)
 port_of() {
   case "$1" in
     model) echo 18601 ;; knowledge) echo 18602 ;; control) echo 18603 ;;
-    runtime) echo 18604 ;; capability) echo 18605 ;; front) echo 5200 ;;
+    runtime) echo 18604 ;; capability) echo 18605 ;; sandbox) echo "${SANDBOX_LOCAL_PORT:-18608}" ;; front) echo 5200 ;;
+  esac
+}
+
+uses_local_sidecar_sandbox() {
+  case "${REACHAI_SKILL_SANDBOX_BACKEND:-}" in sidecar|http|sidecar-http) ;; *) return 1 ;; esac
+  local url="${REACHAI_SKILL_SANDBOX_URL:-http://localhost:18608}"
+  case "$url" in
+    http://127.0.0.1:*|http://localhost:*)
+      SANDBOX_LOCAL_PORT="$(printf '%s' "$url" | sed -E 's|^http://[^:/]+:([0-9]+).*|\1|')"
+      return 0 ;;
+    http://127.0.0.1|http://127.0.0.1/*|http://localhost|http://localhost/*)
+      SANDBOX_LOCAL_PORT=18608
+      return 0 ;;
+    *) return 1 ;;
   esac
 }
 
@@ -127,6 +141,34 @@ wait_healthy() {
   say "  $service 已就绪（端口 $(port_of "$service")）"
 }
 
+start_sandbox() {
+  uses_local_sidecar_sandbox || return 0
+  command -v node >/dev/null 2>&1 || { say "没有找到 Node.js，跳过本机 sandbox-worker"; return 0; }
+  local port; port="$(port_of sandbox)"
+  if running sandbox && curl -fsS -m 2 "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1; then
+    say "  sandbox 已在运行（端口 ${port}）"; return 0
+  fi
+  if port_open "$port"; then say "  sandbox 端口 ${port} 已有服务监听，直接复用"; return 0; fi
+  mkdir -p "$STATE/sandbox-cache" "$STATE/sandbox-runs"
+  (cd "$ROOT/sandbox-worker" || exit 1
+   REACHAI_SANDBOX_HOST=127.0.0.1 \
+   REACHAI_SANDBOX_PORT="$port" \
+   REACHAI_SANDBOX_SECRET="${REACHAI_SANDBOX_SECRET:-${REACHAI_SKILL_SANDBOX_SECRET:-}}" \
+   REACHAI_SANDBOX_ALLOWED_RUNTIMES="${REACHAI_SKILL_SANDBOX_ALLOWED_RUNTIMES:-python,node,shell}" \
+   REACHAI_SANDBOX_MAX_CONCURRENCY="${REACHAI_SANDBOX_MAX_CONCURRENCY:-8}" \
+   REACHAI_SANDBOX_CACHE_DIR="$STATE/sandbox-cache" \
+   REACHAI_SANDBOX_WORK_DIR="$STATE/sandbox-runs" \
+   nohup node src/cli.mjs >>"$LOGS/sandbox.log" 2>&1 </dev/null &
+   echo $! >"$PIDS/sandbox.pid")
+  local waited=0
+  until curl -fsS -m 2 "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1; do
+    running sandbox || { say "sandbox 启动失败，日志最后几行："; tail -n 30 "$LOGS/sandbox.log" >&2; exit 1; }
+    waited=$((waited + 1)); [ "$waited" -le 30 ] || fail "sandbox 30 秒内没有就绪，请查看 .reachai/logs/sandbox.log"
+    sleep 1
+  done
+  say "  sandbox 已就绪（端口 ${port}）"
+}
+
 start_front() {
   [ "${NO_FRONT:-0}" = 1 ] && return
   command -v npm >/dev/null 2>&1 || { say "没有找到 Node.js / npm，跳过管理端。安装 Node.js 20+ 后重新运行即可"; return; }
@@ -161,6 +203,7 @@ up() {
   ensure_mysql
   ensure_build
   say "启动服务..."
+  start_sandbox
   for service in "${SERVICES[@]}"; do start_service "$service"; done
   for service in "${SERVICES[@]}"; do wait_healthy "$service"; done
   start_front
@@ -170,7 +213,7 @@ up() {
 }
 
 down() {
-  for service in front "${SERVICES[@]}"; do
+  for service in front sandbox "${SERVICES[@]}"; do
     if running "$service"; then kill "$(cat "$PIDS/$service.pid")" 2>/dev/null || true; say "已停止 $service"; fi
     rm -f "$PIDS/$service.pid"
   done
@@ -178,9 +221,12 @@ down() {
 }
 
 status() {
-  for service in "${SERVICES[@]}" front; do
+  [ -f "$CONFIG" ] && { set -a; . "$CONFIG"; set +a; } || true
+  local extra=(front)
+  if uses_local_sidecar_sandbox; then extra=(sandbox front); fi
+  for service in "${SERVICES[@]}" "${extra[@]}"; do
     if running "$service"; then
-      if [ "$service" = front ] || curl -fsS -m 2 "$(health_url "$service")" >/dev/null 2>&1; then state="运行中"; else state="启动中或异常"; fi
+      if [ "$service" = front ] || { [ "$service" = sandbox ] && curl -fsS -m 2 "http://127.0.0.1:$(port_of sandbox)/healthz" >/dev/null 2>&1; } || curl -fsS -m 2 "$(health_url "$service")" >/dev/null 2>&1; then state="运行中"; else state="启动中或异常"; fi
     else state="未运行"; fi
     printf '  %-11s %-6s %s\n' "$service" "$(port_of "$service")" "$state"
   done

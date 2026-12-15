@@ -175,8 +175,10 @@ import ListOperatorConfigPanel from './ListOperatorConfigPanel.vue'
 import SubWorkflowConfigPanel from './SubWorkflowConfigPanel.vue'
 import ErrorHandlingSection from './ErrorHandlingSection.vue'
 import KnowledgeWriteConfigPanel from './KnowledgeWriteConfigPanel.vue'
+import WorkflowFileConfigPanel from './WorkflowFileConfigPanel.vue'
 import DocumentExtractConfigPanel from './DocumentExtractConfigPanel.vue'
 import McpConfigPanel from './McpConfigPanel.vue'
+import SkillConfigPanel from './SkillConfigPanel.vue'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 import { groupStudioVariableOptions } from './variableOptions'
 
@@ -229,8 +231,11 @@ const registry = {
   listOperator: ListOperatorConfigPanel,
   subWorkflow: SubWorkflowConfigPanel,
   knowledgeWrite: KnowledgeWriteConfigPanel,
+  fileInput: WorkflowFileConfigPanel,
+  fileOutput: WorkflowFileConfigPanel,
   documentExtract: DocumentExtractConfigPanel,
   mcp: McpConfigPanel,
+  skill: SkillConfigPanel,
   tool: ToolConfigPanel,
 }
 
@@ -267,6 +272,9 @@ const inputMapping = computed(() => {
     props.data.mcpConfig ||= { toolName: '', inputMapping: {} }
     props.data.mcpConfig.inputMapping ||= {}
     return props.data.mcpConfig.inputMapping
+  }
+  if (props.data.kind === 'skill') {
+    return props.data.skillConfig?.inputs || {}
   }
   props.data.inputMapping ||= {}
   return props.data.inputMapping
@@ -324,6 +332,9 @@ function bindInput(target: string, source: string) {
   if (props.data.kind === 'mcp') {
     props.data.mcpConfig ||= { toolName: '', inputMapping: {} }
     props.data.mcpConfig.inputMapping = stringMapping
+  }
+  if (props.data.kind === 'skill' && props.data.skillConfig) {
+    props.data.skillConfig.inputs = stringMapping
   }
 }
 

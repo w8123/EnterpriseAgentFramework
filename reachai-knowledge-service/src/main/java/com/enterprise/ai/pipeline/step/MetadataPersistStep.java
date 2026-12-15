@@ -105,9 +105,6 @@ public class MetadataPersistStep implements PipelineStep {
                     : parsedDocument.getProviderType().name());
             fileInfo.setParseProviderVersion(parsedDocument.getProviderVersion());
         }
-        // 保存清洗后文本，用于重新解析
-        String textToStore = context.getCleanedText() != null ? context.getCleanedText() : context.getRawText();
-        fileInfo.setRawText(textToStore);
         fileInfoRepository.insert(fileInfo);
 
         // 批量保存 chunk 记录

@@ -17,9 +17,13 @@
       </button>
     </div>
     <div
-      v-if="authState.status === 'ready' && !memoryOpen && !aiToolOpen && (memoryPanel || (aiToolPanel && !aiToolHeaderEntry) || hasSession)"
+      v-if="authState.status === 'ready' && !memoryOpen && !aiToolOpen && (showDelegationRequest || memoryPanel || (aiToolPanel && !aiToolHeaderEntry) || hasSession)"
       class="eaf-chat-tools"
     >
+      <label v-if="showDelegationRequest" class="eaf-chat-memory-toggle">
+        <input v-model="requestDelegation" type="checkbox" :disabled="clearBlocked">
+        {{ locale === 'en-US' ? 'Request delegation for this turn' : '请求委派（仅本轮）' }}
+      </label>
       <button v-if="hasSession" type="button" class="eaf-chat-memory-toggle"
         :disabled="clearBlocked" @click="clearConfirm = true">
         {{ locale === 'en-US' ? 'Clear context' : '清除上下文' }}
@@ -65,6 +69,18 @@
       :locale="locale"
       @close="memoryOpen = false"
     />
+    <EmbedOfficeFiles
+      v-show="authState.status === 'ready' && !memoryOpen && !aiToolOpen"
+      :key="officeGeneration"
+      :api-base="apiBase"
+      :ensure-session="ensureHostSession"
+      :resolve-token="() => resolveToken('send')"
+      :session-id="officeSession"
+      :disabled="clearBlocked && !officeBusy"
+      :refresh="officeRefresh"
+      @select="officeSelection = $event"
+      @busy="officeBusy = $event"
+    />
     <EmbedShortcutBar
       v-if="authState.status === 'ready' && shortcutsEnabled && shortcutsActive"
       v-show="!memoryOpen && !aiToolOpen"
@@ -78,14 +94,14 @@
     <ConversationView
       ref="conversationRef"
       class="eaf-chat__conversation"
-      :inert="memoryOpen || aiToolOpen"
+      :inert="memoryOpen || aiToolOpen || officeBusy"
       chrome="inline"
       density="compact"
       surface="embed"
       atmosphere
       :snapshot="snapshot"
       :placeholder="placeholder"
-      :force-composer-disabled="authState.status !== 'ready' || clearing"
+      :force-composer-disabled="authState.status !== 'ready' || clearing || officeBusy"
       :resolve-status-hint="resolveEmbedStatusHint"
       :fetch-approval-status="controller.approvalStatus"
       @send="onSend"
@@ -110,6 +126,7 @@ import {
 } from '@/conversation/embed'
 import type { ConversationEventEnvelope } from '@/conversation/core/conversationEvents'
 import type { EafPageBridge } from './eafPageBridge'
+import EmbedOfficeFiles from './EmbedOfficeFiles.vue'
 import EmbedAiToolPanel from './EmbedAiToolPanel.vue'
 import EmbedMemoryPanel from './EmbedMemoryPanel.vue'
 import EmbedShortcutBar from './EmbedShortcutBar.vue'
@@ -159,6 +176,7 @@ const props = withDefaults(defineProps<{
   aiToolHeaderEntry?: boolean
   /** Show 快捷操作 a manager recommended for the current page (主动感知). */
   shortcutsEnabled?: boolean
+  showDelegationRequest?: boolean
   onEvent?: (event: EmbedChatHostEvent) => void
   onError?: (error: EafChatError) => void
   onAuthStateChange?: (state: EafChatAuthState) => void
@@ -186,8 +204,21 @@ const navigationError = ref('')
 const clearing = ref(false)
 const sending = ref(false)
 const hasSession = ref(false)
+const officeSession = ref('')
+const officeSelection = ref<string[]>()
+const officeRefresh = ref(0)
+const officeGeneration = ref(0)
+const requestDelegation = ref(false)
+const officeBusy = ref(false)
+
+function resetOfficeFiles() {
+  requestDelegation.value = false
+  officeSelection.value = undefined
+  officeBusy.value = false
+  officeGeneration.value++
+}
 const pageRebinding = ref(false)
-const clearBlocked = computed(() => clearing.value || sending.value || pageRebinding.value || documentContinuationBusy.value || pageTransferBusy.value
+const clearBlocked = computed(() => officeBusy.value || clearing.value || sending.value || pageRebinding.value || documentContinuationBusy.value || pageTransferBusy.value
   || ['sending', 'streaming', 'waiting'].includes(snapshot.value.turnStatus))
 const authState = ref<EafChatAuthState>({
   phase: 'token',
@@ -496,7 +527,9 @@ function retryAuthentication(): Promise<string> {
 function updateSessionId(nextSessionId: string | null | undefined) {
   const next = String(nextSessionId || '')
   const changed = next !== sessionId
+  if (changed && sessionId) resetOfficeFiles()
   sessionId = next
+  officeSession.value = next
   hasSession.value = Boolean(next)
   if (changed && next) props.onSessionChanged?.(next)
 }
@@ -505,6 +538,7 @@ const transport = createEmbedTransport({
   apiBase: props.apiBase,
   tokenProvider: () => cachedToken,
   getSessionId: () => sessionId || undefined,
+  getOfficeFileIds: () => officeSelection.value,
   setSessionId: updateSessionId,
   getContext: () => context,
   createSessionPayload: () => ({
@@ -678,13 +712,13 @@ function buildMessageResponse(state: ConversationSnapshot): EmbedChatHostMessage
   }
 }
 
-async function sendMessage(message: string): Promise<EmbedChatHostMessageResponse> {
+async function sendMessage(message: string, requestExecutor = false): Promise<EmbedChatHostMessageResponse> {
   if (disposed) {
     throw new DOMException('The operation was aborted.', 'AbortError')
   }
   const text = message.trim()
   if (!text) return {}
-  if (pendingSend || sending.value || clearing.value || documentContinuationBusy.value || pageTransferBusy.value) {
+  if (officeBusy.value || pendingSend || sending.value || clearing.value || documentContinuationBusy.value || pageTransferBusy.value) {
     throw new Error('Another message is still in flight')
   }
   sending.value = true
@@ -694,7 +728,7 @@ async function sendMessage(message: string): Promise<EmbedChatHostMessageRespons
     if (disposed) throw new DOMException('The operation was aborted.', 'AbortError')
     return await new Promise<EmbedChatHostMessageResponse>((resolve, reject) => {
       pendingSend = { resolve, reject, armed: false }
-      void controller.send(text).catch((error) => {
+      void controller.send(requestExecutor ? { message: text, managedExecutorRequested: true } : text).catch((error) => {
         if (!pendingSend) return
         pendingSend = null
         reject(error)
@@ -702,6 +736,7 @@ async function sendMessage(message: string): Promise<EmbedChatHostMessageRespons
     })
   } finally {
     sending.value = false
+    officeRefresh.value++
   }
 }
 
@@ -713,6 +748,7 @@ async function clearContext() {
   try {
     await resolveToken('send')
     await controller.clearSession()
+    resetOfficeFiles()
     lastSubmittedMessage = ''
     clearConfirm.value = false
     props.onEvent?.({ type: 'context.cleared', data: {}, sessionId: sessionId || undefined })
@@ -1006,7 +1042,9 @@ function resolveEmbedStatusHint(message: ConversationMessage) {
 }
 
 function onSend(text: string) {
-  void sendMessage(text).catch(reportError)
+  const requested = props.showDelegationRequest === true && requestDelegation.value
+  requestDelegation.value = false
+  void sendMessage(text, requested).catch(reportError)
 }
 
 function onShortcutPick(prompt: string) {

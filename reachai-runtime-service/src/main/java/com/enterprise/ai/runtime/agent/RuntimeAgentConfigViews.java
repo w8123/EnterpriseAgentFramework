@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 public final class RuntimeAgentConfigViews {
+    private static final com.fasterxml.jackson.databind.ObjectMapper CONFIG_JSON = new com.fasterxml.jackson.databind.ObjectMapper();
 
     private RuntimeAgentConfigViews() {
     }
@@ -35,6 +36,16 @@ public final class RuntimeAgentConfigViews {
             List<SkillBindingView> skills,
             List<RemoteAgentBindingView> remoteAgents,
             AgentMemoryPolicyView memory) {
+
+        @com.fasterxml.jackson.annotation.JsonProperty(value = "sandbox", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+        public com.fasterxml.jackson.databind.JsonNode sandbox() {
+            if (configJson == null || configJson.isBlank()) return null;
+            try {
+                return CONFIG_JSON.readTree(configJson).get("sandbox");
+            } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
+                return null;
+            }
+        }
 
         /** Source-compatible constructor for callers that do not read the memory policy. */
         public AgentConfigVersionView(

@@ -14,16 +14,8 @@ class RuntimeProjectEvalSettingLookupTest {
     private final RuntimeProjectEvalSettingLookup lookup = new RuntimeProjectEvalSettingLookup(mapper);
 
     @Test
-    void supervisorReadsOnlyTheConfiguredEvaluationIdentityAndFailsClosedWhenUnavailable() {
-        var row = new RuntimeProjectEvalSettingEntity();
-        row.setTenantId("tenant");
-        row.setEvalUserId("readonly-employee");
-        when(mapper.selectById("erp")).thenReturn(row);
+    void evaluationIdentityIsRetiredAndAlwaysReturnsEmpty() {
         SupervisorProjectEvalSettings settings = lookup;
-
-        assertEquals(new SupervisorProjectEvalSettings.EvalAccount("tenant", "readonly-employee"),
-                settings.evalAccount(" erp ").orElseThrow());
-        when(mapper.selectById("erp")).thenThrow(new IllegalStateException("unavailable"));
         assertTrue(settings.evalAccount("erp").isEmpty());
     }
 

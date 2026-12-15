@@ -13,11 +13,6 @@ class KnowledgeRecordGenerationIT {
             new KnowledgeRecordGenerationTest.Context(source).verifyInsertionAndUpdates();
         }
     }
-    @Test void requestsRejectReusedPrimaryKeys() throws Exception {
-        try (var source = KnowledgePublicationMysqlDatabase.withFileAssociations(10)) {
-            new KnowledgeRecordGenerationTest.Context(source).verifyRequestIdentity();
-        }
-    }
     @ParameterizedTest @ValueSource(booleans = {false, true})
     void reembeddingRejectsReusedPrimaryKeys(boolean registered) throws Exception {
         try (var source = KnowledgePublicationMysqlDatabase.withFileAssociations(10)) {

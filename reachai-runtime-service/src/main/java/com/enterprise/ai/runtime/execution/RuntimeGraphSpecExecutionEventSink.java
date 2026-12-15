@@ -26,6 +26,12 @@ public interface RuntimeGraphSpecExecutionEventSink {
     default void onNodeDelta(String nodeId, String nodeType, String text, Map<String, Object> safePayload) {
     }
 
+    default void onNodeReasoningDelta(String nodeId, String nodeType, String text, Map<String, Object> safePayload) {
+    }
+
+    default void onNodeProgress(String nodeId, String nodeType, Map<String, Object> safePayload) {
+    }
+
     default void onNodeCompleted(String nodeId, String nodeType, String nodeName, Map<String, Object> safePayload) {
     }
 

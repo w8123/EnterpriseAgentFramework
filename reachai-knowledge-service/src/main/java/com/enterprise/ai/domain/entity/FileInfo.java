@@ -39,9 +39,6 @@ public class FileInfo {
     /** 状态: 0-处理中 1-已完成 2-失败 */
     private Integer status;
 
-    /** 解析后的原始文本（用于重新解析） */
-    private String rawText;
-
     /** Durable upload original; required for a real provider reparse. */
     private String sourceObjectKey;
 

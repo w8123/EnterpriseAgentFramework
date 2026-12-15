@@ -20,8 +20,8 @@
           </template>
         </el-table-column>
         <el-table-column prop="indexCode" label="编码" min-width="140" />
+        <el-table-column prop="sourceSystem" label="来源系统" min-width="120" />
         <el-table-column prop="recordCount" label="记录" width="90" align="center" />
-        <el-table-column prop="status" label="状态" width="100" align="center" />
         <el-table-column prop="updateTime" label="最近更新" width="180" :formatter="formatTableDateTime" />
       </el-table>
     </LiquidGlassTable>

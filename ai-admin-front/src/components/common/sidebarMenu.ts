@@ -18,11 +18,13 @@ import {
   PLATFORM_PERMISSION_WORKFLOW_READ,
 } from '@/auth/platformAccess'
 import {
+  Box,
   Coin,
   Collection,
   Connection,
   Cpu,
   DataAnalysis,
+  Document,
   Flag,
   Grid,
   Lock,
@@ -105,6 +107,13 @@ export const sidebarMenu: SidebarEntry[] = [
     label: 'Skill',
     icon: Collection,
     requiredPermissions: [PLATFORM_PERMISSION_SKILL_READ],
+  },
+  {
+    kind: 'item',
+    index: '/prompts',
+    label: '提示词库',
+    icon: Document,
+    requiredPermissions: [PLATFORM_PERMISSION_WORKFLOW_READ],
   },
   {
     kind: 'item',
@@ -210,6 +219,13 @@ export const sidebarMenu: SidebarEntry[] = [
       { index: '/model/playground', label: '模型调试台', requiredPermissions: [PLATFORM_PERMISSION_MODEL_READ] },
     ],
   },
+  {
+    kind: 'item',
+    index: '/sandbox',
+    label: '沙箱管理',
+    icon: Box,
+    requiredPermissions: [PLATFORM_PERMISSION_ADMIN],
+  },
 ]
 
 /**
@@ -276,6 +292,7 @@ export function resolveActiveMenu(path: string, metaActiveMenu?: unknown): strin
   if (path.startsWith('/model/playground')) return '/model/playground'
   if (path.startsWith('/model/instances')) return '/model/instances'
   if (path.startsWith('/model')) return '/model/instances'
+  if (path.startsWith('/sandbox')) return '/sandbox'
   if (path.startsWith('/business-capabilities') || path.startsWith('/business-methods') || path.startsWith('/apis')) return '/business-capabilities'
   if (path.startsWith('/settings/platform-users')) return '/settings/platform-users'
   if (path.startsWith('/me/memories')) return '/me/memories'

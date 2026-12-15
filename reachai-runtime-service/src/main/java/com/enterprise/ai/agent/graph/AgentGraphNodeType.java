@@ -30,12 +30,15 @@ public enum AgentGraphNodeType {
     LIST_OPERATOR("LIST_OPERATOR", "listOperator", "compute", NodeFamily.FLOW, false),
     SUB_WORKFLOW("SUB_WORKFLOW", "subWorkflow", "integration", NodeFamily.FLOW, false),
     KNOWLEDGE_WRITE("KNOWLEDGE_WRITE", "knowledgeWrite", "knowledge", NodeFamily.FLOW, false),
+    FILE_INPUT("FILE_INPUT", "fileInput", "data", NodeFamily.FLOW, false),
+    FILE_OUTPUT("FILE_OUTPUT", "fileOutput", "data", NodeFamily.FLOW, false),
     DOCUMENT_EXTRACT("DOCUMENT_EXTRACT", "documentExtract", "data", NodeFamily.FLOW, false),
     MCP_CALL("MCP_CALL", "mcp", "integration", NodeFamily.FLOW, true),
     PAGE_ACTION("PAGE_ACTION", "pageAction", "integration", NodeFamily.FLOW, false),
     PARAMETER_EXTRACT("PARAMETER_EXTRACT", "parameter", "flow", NodeFamily.FLOW, false),
     HTTP_REQUEST("HTTP_REQUEST", "http", "integration", NodeFamily.FLOW, true),
-    KNOWLEDGE_RETRIEVAL("KNOWLEDGE_RETRIEVAL", "knowledge", "knowledge", NodeFamily.FLOW, true);
+    KNOWLEDGE_RETRIEVAL("KNOWLEDGE_RETRIEVAL", "knowledge", "knowledge", NodeFamily.FLOW, true),
+    SKILL("SKILL", "skill", "action", NodeFamily.FLOW, false);
 
     private static final Map<String, AgentGraphNodeType> LOOKUP = Arrays.stream(values())
             .flatMap(type -> type.lookupKeys().stream().map(key -> Map.entry(key, type)))

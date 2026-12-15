@@ -12,7 +12,7 @@
 
     <artifactId>reachai-knowledge-service</artifactId>
     <name>ReachAI Knowledge Retrieval Service</name>
-    <description>ReachAI Knowledge / Retrieval deployment unit - 知识库、文档 Pipeline、RAG、向量检索、业务索引和历史 OpenAPI/Controller 扫描实现</description>
+    <description>ReachAI Knowledge / Retrieval deployment unit - 知识库、文档导入与分块、向量检索与业务索引</description>
 
     <dependencies>
         <dependency>
@@ -85,12 +85,8 @@
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
         </dependency>
-        <dependency>
-            <groupId>com.fasterxml.jackson.dataformat</groupId>
-            <artifactId>jackson-dataformat-yaml</artifactId>
-        </dependency>
 
-        <!-- OpenFeign (璋冪敤 reachai-model-service) -->
+        <!-- OpenFeign (调用 reachai-model-service) -->
         <dependency>
             <groupId>org.springframework.cloud</groupId>
             <artifactId>spring-cloud-starter-openfeign</artifactId>
@@ -99,20 +95,6 @@
 
     <build>
         <plugins>
-            <!-- Cross-service parity tests consume ordinary classes, not the executable BOOT-INF archive. -->
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-jar-plugin</artifactId>
-                <version>3.4.2</version>
-                <executions>
-                    <execution>
-                        <id>test-parity-classes</id>
-                        <phase>process-classes</phase>
-                        <goals><goal>jar</goal></goals>
-                        <configuration><classifier>plain</classifier></configuration>
-                    </execution>
-                </executions>
-            </plugin>
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>

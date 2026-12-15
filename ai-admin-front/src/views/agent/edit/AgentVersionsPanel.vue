@@ -17,8 +17,8 @@
         <el-table-column label="更新时间" min-width="168"><template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template></el-table-column>
         <el-table-column label="操作" width="168" fixed="right">
           <template #default="{ row }">
-            <el-button link @click="viewVersionInConfig(row)">查看</el-button>
-            <el-button v-if="row.status !== 'DRAFT' && canWriteAgent" link type="primary" @click="handleCopyVersion(row)">复制为草稿</el-button>
+            <el-button link :disabled="busy" @click="view(row)">查看</el-button>
+            <el-button v-if="row.status !== 'DRAFT' && canWriteAgent" link type="primary" :disabled="busy" @click="handleCopyVersion(row)">复制为草稿</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -27,11 +27,16 @@
 </template>
 
 <script setup lang="ts">
+import { ElMessageBox } from 'element-plus'
+import type { AgentConfigVersion } from '@/types/agent'
 import WorkbenchPanel from '@/components/common/WorkbenchPanel.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
 import { useAgentEditorContext } from './useAgentEditor'
 
+defineProps<{ busy?: boolean }>()
+
 const {
+  hasChanges,
   configVersions,
   canWriteAgent,
   activeConfig,
@@ -42,6 +47,16 @@ const {
   configVersionStatusLabel,
   formatDateTime,
 } = useAgentEditorContext()
+
+async function view(row: AgentConfigVersion) {
+  if (hasChanges.value && canWriteAgent.value) {
+    const proceed = await ElMessageBox.confirm('切换版本会覆盖编辑区中尚未保存的配置。', '切换版本？', {
+      confirmButtonText: '继续切换', cancelButtonText: '取消', type: 'warning',
+    }).then(() => true, () => false)
+    if (!proceed) return
+  }
+  viewVersionInConfig(row)
+}
 </script>
 
 <style scoped lang="scss">

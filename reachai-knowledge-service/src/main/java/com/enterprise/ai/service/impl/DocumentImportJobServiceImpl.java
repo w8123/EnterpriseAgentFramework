@@ -25,7 +25,6 @@ import com.enterprise.ai.repository.DocumentImportJobRepository;
 import com.enterprise.ai.repository.FileInfoRepository;
 import com.enterprise.ai.repository.KnowledgeBaseRepository;
 import com.enterprise.ai.service.DocumentImportJobService;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -110,18 +109,16 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public DocumentImportJobResponse submit(MultipartFile file, String knowledgeBaseCode,
                                             String chunkStrategy, Integer chunkSize, Integer chunkOverlap,
-                                            Map<String, Object> extraParams, boolean autoCommit,
-                                            DocumentImportAccessContext accessContext) {
+                                            boolean autoCommit, DocumentImportAccessContext accessContext) {
         return submitInternal(file, knowledgeBaseCode, null, chunkStrategy, chunkSize, chunkOverlap,
-                extraParams, autoCommit, accessContext);
+                autoCommit, accessContext);
     }
 
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public DocumentImportJobResponse submitWithFileId(MultipartFile file, String knowledgeBaseCode, String fileId,
                                                       String chunkStrategy, Integer chunkSize, Integer chunkOverlap,
-                                                      Map<String, Object> extraParams, boolean autoCommit,
-                                                      DocumentImportAccessContext accessContext) {
+                                                      boolean autoCommit, DocumentImportAccessContext accessContext) {
         if (fileId == null || !fileId.matches("[A-Za-z0-9._-]{1,128}")) {
             throw new IllegalArgumentException("fileId 只能包含字母、数字、点、下划线或短横线，长度不超过 128");
         }
@@ -131,13 +128,12 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
             throw new IllegalStateException("fileId 已存在: " + fileId);
         }
         return submitInternal(file, knowledgeBaseCode, fileId, chunkStrategy, chunkSize, chunkOverlap,
-                extraParams, autoCommit, accessContext);
+                autoCommit, accessContext);
     }
 
     private DocumentImportJobResponse submitInternal(MultipartFile file, String knowledgeBaseCode, String requestedFileId,
                                                      String chunkStrategy, Integer chunkSize, Integer chunkOverlap,
-                                                     Map<String, Object> extraParams, boolean autoCommit,
-                                                     DocumentImportAccessContext accessContext) {
+                                                     boolean autoCommit, DocumentImportAccessContext accessContext) {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("上传文件不能为空");
         }
@@ -146,9 +142,14 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
         requireScopeAssertion(knowledgeBase, verifiedAccess);
         com.enterprise.ai.domain.KnowledgeBaseSettings.requireVectorCollectionName(knowledgeBase);
         com.enterprise.ai.domain.KnowledgeBaseSettings.requireLocal(knowledgeBase);
-        String normalizedChunkStrategy = normalizeChunkStrategy(chunkStrategy);
-        int normalizedChunkSize = normalizeChunkSize(chunkSize);
-        int normalizedChunkOverlap = normalizeChunkOverlap(chunkOverlap, normalizedChunkSize);
+        String normalizedChunkStrategy = (chunkStrategy == null || chunkStrategy.isBlank())
+                ? mapSplitType(knowledgeBase.getSplitType())
+                : normalizeChunkStrategy(chunkStrategy);
+        int normalizedChunkSize = normalizeChunkSize(
+                chunkSize != null ? chunkSize : knowledgeBase.getChunkSize());
+        int normalizedChunkOverlap = normalizeChunkOverlap(
+                chunkOverlap != null ? chunkOverlap : knowledgeBase.getChunkOverlap(),
+                normalizedChunkSize);
         DocumentParseRequest parseRequest = DocumentParseRequest.fromMultipartFile(file);
         DocumentFormat format = documentParseRouter.detect(parseRequest);
         String jobId = "dij_" + UUID.randomUUID().toString().replace("-", "");
@@ -164,7 +165,7 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
 
         DocumentImportJob job = baseJob(jobId, fileId, knowledgeBase, file.getOriginalFilename(), format,
                 file.getContentType(), file.getSize(), sourceObjectKey, sourceSha256,
-                normalizedChunkStrategy, normalizedChunkSize, normalizedChunkOverlap, extraParams, autoCommit,
+                normalizedChunkStrategy, normalizedChunkSize, normalizedChunkOverlap, autoCommit,
                 verifiedAccess);
         try {
             persistSubmittedJob(job);
@@ -276,7 +277,7 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
                 sourceObjectKey, oldFile.getSourceSha256(), mapSplitType(knowledgeBase.getSplitType()),
                 normalizeChunkSize(knowledgeBase.getChunkSize()),
                 normalizeChunkOverlap(knowledgeBase.getChunkOverlap(), normalizeChunkSize(knowledgeBase.getChunkSize())),
-                Map.of(), true, verifiedAccess);
+                true, verifiedAccess);
         job.setReplaceFileId(fileId);
         job.setReplaceFileRowId(oldFile.getId());
         job.setReplaceFileGeneration(originalGeneration);
@@ -374,8 +375,7 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
     private DocumentImportJob baseJob(String jobId, String fileId, KnowledgeBase knowledgeBase, String fileName,
                                       DocumentFormat format, String contentType, Long fileSize, String sourceObjectKey,
                                       String sourceSha256, String chunkStrategy, Integer chunkSize, Integer chunkOverlap,
-                                      Map<String, Object> extraParams, boolean autoCommit,
-                                      DocumentImportAccessContext accessContext) {
+                                      boolean autoCommit, DocumentImportAccessContext accessContext) {
         DocumentImportJob job = new DocumentImportJob();
         job.setJobId(jobId);
         job.setFileId(fileId);
@@ -399,7 +399,6 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
         job.setChunkStrategy(chunkStrategy);
         job.setChunkSize(chunkSize);
         job.setChunkOverlap(chunkOverlap);
-        job.setExtraParamsJson(writeExtraParams(extraParams));
         job.setAutoCommit(autoCommit ? 1 : 0);
         job.setAttemptCount(0);
         job.setMaxAttempts(properties.getMaxAttempts());
@@ -434,7 +433,6 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
         context.setChunkStrategy(job.getChunkStrategy());
         context.setChunkSize(job.getChunkSize() == null ? 500 : job.getChunkSize());
         context.setChunkOverlap(job.getChunkOverlap() == null ? 50 : job.getChunkOverlap());
-        context.setExtraParams(readExtraParams(job.getExtraParamsJson()));
         textCleanStep.process(context);
         chunkStep.process(context);
 
@@ -618,25 +616,6 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
             throw new IllegalArgumentException("知识库 scope 仅支持 SHARED、WORKSPACE 或 PROJECT");
         }
         return normalized;
-    }
-
-    private Map<String, Object> readExtraParams(String json) {
-        if (json == null || json.isBlank()) {
-            return Map.of();
-        }
-        try {
-            return objectMapper.readValue(json, new TypeReference<>() {});
-        } catch (IOException e) {
-            throw new IllegalStateException("任务扩展参数 JSON 已损坏", e);
-        }
-    }
-
-    private String writeExtraParams(Map<String, Object> extraParams) {
-        try {
-            return objectMapper.writeValueAsString(extraParams == null ? Map.of() : extraParams);
-        } catch (Exception e) {
-            throw new IllegalArgumentException("extraParams 必须可序列化为 JSON", e);
-        }
     }
 
     private String writeSourceLocator(DocumentChunkSource source) {

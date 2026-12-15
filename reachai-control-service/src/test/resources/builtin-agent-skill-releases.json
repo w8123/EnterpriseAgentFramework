@@ -1,4 +1,8 @@
 {
+  "reachai-onboarding@0.6.17": {
+    "sourceSha256": "e6dd3dc5e877eabbccfa49317aa4b10c28e72c3b5f1aa38284e0fbdbd7933802",
+    "contentTreeSha256": "6f0327fab080d0d65be5062322bc1a7e5d97758a977110e6015f53fa3b5ce43b"
+  },
   "reachai-onboarding@0.6.16": {
     "sourceSha256": "6dfcc877970c0acbc9638ba4faa8437ffe8a001c45ec7e196d79f1866741034f",
     "contentTreeSha256": "6e3fd69a3b6bdc80b3b62ce509efb6d824f3e55b7ca0613874b114027470aa91"

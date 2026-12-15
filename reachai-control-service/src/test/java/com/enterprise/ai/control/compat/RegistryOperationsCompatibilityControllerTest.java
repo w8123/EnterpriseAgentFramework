@@ -90,6 +90,9 @@ class RegistryOperationsCompatibilityControllerTest {
         Method heartbeat = RegistryOperationsCompatibilityController.class
                 .getDeclaredMethod("heartbeat", String.class, String.class, String.class,
                         String.class, String.class, Map.class);
+        Method offline = RegistryOperationsCompatibilityController.class
+                .getDeclaredMethod("offline", String.class, String.class, String.class,
+                        String.class, String.class, Map.class);
         Method syncCapabilities = RegistryOperationsCompatibilityController.class
                 .getDeclaredMethod("syncCapabilities", String.class, String.class, String.class,
                         String.class, String.class, Map.class);
@@ -100,6 +103,8 @@ class RegistryOperationsCompatibilityControllerTest {
         assertArrayEquals(new String[] {"/api/registry"}, controllerMapping.value());
         assertArrayEquals(new String[] {"/projects/{projectCode}/instances/heartbeat"},
                 heartbeat.getAnnotation(PostMapping.class).value());
+        assertArrayEquals(new String[] {"/projects/{projectCode}/instances/offline"},
+                offline.getAnnotation(PostMapping.class).value());
         assertArrayEquals(new String[] {"/projects/{projectCode}/capabilities/sync"},
                 syncCapabilities.getAnnotation(PostMapping.class).value());
         assertArrayEquals(new String[] {"/projects/{projectCode}/agent-graphs/sync"},
@@ -118,16 +123,29 @@ class RegistryOperationsCompatibilityControllerTest {
 
         when(capabilityProxyClient.heartbeat(
                 "orders", "key", "123", "nonce", "signature", request)).thenReturn(delegated);
+        ResponseEntity<Object> noContent = ResponseEntity.noContent().build();
+        when(capabilityProxyClient.offline(
+                "orders", "key", "123", "nonce", "signature", request)).thenReturn(noContent);
+        when(capabilityProxyClient.offline(
+                "orders", "key", "123", "nonce", "signature", Map.of())).thenReturn(noContent);
         when(capabilityProxyClient.syncCapabilities(
                 "orders", "key", "123", "nonce", "signature", request)).thenReturn(delegated);
 
         assertEquals(delegated, controller.heartbeat(
                 "orders", "key", "123", "nonce", "signature", request));
+        assertEquals(noContent, controller.offline(
+                "orders", "key", "123", "nonce", "signature", request));
+        assertEquals(noContent, controller.offline(
+                "orders", "key", "123", "nonce", "signature", null));
         assertEquals(delegated, controller.syncCapabilities(
                 "orders", "key", "123", "nonce", "signature", request));
 
         verify(capabilityProxyClient).heartbeat(
                 "orders", "key", "123", "nonce", "signature", request);
+        verify(capabilityProxyClient).offline(
+                "orders", "key", "123", "nonce", "signature", request);
+        verify(capabilityProxyClient).offline(
+                "orders", "key", "123", "nonce", "signature", Map.of());
         verify(capabilityProxyClient).syncCapabilities(
                 "orders", "key", "123", "nonce", "signature", request);
     }

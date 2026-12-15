@@ -23,6 +23,9 @@ import com.enterprise.ai.runtime.workflow.RuntimeWorkflowDefinitionMapper;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowVersionEntity;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowVersionMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.enterprise.ai.runtime.managed.ManagedExecutorProperties;
+import com.enterprise.ai.runtime.managed.ManagedExecutionService;
+import com.enterprise.ai.runtime.managed.ManagedArtifactReadService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import java.time.LocalDateTime;
@@ -44,6 +47,30 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AgentScopeSupervisorRuntimeAdapterTest {
+
+    @Test
+    void agentResolvesPinnedAndProductionInstructionsWithoutMutatingSnapshot() {
+        var catalog = mock(RuntimeControlCatalogClient.class);
+        var lookup = new RuntimeControlCatalogClient.PromptRequest(7L, List.of(
+                new RuntimeControlCatalogClient.PromptReference("rules", 1),
+                new RuntimeControlCatalogClient.PromptReference("tone", null)));
+        when(catalog.resolvePrompts(lookup)).thenReturn(List.of(
+                new RuntimeControlCatalogClient.PromptFragment("rules", 1, "不编造"),
+                new RuntimeControlCatalogClient.PromptFragment("tone", 3, "简洁")));
+        AtomicReference<RuntimeModelServiceClient.ModelChatRequest> sent = new AtomicReference<>();
+        var responses = model(List.of(text("你好")));
+        var runtime = adapter(request -> {
+            sent.compareAndSet(null, request);
+            return responses.chat(request);
+        }, catalog);
+        var snapshot = config(false).toBuilder().systemPrompt("规则 {{prompt:rules@v1}}，{{prompt:tone}}").build();
+        var result = runtime.execute(new SupervisorRuntimeAdapter.SupervisorRequest(
+                agent(), snapshot, List.of(), Map.of("message", "你好", "sessionId", "s-prompt", "projectId", 99)));
+        assertTrue(result.success(), result.code());
+        assertTrue(sent.get().getMessages().stream().anyMatch(message ->
+                "system".equals(message.getRole()) && message.getContent().contains("规则 不编造，简洁")));
+        assertTrue(snapshot.getSystemPrompt().contains("{{prompt:tone}}"));
+    }
 
     @Test
     void workflowTraceMarkerComesFromSupervisorNotRequestOrModelArguments() throws Exception {
@@ -1155,12 +1182,15 @@ class AgentScopeSupervisorRuntimeAdapterTest {
         AgentScopeSupervisorRuntimeAdapter adapter = adapterWithContextEngineering(
                 modelClient, memoryService, contextEngineeringService);
 
+        // AgentScope 2.0.5 ConversationCompactor rejects summaries that do not shrink token count;
+        // provide a realistic multi-detail prompt so emergency compaction genuinely reduces context.
+        String longPrompt = "query the team with detailed context: " + "member-record-detail ".repeat(80);
         SupervisorRuntimeAdapter.SupervisorResult result = adapter.execute(
                 new SupervisorRuntimeAdapter.SupervisorRequest(
                         agent(),
                         config(false),
                         List.of(workflowTool),
-                        Map.of("message", "query the team", "sessionId", "s-final-overflow")));
+                        Map.of("message", longPrompt, "sessionId", "s-final-overflow")));
 
         assertTrue(result.success(), result.code() + " " + result.answer() + " " + result.metadata());
         assertEquals("final answer after compaction", result.answer());
@@ -2313,6 +2343,39 @@ class AgentScopeSupervisorRuntimeAdapterTest {
                 org.mockito.ArgumentMatchers.eq(false),
                 org.mockito.ArgumentMatchers.eq(false),
                 org.mockito.ArgumentMatchers.eq("lease-1"));
+    }
+
+    @Test
+    void activeAgentConsidersDelegationButCanAnswerDirectlyWithoutCreatingAJob() {
+        var config = config(false).toBuilder().status("ACTIVE").configJson("""
+                {"managedExecutor":{"enabled":true,"executorProvider":"CODEX","autoRouteEnabled":true,
+                  "allowedTools":["managed_executor.start"],"sandboxProfile":"ANALYZE_READONLY",
+                  "acceptanceProfile":"PROJECT_DEFAULT","maxWallTimeSeconds":600,"approvalTimeoutSeconds":120}}
+                """).build();
+        var executions = mock(ManagedExecutionService.class);
+        var delegation = new ManagedExecutorAgentDelegationService(executions, mock(ManagedArtifactReadService.class),
+                new ManagedExecutorProperties(true, true, "qmssmp", "ANALYZE_READONLY",
+                        10, 14400, 90, 65535, 100, 262144, 1048576), objectMapper);
+        AtomicReference<RuntimeModelServiceClient.ModelChatRequest> captured = new AtomicReference<>();
+        var adapter = adapter(request -> {
+            captured.set(request);
+            return new ModelChatResult(200, "success", text("你好！"));
+        });
+        adapter.setManagedExecutorDelegationService(delegation);
+        var result = adapter.execute(new SupervisorRuntimeAdapter.SupervisorRequest(
+                agent(), config, List.of(), Map.of("message", "你好", "sessionId", "s-auto-direct"),
+                null, RuntimeAgentExecutionEventSink.NOOP, RuntimeAgentExecutionCancellation.NOOP,
+                WorkflowExecutionIdentity.fromAgent("tenant-a", null, null, "user-a")));
+        assertTrue(result.success(), String.valueOf(result.metadata()));
+        assertEquals("AUTO", result.metadata().get("managedExecutorMode"));
+        assertEquals(true, result.metadata().get("managedExecutorStartAvailable"));
+        assertEquals(0, result.metadata().get("managedExecutorCallCount"));
+        String system = captured.get().getMessages().stream().filter(m -> "system".equals(m.getRole()))
+                .map(RuntimeModelServiceClient.ModelChatRequest.ChatMessage::getContent).findFirst().orElseThrow();
+        assertTrue(system.contains("managed_executor.start"));
+        assertTrue(system.contains("ANALYZE_READONLY"));
+        assertTrue(system.toLowerCase(java.util.Locale.ROOT).contains("cost"));
+        verifyNoInteractions(executions);
     }
 
     @Test

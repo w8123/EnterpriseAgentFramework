@@ -216,7 +216,7 @@ public class DocumentArtifactLifecycleIT {
             jdbc = new JdbcTemplate(source);
             session = ArtifactLifecycleTestSupport.session(source, KnowledgeBaseRepository.class, FileInfoRepository.class,
                     ChunkRepository.class, DocumentImportJobRepository.class, DocumentIndexExecutionRepository.class,
-                    UserFilePermissionRepository.class, DocumentArtifactLifecycleRepository.class);
+                    DocumentArtifactLifecycleRepository.class);
             manager = new DataSourceTransactionManager(source);
             var properties = new DocumentArtifactProperties(); properties.setLocalRoot(root.toString());
             backend = new LocalDocumentArtifactStore(properties); backend.initialize();
@@ -248,7 +248,7 @@ public class DocumentArtifactLifecycleIT {
 
         String submit() {
             var upload = new MockMultipartFile("file", "中文原件.txt", "text/plain", "真实原件内容".getBytes(StandardCharsets.UTF_8));
-            return service.submit(upload, "kb", "fixed_length", 500, 50, Map.of(), false, ACCESS).getJobId();
+            return service.submit(upload, "kb", "fixed_length", 500, 50, false, ACCESS).getJobId();
         }
 
         void file(String file, String original, String parsed) {
@@ -260,7 +260,7 @@ public class DocumentArtifactLifecycleIT {
             return new KnowledgeFileDeletionService(session.getMapper(KnowledgeBaseRepository.class),
                     session.getMapper(FileInfoRepository.class), session.getMapper(ChunkRepository.class),
                     session.getMapper(DocumentImportJobRepository.class), session.getMapper(DocumentIndexExecutionRepository.class),
-                    mock(DocumentIndexExecutionStore.class), store, session.getMapper(UserFilePermissionRepository.class), manager);
+                    mock(DocumentIndexExecutionStore.class), store, manager);
         }
 
         DocumentArtifactReclaimer reclaimer() {

@@ -54,7 +54,7 @@ class KnowledgeDocumentImportMcpAdapter implements McpPlatformKnowledgeImportPor
     public ResponseEntity<?> submit(PlatformAuthenticatedSession actor, String fileName, byte[] content, String knowledgeBaseCode,
                                     String chunkStrategy, int chunkSize, int chunkOverlap) {
         return unwrap(controller.platformSubmit(actor, new PlatformUploadedFile(fileName, content), knowledgeBaseCode,
-                chunkStrategy, chunkSize, chunkOverlap, null), true);
+                chunkStrategy, chunkSize, chunkOverlap), true);
     }
 
     /** Owner error text never crosses this boundary; callers re-read the job to learn its state. */

@@ -22,6 +22,21 @@ function node(kind: CanvasNode['data']['kind']): CanvasNode {
 }
 
 describe('batch 2 workflow nodes', () => {
+  it('preserves file references and report destinations through GraphSpec', () => {
+    for (const kind of ['fileInput', 'fileOutput'] as const) {
+      const item = node(kind)
+      const config = kind === 'fileInput'
+        ? { sourceExpression: 'params.sourceFile' }
+        : { sourceExpression: 'var.orders', fileName: 'orders.xlsx' }
+      item.data.fileConfig = config
+      const graph = canvasNodeToGraphNode(item, base)
+      expect(graph.type).toBe(kind === 'fileInput' ? 'FILE_INPUT' : 'FILE_OUTPUT')
+      expect(graph.config).toMatchObject(config)
+      const restored: CanvasNodeData = graphConfigToNodeData(kind, 'x', graph.config as Record<string, unknown>, {} as never)
+      expect(restored.fileConfig).toEqual(config)
+    }
+  })
+
   it('round-trips list operator and sub-workflow configs through GraphSpec', () => {
     const list = node('listOperator')
     list.data.listConfig = { source: 'var.orders', operations: [{ type: 'limit', count: 3 }] }

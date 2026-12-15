@@ -20,9 +20,12 @@ public class RuntimePythonCodeSandboxConfigBinder {
     @Value("${reachai.workflow.python-sandbox.max-concurrency:8}")
     private int maxConcurrency = RuntimePythonCodeSandbox.DEFAULT_MAX_CONCURRENCY;
 
+    @Value("${reachai.workflow.python-sandbox.secret:${reachai.runtime.skill-sandbox.shared-secret:}}")
+    private String secret;
+
     @PostConstruct
     void bind() {
         RuntimePythonCodeSandbox.configure(
-                new RuntimePythonCodeSandbox.Config(mode, executable, httpUrl, maxConcurrency));
+                new RuntimePythonCodeSandbox.Config(mode, executable, httpUrl, maxConcurrency, secret));
     }
 }

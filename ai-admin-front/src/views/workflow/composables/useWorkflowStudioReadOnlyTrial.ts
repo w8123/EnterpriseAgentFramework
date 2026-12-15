@@ -37,13 +37,14 @@ export interface ReadOnlyTrialPreview {
 
 const NODE_TYPE_LABELS: Record<string, string> = {
   PAGE_ACTION: '页面动作', HUMAN_APPROVAL: '人工审批', MCP_CALL: 'MCP 调用', KNOWLEDGE_WRITE: '知识写入',
-  INTERACTION: '交互', HTTP_REQUEST: 'HTTP 请求', TOOL: '业务方法/API',
+  INTERACTION: '交互', HTTP_REQUEST: 'HTTP 请求', TOOL: '业务方法/API', SKILL: 'Skill', CODE: '代码',
 }
 const SIDE_EFFECT_REASONS: Record<string, string> = {
   PAGE_ACTION: '会操作用户页面，可能产生副作用',
   HUMAN_APPROVAL: '需要人工审批，试运行不会挂起等待',
   MCP_CALL: '外部 MCP 工具的副作用无法确认',
   KNOWLEDGE_WRITE: '会写入知识库',
+  SKILL: '会在沙箱中执行标准 Skill，请使用草稿调试或节点调试',
 }
 
 export function nodeTypeLabel(type: string): string {

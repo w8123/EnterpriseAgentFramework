@@ -70,7 +70,8 @@ class RuntimeContextEngineeringServiceTest {
                         + "COMPLETED ACTIONS: workflow_order_update completed exactly once\n"
                         + "PENDING: return the verified result");
             }
-            if (conversation.contains("Here is a summary of the conversation to date")) {
+            if (conversation.contains("<compacted_history_data>")
+                    && conversation.contains("INTENT: finish the order update")) {
                 return successText("订单更新已完成");
             }
             if (conversation.contains("workflow-result-complete")) {
@@ -170,13 +171,16 @@ class RuntimeContextEngineeringServiceTest {
                 .sessionId(memoryKey.stateSessionKey())
                 .build();
 
+        // AgentScope 2.0.5 ConversationCompactor rejects summaries that do not shrink token count;
+        // include realistic pre-overflow request details so compaction reduces total context tokens.
+        String longUserRequest = "更新订单并告诉我结果。上下文明细：" + "订单条目规格核对记录；".repeat(60);
         try (ReActAgent agent = builder.build()) {
             Msg result = invocation.call(
                             agent,
                             List.of(Msg.builder()
                                     .name("user")
                                     .role(MsgRole.USER)
-                                    .textContent("更新订单并告诉我结果")
+                                    .textContent(longUserRequest)
                                     .build()),
                             context,
                             publicModel)
