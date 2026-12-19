@@ -15,6 +15,10 @@ on:
       - 'deploy/install.sh'
       - 'deploy/reachai-ctl.sh'
       - 'deploy/reachai.env.example'
+      - 'sql/initV2.sql'
+      - 'deploy/quickstart/**'
+      - 'docs/guides/yudao/*.patch'
+      - 'scripts/verify-yudao-launch-acceptance.py'
 
 permissions:
   contents: read
@@ -93,27 +97,31 @@ jobs:
           push-to-registry: true
 
   verify-install:
-    # PRs exercise the published dev images with read-only permissions and never push packages.
+    # Build a candidate on PRs so the server contains the proposed SQL baseline.
     needs: publish
     if: >-
       !cancelled() && github.repository == 'w8123/EnterpriseAgentFramework' &&
       (needs.publish.result == 'success' || github.event_name == 'pull_request')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test the public installer without registry credentials
+      - name: Start a clean installation without registry credentials
         run: |
           export DOCKER_CONFIG="$(mktemp -d)"
           version="sha-${GITHUB_SHA:0:7}"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="$GITHUB_REF_NAME"; fi
           if [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_EVENT_NAME" == pull_request ]]; then version=dev; fi
           dir="$RUNNER_TEMP/reachai"
-          # A clean runner must download the published images, never fall back to a local build.
-          export REACHAI_SOURCE_URL="file://$PWD/deploy"
-          bash -s -- --yes --dir "$dir" --version "$version" < deploy/install.sh > "$RUNNER_TEMP/install.log"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            bash deploy/install.sh --yes --build --dir "$dir" > "$RUNNER_TEMP/install.log"
+          else
+            # The published images must work without a local build or a registry login.
+            export REACHAI_SOURCE_URL="file://$PWD/deploy"
+            bash -s -- --yes --dir "$dir" --version "$version" < deploy/install.sh > "$RUNNER_TEMP/install.log"
+          fi
           bash "$dir/reachai" version
           curl --fail --silent --show-error --retry 5 --retry-connrefused http://127.0.0.1:8080/ -o "$RUNNER_TEMP/index.html"
           grep -qi '<html' "$RUNNER_TEMP/index.html"
@@ -130,3 +138,45 @@ jobs:
       - name: Report container states
         if: always()
         run: docker ps -a --format '{{.Names}} {{.Image}} {{.Status}}'
+
+  verify-yudao:
+    needs: publish
+    if: >-
+      !cancelled() && github.repository == 'w8123/EnterpriseAgentFramework' &&
+      (needs.publish.result == 'success' || github.event_name == 'pull_request')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: deploy/quickstart
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the disposable ERP demo without a model key
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            docker compose build reachai-model reachai-web
+          else
+            version="sha-${GITHUB_SHA:0:7}"
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="$GITHUB_REF_NAME"; fi
+            for target in server web; do
+              image="ghcr.io/w8123/reachai-$target-public:$version"
+              docker pull "$image"
+              docker tag "$image" "reachai-quickstart/$target:local"
+            done
+          fi
+          docker compose build mysql yudao-server yudao-web
+      - name: Check stock, denial, approval and duplicate requests
+        run: |
+          docker compose up --no-build -d
+          timeout 22m docker compose wait reachai-init
+          python3 ../../scripts/verify-yudao-launch-acceptance.py --confirm-disposable-demo
+      - name: Diagnose ERP demo startup
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --tail 100 mysql yudao-server reachai-init \
+            | grep -E 'ERROR|Exception:|失败|超时|Error:|[Ee]xited' \
+            | grep -Eiv 'password|credential|secret|token|api.key|authorization|jdbc:' \
+            | sed -E 's/[A-Za-z0-9_=-]{32,}/[redacted]/g' | cut -c1-450 | tail -15 || true

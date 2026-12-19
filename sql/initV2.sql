@@ -1035,7 +1035,6 @@ CALL add_idx_if_absent('capability_tool_definition', 'idx_tool_project_asset_typ
 -- ============================================================================
 
 -- 当前归属 reachai-document-service
-CREATE TABLE IF NOT EXISTS)
 -- Owning service:
 --   - reachai-document-service:
 --       document_internal_auth_nonce

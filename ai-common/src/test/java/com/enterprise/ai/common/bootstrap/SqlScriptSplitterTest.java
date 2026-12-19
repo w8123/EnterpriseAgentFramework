@@ -49,5 +49,8 @@ class SqlScriptSplitterTest {
         assertTrue(statements.stream().noneMatch(sql -> sql.toUpperCase().startsWith("DELIMITER")));
         assertTrue(statements.stream().filter(sql -> sql.startsWith("CREATE PROCEDURE")).count() >= 3);
         assertTrue(statements.stream().allMatch(sql -> !sql.isBlank()));
+        assertTrue(statements.stream().anyMatch(sql ->
+                sql.startsWith("CREATE TABLE IF NOT EXISTS `document_internal_auth_nonce` (")),
+                "The document nonce table must begin a standalone statement");
     }
 }
