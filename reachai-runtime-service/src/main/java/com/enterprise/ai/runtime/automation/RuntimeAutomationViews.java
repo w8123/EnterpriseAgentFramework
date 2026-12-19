@@ -17,7 +17,16 @@ public final class RuntimeAutomationViews {
             ScheduleCommand schedule,
             ExecutionPolicyCommand executionPolicy,
             Map<String, Object> input,
-            WebhookConfigCommand webhook) {
+            WebhookConfigCommand webhook,
+            Boolean reauthorize,
+            Long draftVersionId) {
+        public UpsertCommand(String name, String description, String tenantId, Long projectId,
+                             String projectCode, Long expectedRevision, Boolean activate,
+                             TargetCommand target, ScheduleCommand schedule, ExecutionPolicyCommand executionPolicy,
+                             Map<String, Object> input, WebhookConfigCommand webhook) {
+            this(name, description, tenantId, projectId, projectCode, expectedRevision, activate,
+                    target, schedule, executionPolicy, input, webhook, null, null);
+        }
         public UpsertCommand(
                 String name,
                 String description,
@@ -73,7 +82,14 @@ public final class RuntimeAutomationViews {
             Integer timeoutSeconds,
             Integer maxAttempts,
             Integer initialBackoffSeconds,
-            Integer maxBackoffSeconds) {
+            Integer maxBackoffSeconds,
+            Boolean requireEmployee) {
+        public ExecutionPolicyCommand(String concurrencyPolicy, Integer maxConcurrentRuns,
+                                      Integer timeoutSeconds, Integer maxAttempts,
+                                      Integer initialBackoffSeconds, Integer maxBackoffSeconds) {
+            this(concurrencyPolicy, maxConcurrentRuns, timeoutSeconds, maxAttempts,
+                    initialBackoffSeconds, maxBackoffSeconds, null);
+        }
     }
 
     public record AutomationSummaryView(
@@ -93,7 +109,23 @@ public final class RuntimeAutomationViews {
             String timeZone,
             String nextFireAt,
             String lastFireAt,
-            String updatedAt) {
+            String updatedAt,
+            String targetName, String targetVersion, String authorizedBy, boolean requireEmployee,
+            Long draftVersionId, String lastStatus, String lastRunAt, String syncStatus,
+            int pendingCount, int runningCount, int reviewCount, boolean needsAttention) {
+    }
+
+    public record Page<T>(List<T> items, long total, int page, int size) {
+    }
+
+    public record Preview(List<String> nextFireTimes, boolean engineReady, String actor,
+                          String identityStatus, Map<String, Object> target) {
+    }
+
+    public record RunCommand(Long expectedRevision, String requestId) {
+    }
+
+    public record ReviewCommand(String note) {
     }
 
     public record AutomationDetailView(
@@ -101,13 +133,16 @@ public final class RuntimeAutomationViews {
             AutomationVersionView currentVersion,
             List<AutomationVersionView> versions,
             List<OccurrenceView> recentOccurrences,
-            String issuedWebhookSecret) {
+            String issuedWebhookSecret,
+            String draftName,
+            String draftDescription,
+            AutomationVersionView draftVersion) {
         public AutomationDetailView(
                 AutomationSummaryView automation,
                 AutomationVersionView currentVersion,
                 List<AutomationVersionView> versions,
                 List<OccurrenceView> recentOccurrences) {
-            this(automation, currentVersion, versions, recentOccurrences, null);
+            this(automation, currentVersion, versions, recentOccurrences, null, null, null, null);
         }
     }
 
@@ -137,7 +172,8 @@ public final class RuntimeAutomationViews {
             String fingerprintSha256,
             String createdBy,
             String createdAt,
-            WebhookConfigView webhook) {
+            WebhookConfigView webhook,
+            String authorizedBy, boolean requireEmployee) {
         public AutomationVersionView(
                 Long id,
                 int versionNo,
@@ -168,7 +204,7 @@ public final class RuntimeAutomationViews {
                     cronExpression, fireAt, timeZone, misfirePolicy, misfireGraceSeconds, maxCatchUp,
                     concurrencyPolicy, maxConcurrentRuns, timeoutSeconds, maxAttempts, initialBackoffSeconds,
                     maxBackoffSeconds, input, principalType, principalId, fingerprintSha256, createdBy,
-                    createdAt, null);
+                    createdAt, null, createdBy, false);
         }
     }
 
@@ -190,7 +226,7 @@ public final class RuntimeAutomationViews {
             String startedAt,
             String completedAt,
             String createdAt,
-            List<AttemptView> attempts) {
+            List<AttemptView> attempts, boolean retryAllowed, String reviewedBy, String reviewNote) {
     }
 
     public record AttemptView(
@@ -203,7 +239,7 @@ public final class RuntimeAutomationViews {
             String errorCode,
             String errorMessage,
             String startedAt,
-            String endedAt) {
+            String endedAt, String identityMode, String identityReason) {
     }
 
     public record ReadinessView(

@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 
 /** A human reviews and decides only their own platform AI requests. */
 @RestController
@@ -25,6 +26,12 @@ public class PlatformAiApprovalController {
     public ResponseEntity<List<PlatformAiApprovalService.ApprovalView>> list(HttpServletRequest request) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(approvals.list(authorization.requireAuthenticated(request)));
+    }
+
+    @GetMapping("/count")
+    public ResponseEntity<Map<String, Long>> count(HttpServletRequest request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(Map.of("count", approvals.pendingCount(authorization.requireAuthenticated(request))));
     }
 
     @GetMapping("/{id}")

@@ -10,6 +10,7 @@ export type OnboardingCheckpointStage =
   | 'OPENED'
 
 export interface OnboardingPageSummary {
+  actions?: Array<{ actionKey: string; title: string; riskLevel?: string; confirmRequired?: boolean; targetAlias?: string }>
   pageKey: string
   title: string
   routePattern?: string
@@ -107,7 +108,29 @@ export interface OnboardingRepoContext {
   breakpointNote?: string
 }
 
+export interface OnboardingCoverage {
+  selectedModules: number
+  unassessedModules: number
+  required: number
+  covered: number
+  published: number
+  excluded: number
+  missing: number
+  percent: number | null
+  ready: boolean
+  items: Array<{
+    moduleKey: string
+    moduleName: string
+    title: string
+    status: 'GAP' | 'MISSING_INVENTORY' | 'ACCEPTED' | 'PUBLISHED' | 'EXCLUDED'
+    reason: string
+    source?: string
+    capability?: string
+  }>
+}
+
 export interface ProjectOnboardingCheckpointView {
+  coverage?: OnboardingCoverage
   project: {
     projectId: number
     projectCode: string

@@ -18,6 +18,9 @@ import com.enterprise.ai.control.pageworkbench.persistence.PageActionMapper;
 import com.enterprise.ai.control.pageworkbench.persistence.ProjectPageEntity;
 import com.enterprise.ai.control.pageworkbench.persistence.ProjectPageMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.enterprise.ai.control.mcp.application.CompositeMcpItemContractResolver;
+import com.enterprise.ai.control.mcp.domain.publication.McpToolProjection;
+import com.enterprise.ai.control.mcp.domain.publication.McpPublicationItemKind;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -99,6 +102,69 @@ class ProjectOnboardingCheckpointServiceTest {
                 new PageWorkbenchOnboardingCatalogAdapter(pageMapper, actionMapper),
                 new ObjectMapper());
         service.setConnectionService(mock(PlatformAiConnectionService.class));
+        var resolver = mock(CompositeMcpItemContractResolver.class);
+        when(capabilityClient.getBusinessMethodStates(eq(7L), anyList())).thenAnswer(inv -> {
+            List<String> names = inv.getArgument(1);
+            return Map.of("items", names.stream().map(name -> Map.of("name",name,"state","ACCEPTED",
+                    "qualifiedName","yudao-erp:" + name, "invocationName",name)).toList());
+        });
+        when(resolver.resolve(eq(McpPublicationItemKind.CAPABILITY), anyString())).thenAnswer(inv -> {
+            String ref = inv.getArgument(1);
+            String risk = ref.endsWith("purchaseCreate") ? "WRITE" : "READ";
+            return new McpToolProjection("orders", "查询", "{\"properties\":{\"status\":{}}}",
+                    McpPublicationItemKind.CAPABILITY, ref, null, risk, "a".repeat(64), risk, 1);
+        });
+        service.setContractResolver(resolver);
+    }
+
+    private Map<String,Object> operation(String page, String name) {
+        return Map.of("key", page, "title", name, "source", "service." + name, "capability", name, "pageKey", page);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void laterScansCannotExpandTheConfirmedScopeOrClearOutstandingReview() {
+        var wb = identity(10L,"alice",55L,"CODEX");
+        var first = service.reportFromMcp(wb,Map.of("projectCode","yudao-erp","stage","SELECTING_MODULES",
+                "modules",List.of(Map.of("moduleKey","a","moduleName","订单"))));
+        assertTrue(first.get("startPrompt").toString().contains("modules[].operations"));
+        service.updateModuleSelection(wb.session(),"yudao-erp",new ModuleSelectionCommand(List.of("a"),true,1));
+        service.reportFromMcp(wb,Map.of("projectCode","yudao-erp","pendingRiskItems",List.of(
+                Map.of("itemKey","close","title","关闭订单","moduleKey","a","reason","高风险"))));
+        var next = service.reportFromMcp(wb,Map.of("projectCode","yudao-erp","pendingRiskItems",List.of(),
+                "modules",List.of(Map.of("moduleKey","b","moduleName","结算","selected",true))));
+        var modules = (List<Map<String,Object>>)next.get("modules");
+        assertEquals(2,modules.size());
+        assertEquals(false,modules.stream().filter(m -> "b".equals(m.get("moduleKey"))).findFirst().orElseThrow().get("selected"));
+        assertTrue(next.get("pendingRiskItems").toString().contains("close"));
+    }
+
+    @Test
+    void incompleteInventoryAndMissingFiltersBlockOpeningAndSurviveIncrementalReports() {
+        var wb = identity(10L, "alice", 55L, "WORKBUDDY");
+        var first = service.reportFromMcp(wb, Map.of("projectCode", "yudao-erp", "stage", "READY_TO_OPEN",
+                "modules", List.of(Map.of("moduleKey","orders","moduleName","订单",
+                "capabilities", List.of(Map.of("name","list","title","查询","status","DONE")),
+                "pages",List.of(Map.of("pageKey","orders","title","订单"))))));
+        assertEquals("RETROFITTING", first.get("stage"));
+        assertNull(((Map<?,?>)first.get("coverage")).get("percent"));
+        var op = new java.util.HashMap<>(operation("orders","list"));
+        op.put("parameters",List.of("orderStatus"));
+        var reported = service.reportFromMcp(wb,Map.of("projectCode","yudao-erp","stage","READY_TO_OPEN",
+                "modules",List.of(Map.of("moduleKey","orders","moduleName","订单","operations",List.of(op)))));
+        assertTrue(reported.get("coverage").toString().contains("缺少参数 orderStatus"));
+        assertThrows(IllegalStateException.class, () -> service.confirmAndOpen(wb.session(),"yudao-erp",null));
+        op.put("parameters",List.of("status"));
+        var fixed = service.reportFromMcp(wb, Map.of("projectCode","yudao-erp","stage","READY_TO_OPEN",
+                "modules",List.of(Map.of("moduleKey","orders","moduleName","订单","operations",List.of(op,
+                        Map.of("key","close","title","关闭","source","close","excludeReason","禁止批量关闭"))))));
+        var coverage = (Map<?,?>)fixed.get("coverage");
+        assertEquals(1L,coverage.get("excluded"));
+        assertEquals(1L,coverage.get("covered"));
+        assertEquals(0L,coverage.get("published"));
+        assertEquals("READY_TO_OPEN", fixed.get("stage"));
+        when(capabilityClient.getBusinessMethodStates(eq(7L),anyList())).thenReturn(Map.of("items",List.of()));
+        assertThrows(IllegalStateException.class, () -> service.confirmAndOpen(wb.session(),"yudao-erp",null));
     }
 
     @Test
@@ -172,6 +238,9 @@ class ProjectOnboardingCheckpointServiceTest {
         service.reportFromMcp(wb, Map.of(
                 "projectCode", "yudao-erp",
                 "stage", "READY_TO_OPEN",
+                "modules", List.of(
+                        Map.of("moduleKey","product","moduleName","商品中心","operations",List.of(operation("mall.product.list","productSearch"))),
+                        Map.of("moduleKey","purchase","moduleName","采购订单","operations",List.of(operation("purchase.order.create","purchaseCreate")))),
                 "logMessage", "全部模块已就绪"));
 
         Map<String, Object> opened = service.confirmAndOpen(dev, "yudao-erp", new OpenConfirmationCommand(
@@ -244,6 +313,8 @@ class ProjectOnboardingCheckpointServiceTest {
             largeModules.add(Map.of(
                     "moduleKey", "mod-" + i,
                     "moduleName", "业务模块" + i,
+                    "operations", List.of(operation("mod" + i + ".list","mod" + i + ".list"),
+                            operation("mod" + i + ".detail","mod" + i + ".save")),
                     "selected", true,
                     "pages", List.of(
                             Map.of("pageKey", "mod" + i + ".list", "title", "模块" + i + "列表页", "routePattern", "/mod-" + i + "/list", "writeOperation", false),
@@ -302,7 +373,8 @@ class ProjectOnboardingCheckpointServiceTest {
         assertEquals("RETROFITTING", batch2.get("stage"));
         String incPrompt = String.valueOf(batch2.get("resumePrompt"));
         assertTrue(incPrompt.contains("业务模块3"));
-        assertTrue(incPrompt.contains("不要改动已开放"));
+        assertTrue(incPrompt.contains("保留既有发布"));
+        assertTrue(incPrompt.contains("coverage.items"));
 
         List<Map<String, Object>> batch2Modules = (List<Map<String, Object>>) batch2.get("modules");
         assertEquals("OPENED", batch2Modules.stream().filter(m -> "mod-1".equals(m.get("moduleKey"))).findFirst().orElseThrow().get("status"));
@@ -321,7 +393,8 @@ class ProjectOnboardingCheckpointServiceTest {
                                 Map.of("pageKey", "mod3.list", "title", "模块3列表页", "routePattern", "/mod-3/list", "writeOperation", false, "status", "DONE"),
                                 Map.of("pageKey", "mod3.detail", "title", "模块3详情页", "routePattern", "/mod-3/detail", "writeOperation", false, "status", "DONE")),
                         "capabilities", List.of(
-                                Map.of("name", "mod3.list", "title", "查询模块3", "sideEffect", "READ", "status", "DONE"))))));
+                                Map.of("name", "mod3.list", "title", "查询模块3", "sideEffect", "READ", "status", "DONE"),
+                                Map.of("name","mod3.save","title","保存模块3","sideEffect","READ","status","DONE"))))));
         Map<String, Object> openedBatch2 = service.confirmAndOpen(dev, "yudao-erp", new OpenConfirmationCommand(List.of(), true, null));
         assertEquals("OPENED", openedBatch2.get("stage"));
         long onboardedPagesAfterBatch2 = pagesStore.stream().filter(p -> "AI_ONBOARDING".equals(p.getSourceType())).count();
@@ -329,6 +402,27 @@ class ProjectOnboardingCheckpointServiceTest {
         Map<String, Object> gAfterBatch2 = (Map<String, Object>) openedBatch2.get("scopeGuidance");
         assertEquals(3, gAfterBatch2.get("openedModulesCount"));
         assertEquals(1, gAfterBatch2.get("incrementalRound"));
+    }
+
+    @Test
+    void sdkRefreshPreservesBusinessAliasOnlyForTheSamePageAndAction() throws Exception {
+        var actor = identity(1L, "alice", 10L, "CODEX");
+        service.reportFromMcp(actor, Map.of("projectCode", "yudao-erp", "stage", "SELECTING_MODULES",
+                "modules", List.of(Map.of("moduleKey", "orders", "moduleName", "订单管理", "selected", true,
+                    "pages", List.of(Map.of("pageKey", "orders.list", "title", "运营订单", "actions", List.of(
+                        Map.of("actionKey", "search", "title", "查订单", "targetAlias", "订单"))))))));
+        var item = new ProjectOnboardingCheckpointService.CatalogPageSyncItem(
+                "orders.list", "orders", "订单管理", "运营订单", "/orders", null, true, List.of(
+                        new ProjectOnboardingPageCatalogPort.ActionSyncSpec("view", "读取", "READ", false, null),
+                        new ProjectOnboardingPageCatalogPort.ActionSyncSpec("search", "筛选订单", "READ", false, null)));
+        service.recordCatalogPageUpsert("yudao-erp", item);
+        var saved = stored.get().getCheckpointJson();
+        var actions = new ObjectMapper().readTree(saved).at("/modules/0/pages/0/actions");
+        assertFalse(actions.get(0).has("targetAlias"));
+        assertEquals("订单", actions.get(1).path("targetAlias").asText());
+        assertEquals("筛选订单", actions.get(1).path("title").asText());
+        service.recordCatalogPageUpsert("yudao-erp", item);
+        assertEquals(saved, stored.get().getCheckpointJson());
     }
 
     @Test
@@ -343,6 +437,7 @@ class ProjectOnboardingCheckpointServiceTest {
                         Map.of(
                                 "moduleKey", "order",
                                 "moduleName", "订单管理",
+                                "operations", List.of(operation("order.list","orderList")),
                                 "selected", true,
                                 "pages", List.of(Map.of("pageKey", "order.list", "title", "订单列表", "routePattern", "/orders", "writeOperation", false)),
                                 "capabilities", List.of(Map.of("name", "orderList", "title", "查询订单", "sideEffect", "READ"))),

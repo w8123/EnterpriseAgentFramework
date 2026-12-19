@@ -16,6 +16,7 @@ export function createReachRouter(reach: ReachAI): Router {
     } catch { return res.status(502).json({error:'SYNC_FAILED'}); }
   }));
   router.post('/reachai/capabilities/:name/invoke', safe(async (req,res) => {
+    if (typeof req.params.name !== 'string') return res.status(400).json({error:'INVALID_REQUEST'});
     const result=await reach.invoke(req.params.name,req.get('X-ReachAI-Invocation-Token') || '',req.body);
     return res.status(result.status).json(result.body);
   }));

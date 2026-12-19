@@ -52,16 +52,16 @@ public class RuntimeAgentWorkflowAttachmentService {
         validateAgentProject(agent, project);
         if (request.expectedRevision() != null) {
             var context = agentConfigService.readEditableDraft(new com.enterprise.ai.runtime.agent.RuntimeAgentConfigViews.AgentDraftEditCommand(
-                    agent.getId(), project.projectId(), project.projectCode(), null, null));
+                    agent.getId(), project.projectId(), project.projectCode(), null, null, null));
             if (!request.expectedRevision().matches("[a-f0-9]{64}") || !request.expectedRevision().equals(context.revision()))
                 throw new Failure("AGENT_DRAFT_CHANGED", "Agent changed; read and review its context before attaching a Workflow", HttpStatus.CONFLICT);
         }
         String model = resolveModelInstanceId(agent, request.modelInstanceId());
         AgentConfigDraftRequest initial = agent.getKeySlug().equals(pageCopilotKeySlug(project.projectCode()))
-                ? new AgentConfigDraftRequest("AGENTSCOPE", DEFAULT_PAGE_COPILOT_SYSTEM_PROMPT, model,
+                ? new AgentConfigDraftRequest(DEFAULT_PAGE_COPILOT_SYSTEM_PROMPT, model,
                         null, null, null, null, null, null, null, null, null,
                         writeJson(Map.of("source", "ai-coding-attach", "purpose", "page-copilot",
-                                "routing", "supervisor-workflow-tools")), null)
+                                "routing", "supervisor-workflow-tools")), null, null, null, null)
                 : null;
         var publication = agentConfigService.publishWorkflowAttachment(agent.getId(), request.tool(),
                 request.replaceWorkflowId(), model, request.publishedBy(), request.preserveToolConfiguration(), initial);
@@ -77,7 +77,7 @@ public class RuntimeAgentWorkflowAttachmentService {
         if (existing == null) return Optional.empty();
         validateAgentProject(existing, project);
         return Optional.of(new PageCopilot(existing.getKeySlug(), agentConfigService.readEditableDraft(new AgentDraftEditCommand(
-                existing.getId(), project.projectId(), project.projectCode(), null, null))));
+                existing.getId(), project.projectId(), project.projectCode(), null, null, null))));
     }
 
     private RuntimeAgentEntity resolveAgent(ProjectRef project, String agentId, String agentKeySlug, boolean[] created) {

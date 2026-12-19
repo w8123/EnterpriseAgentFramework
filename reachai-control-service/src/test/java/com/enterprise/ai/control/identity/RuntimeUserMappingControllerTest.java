@@ -1,5 +1,7 @@
 package com.enterprise.ai.control.identity;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.enterprise.ai.control.identity.PlatformPrincipal;
 
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
@@ -11,6 +13,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -18,6 +22,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import java.lang.reflect.Method;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -29,6 +34,44 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RuntimeUserMappingControllerTest {
+
+    @Test
+    void revocationPersistsNullMarkerAndAllowsRebindingWithoutRevivingOldIdentity() throws Exception {
+        var source = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL");
+        var configuration = new MybatisConfiguration();
+        configuration.setMapUnderscoreToCamelCase(true);
+        configuration.addMapper(RuntimeUserMappingMapper.class);
+        var factory = new MybatisSqlSessionFactoryBean();
+        factory.setDataSource(source);
+        factory.setConfiguration(configuration);
+        try (var session = factory.getObject().openSession(true)) {
+            var jdbc = new JdbcTemplate(source);
+            session.getConnection().createStatement().execute("""
+                    CREATE TABLE control_runtime_user_mapping (
+                        id BIGINT AUTO_INCREMENT PRIMARY KEY, tenant_id VARCHAR(96), platform_user_id BIGINT,
+                        runtime_user_id VARCHAR(128), global_user_id VARCHAR(128), external_user_id VARCHAR(128),
+                        project_id BIGINT, project_code VARCHAR(96), status VARCHAR(24), active_marker TINYINT,
+                        created_by VARCHAR(128), created_at TIMESTAMP, updated_at TIMESTAMP, deleted_at TIMESTAMP,
+                        UNIQUE (tenant_id, platform_user_id, active_marker))
+                    """);
+            var controller = new RuntimeUserMappingController(session.getMapper(RuntimeUserMappingMapper.class),
+                    mock(PlatformAuthorizationService.class), mock(PlatformAuthAuditService.class));
+            var request = authenticatedRequest(1L);
+            var first = controller.create(request, new RuntimeUserMappingController.CreateCommand(
+                    "default", 1L, "first", null, "operator-a", 2L, "mall")).getBody();
+            controller.delete(request, first.id());
+            assertEquals(1, jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM control_runtime_user_mapping
+                    WHERE id = ? AND status = 'DELETED' AND deleted_at IS NOT NULL AND active_marker IS NULL
+                    """, Integer.class, first.id()));
+            var next = controller.create(request, new RuntimeUserMappingController.CreateCommand(
+                    "default", 1L, "next", null, "operator-b", 2L, "mall")).getBody();
+            assertEquals("operator-b", next.externalUserId());
+            assertEquals("operator-b", jdbc.queryForObject("""
+                    SELECT external_user_id FROM control_runtime_user_mapping WHERE active_marker = 1
+                    """, String.class));
+        }
+    }
 
     @Test
     void keepsRuntimeUserMappingRoutesOnControlService() throws Exception {

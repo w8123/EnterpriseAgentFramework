@@ -6,7 +6,6 @@ import com.enterprise.ai.runtime.configuration.RuntimeContextEngineeringProperti
 import com.enterprise.ai.runtime.agent.RuntimeAgentConfigSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeAgentView;
 import com.enterprise.ai.runtime.agent.RuntimeAgentWorkflowToolSnapshot;
-import com.enterprise.ai.runtime.chat.RuntimeChatMemoryStore;
 import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelChatData;
@@ -717,7 +716,7 @@ class AgentScopeSupervisorRuntimeAdapterTest {
         var continuation = new LinkedHashMap<String, Object>();
         continuation.put("traceId", "trace-1");
         continuation.put("continuationSchemaVersion", 3);
-        continuation.put("executionCallCounts", Map.of("workflow",1,"a2a",0,"managed",0));
+        continuation.put("executionCallCounts", Map.of("workflow",1,"a2a",0,"managed",0, "handoff", 0));
         continuation.put("plannedWorkflowCursor", 0);
         continuation.put("waitingToolName", "query_team");
         continuation.put("plannedWorkflowToolNames", List.of("query_team"));
@@ -1011,6 +1010,31 @@ class AgentScopeSupervisorRuntimeAdapterTest {
     }
 
     @Test
+    void middlewareDeniedWorkflowIsAbsentFromBothPromptAndToolDefinitions() {
+        var hidden = tool("wf-hidden", "restricted_workflow");
+        var visible = tool("wf-visible", "visible_workflow");
+        stubWorkflow(hidden);
+        stubWorkflow(visible);
+        var config = config(false).toBuilder()
+                .configJson("{\"middleware\":{\"deniedTools\":[\"restricted_workflow\"]}}").build();
+        AtomicReference<RuntimeModelServiceClient.ModelChatRequest> first = new AtomicReference<>();
+        RuntimeModelServiceClient responses = model(List.of(text("你好")));
+        var runtime = adapter(request -> {
+            first.compareAndSet(null, request);
+            return responses.chat(request);
+        });
+        var result = runtime.execute(new SupervisorRuntimeAdapter.SupervisorRequest(
+                agent(), config, List.of(hidden, visible), Map.of("message", "你好", "sessionId", "s-filter")));
+        assertTrue(result.success(), String.valueOf(result.metadata()));
+        String prompt = first.get().getMessages().stream().filter(m -> "system".equals(m.getRole()))
+                .map(RuntimeModelServiceClient.ModelChatRequest.ChatMessage::getContent).findFirst().orElseThrow();
+        assertFalse(prompt.contains(hidden.getToolName()));
+        assertTrue(prompt.contains(visible.getToolName()));
+        assertFalse(first.get().getTools().toString().contains(hidden.getToolName()));
+        assertTrue(first.get().getTools().toString().contains(visible.getToolName()));
+    }
+
+    @Test
     void advertisesCallableToolNameWhenPublishedWorkflowUsesADifferentKey() throws Exception {
         RuntimeAgentWorkflowToolSnapshot workflowTool = tool("wf-published-check", "run_published_check");
         stubWorkflow(workflowTool);
@@ -1103,8 +1127,9 @@ class AgentScopeSupervisorRuntimeAdapterTest {
         verify(graphExecutor, never()).execute(any(), any(), any(), any(), any(), any());
     }
 
-    @Test
-    void forcedPublicFinalPassRecoversOnceFromContextOverflowWithoutRepeatingWorkflow()
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void forcedPublicFinalPassRecoversOnceFromContextOverflowWithoutRepeatingWorkflow(boolean slowFinal)
             throws Exception {
         RuntimeAgentWorkflowToolSnapshot workflowTool = tool("wf-query", "query_team");
         stubWorkflow(workflowTool);
@@ -1144,7 +1169,10 @@ class AgentScopeSupervisorRuntimeAdapterTest {
                                     + "COMPLETED ACTIONS: query_team completed once\n"
                                     + "PENDING: provide the final answer"));
                 }
-                case 3 -> new ModelChatResult(200, "success", text("final answer after compaction"));
+                case 3 -> {
+                    if (slowFinal) java.util.concurrent.locks.LockSupport.parkNanos(java.time.Duration.ofSeconds(4).toNanos());
+                    yield new ModelChatResult(200, "success", text("final answer after compaction"));
+                }
                 default -> throw new IllegalStateException("Unexpected no-tool model call");
             };
         };
@@ -1188,10 +1216,18 @@ class AgentScopeSupervisorRuntimeAdapterTest {
         SupervisorRuntimeAdapter.SupervisorResult result = adapter.execute(
                 new SupervisorRuntimeAdapter.SupervisorRequest(
                         agent(),
-                        config(false),
+                        config(false).toBuilder().totalTimeoutMs(slowFinal ? 3000 : 10_000).build(),
                         List.of(workflowTool),
                         Map.of("message", longPrompt, "sessionId", "s-final-overflow")));
 
+        if (slowFinal) {
+            assertFalse(result.success());
+            assertEquals("SUPERVISOR_TOTAL_TIMEOUT", result.code());
+            assertEquals(1, compactionCalls.get());
+            assertEquals(3, noToolCalls.get());
+            verify(graphExecutor).execute(any(), any(), any(), any(), any());
+            return;
+        }
         assertTrue(result.success(), result.code() + " " + result.answer() + " " + result.metadata());
         assertEquals("final answer after compaction", result.answer());
         assertEquals(3, toolEnabledCalls.get());
@@ -1255,7 +1291,27 @@ class AgentScopeSupervisorRuntimeAdapterTest {
         assertEquals(1, workflowInputs.get(0).get("pageNum"));
         assertEquals(10, workflowInputs.get(0).get("pageSize"));
         assertEquals(Map.of("status", 4, "pageNum", 1, "pageSize", 10), workflowInputs.get(0).get("params"));
-        assertEquals(Map.of("status", 4, "pageNum", 1, "pageSize", 10), workflowInputs.get(0).get("input"));
+        assertFalse(workflowInputs.get(0).containsKey("input"));
+    }
+
+    @Test
+    void ruleFirstPageQueryCannotExecuteAToolDeniedForThisTurn() {
+        var pageQuery = pageActionTool("wf-page-orders", "mall_order_page_query");
+        stubWorkflow(pageQuery);
+        setPageActionGraph(pageQuery, "orders", "query", "pageNum", "pageSize");
+        var catalog = mock(RuntimeControlCatalogClient.class);
+        when(catalog.getPageAction("qmssmp", "orders", "query")).thenReturn(pageAction(
+                "qmssmp", "orders", "query", "READ", false,
+                Map.of("type", "object", "properties", Map.of(
+                        "pageNum", Map.of("type", "integer"), "pageSize", Map.of("type", "integer"))), "ACTIVE"));
+        var config = config(false).toBuilder()
+                .configJson("{\"middleware\":{\"deniedTools\":[\"mall_order_page_query\"]}}").build();
+        var runtime = adapter(model(List.of(text("当前没有查询权限。"))), catalog);
+        var result = runtime.execute(new SupervisorRuntimeAdapter.SupervisorRequest(
+                agent(), config, List.of(pageQuery), Map.of("message", "查询第 2 页订单，每页 25 条",
+                "sessionId", "s-page-denied", "projectCode", "qmssmp", "pageKey", "orders")));
+        assertEquals(0, result.metadata().get("workflowCallCount"));
+        verify(graphExecutor, never()).execute(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1313,7 +1369,7 @@ class AgentScopeSupervisorRuntimeAdapterTest {
         assertEquals(1, workflowInputs.size());
         assertEquals("查询当前页面的记录", workflowInputs.get(0).get("userInput"));
         assertEquals("查询当前页面的记录", workflowInputs.get(0).get("message"));
-        assertEquals("查询当前页面的记录", workflowInputs.get(0).get("input"));
+        assertFalse(workflowInputs.get(0).containsKey("input"));
         assertEquals(Map.of(), workflowInputs.get(0).get("params"));
     }
 
@@ -1647,7 +1703,7 @@ class AgentScopeSupervisorRuntimeAdapterTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> structuredArgs = (Map<String, Object>) workflowInput.get("params");
         assertEquals(Map.of("kind", "team"), structuredArgs);
-        assertEquals(structuredArgs, workflowInput.get("input"));
+        assertFalse(workflowInput.containsKey("input"));
     }
 
     @Test
@@ -1955,7 +2011,7 @@ class AgentScopeSupervisorRuntimeAdapterTest {
                 "planNo", 1);
         Map<String, Object> continuation = new LinkedHashMap<>();
         continuation.put("continuationSchemaVersion", 3);
-        continuation.put("executionCallCounts", Map.of("workflow", 1, "a2a", 0, "managed", 0));
+        continuation.put("executionCallCounts", Map.of("workflow", 1, "a2a", 0, "managed", 0, "handoff", 0));
         continuation.put("agentId", "agent-1");
         continuation.put("agentConfigVersionId", 7L);
         continuation.put("traceId", "trace-1");
@@ -2132,7 +2188,7 @@ class AgentScopeSupervisorRuntimeAdapterTest {
         continuation.put("continuationSchemaVersion", 4);
         continuation.put("traceId", "trace-1");
         continuation.put("planNo", 1);
-        continuation.put("executionCallCounts", Map.of("workflow", 2, "a2a", 0, "managed", 0));
+        continuation.put("executionCallCounts", Map.of("workflow", 2, "a2a", 0, "managed", 0, "handoff", 0));
         continuation.put("waitingToolName", "wait_form");
         continuation.put("plannedWorkflowToolNames", plan);
         continuation.put("plannedWorkflowCursor", 1);
@@ -2163,7 +2219,7 @@ class AgentScopeSupervisorRuntimeAdapterTest {
         var continuation = new LinkedHashMap<String, Object>();
         continuation.put("continuationSchemaVersion", 4);
         continuation.put("traceId", "trace-1");
-        continuation.put("executionCallCounts", Map.of("workflow", 2, "a2a", 0, "managed", 0));
+        continuation.put("executionCallCounts", Map.of("workflow", 2, "a2a", 0, "managed", 0, "handoff", 0));
         continuation.put("waitingToolName", "wait_form");
         continuation.put("plannedWorkflowToolNames", plan);
         continuation.put("plannedWorkflowCursor", 0);
@@ -2186,7 +2242,7 @@ class AgentScopeSupervisorRuntimeAdapterTest {
         stubWorkflow(first); stubWorkflow(next);
         when(graphExecutor.execute(any(), any(), any(), any(), any())).thenReturn(success("unexpected call"));
         var continuation = new LinkedHashMap<>(twoStepContinuation());
-        continuation.put("executionCallCounts", Map.of("workflow",2,"a2a",0,"managed",0));
+        continuation.put("executionCallCounts", Map.of("workflow",2,"a2a",0,"managed",0, "handoff", 0));
         var result = adapter(model(List.of(calls(call("next", "next_query", Map.of())),
                 calls(call("final", "begin_final_answer", Map.of())), text("done"))))
                 .continueAfterWorkflowInteraction(continuation,
@@ -2270,7 +2326,7 @@ class AgentScopeSupervisorRuntimeAdapterTest {
     private Map<String, Object> twoStepContinuation() {
         List<String> tools = List.of("first_query", "next_query");
         return Map.of("continuationSchemaVersion", 3, "agentId", "agent-1", "agentConfigVersionId", 7L,
-                "executionCallCounts", Map.of("workflow",1,"a2a",0,"managed",0),
+                "executionCallCounts", Map.of("workflow",1,"a2a",0,"managed",0, "handoff", 0),
                 "traceId", "trace-1", "waitingToolName", "first_query", "plannedWorkflowToolNames", tools,
                 "plannedWorkflowCursor", 0, "completedWorkflowToolNames", List.of(),
                 "recordedPlan", Map.of("summary", "two queries", "steps", tools, "workflowToolNames", tools, "planNo", 1));
@@ -2308,7 +2364,7 @@ class AgentScopeSupervisorRuntimeAdapterTest {
         AgentScopeSupervisorRuntimeAdapter adapter = adapter(model(List.of()), null, memoryService);
         Map<String, Object> continuation = new LinkedHashMap<>();
         continuation.put("continuationSchemaVersion", 3);
-        continuation.put("executionCallCounts", Map.of("workflow",1,"a2a",0,"managed",0));
+        continuation.put("executionCallCounts", Map.of("workflow",1,"a2a",0,"managed",0, "handoff", 0));
         continuation.put("agentId", "agent-1");
         continuation.put("agentConfigVersionId", 7L);
         continuation.put("traceId", "trace-1");
@@ -2541,7 +2597,7 @@ class AgentScopeSupervisorRuntimeAdapterTest {
                     memoryService,
                     policy,
                     traceService,
-                    objectMapper));
+                    objectMapper, null, null));
         }
         return withRiskGuard(new AgentScopeSupervisorRuntimeAdapter(
                 modelClient,
@@ -2550,10 +2606,10 @@ class AgentScopeSupervisorRuntimeAdapterTest {
                 new com.enterprise.ai.runtime.workflow.RuntimeWorkflowExecutionReader(workflowMapper, versionMapper),
                 graphExecutor,
                 mock(com.enterprise.ai.runtime.execution.RuntimeWorkflowInteractionSessionService.class),
-                new RuntimeChatMemoryStore(20),
+                RuntimeSessionMemoryService.transientOnly(),
                 policy,
                 traceService,
-                objectMapper));
+                objectMapper, null, null));
     }
 
     private AgentScopeSupervisorRuntimeAdapter adapterWithContextEngineering(
@@ -2581,7 +2637,7 @@ class AgentScopeSupervisorRuntimeAdapterTest {
                 policy,
                 traceService,
                 objectMapper,
-                contextEngineeringService));
+                contextEngineeringService, null));
     }
 
     private AgentScopeSupervisorRuntimeAdapter withRiskGuard(AgentScopeSupervisorRuntimeAdapter adapter) {
@@ -2621,7 +2677,6 @@ class AgentScopeSupervisorRuntimeAdapterTest {
                 .id(7L)
                 .agentId("agent-1")
                 .versionNo(1)
-                .runtimeType("AGENTSCOPE")
                 .systemPrompt("你是班组助手")
                 .modelInstanceId("model-1")
                 .maxPlanSteps(6)
@@ -2642,7 +2697,7 @@ class AgentScopeSupervisorRuntimeAdapterTest {
         return new RuntimeAgentView(
                 "agent-1", 7L, "qmssmp", "team-assistant", "班组助手", null,
                 "PROJECT", null, true,
-                7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 2, null, null);
+                7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 2, null, null, null, null, null, null, null);
     }
 
     private RuntimeAgentWorkflowToolSnapshot tool(String workflowId, String toolName) {

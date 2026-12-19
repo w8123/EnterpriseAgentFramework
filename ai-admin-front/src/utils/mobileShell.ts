@@ -68,6 +68,7 @@ export function isMobileAllowedConsolePath(rawPath: string): boolean {
     path === '/' ||
     path === '/me' ||
     path === '/me/ai-approvals' ||
+    path === '/me/documents' ||
     path === '/me/memories' ||
     path === '/dashboard' ||
     path === '/usage'

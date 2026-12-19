@@ -22,7 +22,7 @@ final class RuntimeAutomationScheduleCalculator {
                     "AUTOMATION_SCHEDULE_REQUIRED", "schedule is required");
         }
         String type = RuntimeAutomationTypes.upper(command.type());
-        if (!RuntimeAutomationTypes.TRIGGER_TYPES.contains(type)) {
+        if (type == null || !RuntimeAutomationTypes.TRIGGER_TYPES.contains(type)) {
             throw RuntimeAutomationException.badRequest(
                     "AUTOMATION_TRIGGER_INVALID", "schedule.type must be CRON, ONCE, or WEBHOOK");
         }
@@ -63,6 +63,20 @@ final class RuntimeAutomationScheduleCalculator {
                     "AUTOMATION_FIRE_AT_PAST", "fireAt must be in the future");
         }
         return new NormalizedSchedule(type, null, fireAt, zone, misfire, grace, maxCatchUp);
+    }
+
+    List<String> preview(NormalizedSchedule schedule, Instant after) {
+        if ("WEBHOOK".equals(schedule.type())) return List.of();
+        if ("ONCE".equals(schedule.type())) return List.of(schedule.fireAt().toString());
+        CronExpression expression = CronExpression.parse(schedule.cronExpression());
+        List<String> values = new ArrayList<>();
+        ZonedDateTime cursor = after.atZone(schedule.timeZone());
+        for (int i = 0; i < 3; i++) {
+            cursor = expression.next(cursor);
+            if (cursor == null) break;
+            values.add(cursor.toInstant().toString());
+        }
+        return List.copyOf(values);
     }
 
     Instant next(RuntimeAutomationVersionEntity version, Instant after) {

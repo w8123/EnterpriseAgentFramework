@@ -1,6 +1,7 @@
 package com.enterprise.ai.capability.catalog.scan;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.common.dto.ApiResult;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanModuleMapper;
@@ -40,6 +41,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import com.enterprise.ai.agent.capability.catalog.scan.ProjectBackground;
 
 @Service
 @RequiredArgsConstructor
@@ -85,7 +87,12 @@ public class CapabilityScanProjectCatalogService {
         String normalizedSdkStatus = StringUtils.hasText(sdkRegistrationStatus)
                 ? sdkRegistrationStatus.trim().toUpperCase(Locale.ROOT)
                 : null;
-        return scanProjectMapper.selectList(new LambdaQueryWrapper<ScanProjectEntity>()
+        LambdaQueryWrapper<ScanProjectEntity> query = new LambdaQueryWrapper<>();
+        if (TableInfoHelper.getTableInfo(ScanProjectEntity.class) != null) {
+            query.select(ScanProjectEntity.class,
+                    info -> info.isSelect() && !"project_background".equalsIgnoreCase(info.getColumn()));
+        }
+        return scanProjectMapper.selectList(query
                 .and(StringUtils.hasText(keywordText), wrapper -> wrapper
                         .like(ScanProjectEntity::getName, keywordText)
                         .or()
@@ -147,6 +154,11 @@ public class CapabilityScanProjectCatalogService {
             throw new IllegalArgumentException("待接入项目的编码和接入方式不可更改");
         }
         scanProjectMapper.updateById(entity);
+        if (request.projectBackground() != null) {
+            scanProjectMapper.update(null, Wrappers.<ScanProjectEntity>lambdaUpdate()
+                    .eq(ScanProjectEntity::getId, entity.getId())
+                    .set(ScanProjectEntity::getProjectBackground, entity.getProjectBackground()));
+        }
         if (!String.valueOf(previousProjectCode).equals(String.valueOf(entity.getProjectCode()))) {
             registrySecurityService.syncCredentialProjectCode(entity.getId(), entity.getProjectCode());
         }
@@ -603,6 +615,9 @@ public class CapabilityScanProjectCatalogService {
             entity.setBusinessPageUrl(request.businessPageUrl().trim());
         }
         entity.setContextPath(normalizeContextPath(request.contextPath()));
+        if (request.projectBackground() != null) {
+            entity.setProjectBackground(ProjectBackground.normalize(request.projectBackground()));
+        }
         if (StringUtils.hasText(request.specContent())) {
             // A new upload replaces the stored document; omitting it keeps the current one.
             entity.setOpenapiDocument(request.specContent());
@@ -704,11 +719,18 @@ public class CapabilityScanProjectCatalogService {
             String contextPath,
             String specFile,
             String specContent,
-            String businessPageUrl
+            String businessPageUrl,
+            String projectBackground
     ) {
         public ScanProjectUpsertRequest(String name, String projectCode, String projectKind, String environment, String owner,
                                         String visibility, String baseUrl, String contextPath, String specFile, String specContent) {
-            this(name, projectCode, projectKind, environment, owner, visibility, baseUrl, contextPath, specFile, specContent, null);
+            this(name, projectCode, projectKind, environment, owner, visibility, baseUrl, contextPath, specFile, specContent, null, null);
+        }
+
+        public ScanProjectUpsertRequest(String name, String projectCode, String projectKind, String environment, String owner,
+                                        String visibility, String baseUrl, String contextPath, String specFile, String specContent,
+                                        String businessPageUrl) {
+            this(name, projectCode, projectKind, environment, owner, visibility, baseUrl, contextPath, specFile, specContent, businessPageUrl, null);
         }
     }
 

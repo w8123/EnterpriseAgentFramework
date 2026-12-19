@@ -306,8 +306,8 @@ public class PageAccessCenterOverviewApplicationService {
             return view(page, "COMPLETE", "COMPLETE", 4, 4,
                     "已接入", "已通过项目接入工作台接入",
                     activeActionCount > 0
-                            ? String.format("已登记 %d 个页面操作并向员工开放；可查看或在线调试页面操作，也可按需扩展专属工作流。", activeActionCount)
-                            : "所属业务模块已在项目接入工作台确认开放；可查看页面能力或按需扩展专属工作流。",
+                            ? String.format("已登记 %d 个页面操作。助手调用还需审核操作效果、开启页面操作并满足角色权限。", activeActionCount)
+                            : "所属模块已接入，尚未登记页面操作。",
                     action("VIEW_PAGE_CAPABILITIES", "查看页面能力",
                             "查看已接入的页面操作、在线调试，或按需扩展专属页面工作流。", true),
                     null, unread, kept, null);

@@ -14,6 +14,10 @@ public interface SkillSandboxExecutor {
 
     boolean available();
 
+    static boolean supportsOfficeWorkspace(String backend) {
+        return "SIDECAR".equals(backend) || "OPENSANDBOX".equals(backend);
+    }
+
     ExecutionResult execute(ExecutionRequest request);
 
     default ExecutionResult executeCode(ExecutionRequest request, String program) {

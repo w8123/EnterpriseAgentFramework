@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "reachai-python"
 OUTPUT = ROOT / "reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk"
 NAME = "reachai_fastapi-1.0.0-py3-none-any.whl"
+DIST = "reachai_fastapi-1.0.0.dist-info"
+METADATA = SOURCE / "wheel-metadata"
 
 
 def digest(data):
@@ -37,21 +39,48 @@ def source_digest():
     return h.hexdigest()
 
 
-def verify():
-    data = (OUTPUT / NAME).read_bytes()
+def assemble(records):
+    """Use the same ZIP writer for both the setuptools build and an offline Maven checkout."""
+    records = dict(records)
+    # WHEEL is a list of headers. Keep one newline in the text file and
+    # terminate the header block with an empty line in the archive.
+    records[f"{DIST}/WHEEL"] += b"\n"
+    record_name = f"{DIST}/RECORD"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as dst:
+        record = io.StringIO(newline="")
+        writer = csv.writer(record, lineterminator="\n")
+        for name, data in sorted(records.items()):
+            encoded = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+            writer.writerow((name, "sha256=" + encoded, len(data)))
+        writer.writerow((record_name, "", ""))
+        records[record_name] = record.getvalue().encode("utf-8")
+        for name, data in sorted(records.items()):
+            entry = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            entry.compress_type = zipfile.ZIP_STORED
+            dst.writestr(entry, data)
+    return buf.getvalue()
+
+
+def from_checkout():
+    records = {p.relative_to(SOURCE / "src").as_posix(): p.read_bytes()
+               for p in inputs() if p.suffix == ".py"}
+    for name in ("METADATA", "WHEEL", "top_level.txt"):
+        records[f"{DIST}/{name}"] = (METADATA / name).read_bytes()
+    return assemble(records)
+
+
+def verify(data):
     if digest(data) != (OUTPUT / f"{NAME}.sha256").read_text().strip():
-        raise ValueError("Python SDK wheel digest mismatch")
+        raise ValueError("Python SDK wheel digest mismatch; rebuild with scripts/pack-python-sdk-artifacts.py")
     if source_digest() != (OUTPUT / f"{NAME}.source.sha256").read_text().strip():
         raise ValueError("Python SDK packaged source is stale; rebuild the wheel")
-    with zipfile.ZipFile(OUTPUT / NAME) as wheel:
-        if "reachai_fastapi-1.0.0.dist-info/METADATA" not in wheel.namelist():
-            raise ValueError("Wheel metadata does not match the distribution contract")
     print(f"Python SDK wheel {digest(data)} source {source_digest()}")
 
 
-if sys.argv[1:] == ["--check"]:
-    verify()
-elif len(sys.argv) == 1:
+def build():
     before = source_digest()
     with tempfile.TemporaryDirectory(prefix="reachai-python-pack-") as tmp:
         tmp = Path(tmp)
@@ -64,35 +93,38 @@ elif len(sys.argv) == 1:
                         "--wheel-dir", str(tmp / "out"), str(tmp / "source")], check=True, env=env)
         original = tmp / "out" / NAME
         OUTPUT.mkdir(parents=True, exist_ok=True)
-        # Normalize the backend's platform-specific METADATA newlines, then regenerate
-        # RECORD hashes so installers can verify the canonical wheel contents.
-        with zipfile.ZipFile(original) as src, zipfile.ZipFile(OUTPUT / NAME, "w") as dst:
-            records = {}
-            for name in sorted(src.namelist()):
-                if name.endswith(".dist-info/RECORD"):
-                    record_name = name
-                    continue
-                data = src.read(name)
-                if name.endswith(".dist-info/METADATA"):
-                    data = data.replace(b"\r\n", b"\n")
-                records[name] = data
-            record = io.StringIO(newline="")
-            writer = csv.writer(record, lineterminator="\n")
-            for name, data in records.items():
-                encoded = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
-                writer.writerow((name, "sha256=" + encoded, len(data)))
-            writer.writerow((record_name, "", ""))
-            records[record_name] = record.getvalue().encode("utf-8")
-            for name, data in sorted(records.items()):
-                entry = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
-                entry.create_system = 3
-                entry.external_attr = 0o100644 << 16
-                entry.compress_type = zipfile.ZIP_STORED
-                dst.writestr(entry, data)
+        with zipfile.ZipFile(original) as src:
+            records = {n: src.read(n) for n in src.namelist() if n != f"{DIST}/RECORD"}
+        for key in ("METADATA", "WHEEL", "top_level.txt"):
+            name = f"{DIST}/{key}"
+            records[name] = records[name].replace(b"\r\n", b"\n")
+        records[f"{DIST}/WHEEL"] = records[f"{DIST}/WHEEL"].rstrip(b"\n") + b"\n"
+        data = assemble(records)
         if source_digest() != before:
             raise ValueError("Python SDK changed during packaging; rebuild the wheel")
-        (OUTPUT / f"{NAME}.sha256").write_text(digest((OUTPUT / NAME).read_bytes()) + "\n", encoding="utf-8")
-        (OUTPUT / f"{NAME}.source.sha256").write_text(before + "\n", encoding="utf-8")
-    verify()
+        METADATA.mkdir(exist_ok=True)
+        for key in ("METADATA", "WHEEL", "top_level.txt"):
+            (METADATA / key).write_bytes(records[f"{DIST}/{key}"])
+        if data != from_checkout():
+            raise ValueError("Source tree does not reproduce the setuptools wheel")
+        (OUTPUT / NAME).write_bytes(data)
+        (OUTPUT / f"{NAME}.sha256").write_bytes((digest(data) + "\n").encode())
+        (OUTPUT / f"{NAME}.source.sha256").write_bytes((before + "\n").encode())
+        verify(data)
+
+
+if sys.argv[1:] == ["--check"]:
+    data = from_checkout()
+    verify(data)
+    if (OUTPUT / NAME).exists() and (OUTPUT / NAME).read_bytes() != data:
+        raise ValueError("Local Python SDK wheel is stale")
+elif len(sys.argv) == 3 and sys.argv[1] == "--assemble":
+    data = from_checkout()
+    verify(data)
+    target = Path(sys.argv[2])
+    target.mkdir(parents=True, exist_ok=True)
+    (target / NAME).write_bytes(data)
+elif len(sys.argv) == 1:
+    build()
 else:
-    raise SystemExit("Usage: python scripts/pack-python-sdk-artifacts.py [--check]")
+    raise SystemExit("Usage: python scripts/pack-python-sdk-artifacts.py [--check | --assemble DIR]")

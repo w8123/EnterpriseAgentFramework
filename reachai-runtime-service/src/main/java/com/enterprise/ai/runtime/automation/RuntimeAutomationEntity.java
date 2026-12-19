@@ -2,6 +2,7 @@ package com.enterprise.ai.runtime.automation;
 
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
@@ -27,4 +28,14 @@ public class RuntimeAutomationEntity {
     private String updatedBy;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+    private Long draftVersionId;
+    private String draftName;
+    private String draftDescription;
+    @TableField(exist = false) private String lastStatus;
+    @TableField(exist = false) private LocalDateTime lastRunAt;
+    @TableField(exist = false) private String syncStatus;
+    @TableField(exist = false) private int reviewCount;
+    @TableField(exist = false) private int pendingCount;
+    @TableField(exist = false) private int runningCount;
+    @TableField(exist = false) private boolean needsAttention;
 }

@@ -3,6 +3,7 @@ package com.enterprise.ai.runtime.automation;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -10,7 +11,7 @@ import java.util.List;
 
 @Service
 @RequiredArgsConstructor
-final class RuntimeAutomationMaterializer {
+class RuntimeAutomationMaterializer {
 
     private final RuntimeAutomationMapper automationMapper;
     private final RuntimeAutomationVersionMapper versionMapper;
@@ -18,8 +19,10 @@ final class RuntimeAutomationMaterializer {
     private final RuntimeAutomationEventMapper eventMapper;
     private final RuntimeAutomationScheduleCalculator scheduleCalculator;
 
-    void materialize(Long automationId, Long versionId, Instant nominal) {
-        RuntimeAutomationEntity automation = automationMapper.selectById(automationId);
+    // Serialize clock ticks with pause, archive and version replacement.
+    @Transactional
+    public void materialize(Long automationId, Long versionId, Instant nominal) {
+        RuntimeAutomationEntity automation = automationMapper.lockForMaterialization(automationId);
         RuntimeAutomationVersionEntity version = versionMapper.selectById(versionId);
         if (automation == null || version == null
                 || !"ACTIVE".equals(automation.getStatus())

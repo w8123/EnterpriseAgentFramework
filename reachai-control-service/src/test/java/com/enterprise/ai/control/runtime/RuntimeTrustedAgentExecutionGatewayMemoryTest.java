@@ -123,12 +123,12 @@ class RuntimeTrustedAgentExecutionGatewayMemoryTest {
         method.setAccessible(true);
         Map<String, Object> request = Map.of("message", "请记住我住在青岛", "agentId", "a1");
 
-        method.invoke(gateway, request, response(false, "EXPLICIT_AND_CANDIDATE"),
+        method.invoke(gateway, request, response(false, "EXPLICIT"),
                 "AGENT", "default", "42");
         verify(observation, never()).rememberExplicitIfPresent(any(), any(), any(), any());
 
         when(observation.rememberExplicitIfPresent(any(), any(), any(), any())).thenReturn(true);
-        method.invoke(gateway, request, response(true, "EXPLICIT_AND_CANDIDATE"),
+        method.invoke(gateway, request, response(true, "EXPLICIT"),
                 "AGENT", "default", "42");
         verify(observation).rememberExplicitIfPresent(eq("AGENT"), eq("default"), eq("42"), any());
     }
@@ -151,8 +151,7 @@ class RuntimeTrustedAgentExecutionGatewayMemoryTest {
         method.invoke(gateway, request, response(true, "EXPLICIT"), "AGENT", "default", "42");
         verify(observation).rememberExplicitIfPresent(eq("AGENT"), eq("default"), eq("42"), any());
 
-        // Older Agent versions still say EXPLICIT_AND_CANDIDATE; with no candidates left it means EXPLICIT.
-        method.invoke(gateway, request, response(true, "EXPLICIT_AND_CANDIDATE"), "AGENT", "default", "42");
+        method.invoke(gateway, request, response(true, "EXPLICIT"), "AGENT", "default", "42");
         verify(observation, org.mockito.Mockito.times(2))
                 .rememberExplicitIfPresent(eq("AGENT"), eq("default"), eq("42"), any());
     }

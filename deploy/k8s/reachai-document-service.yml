@@ -1,0 +1,75 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reachai-document-service
+  labels:
+    app: reachai-document-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: reachai-document-service
+  template:
+    metadata:
+      labels:
+        app: reachai-document-service
+    spec:
+      containers:
+        - name: reachai-document-service
+          image: registry.enterprise.com/ai/reachai-document-service:latest
+          ports:
+            - containerPort: 18609
+          env:
+            - name: SERVER_PORT
+              value: "18609"
+            - name: AI_MYSQL_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ai-secrets
+                  key: mysql-url
+            - name: AI_MYSQL_USER
+              valueFrom:
+                secretKeyRef:
+                  name: ai-secrets
+                  key: mysql-user
+            - name: AI_MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ai-secrets
+                  key: mysql-password
+            - name: REACHAI_INTERNAL_SERVICE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ai-secrets
+                  key: reachai-internal-service-secret
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+          livenessProbe:
+            httpGet:
+              path: /actuator/health
+              port: 18609
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: 18609
+            initialDelaySeconds: 20
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: reachai-document-service
+spec:
+  selector:
+    app: reachai-document-service
+  ports:
+    - port: 18609
+      targetPort: 18609
+  type: ClusterIP

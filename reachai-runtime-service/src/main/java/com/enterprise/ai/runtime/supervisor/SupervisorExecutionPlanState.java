@@ -33,7 +33,7 @@ final class SupervisorExecutionPlanState {
 
     SupervisorExecutionPlanState(Set<String> permittedToolNames, Set<String> repeatableToolNames,
                                  int maxReplans, int maxPlanSteps, int maxToolCalls) {
-        this.permittedToolNames = Set.copyOf(permittedToolNames);
+        this.permittedToolNames = new LinkedHashSet<>(permittedToolNames);
         this.repeatableToolNames = Set.copyOf(repeatableToolNames);
         if (!this.permittedToolNames.containsAll(this.repeatableToolNames)) {
             throw new IllegalArgumentException("Repeatable tools must belong to the permitted allowlist");
@@ -41,6 +41,11 @@ final class SupervisorExecutionPlanState {
         this.maxReplans = maxReplans;
         this.maxPlanSteps = maxPlanSteps;
         this.maxToolCalls = maxToolCalls;
+    }
+
+    /** Narrow the configured plan allowlist after role and before-model filters have run. */
+    synchronized void restrictToRegistered(Set<String> registered) {
+        permittedToolNames.retainAll(registered);
     }
 
     synchronized PlanDecision record(Map<String, Object> plan, int usedToolCalls) {
@@ -55,7 +60,7 @@ final class SupervisorExecutionPlanState {
         int rawCount = rawNames instanceof List<?> list ? list.size() : 0;
         boolean abandoned = names.isEmpty() && rawCount == 0 && planCount > 0 && failed();
         if (names.size() != rawCount || names.isEmpty() && !abandoned) {
-            return PlanDecision.rejected("workflowToolNames must contain exact non-empty Workflow tool names; "
+            return PlanDecision.rejected("workflowToolNames must contain exact non-empty execution tool names; "
                     + "an empty list is allowed only when revising a failed plan");
         }
         if (hasNonRepeatableDuplicates(names)) {

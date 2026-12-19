@@ -1,6 +1,6 @@
 # 架构
 
-## 五个服务
+## 五个核心服务和可选文档服务
 
 | 服务 | 职责 | 本地默认端口 |
 | --- | --- | ---: |
@@ -8,6 +8,7 @@
 | `reachai-runtime-service` | Runtime Host：Agent、Workflow、GraphSpec、运行、Trace、评测和自动化 | 18604 |
 | `reachai-capability-service` | Capability Catalog：注册、来源、业务方法/API、变化接纳和 API 市场 | 18605 |
 | `reachai-knowledge-service` | Knowledge / Retrieval：文件、解析、知识检索、业务索引和记忆检索投影 | 18602 |
+| `reachai-document-service` | Document Workspace，独立保存当前草稿和不可变版本，校验原始版本号，按需部署 | 18609 |
 | `reachai-model-service` | Model Gateway：模型目录、实例、Chat、Embedding 和 Rerank | 18601 |
 
 浏览器和外部协议请求由 Control 验证相应身份，再进入 owning service。Knowledge 的 context path 为 `/ai`，Model 使用 `/model`；管理端请求仍经 Control 的认证边界，不直连内部服务端口。
@@ -19,6 +20,7 @@ flowchart LR
     C --> A[Capability]
     C --> K[Knowledge]
     C --> M[Model]
+    C --> D[Document]
     R --> A
     R --> K
     R --> M
@@ -26,7 +28,7 @@ flowchart LR
 
 ## 数据与调用边界
 
-- 五服务共用 MySQL，但每张表只有一个 owner，详见[表所有权](contracts/tables.md)。
+- 各服务共用 MySQL，但每张表只有一个 owner，详见[表所有权](contracts/tables.md)。
 - 跨服务使用显式 client、内部 API 或服务自有 read model，不直接访问其他服务的 Mapper、Entity 或表。
 - 内部请求绑定真实身份、目标资源、精确 body、时间窗与 nonce；路径叫 `/internal` 本身不构成认证。
 - 当前接口按[公共路由](contracts/public-routes.md)和[内部 API](contracts/internal-apis.md)维护。Control 应保留下游明确的 4xx/5xx 语义，不用 HTTP 200 包装资源不存在或冲突。

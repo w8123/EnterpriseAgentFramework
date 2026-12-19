@@ -291,10 +291,11 @@ export function savePlatformAuthProvider(body: PlatformAuthProviderCommand) {
   return controlRequest.post<PlatformAuthProviderView>('/api/platform/auth-providers', body)
 }
 
-export function savePlatformUserRoleGrants(userId: number, body: PlatformUserRoleGrantCommand[]) {
+export function savePlatformUserRoleGrants(userId: number, body: PlatformUserRoleGrantCommand[], revision?: string) {
   return controlRequest.put<PlatformUserRoleGrant[]>(
     `/api/platform/account-management/users/${userId}/grants`,
     body,
+    revision ? { headers: { 'X-ReachAI-Directory-Revision': revision } } : undefined,
   )
 }
 

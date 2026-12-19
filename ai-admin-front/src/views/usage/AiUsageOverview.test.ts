@@ -2,12 +2,16 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, inject, provide, reactive, toRef } from 'vue'
 import AiUsageOverview from './AiUsageOverview.vue'
-import { approvalSummary, filterPeople, formatCost, formatRate, formatTokens, sortPeople } from './aiUsageView'
+import { approvalSummary, completionRate, formatCost, formatRate, formatTokens } from './aiUsageView'
 import type { AiUsagePerson, AiUsageReport } from '@/types/mcp'
 
 const mocks = vi.hoisted(() => ({
+  profile: { value: { permissions: ['*'], permissionGrants: [] as { permissionCode: string; scopeType: string; scopeValue: string }[] } },
+  getUsageEvidence: vi.fn(),
   getAiUsageReport: vi.fn(),
+  getAiUsageRange: vi.fn(),
   getAiCostReport: vi.fn(),
+  getAiDecisionRoutes: vi.fn(),
   downloadAiAuditExport: vi.fn(),
   push: vi.fn(),
   replace: vi.fn(),
@@ -15,9 +19,13 @@ const mocks = vi.hoisted(() => ({
 }))
 const routeState = reactive({ path: '/usage', hash: '', query: {} as Record<string, string | undefined> })
 
+vi.mock('@/auth/platformSession', () => ({ platformSessionUser: mocks.profile }))
 vi.mock('@/auth/usePlatformCan', () => ({ usePlatformCan: () => ({ can: mocks.can, canAny: () => true }) }))
 vi.mock('@/api/mcp', () => ({
+  getUsageEvidence: (...args: unknown[]) => mocks.getUsageEvidence(...args),
+  getAiUsageRange: (...args: unknown[]) => mocks.getAiUsageRange(...args),
   getAiUsageReport: (...args: unknown[]) => mocks.getAiUsageReport(...args),
+  getAiDecisionRoutes: (...args: unknown[]) => mocks.getAiDecisionRoutes(...args),
   getAiCostReport: (...args: unknown[]) => mocks.getAiCostReport(...args),
   downloadAiAuditExport: (...args: unknown[]) => mocks.downloadAiAuditExport(...args),
 }))
@@ -68,10 +76,17 @@ const TabPaneStub = defineComponent({
   },
 })
 
+const outcomes = { completed: 0, failed: 0, cancelled: 0, timedOut: 0, running: 0, suspended: 0 }
+const asOf = 1793102400000
 const none = { submitted: 0, succeeded: 0, failed: 0, rejected: 0, pending: 0, expired: 0 }
 
 function person(overrides: Partial<AiUsagePerson>): AiUsagePerson {
   return {
+    activeDays: 2,
+    assistantCalls: 2,
+    assistantFailed: 0,
+    outcomes,
+    chatAccounts: [],
     key: 'u:1',
     name: '张三',
     businessUserId: 1,
@@ -94,6 +109,17 @@ function person(overrides: Partial<AiUsagePerson>): AiUsagePerson {
 function report(): AiUsageReport {
   return {
     days: 30,
+    asOf,
+    peopleTotal: 2,
+    operationsTotal: 1,
+    assistantCalls: 5,
+    assistantFailed: 2,
+    outcomes: { ...outcomes, completed: 12 },
+    trend: [{ day: '2026-10-27', people: 2, runs: 12, calls: 5, chatFailures: 0, callFailures: 1 }],
+    systemUsage: [{ projectCode: 'yudao-erp', name: '芋道 ERP', people: 2, runs: 12, calls: 5,
+      assistantCalls: 5, assistantFailed: 2, chatFailures: 0, callFailures: 1, approvals: none }],
+    unlinkedAccounts: 0,
+    unattributedCalls: 0,
     since: '2026-09-27T00:00:00',
     projectCode: null,
     summary: {
@@ -124,6 +150,7 @@ function report(): AiUsageReport {
           {
             projectCode: 'yudao-erp',
             systemName: '芋道 ERP',
+            assistantCalls: 2, assistantFailed: 0, approvals: none,
             toolName: 'yudao_erp_create_customer',
             label: '新建客户',
             calls: 3,
@@ -151,6 +178,7 @@ function report(): AiUsageReport {
       {
         projectCode: 'yudao-erp',
         systemName: '芋道 ERP',
+        assistantCalls: 2, assistantFailed: 0, approvals: none,
         toolName: 'yudao_erp_create_customer',
         label: '新建客户',
         calls: 3,
@@ -255,7 +283,13 @@ function mountPage() {
 }
 
 beforeEach(() => {
+  mocks.profile.value = { permissions: ['*'], permissionGrants: [] }
+  mocks.getUsageEvidence.mockReset().mockResolvedValue({ data: { rows: [], offset: 0, hasMore: false } })
+  mocks.getAiUsageRange.mockReset().mockResolvedValue({ data: { asOf, systems: report().systems } })
   mocks.getAiUsageReport.mockReset()
+  mocks.downloadAiAuditExport.mockReset()
+  mocks.getAiCostReport.mockReset()
+  mocks.getAiDecisionRoutes.mockReset().mockResolvedValue({ data: [] })
   mocks.push.mockReset()
   mocks.replace
     .mockReset()
@@ -288,21 +322,196 @@ describe('AI 使用情况', () => {
         byDay: [line('2026-11-08', '2026-11-08', 1.5, true)],
         people: [line('u:1', '张三', 1.2), line('x:AUTOMATION', '自动化任务', 0.3, true)],
         systems: [], channels: [], models: [],
-        unpricedModels: [{ modelInstanceId: 'pro', name: 'DeepSeek Pro' }],
+        systemCodes: ['only-model'], unpricedTokens: 560, unpricedModels: [{ modelInstanceId: 'pro', name: 'DeepSeek Pro' }],
         notice: null, available: true,
       },
     })
     const wrapper = mountPage()
     await flushPromises()
-    await wrapper.findAll('[role="tab"]').find((tab) => tab.text() === '费用')!.trigger('click')
+    await wrapper.findAll('[role="tab"]').find((tab) => tab.text() === '模型费用')!.trigger('click')
     await flushPromises()
 
-    expect(mocks.getAiCostReport).toHaveBeenCalledWith({ days: 30, projectCode: undefined }, expect.any(AbortSignal))
+    expect(mocks.getAiCostReport).toHaveBeenCalledWith({ days: 30, projectCode: undefined, asOf }, expect.any(AbortSignal))
     const panel = wrapper.find('.usage-detail-panel').text()
-    expect(panel).toContain('¥1.50 起')
+    expect(mocks.getAiUsageRange).not.toHaveBeenCalled()
+    expect(wrapper.get('[aria-label="业务系统"]').text()).toContain('only-model')
+    expect(panel).toContain('¥1.50（部分）')
     expect(panel).toContain('张三')
     expect(panel).toContain('自动化任务')
-    expect(panel).toContain('DeepSeek Pro 只统计了 Token')
+    expect(panel).toContain('560 个 Token 未纳入估算')
+  })
+
+  it('refreshes the active cost report and clears old figures immediately on scope changes', async () => {
+    routeState.query = { usageTab: 'cost' }
+    mocks.getAiUsageReport.mockResolvedValue({ data: report() })
+    const total = { cost: 777, calls: 4, runs: 2, inputTokens: 20, outputTokens: 10 }
+    mocks.getAiCostReport.mockResolvedValue({ data: { available: true, total, currency: 'CNY', unpricedModels: [], people: [] } })
+    mocks.getAiDecisionRoutes.mockResolvedValue({ data: [{ route: 'CHAT', runs: 44 }] })
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.findAll('button').find((b) => b.text() === '刷新')!.trigger('click')
+    await flushPromises()
+    expect(mocks.getAiCostReport).toHaveBeenCalledTimes(2)
+    expect(mocks.getAiDecisionRoutes).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('¥777.00')
+    expect(wrapper.text()).toContain('44 次')
+    mocks.getAiCostReport.mockImplementation(() => new Promise(() => {}))
+    mocks.getAiDecisionRoutes.mockImplementation(() => new Promise(() => {}))
+    await wrapper.get('[aria-label="统计周期"]').setValue('7')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('¥777.00')
+    expect(wrapper.text()).not.toContain('44 次')
+  })
+
+  it('uses the granted project on first load, including a deep link to costs', async () => {
+    const permissionCode = 'mcp-hub:read'
+    mocks.profile.value = { permissions: [permissionCode], permissionGrants: [
+      { permissionCode, scopeType: 'PROJECT', scopeValue: 'yudao-erp' },
+    ] }
+    routeState.query = { usageTab: 'cost' }
+    mocks.getAiUsageRange.mockResolvedValue({ data: { asOf, systems: [{ projectCode: 'other', name: '其他项目' }] } })
+    mocks.getAiCostReport.mockRejectedValue(new Error('费用查询失败'))
+    const wrapper = mountPage()
+    await flushPromises()
+    const params = { days: 30, projectCode: 'yudao-erp' }
+    expect(mocks.getAiUsageRange).toHaveBeenCalledWith(params, expect.any(AbortSignal))
+    expect(mocks.getAiUsageReport).not.toHaveBeenCalled()
+    expect(mocks.getAiCostReport).toHaveBeenCalledWith({ ...params, asOf }, expect.any(AbortSignal))
+    expect(mocks.getAiDecisionRoutes).toHaveBeenCalledWith({ ...params, asOf }, expect.any(AbortSignal))
+    expect(wrapper.get('[aria-label="业务系统"]').text()).not.toContain('其他项目')
+    expect(wrapper.text()).toContain('费用查询失败')
+    expect(wrapper.find('.metrics').exists()).toBe(false)
+  })
+
+  it('does not request all projects for scoped users or accept a stale project link', async () => {
+    const permissionCode = 'mcp-hub:read'
+    mocks.profile.value = { permissions: [permissionCode], permissionGrants: ['crm', 'warehouse'].map(scopeValue =>
+      ({ permissionCode, scopeType: 'PROJECT', scopeValue })) }
+    routeState.query = { usageSystem: 'other', usageTab: 'cost' }
+    mocks.getAiUsageReport.mockResolvedValue({ data: report() })
+    mocks.getAiCostReport.mockRejectedValue(new Error('unavailable'))
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.text()).toContain('请选择有权限的业务系统')
+    expect(mocks.getAiUsageReport).not.toHaveBeenCalled()
+    expect(mocks.getAiCostReport).not.toHaveBeenCalled()
+    expect(mocks.getAiUsageRange).not.toHaveBeenCalled()
+    await wrapper.get('[aria-label="业务系统"]').setValue('crm')
+    await flushPromises()
+    expect(mocks.getAiUsageRange).toHaveBeenCalledWith(expect.objectContaining({ days: 30, projectCode: 'crm' }), expect.any(AbortSignal))
+  })
+
+  it('keeps channel filters inside the employee tab and preserves them on return', async () => {
+    routeState.query = { usageChannel: 'CLAUDE_CODE', usageKeyword: '张' }
+    mocks.getAiUsageReport.mockImplementation(({ channel, keyword }) => {
+      const data = report()
+      if (channel === 'CLAUDE_CODE') data.people = [data.people[0]]
+      if (keyword === '不存在的员工') data.people = []
+      data.peopleTotal = data.people.length
+      return { data }
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.findAll('[role="tab"]').find(t => t.text() === '业务操作')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.channel-list').exists()).toBe(false)
+    expect(wrapper.text()).toContain('新建客户')
+    await wrapper.findAll('[role="tab"]').find(t => t.text() === '员工使用')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.channel-choice[aria-pressed="true"]').text()).toContain('Claude Code')
+    expect(wrapper.text()).toContain('张三')
+    expect(wrapper.text()).not.toContain('李四')
+    expect(mocks.getAiUsageReport).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps costs readable when range initialization fails and avoids adding amounts in different currencies', async () => {
+    routeState.query = { usageTab: 'cost' }
+    mocks.getAiUsageRange.mockRejectedValue(new Error('范围超时'))
+    mocks.getAiDecisionRoutes.mockRejectedValue(new Error('路由超时'))
+    const line = { key: 'u1', name: '张三', calls: 12, runs: 4, inputTokens: 1200, outputTokens: 300, cost: 333.33, amounts: { CNY: 110, USD: 2.35 } }
+    mocks.getAiCostReport.mockResolvedValue({
+      data: { total: line, available: true, currency: 'MIXED', people: [line], unpricedModels: [] },
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.text()).toContain('暂时无法同步统计范围')
+    expect(wrapper.text()).toContain('¥110.00 · $2.35')
+    expect(wrapper.text()).toContain('路由超时')
+    expect(wrapper.text()).toContain('多币种，未折算')
+    expect(wrapper.text()).not.toContain('333.33')
+    expect(wrapper.text()).toContain('1,500')
+    expect(wrapper.text()).toContain('张三')
+  })
+
+  it('exports the report scope once regardless of employee filters and leaves a local retry on failure', async () => {
+    routeState.query = { usageDays: '7', usageSystem: 'yudao-erp', usageChannel: 'CLAUDE_CODE', usageKeyword: '张三' }
+    mocks.getAiUsageReport.mockResolvedValue({ data: report() })
+    let reject!: (reason: Error) => void
+    mocks.downloadAiAuditExport.mockImplementation(() => new Promise((_resolve, fail) => { reject = fail }))
+    const wrapper = mountPage()
+    await flushPromises()
+    const button = wrapper.findAll('button').find(b => b.text() === '导出审计记录')!
+    await button.trigger('click')
+    await button.trigger('click')
+    expect(mocks.downloadAiAuditExport).toHaveBeenCalledTimes(1)
+    expect(mocks.downloadAiAuditExport).toHaveBeenCalledWith({ days: 7, projectCode: 'yudao-erp', asOf })
+    reject(new Error('下载失败'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('重新导出')
+    expect(wrapper.text()).toContain('下载失败')
+    await wrapper.get('[aria-label="统计周期"]').setValue('90')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('下载失败')
+  })
+
+  it('keeps partial audit warnings in view after the download', async () => {
+    mocks.getAiUsageReport.mockResolvedValue({ data: report() })
+    mocks.downloadAiAuditExport.mockResolvedValue({
+      blob: new Blob(), fileName: 'audit.csv', rows: 10, notices: '本次不含登录记录。', truncated: false,
+    })
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const original = URL
+    class DownloadURL extends original {
+      static createObjectURL() { return 'blob:example' }
+      static revokeObjectURL() {}
+    }
+    vi.stubGlobal('URL', DownloadURL)
+    try {
+      const wrapper = mountPage()
+      await flushPromises()
+      await wrapper.findAll('button').find(b => b.text() === '导出审计记录')!.trigger('click')
+      await flushPromises()
+      expect(download).toHaveBeenCalledTimes(1)
+      expect(wrapper.text()).toContain('本次不含登录记录')
+      await wrapper.get('[aria-label="统计周期"]').setValue('7')
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('本次不含登录记录')
+    } finally {
+      download.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('searches the full operation list and scopes assistant evidence by tool and project', async () => {
+    routeState.query = { usageTab: 'operations', usagePage: '2', usageSize: '10' }
+    const data = report()
+    data.operationsTotal = 33
+    mocks.getAiUsageReport.mockResolvedValue({ data })
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(wrapper.get('.glass-table').attributes('data-total')).toBe('33')
+    await wrapper.get('[aria-label="搜索业务操作"]').setValue('客户')
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '失败最多优先')!.trigger('click')
+    await flushPromises()
+    expect(mocks.getAiUsageReport).toHaveBeenLastCalledWith(expect.objectContaining({
+      view: 'operations', sort: 'failed', keyword: '客户', page: 1, asOf,
+    }), expect.any(AbortSignal))
+    await wrapper.get('[aria-label="新建客户 · 助手调用"]').trigger('click')
+    await flushPromises()
+    expect(mocks.getUsageEvidence).toHaveBeenCalledWith(expect.objectContaining({
+      projectCode: 'yudao-erp', tool: 'yudao_erp_create_customer', kind: 'ASSISTANT', asOf,
+    }), expect.any(AbortSignal))
   })
 
   it('formats tokens and cost for people who read Chinese', () => {
@@ -319,45 +528,73 @@ describe('AI 使用情况', () => {
     await flushPromises()
 
     expect(mocks.getAiUsageReport).toHaveBeenCalledWith(
-      { days: 30, projectCode: undefined },
+      expect.objectContaining({ days: 30, projectCode: undefined, view: 'overview' }),
       expect.any(AbortSignal),
     )
     const metrics = wrapper.find('.metrics').text()
-    expect(metrics).toContain('使用人数 2')
+    expect(metrics).toContain('活跃人数 2')
     expect(metrics).toContain('业务系统内对话 12')
     expect(metrics).toContain('成功率 80%')
-    expect(metrics).toContain('通过 1 · 拒绝 1')
-    expect(wrapper.find('.channel-list').text()).toContain('Claude Code')
+    expect(metrics).toContain('执行成功 1 · 拒绝 1')
+    expect(wrapper.find('.channel-list').exists()).toBe(false)
+    expect(wrapper.get('.reading').text()).toContain('2 人')
+    await wrapper.findAll('[role="tab"]').find(t => t.text() === '对话轮数')!.trigger('click')
+    expect(wrapper.get('.reading').text()).toContain('12 轮')
     await wrapper
       .findAll('[role="tab"]')
       .find((tab) => tab.text().includes('业务操作'))!
       .trigger('click')
     await flushPromises()
     expect(wrapper.find('.usage-detail-panel').text()).toContain('新建客户')
+    await wrapper.findAll('[role="tab"]').find(t => t.text() === '使用概览')!.trigger('click')
+    await flushPromises()
     await wrapper
-      .findAll('[role="tab"]')
+      .findAll('button')
       .find((tab) => tab.text().includes('沉淀 Skill'))!
       .trigger('click')
     await flushPromises()
     expect(wrapper.find('.usage-detail-panel').text()).toContain('在芋道 ERP 中新建客户')
   })
 
-  it('opens a person and links to their call records and approvals', async () => {
-    mocks.getAiUsageReport.mockResolvedValue({ data: report() })
+  it('opens person records by id within the entire 90-day window and keeps a stable cutoff', async () => {
+    routeState.query = { usageTab: 'people', usageDays: '90', usageSystem: 'yudao-erp' }
+    mocks.getAiUsageReport.mockResolvedValue({ data: { ...report(), days: 90, projectCode: 'yudao-erp' } })
     const wrapper = mountPage()
     await flushPromises()
-
     await wrapper.find('[aria-label="查看张三的使用详情"]').trigger('click')
     const drawer = wrapper.find('.drawer')
     expect(drawer.attributes('data-title')).toBe('张三的使用详情')
     const links = drawer.findAll('.glass-button')
-    await links.find((button) => button.text().includes('AI 工具调用记录'))!.trigger('click')
-    expect(mocks.push).toHaveBeenCalledWith({ path: '/mcp-hub/call-logs', query: { connectionId: '7' } })
-    await links.find((button) => button.text().includes('写操作审批记录'))!.trigger('click')
-    expect(mocks.push).toHaveBeenCalledWith({
-      path: '/mcp-hub/write-approvals',
-      query: { keyword: '101', state: 'ALL' },
-    })
+    for (const [label, kind] of [['外部工具调用记录', 'CALL'], ['助手调用记录', 'ASSISTANT'], ['写操作审批记录', 'APPROVAL']]) {
+      await links.find(b => b.text() === label)!.trigger('click')
+      await flushPromises()
+      expect(mocks.getUsageEvidence).toHaveBeenLastCalledWith(
+        { businessUserId: 1, days: 90, projectCode: 'yudao-erp', asOf, kind, offset: 0 }, expect.any(AbortSignal),
+      )
+    }
+  })
+
+  it('drills into failures, pages them and applies a system filter without leaking earlier evidence', async () => {
+    mocks.getAiUsageReport.mockResolvedValue({ data: report() })
+    mocks.getUsageEvidence.mockResolvedValueOnce({ data: {
+      rows: [{ id: 10, label: '新建客户', status: 'FAILED', errorCode: 'TEST_FAILURE' }], hasMore: true,
+    } })
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.findAll('.issue').find(b => b.text().includes('助手调用'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.drawer').text()).toContain('TEST_FAILURE')
+    await wrapper.findAll('.drawer button').find(b => b.text() === '下一页')!.trigger('click')
+    await flushPromises()
+    expect(mocks.getUsageEvidence).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: 'ASSISTANT', failures: true, offset: 20, asOf,
+    }), expect.any(AbortSignal))
+    await wrapper.get('.system-table .filter').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.drawer').exists()).toBe(false)
+    expect(mocks.getAiUsageReport).toHaveBeenLastCalledWith(expect.objectContaining({
+      projectCode: 'yudao-erp', asOf: undefined,
+    }), expect.any(AbortSignal))
   })
 
   it('explains when the embedded chat is not included', async () => {
@@ -373,6 +610,8 @@ describe('AI 使用情况', () => {
 
     expect(wrapper.find('.notice').text()).toContain('不含业务系统里的 AI 对话')
     expect(wrapper.find('.metrics').text()).toContain('业务系统内对话 — 未纳入统计')
+    await wrapper.findAll('[role="tab"]').find(t => t.text() === '员工使用')!.trigger('click')
+    await flushPromises()
     expect(
       wrapper
         .findAll('.channel-choice')
@@ -395,8 +634,15 @@ describe('AI 使用情况', () => {
     expect(wrapper.find('.metrics').exists()).toBe(true)
   })
 
-  it('filters people by tool, toggles the filter off and preserves it in the URL without fetching again', async () => {
-    mocks.getAiUsageReport.mockResolvedValue({ data: report() })
+  it('filters people by tool, toggles the filter off and preserves it in the URL across server queries', async () => {
+    routeState.query = { usageTab: 'people' }
+    mocks.getAiUsageReport.mockImplementation(({ channel, keyword }) => {
+      const data = report()
+      if (channel === 'CLAUDE_CODE') data.people = [data.people[0]]
+      if (keyword === '不存在的员工') data.people = []
+      data.peopleTotal = data.people.length
+      return { data }
+    })
     const wrapper = mountPage()
     await flushPromises()
     const claude = wrapper.findAll('.channel-choice').find((button) => button.text().includes('Claude Code'))!
@@ -409,11 +655,18 @@ describe('AI 使用情况', () => {
     await claude.trigger('click')
     await flushPromises()
     expect(wrapper.find('.people-view').text()).toContain('李四')
-    expect(mocks.getAiUsageReport).toHaveBeenCalledTimes(1)
+    expect(mocks.getAiUsageReport).toHaveBeenCalledTimes(3)
   })
 
   it('distinguishes an unmatched search from no activity and clears the search', async () => {
-    mocks.getAiUsageReport.mockResolvedValue({ data: report() })
+    routeState.query = { usageTab: 'people' }
+    mocks.getAiUsageReport.mockImplementation(({ channel, keyword }) => {
+      const data = report()
+      if (channel === 'CLAUDE_CODE') data.people = [data.people[0]]
+      if (keyword === '不存在的员工') data.people = []
+      data.peopleTotal = data.people.length
+      return { data }
+    })
     const wrapper = mountPage()
     await flushPromises()
     await wrapper.find('[aria-label="搜索员工"]').setValue('不存在的员工')
@@ -425,10 +678,11 @@ describe('AI 使用情况', () => {
     await flushPromises()
     expect(wrapper.find('.people-view').text()).toContain('张三')
     expect(routeState.query.usageKeyword).toBeUndefined()
-    expect(mocks.getAiUsageReport).toHaveBeenCalledTimes(1)
+    expect(mocks.getAiUsageReport).toHaveBeenCalledTimes(3)
   })
 
   it('shows one useful empty state and can expand the reporting period', async () => {
+    routeState.query = { usageTab: 'people' }
     const empty = report()
     empty.summary = {
       activePeople: 0,
@@ -455,40 +709,39 @@ describe('AI 使用情况', () => {
       .trigger('click')
     await flushPromises()
     expect(mocks.getAiUsageReport).toHaveBeenLastCalledWith(
-      { days: 90, projectCode: undefined },
+      expect.objectContaining({ days: 90, projectCode: undefined, view: 'people' }),
       expect.any(AbortSignal),
     )
   })
 
-  it('restores URL filters, sorts within the loaded subset and paginates people', async () => {
-    const sample = report()
-    sample.people = Array.from({ length: 25 }, (_, index) =>
-      person({
-        key: `u:${index}`,
-        name: `员工${index}`,
-        toolCalls: index,
-        lastActiveAt: `2026-10-${String(index + 1).padStart(2, '0')}T10:00:00`,
-      }),
-    )
-    sample.summary.activePeople = 250
+  it('forwards filters and pagination to the server and does not re-sort its page', async () => {
     routeState.query = { usageDays: '7', usageSystem: 'yudao-erp', usageSort: 'recent', usageSize: '10' }
-    mocks.getAiUsageReport.mockResolvedValue({ data: sample })
+    const sample = report()
+    sample.summary.activePeople = 250
+    mocks.getAiUsageReport.mockImplementation(({ page, keyword }) => ({
+      data: { ...sample, peopleTotal: keyword ? 1 : 250, people: keyword ? [person({ name: '员工249' })] :
+        Array.from({ length: 10 }, (_, i) => person({ name: '员工' + ((page - 1) * 10 + i), key: String(i) })) },
+    }))
     const wrapper = mountPage()
     await flushPromises()
+    const params = { days: 7, projectCode: 'yudao-erp', view: 'people', size: 10, sort: 'recent' }
     expect(mocks.getAiUsageReport).toHaveBeenCalledWith(
-      { days: 7, projectCode: 'yudao-erp' },
-      expect.any(AbortSignal),
+      expect.objectContaining({ ...params, page: 1 }), expect.any(AbortSignal),
     )
-    expect(wrapper.find('.view-description').text()).toContain('搜索、排序与分页作用于已载入员工')
+    expect(wrapper.find('.glass-table').attributes('data-total')).toBe('250')
     expect(wrapper.findAll('.row-action')).toHaveLength(10)
-    expect(wrapper.findAll('.row-action')[0].attributes('aria-label')).toBe('查看员工24的使用详情')
     await wrapper.find('.next-page').trigger('click')
     await flushPromises()
-    expect(routeState.query.usagePage).toBe('2')
-    expect(wrapper.findAll('.row-action')[0].attributes('aria-label')).toBe('查看员工14的使用详情')
-    await wrapper.find('[aria-label="搜索员工"]').setValue('员工0')
+    expect(mocks.getAiUsageReport).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...params, page: 2, asOf }), expect.any(AbortSignal),
+    )
+    expect(wrapper.findAll('.row-action')[0].attributes('aria-label')).toBe('查看员工10的使用详情')
+    await wrapper.find('[aria-label="搜索员工"]').setValue('员工249')
     await flushPromises()
-    expect(wrapper.findAll('.row-action')).toHaveLength(1)
+    expect(mocks.getAiUsageReport).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...params, page: 1, keyword: '员工249', asOf }), expect.any(AbortSignal),
+    )
+    expect(wrapper.get('.row-action').attributes('aria-label')).toBe('查看员工249的使用详情')
     expect(wrapper.find('.glass-table').attributes('data-page')).toBe('1')
   })
 
@@ -509,13 +762,13 @@ describe('AI 使用情况', () => {
     await wrapper.find('[aria-label="统计周期"]').setValue('7')
     await flushPromises()
     expect(firstSignal.aborted).toBe(true)
-    expect(wrapper.find('.metrics').text()).toContain('使用人数 9')
+    expect(wrapper.find('.metrics').text()).toContain('活跃人数 9')
     const older = report()
     older.summary.activePeople = 99
     resolveFirst({ data: older })
     await flushPromises()
-    expect(wrapper.find('.metrics').text()).toContain('使用人数 9')
-    expect(wrapper.find('.metrics').text()).not.toContain('使用人数 99')
+    expect(wrapper.find('.metrics').text()).toContain('活跃人数 9')
+    expect(wrapper.find('.metrics').text()).not.toContain('活跃人数 99')
   })
 
   it('changes the page size and resets the page in one URL update', async () => {
@@ -524,8 +777,11 @@ describe('AI 使用情况', () => {
       person({ key: `u:${index}`, name: `员工${index}` }),
     )
     sample.summary.activePeople = 25
-    routeState.query = { usagePage: '2', usageSize: '10' }
-    mocks.getAiUsageReport.mockResolvedValue({ data: sample })
+    sample.peopleTotal = 25
+    routeState.query = { usageTab: 'people', usagePage: '2', usageSize: '10' }
+    mocks.getAiUsageReport.mockImplementation(({ page, size }) => ({
+      data: { ...sample, people: sample.people.slice((page - 1) * size, page * size) },
+    }))
     const wrapper = mountPage()
     await flushPromises()
     mocks.replace.mockClear()
@@ -534,10 +790,11 @@ describe('AI 使用情况', () => {
     expect(mocks.replace).toHaveBeenCalledTimes(1)
     expect(routeState.query).toMatchObject({ usagePage: '1', usageSize: '20' })
     expect(wrapper.findAll('.row-action')).toHaveLength(20)
-    expect(mocks.getAiUsageReport).toHaveBeenCalledTimes(1)
+    expect(mocks.getAiUsageReport).toHaveBeenCalledTimes(2)
   })
 
   it('does not commit a search while Enter belongs to IME composition', async () => {
+    routeState.query = { usageTab: 'people' }
     mocks.getAiUsageReport.mockResolvedValue({ data: report() })
     const wrapper = mountPage()
     await flushPromises()
@@ -550,10 +807,11 @@ describe('AI 使用情况', () => {
     await input.trigger('keydown', { key: 'Enter', isComposing: false })
     await flushPromises()
     expect(routeState.query.usageKeyword).toBe('张')
-    expect(mocks.getAiUsageReport).toHaveBeenCalledTimes(1)
+    expect(mocks.getAiUsageReport).toHaveBeenCalledTimes(2)
   })
 
   it('ignores an older failure and closes the person drawer when the scope changes', async () => {
+    routeState.query = { usageTab: 'people' }
     mocks.getAiUsageReport.mockResolvedValueOnce({ data: report() })
     const wrapper = mountPage()
     await flushPromises()
@@ -587,10 +845,14 @@ describe('AI 使用情况', () => {
     const wrapper = mountPage()
     await flushPromises()
     expect(wrapper.find('.metrics').text()).toContain('业务系统内对话 — 未纳入统计')
+    await wrapper.findAll('[role="tab"]').find(t => t.text() === '员工使用')!.trigger('click')
+    await flushPromises()
     await wrapper.find('[aria-label="查看李四的使用详情"]').trigger('click')
     expect(wrapper.find('.drawer .detail-links').text()).not.toContain('业务系统内对话')
+    await wrapper.findAll('[role="tab"]').find(t => t.text() === '使用概览')!.trigger('click')
+    await flushPromises()
     await wrapper
-      .findAll('[role="tab"]')
+      .findAll('button')
       .find((tab) => tab.text().includes('沉淀 Skill'))!
       .trigger('click')
     await flushPromises()
@@ -600,32 +862,21 @@ describe('AI 使用情况', () => {
 
 describe('aiUsageView helpers', () => {
   it('summarises approvals in words and hides zero states', () => {
-    expect(approvalSummary({ ...none })).toBe('没有写操作')
+    expect(approvalSummary({ ...none })).toBe('无审批记录')
     expect(approvalSummary({ ...none, submitted: 4, succeeded: 2, pending: 1, expired: 1 })).toBe(
-      '通过 2 · 待审批 1 · 已过期 1',
+      '执行成功 2 · 处理中 1 · 已过期 1',
     )
   })
 
   it('computes success rate only with samples', () => {
     expect(formatRate(0, 0)).toBe('—')
     expect(formatRate(4, 1)).toBe('75%')
+    expect(formatRate(3000, 1)).toBe('>99.9%')
+    expect(formatRate(3000, 2999)).toBe('<0.1%')
   })
 
-  it('filters people by name, account, system and AI tool', () => {
-    const people = report().people
-    expect(filterPeople(people, '李', '').map((p) => p.name)).toEqual(['李四'])
-    expect(filterPeople(people, '101', '').map((p) => p.name)).toEqual(['张三'])
-    expect(filterPeople(people, '', 'EMBED').map((p) => p.name)).toEqual(['李四'])
-    expect(filterPeople(people, '芋道', 'CLAUDE_CODE').map((p) => p.name)).toEqual(['张三'])
-  })
-
-  it('orders failure triage and pending approvals without mutating the report', () => {
-    const people = [
-      person({ key: 'a', toolFailed: 0, embedFailed: 3, approvals: none }),
-      person({ key: 'b', toolFailed: 2, approvals: { ...none, pending: 4 } }),
-    ]
-    expect(sortPeople(people, 'failed').map((item) => item.key)).toEqual(['a', 'b'])
-    expect(sortPeople(people, 'pending').map((item) => item.key)).toEqual(['b', 'a'])
-    expect(people.map((item) => item.key)).toEqual(['a', 'b'])
+  it('counts completed, failed, timed out and cancelled runs in the completion rate', () => {
+    expect(completionRate({ ...outcomes, completed: 7, failed: 1, timedOut: 1, cancelled: 1, running: 10, suspended: 8 })).toBe('70%')
+    expect(completionRate({ ...outcomes, running: 2 })).toBe('—')
   })
 })

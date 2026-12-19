@@ -1,6 +1,8 @@
 package com.enterprise.ai.control.identity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
@@ -31,6 +33,7 @@ public class RuntimeUserMappingEntity {
     private String status;
 
     /** Non-null only for the single active tenant/platform-user slot. */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Integer activeMarker;
 
     private String createdBy;

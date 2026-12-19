@@ -270,4 +270,27 @@ public class MybatisMcpPublicationRepository implements McpPublicationRepository
             throw error;
         }
     }
+
+    @Override
+    public List<McpPublicationRevision> currentRevisions(List<Long> publicationIds) {
+        var current = new java.util.HashMap<Long, Long>();
+        for (int from = 0; from < publicationIds.size(); from += 500) {
+            var batch = publicationIds.subList(from, Math.min(from + 500, publicationIds.size()));
+            publicationMapper.selectList(Wrappers.<McpPublicationEntity>lambdaQuery()
+                    .select(McpPublicationEntity::getId, McpPublicationEntity::getCurrentRevisionId)
+                    .in(McpPublicationEntity::getId, batch)).forEach(row -> {
+                        if (row.getCurrentRevisionId() != null) current.put(row.getCurrentRevisionId(), row.getId());
+                    });
+        }
+        var ids = List.copyOf(current.keySet());
+        var result = new java.util.ArrayList<McpPublicationRevision>();
+        for (int from = 0; from < ids.size(); from += 500) {
+            revisionMapper.selectList(Wrappers.<McpPublicationRevisionEntity>lambdaQuery()
+                    .in(McpPublicationRevisionEntity::getId, ids.subList(from, Math.min(from + 500, ids.size()))))
+                    .stream().filter(row -> row.getPublicationId().equals(current.get(row.getId())))
+                    .map(this::toDomain).forEach(result::add);
+        }
+        return result;
+    }
+
 }

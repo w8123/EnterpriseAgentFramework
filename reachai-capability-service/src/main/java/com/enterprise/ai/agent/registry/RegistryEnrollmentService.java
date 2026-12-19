@@ -1,6 +1,7 @@
 package com.enterprise.ai.agent.registry;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.enterprise.ai.agent.capability.catalog.scan.ProjectBackground;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
 import com.enterprise.ai.common.registry.RegistryProjectCode;
@@ -92,6 +93,7 @@ public class RegistryEnrollmentService {
         project.setSdkLanguage(language);
         project.setEnvironment(textOrDefault(request.environment(), "default", 32, "环境"));
         project.setOwner(textOrDefault(request.owner(), null, 128, "负责人"));
+        project.setProjectBackground(ProjectBackground.normalize(request.projectBackground()));
         String visibility = textOrDefault(request.visibility(), "PRIVATE", 24, "可见性").toUpperCase(Locale.ROOT);
         if (!Set.of("PRIVATE", "PROJECT", "SHARED", "PUBLIC").contains(visibility)) {
             throw new IllegalArgumentException("项目可见性无效");
@@ -218,7 +220,12 @@ public class RegistryEnrollmentService {
 
     public record EnrollmentProject(String projectCode, String name, String environment, String owner,
                                     String visibility, String baseUrl, String contextPath, String sdkLanguage,
-                                    Boolean createOnly, Long projectId) {
+                                    Boolean createOnly, Long projectId, String projectBackground) {
+        public EnrollmentProject(String projectCode, String name, String environment, String owner, String visibility,
+                                 String baseUrl, String contextPath, String sdkLanguage, Boolean createOnly, Long projectId) {
+            this(projectCode, name, environment, owner, visibility, baseUrl, contextPath, sdkLanguage,
+                    createOnly, projectId, null);
+        }
     }
 
     public static final class EnrollmentConflictException extends IllegalArgumentException {

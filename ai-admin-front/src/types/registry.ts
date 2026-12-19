@@ -13,6 +13,8 @@ export interface RegistryEnrollmentRequest {
   baseUrl?: string
   contextPath?: string
   sdkLanguage?: RegistrySdkLanguage
+  /** 新建项目的共享业务背景，最多 3000 个字符 */
+  projectBackground?: string | null
 }
 
 export interface RegistryProjectRegisterRequest {

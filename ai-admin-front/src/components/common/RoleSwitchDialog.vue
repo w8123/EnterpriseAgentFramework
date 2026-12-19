@@ -23,12 +23,12 @@ function choose(key: SidebarWorkspaceKey) {
 <template>
   <AppDialog
     :model-value="props.modelValue"
-    title="切换角色"
-    description="切换后菜单只显示该角色的工作内容，账号权限不变。"
+    title="切换工作台"
+    description="工作台决定显示哪些菜单，实际访问范围由角色和项目授权决定。"
     width="min(440px, calc(100vw - 32px))"
     @update:model-value="emit('update:modelValue', $event)"
   >
-    <div class="role-switch-list" role="radiogroup" aria-label="切换角色">
+    <div class="role-switch-list" role="radiogroup" aria-label="切换工作台">
       <button
         v-for="workspace in props.workspaces"
         :key="workspace.key"

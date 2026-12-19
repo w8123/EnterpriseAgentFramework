@@ -22,6 +22,10 @@ export function listPlatformAiApprovals() {
   return controlRequest.get<PlatformAiApproval[]>('/api/me/ai-approvals', { errorFeedback: 'local' })
 }
 
+export function countPlatformAiApprovals() {
+  return controlRequest.get<{ count: number }>('/api/me/ai-approvals/count', { errorFeedback: 'local' })
+}
+
 export function reviewPlatformAiApproval(id: string) {
   return controlRequest.get<PlatformAiApproval>(`/api/me/ai-approvals/${encodeURIComponent(id)}`, { errorFeedback: 'local' })
 }

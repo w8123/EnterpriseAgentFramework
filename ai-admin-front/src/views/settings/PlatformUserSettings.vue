@@ -1,135 +1,171 @@
 <template>
   <LiquidGlassPage class="platform-identity-page">
-    <PageHeader
-      variant="overview"
-      height-preset="compact"
-      presentation="plain"
-      action-presentation="inline"
-      domain="platform"
-      title="账号与权限"
-      description="管理平台账号、角色、项目授权与安全审计。"
-    >
+    <PageHeader variant="overview" height-preset="compact" presentation="plain" action-presentation="inline"
+      domain="platform" :title="heading.title" :description="heading.description">
       <template #meta>
-        <MetricStrip presentation="inline" source="wallpaper" :items="metrics" aria-label="身份治理概览" />
+        <MetricStrip v-if="ready" presentation="inline" source="wallpaper" :items="metrics" aria-label="身份治理概览" />
       </template>
       <template #actions>
-        <span v-if="lastRefreshedAt" class="refresh-time">更新于 {{ lastRefreshedAt }}</span>
-        <el-tooltip content="刷新账号、角色和审计数据" placement="top">
-          <LiquidGlassButton source="wallpaper" circle :icon="Refresh" :loading="loading" aria-label="刷新" @click="reload" />
-        </el-tooltip>
+        <LiquidGlassButton v-if="page === 'people'" :icon="Upload" source="wallpaper" :disabled="!ready" @click="importOpen = true">Excel 导入</LiquidGlassButton>
+        <LiquidGlassButton v-if="page === 'people'" :icon="Plus" type="primary" :disabled="!ready" @click="create">新建人员</LiquidGlassButton>
+        <LiquidGlassButton source="wallpaper" circle :icon="Refresh" :loading="loading" aria-label="刷新" @click="reload" />
       </template>
     </PageHeader>
-
-    <section class="identity-workbench workbench-list-surface" :class="{ 'identity-workbench--roles': activeTab === 'roles' }" aria-label="账号与权限工作区">
+    <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon>
+      <el-button link type="primary" @click="reload">重新加载</el-button>
+    </el-alert>
+    <section v-if="ready" class="identity-workbench workbench-list-surface" :class="{ 'identity-workbench--roles': activeTab === 'roles' }">
       <LiquidGlassTabs v-model="activeTab" source="wallpaper" class="identity-tabs">
-        <el-tab-pane name="accounts">
-          <template #label>
-            <span class="tab-label"><el-icon><User /></el-icon>账号管理<em>{{ accounts.length }}</em></span>
-          </template>
-          <AccountDirectoryPanel
-            :accounts="accounts"
-            :roles="roles"
-            :loading="loading"
-            @changed="reload"
-          />
+        <el-tab-pane v-if="page === 'people'" name="accounts">
+          <template #label><span class="tab-label"><el-icon><User /></el-icon>人员目录<em>{{ accounts.length }}</em></span></template>
+          <div class="directory-split">
+            <DirectoryUnits v-model="filter" :directory="directory" tree kind="ORG" @changed="reload" @manage="activeTab = 'ORG'" />
+            <AccountDirectoryPanel ref="accountPanel" :accounts="visibleAccounts" :roles="roles" :loading="loading"
+              :directory="directory" @changed="reload" @inspect="inspect" />
+          </div>
         </el-tab-pane>
-
-        <el-tab-pane name="roles" class="identity-role-pane">
-          <template #label>
-            <span class="tab-label"><el-icon><Lock /></el-icon>角色与权限<em>{{ roles.length }}</em></span>
-          </template>
-          <RolePermissionPanel
-            :roles="roles"
-            :permissions="permissions"
-            :loading="loading"
-            @changed="reload"
-          />
+        <template v-if="page === 'people'">
+          <el-tab-pane v-for="(label, kind) in kinds" :key="kind" :name="kind"
+            :label="kind === 'ORG' ? '组织架构' : kind === 'POSITION' ? '岗位管理' : label">
+            <DirectoryUnits v-if="activeTab === kind" v-model="filter" :directory="directory" :kind="kind" @changed="reload" @manage="activeTab = 'accounts'" />
+          </el-tab-pane>
+        </template>
+        <el-tab-pane v-if="page === 'roles'" name="roles" label="角色权限矩阵" class="identity-role-pane">
+          <RolePermissionPanel :roles="roles" :permissions="permissions" :loading="loading" @changed="reload" />
         </el-tab-pane>
-
-        <el-tab-pane name="audit">
-          <template #label>
-            <span class="tab-label"><el-icon><DocumentChecked /></el-icon>授权审计<em>{{ auditEvents.length }}</em></span>
-          </template>
+        <el-tab-pane v-if="page === 'roles'" name="check" label="权限检查">
+          <div class="check-panel">
+            <el-select v-model="checkId" filterable placeholder="查找人员" aria-label="查找人员" style="max-width: 360px">
+              <el-option v-for="u in accounts" :key="u.id" :value="u.id" :label="(u.displayName || u.username) + ' · ' + u.username" />
+            </el-select>
+            <AccessCheck v-if="checkId" :key="checkId" :user-id="checkId" />
+            <el-empty v-else description="选择人员，检查具体项目的权限及授权来源" />
+          </div>
+        </el-tab-pane>
+        <el-tab-pane v-if="page === 'audit'" name="audit" label="操作记录">
           <AuthorizationAuditPanel :events="auditEvents" :loading="loading" />
         </el-tab-pane>
+        <template v-if="page === 'audit'">
+          <el-tab-pane v-for="kind in ['sessions', 'connections']" :key="kind" :name="kind" :label="kind === 'sessions' ? '在线会话' : 'AI 连接'">
+            <AccountDirectoryPanel :accounts="kind === 'sessions' ? online : connected" :directory="directory" :roles="roles"
+              :loading="loading" audit @changed="reload" @inspect="inspect" />
+          </el-tab-pane>
+        </template>
       </LiquidGlassTabs>
     </section>
+    <el-skeleton v-else-if="loading" animated :rows="7" />
+    <PersonnelDrawer v-if="selected" :key="selected.id" :account="selected" :directory="directory" :accounts="accounts"
+      @close="selected = undefined" @changed="selected = undefined; reload()" />
+    <PersonnelImport v-model="importOpen" @saved="reload" />
   </LiquidGlassPage>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
-import { DocumentChecked, Lock, Refresh, User } from '@element-plus/icons-vue'
+import { computed, ref, watch, nextTick } from 'vue'
+import { useRoute } from 'vue-router'
+import { Upload, Plus, Refresh, User } from '@element-plus/icons-vue'
 import MetricStrip from '@/components/common/MetricStrip.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import type { MetricStripItem } from '@/components/common/glassWorkbench'
 import { LiquidGlassButton, LiquidGlassPage, LiquidGlassTabs } from '@/components/common/liquid-glass'
 import {
-  listPlatformAccounts,
-  listPlatformAuthAuditEvents,
-  listPlatformManagedRoles,
-  listPlatformPermissions,
-  type PlatformAccountUserView,
-  type PlatformAuthAuditEventView,
-  type PlatformPermissionView,
-  type PlatformRoleManagementView,
+  listPlatformAccounts, listPlatformAuthAuditEvents, listPlatformManagedRoles, listPlatformPermissions,
+  type PlatformAccountUserView, type PlatformAuthAuditEventView, type PlatformPermissionView, type PlatformRoleManagementView,
 } from '@/api/platformAuth'
 import { useProjectStore } from '@/store/project'
 import AccountDirectoryPanel from './platform-identity/AccountDirectoryPanel.vue'
 import AuthorizationAuditPanel from './platform-identity/AuthorizationAuditPanel.vue'
 import RolePermissionPanel from './platform-identity/RolePermissionPanel.vue'
+import DirectoryUnits from './personnel/DirectoryUnits.vue'
+import PersonnelDrawer from './personnel/PersonnelDrawer.vue'
+import AccessCheck from './personnel/AccessCheck.vue'
+import PersonnelImport from './personnel/PersonnelImport.vue'
+import { directoryIndex, emptyDirectory, kinds, loadDirectory } from './personnel/directory'
 
+const route = useRoute()
+const page = computed(() => route.name === 'AccessRoles' ? 'roles' : route.name === 'AccessAudit' ? 'audit' : 'people')
+const heading = computed(() => ({
+  people: { title: '组织与人员', description: '统一管理企业人员、组织架构、岗位与团队。' },
+  roles: { title: '角色与授权', description: '维护角色权限，核对人员可以进入的项目和可执行的操作。' },
+  audit: { title: '安全审计', description: '追溯身份与授权变更，管理登录会话和平台 AI 连接。' },
+})[page.value])
 const projectStore = useProjectStore()
-const activeTab = ref('roles') // 保持用户默认关注的重点或可切换
+const activeTab = ref('accounts')
+const filter = ref(0)
+const importOpen = ref(false)
+const selected = ref<PlatformAccountUserView>()
+const accountPanel = ref<InstanceType<typeof AccountDirectoryPanel>>()
+const checkId = ref<number>()
 const loading = ref(false)
+const ready = ref(false)
+const error = ref('')
+const directory = ref(emptyDirectory())
+const index = computed(() => directoryIndex(directory.value))
 const accounts = ref<PlatformAccountUserView[]>([])
+const visibleAccounts = computed(() => !filter.value ? accounts.value : accounts.value.filter(u => index.value.affiliations.get(filter.value)?.has(u.id)))
+const online = computed(() => accounts.value.filter(u => u.activeSessionCount > 0))
+const connected = computed(() => accounts.value.filter(u => directory.value.connected.includes(u.id)))
 const roles = ref<PlatformRoleManagementView[]>([])
 const permissions = ref<PlatformPermissionView[]>([])
 const auditEvents = ref<PlatformAuthAuditEventView[]>([])
-const lastRefreshedAt = ref('')
-
 const metrics = computed<MetricStripItem[]>(() => {
-  const activeAccounts = accounts.value.filter((account) => account.status === 'ACTIVE').length
-  const customRoles = roles.value.filter((role) => role.roleKind === 'CUSTOM').length
-  const activeSessions = accounts.value.reduce((sum, account) => sum + account.activeSessionCount, 0)
-  const globalAdmins = accounts.value.filter((account) => account.grants.some((grant) => (
-    grant.roleCode === 'PLATFORM_ADMIN' && grant.scopeType === 'GLOBAL'
-  ))).length
-  return [
-    { key: 'accounts', label: '启用账号', value: activeAccounts, hint: `共 ${accounts.value.length} 个平台人员账号` },
-    { key: 'roles', label: '自定义角色', value: customRoles, hint: `另有 ${roles.value.length - customRoles} 个系统角色` },
-    { key: 'sessions', label: '活跃会话', value: activeSessions, hint: '可按账号立即撤销' },
-    { key: 'admins', label: '全局管理员', value: globalAdmins, hint: '末位管理员受安全保护' },
-  ]
+  const active = accounts.value.filter(u => u.status === 'ACTIVE')
+  const entries: [string, number][] = page.value === 'people'
+    ? [['人员总数', accounts.value.length], ['在职人员', active.length], ...Object.entries(kinds).map(([key, label]) =>
+      [label, directory.value.units.filter(item => item.kind === key).length] as [string,number])]
+    : page.value === 'roles'
+      ? [['系统角色', roles.value.filter(r => r.roleKind === 'SYSTEM').length], ['自定义角色', roles.value.filter(r => r.roleKind === 'CUSTOM').length],
+        ['权限项', permissions.value.length], ['平台管理员', active.filter(u => u.grants.some(g => g.roleCode === 'PLATFORM_ADMIN' && g.scopeType === 'GLOBAL')).length]]
+      : [['最近记录', auditEvents.value.length], ['活跃会话', online.value.reduce((sum,u) => sum+u.activeSessionCount,0)], ['已连接人员',connected.value.length]]
+  return entries.map(([label,value]) => ({ key: label, label, value }))
 })
-
+async function create() {
+  activeTab.value = 'accounts'
+  await nextTick()
+  accountPanel.value?.openCreate()
+}
+function inspect(user: PlatformAccountUserView) { selected.value = user }
+let loadId = 0
 async function reload() {
+  const turn = ++loadId
   loading.value = true
+  error.value = ''
   try {
-    const [accountResponse, roleResponse, permissionResponse, auditResponse] = await Promise.all([
-      listPlatformAccounts(),
-      listPlatformManagedRoles(),
-      listPlatformPermissions(),
-      listPlatformAuthAuditEvents({ limit: 200 }),
-      projectStore.fetchProjects(),
+    const [users, managed, data, perms, events] = await Promise.all([
+      listPlatformAccounts(), listPlatformManagedRoles(), loadDirectory(),
+      page.value === 'roles' ? listPlatformPermissions() : null,
+      page.value === 'audit' ? listPlatformAuthAuditEvents({ limit: 200 }) : null,
     ])
-    accounts.value = accountResponse.data ?? []
-    roles.value = roleResponse.data ?? []
-    permissions.value = permissionResponse.data ?? []
-    auditEvents.value = auditResponse.data ?? []
-    lastRefreshedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+    if (turn !== loadId) return
+    directory.value = data.data
+    accounts.value = users.data.filter(u => u.sourceProvider !== 'ARCHIVED_SDK')
+    roles.value = managed.data
+    permissions.value = perms?.data ?? []
+    auditEvents.value = events?.data ?? []
+    if (!index.value.byId.has(filter.value)) filter.value = 0
+    ready.value = true
   } catch {
-    ElMessage.error('账号与权限数据加载失败，请稍后重试')
+    if (turn === loadId) {
+      ready.value = false
+      error.value = '加载失败，请检查服务连接及人员目录升级状态。'
+    }
   } finally {
-    loading.value = false
+    if (turn === loadId) loading.value = false
   }
 }
-
-onMounted(reload)
+watch(page, () => {
+  ready.value = false
+  selected.value = undefined
+  activeTab.value = page.value === 'people' ? 'accounts' : page.value
+  void reload()
+  void projectStore.fetchProjects().catch(() => { /* 目录可用，授权编辑器保留未加载的项目 */ })
+}, { immediate: true })
 </script>
 
 <style scoped lang="scss">
+.directory-split { display: grid; grid-template-columns: clamp(205px, 19vw, 284px) minmax(0, 1fr); gap: var(--layout-section-gap); align-items: start; }
+.check-panel { padding: 20px; border-radius: 22px; background: var(--bg-surface, rgb(255 255 255 / 20%)); }
+@media (max-width: 1000px) { .directory-split { grid-template-columns: minmax(0,1fr); } }
 .platform-identity-page {
   color: var(--text-primary);
 }

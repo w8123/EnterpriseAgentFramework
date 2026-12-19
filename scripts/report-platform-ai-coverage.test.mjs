@@ -74,3 +74,38 @@ test('a linked route cannot also be recorded as unopened', () => {
   assert.throws(() => makeReport(empty, new Set(['tool']), [['GET', '/api/x', 'tool', 'a']], {}, { 'GET /api/x': ['not-yet', 'x'] }),
     /still listed as unopened/)
 })
+
+test('every handoff uses registered guide topics and tools from its own connection', () => {
+  const dir = new URL('../ai-admin-front/src/components/ai-access/', import.meta.url)
+  const server = new URL('../reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/application/', import.meta.url)
+  const read = (base, file) => fs.readFileSync(new URL(file, base), 'utf8')
+  const tools = registeredPlatformTools()
+  assert.ok(tools.has('reachai_context') && tools.has('reachai_guide'))
+  assert.ok(!tools.has('reachai_platform_profile') && !tools.has('reachai_integration_guide'))
+  const integration = read(server, 'platform/McpPlatformIntegrationService.java')
+  const registry = integration.match(/GUIDE_TOPICS = Map\.ofEntries\(([\s\S]*?)\);/)?.[1] ?? ''
+  const topics = new Set([...registry.matchAll(/Map\.entry\("([^"]+)"/g)].map(match => match[1]))
+  const guides = new URL('../reachai-control-service/src/main/resources/ai-assist/guides/', import.meta.url)
+  assert.deepEqual([...topics].sort(), fs.readdirSync(guides).filter(path => path.endsWith('.md'))
+    .map(name => name.slice(0, -3)).sort())
+  const employee = read(server, 'employee/McpEmployeeProtocolService.java')
+  const checkTools = (file, source, names) => {
+    for (const [name] of source.matchAll(/\breachai_[a-z][a-z0-9_]+\b/g)) {
+      assert.ok(names.has(name), file + ' refers to an unregistered tool: ' + name)
+    }
+  }
+  checkTools('promptHelpers.ts', read(dir, 'promptHelpers.ts'), tools)
+  checkTools('aiAccess.ts', read(dir, 'aiAccess.ts'), tools)
+  checkTools('usePlatformAiAccess.ts', read(dir, 'usePlatformAiAccess.ts'), tools)
+  for (const file of fs.readdirSync(new URL('prompts/', dir)).filter(f => f.endsWith('.ts') && !f.endsWith('.test.ts'))) {
+    const source = read(dir, 'prompts/' + file)
+    if (source.includes("connection: 'employee'")) {
+      checkTools(file, source, new Set([...employee.matchAll(/"(reachai_\w+)"/g)].map(match => match[1])))
+      continue
+    }
+    const referenced = [...source.matchAll(/topic(?:="|:\s*')([a-z0-9-]+)["']/g)]
+    assert.ok(referenced.length, file + ' must select a guide')
+    for (const [, topic] of referenced) assert.ok(topics.has(topic), file + ' references missing guide ' + topic)
+    checkTools(file, source, tools)
+  }
+})

@@ -109,7 +109,13 @@ public class CapabilityRegistryEnrollmentGateway {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record EnrollmentProject(String projectCode, String name, String environment, String owner, String visibility,
                                     String baseUrl, String contextPath, String sdkLanguage, Boolean createOnly,
-                                    Long projectId) {
+                                    Long projectId, String projectBackground) {
+        public EnrollmentProject(String projectCode, String name, String environment, String owner, String visibility,
+                                 String baseUrl, String contextPath, String sdkLanguage, Boolean createOnly, Long projectId) {
+            this(projectCode, name, environment, owner, visibility, baseUrl, contextPath, sdkLanguage,
+                    createOnly, projectId, null);
+        }
+
         public EnrollmentProject {
             projectCode = projectCode == null || projectCode.isBlank() ? "" : RegistryProjectCode.normalize(projectCode);
         }

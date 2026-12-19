@@ -2,8 +2,12 @@ reachai:
   registry:
     enabled: true
     url: ${REACHAI_REGISTRY_URL:http://localhost:18603}
-    app-key: ${REACHAI_REGISTRY_APP_KEY}
-    app-secret: ${REACHAI_REGISTRY_APP_SECRET}
+    # First registration only. Remove the token after the SDK persists the credentials.
+    enrollment-token: ${REACHAI_REGISTRY_ENROLLMENT_TOKEN:}
+    credential-store-path: ${REACHAI_REGISTRY_CREDENTIAL_STORE_PATH:}
+    # Alternative for previously registered projects with externally managed credentials.
+    app-key: ${REACHAI_REGISTRY_APP_KEY:}
+    app-secret: ${REACHAI_REGISTRY_APP_SECRET:}
     heartbeat-interval-ms: ${REACHAI_REGISTRY_HEARTBEAT_INTERVAL_MS:180000}
   project:
     code: ${REACHAI_PROJECT_CODE}

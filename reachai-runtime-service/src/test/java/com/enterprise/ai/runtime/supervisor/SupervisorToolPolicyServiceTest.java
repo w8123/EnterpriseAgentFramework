@@ -40,7 +40,7 @@ class SupervisorToolPolicyServiceTest {
         agent = new RuntimeAgentView(
                 "agent-1", 7L, "qmssmp", "team-assistant", "班组助手", null,
                 "PROJECT", "[\"team:user\"]", true,
-                7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null);
+                7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null, null, null, null, null, null);
         config = RuntimeAgentConfigSnapshot.builder().id(7L).agentId("agent-1")
                 .toolCatalogMode("ALLOW_LIST").policyProfile("STANDARD").configJson("""
                 {"policy":{"allowedTenantIds":["tenant-a"],"permissionRoles":{"team:read":["team:user"]}}}

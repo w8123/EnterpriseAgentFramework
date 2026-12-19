@@ -174,7 +174,7 @@ class RuntimeAgentSupervisorWorkflowAttachmentServiceTest {
         when(workflows.findById("wf-page")).thenReturn(Optional.of(workflow("wf-page", "PAGE_ASSISTANT")));
         when(versions.listVersions("wf-page")).thenReturn(List.of());
         var draft = new com.enterprise.ai.runtime.agent.RuntimeAgentConfigViews.AgentDraftEditView(
-                "agent-1", 7L, "orders", "b".repeat(64), config(), config());
+                "agent-1", 7L, "orders", "b".repeat(64), config(), config(), null);
         when(agents.pageCopilotContext(any())).thenReturn(Optional.of(
                 new RuntimeAgentWorkflowAttachmentService.PageCopilot("orders-page-copilot", draft)));
 
@@ -253,8 +253,8 @@ class RuntimeAgentSupervisorWorkflowAttachmentServiceTest {
 
     private AgentConfigVersionView config() {
         LocalDateTime now = LocalDateTime.now();
-        return new AgentConfigVersionView(21L, "agent-1", 2, "ACTIVE", "AGENTSCOPE", "prompt", "model-1",
+        return new AgentConfigVersionView(21L, "agent-1", 2, "ACTIVE", "prompt", "model-1",
                 6, 4, 2, 300_000, 180_000, 30_000, true, "DEV_ALLOW_ALL", "ALLOW_LIST", null,
-                "Cursor", now, now, now, List.of());
+                "Cursor", now, now, now, List.of(), null, null, null);
     }
 }

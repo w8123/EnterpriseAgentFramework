@@ -170,17 +170,32 @@ export const sidebarMenu: SidebarEntry[] = [
     children: [
       {
         index: '/settings/platform-users',
-        label: '账号与权限',
+        label: '组织与人员',
+        requiredPermissions: [PLATFORM_PERMISSION_ADMIN],
+      },
+      {
+        index: '/settings/access-roles',
+        label: '角色与授权',
+        requiredPermissions: [PLATFORM_PERMISSION_ADMIN],
+      },
+      {
+        index: '/settings/project-members',
+        label: '项目成员',
+        requiredPermissions: ['project:member:manage'],
+      },
+      {
+        index: '/settings/access-audit',
+        label: '安全审计',
         requiredPermissions: [PLATFORM_PERMISSION_ADMIN],
       },
       {
         index: '/settings/business-users',
-        label: '业务用户',
+        label: '业务身份关联',
         requiredPermissions: [PLATFORM_PERMISSION_BUSINESS_USER_READ],
       },
       {
         index: '/settings/auth-providers',
-        label: '认证源',
+        label: '身份接入',
         requiredPermissions: [PLATFORM_PERMISSION_ADMIN],
       },
       {
@@ -296,6 +311,7 @@ export function resolveActiveMenu(path: string, metaActiveMenu?: unknown): strin
   if (path.startsWith('/business-capabilities') || path.startsWith('/business-methods') || path.startsWith('/apis')) return '/business-capabilities'
   if (path.startsWith('/settings/platform-users')) return '/settings/platform-users'
   if (path.startsWith('/me/memories')) return '/me/memories'
+  if (path.startsWith('/me/documents')) return '/me/documents'
   if (path.startsWith('/compliance/erasure')) return '/compliance/erasure'
   if (path.startsWith('/settings/runtime-user-mappings')) return '/settings/runtime-user-mappings'
   if (path.startsWith('/settings/business-users')) return '/settings/business-users'
@@ -321,6 +337,9 @@ export function resolveOpenGroups(path: string): string[] {
 
   if (
     active === '/settings/platform-users'
+    || active === '/settings/project-members'
+    || active === '/settings/access-roles'
+    || active === '/settings/access-audit'
     || active === '/settings/business-users'
     || active === '/settings/tool-acl'
     || active === '/settings/runtime-user-mappings'

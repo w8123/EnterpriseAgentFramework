@@ -251,7 +251,7 @@ class PlatformAccountRoleControllerTest {
                 auditService,
                 passwordEncoder,
                 projectClient,
-                mock(PlatformAuthProviderMapper.class));
+                mock(PlatformAuthProviderMapper.class), mock(PersonnelDirectory.class));
         return new Fixture(controller, userMapper, roleMapper, userRoleMapper, permissionMapper,
                 rolePermissionMapper, sessionMapper, aiConnections, auditEventMapper, auditService,
                 passwordEncoder, projectClient);

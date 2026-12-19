@@ -18,11 +18,10 @@ public record RuntimeAgentMemoryPolicy(
 
     public static final String WRITE_OFF = "OFF";
     public static final String WRITE_EXPLICIT = "EXPLICIT";
-    public static final String WRITE_EXPLICIT_AND_CANDIDATE = "EXPLICIT_AND_CANDIDATE";
     public static final int DEFAULT_SESSION_WINDOW = 40;
     public static final int MIN_SESSION_WINDOW = 4;
     public static final int MAX_SESSION_WINDOW = 100;
-    private static final Set<String> WRITE_MODES = Set.of(WRITE_OFF, WRITE_EXPLICIT, WRITE_EXPLICIT_AND_CANDIDATE);
+    private static final Set<String> WRITE_MODES = Set.of(WRITE_OFF, WRITE_EXPLICIT);
 
     public static final RuntimeAgentMemoryPolicy DEFAULT =
             new RuntimeAgentMemoryPolicy(true, DEFAULT_SESSION_WINDOW, false, WRITE_OFF);

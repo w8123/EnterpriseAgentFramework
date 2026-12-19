@@ -24,7 +24,14 @@ describe('useSidebarWorkspace', () => {
     session.user.value = { userId: 1, username: 'admin', roles: ['PLATFORM_ADMIN'], permissions: ['*'] }
     const workspace = useSidebarWorkspace()
     expect(workspace.currentWorkspace.value?.key).toBe('admin')
-    expect(labels(workspace.visibleMenu.value)).toEqual(expect.arrayContaining(['项目管理', 'Agent', 'AI 使用情况']))
+    expect(labels(workspace.visibleMenu.value)).toEqual(expect.arrayContaining([
+      '项目管理', 'Agent', 'AI 使用情况', '我的首页', '文档工作台', '待办与审核', '我的记忆',
+    ]))
+
+    workspace.followActiveMenu('/me/documents')
+    expect(workspace.currentWorkspace.value?.key).toBe('admin')
+    workspace.followActiveMenu('/me/ai-approvals')
+    expect(workspace.currentWorkspace.value?.key).toBe('admin')
 
     workspace.setWorkspace('developer')
     expect(workspace.currentWorkspace.value?.key).toBe('developer')
@@ -66,7 +73,7 @@ describe('useSidebarWorkspace', () => {
     session.user.value = { userId: 5, username: 'custom', roles: ['CUSTOM'], permissions: ['knowledge:read'] }
     const workspace = useSidebarWorkspace()
     expect(workspace.currentWorkspace.value.key).toBe('all')
-    expect(labels(workspace.visibleMenu.value)).toEqual(['概览', 'AI 工具接入', '知识库'])
+    expect(labels(workspace.visibleMenu.value)).toEqual(['概览', 'AI 工具接入', '待办与审核', '知识库'])
   })
 
   it('shows the same AI connection in every workspace without changing the current workspace', () => {
@@ -85,6 +92,7 @@ describe('useSidebarWorkspace', () => {
     const workspace = useSidebarWorkspace()
     expect(workspace.currentWorkspace.value.key).toBe('developer')
     expect(labels(workspace.visibleMenu.value)).not.toContain('AI 工具接入')
+    expect(labels(workspace.visibleMenu.value)).not.toContain('待办与审核')
   })
 
   it('puts accounts without any role in 我的 and hides the platform AI connection there', () => {
@@ -92,10 +100,10 @@ describe('useSidebarWorkspace', () => {
     const workspace = useSidebarWorkspace()
     expect(workspace.currentWorkspace.value.key).toBe('my')
     expect(workspace.availableWorkspaces.value.map(w => w.key)).toEqual(['my'])
-    expect(labels(workspace.visibleMenu.value)).toEqual(['我的首页', '我的记忆'])
+    expect(labels(workspace.visibleMenu.value)).toEqual(['我的首页', '文档工作台', '我的记忆'])
 
     session.user.value = { userId: 8, username: 'manager01', roles: ['MANAGER'], permissions: ['agent:read'] }
     workspace.setWorkspace('my')
-    expect(labels(workspace.visibleMenu.value)).toEqual(['我的首页', 'AI 工具接入', '待办与审核', '我的记忆'])
+    expect(labels(workspace.visibleMenu.value)).toEqual(['我的首页', '文档工作台', 'AI 工具接入', '待办与审核', '我的记忆'])
   })
 })

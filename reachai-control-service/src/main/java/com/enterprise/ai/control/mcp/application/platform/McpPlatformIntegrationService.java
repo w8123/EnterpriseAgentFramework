@@ -5,7 +5,7 @@ import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformEmbedPort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformProjectPagesPort;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformPublicationPort;
+import com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformSystemStatusPort;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -30,7 +30,7 @@ import java.util.function.Supplier;
 
 /**
  * Read-only help for connected AI tools: discoverable operation and framework guides filled with this project's real
- * values ({@code reachai_integration_guide}) and a one-call check-up of what ReachAI sees for the project
+ * values ({@code reachai_guide}) and a one-call check-up of what ReachAI sees for the project
  * ({@code reachai_doctor}). Every check goes through the same owner ports and permissions as the console pages, and a
  * failing check never stops the others.
  */
@@ -38,16 +38,31 @@ import java.util.function.Supplier;
 @RequiredArgsConstructor
 public class McpPlatformIntegrationService {
 
+    private static final String GUIDE_SEPARATOR = "\n\n---\n\n";
+
+    static String topicBody(String topic, String markdown) {
+        int index = markdown.indexOf(GUIDE_SEPARATOR);
+        return index < 0 || "platform-basics".equals(topic.trim()) ? markdown : markdown.substring(index + GUIDE_SEPARATOR.length());
+    }
+
     /** Guide topics and the files under {@code ai-assist/guides/}. */
     public static final Map<String, String> GUIDE_TOPICS = Map.ofEntries(
             Map.entry("platform-basics", "平台操作通用规则"),
+            Map.entry("automation-manage", "管理自动化任务与定时运行"),
+            Map.entry("model-manage", "配置模型与测试连接"),
+            Map.entry("skill-manage", "查找、导入与评审 Skill"),
+            Map.entry("api-market-integrate", "从 API 市场接入外部接口"),
+            Map.entry("biz-index-manage", "管理业务索引与重建向量"),
             Map.entry("project-onboarding", "从当前仓库接入 ReachAI"),
             Map.entry("project-workbench-onboarding", "接入业务系统（项目接入工作台）"),
             Map.entry("project-overview", "查看项目接入情况"),
             Map.entry("page-workbench", "业务页面接入任务"),
+            Map.entry("document-form", "从合同或文档提取字段并填写业务表单"),
             Map.entry("workflow-draft", "创建或修改 Workflow"),
             Map.entry("agent-config", "调整智能体配置"),
             Map.entry("mcp-publication", "开放能力给员工 AI 工具"),
+            Map.entry("usage-analysis", "分析调用、消耗和员工使用情况"),
+            Map.entry("knowledge-usage", "核对知识库统计、命中与引用"),
             Map.entry("knowledge-import", "导入知识库文档"),
             Map.entry("http-api-import", "整理和导入 HTTP 接口"),
             Map.entry("business-method-try", "检查并试用业务方法"),
@@ -71,11 +86,24 @@ public class McpPlatformIntegrationService {
     private final McpPlatformProjectPagesPort projectPages;
     private final McpPlatformEmbedPort embed;
     private final McpPlatformModelCatalogPort models;
-    private final McpPlatformPublicationPort publications;
+    private final McpPlatformOpsReadPort ops;
     private final McpPlatformSystemStatusPort systemStatus;
     private final ObjectMapper json;
 
     public ResponseEntity<?> guide(String topic, String projectCode) {
+        return renderGuide(topic, projectCode, true);
+    }
+
+    // Task context already includes the gateway rules. Do not prepend them to each short checklist.
+    String taskGuide(String topic, String projectCode) {
+        if ("platform-basics".equals(topic)) return null;
+        var guide = renderGuide(topic, projectCode, false);
+        if (guide.getStatusCode().is2xxSuccessful() && guide.getBody() instanceof Map<?, ?> data
+                && data.get("markdown") instanceof String text && text.length() <= 900) return text;
+        return null;
+    }
+
+    private ResponseEntity<?> renderGuide(String topic, String projectCode, boolean includeBasics) {
         String key = topic == null ? "" : topic.trim().toLowerCase(Locale.ROOT);
         if (key.isEmpty()) {
             return ResponseEntity.ok(Map.of(
@@ -88,8 +116,12 @@ public class McpPlatformIntegrationService {
             body.put("topics", GUIDE_TOPICS);
             return ResponseEntity.badRequest().body(body);
         }
+        // This value is interpolated into Markdown and SDK code examples.
+        if (projectCode != null && !projectCode.isBlank() && !projectCode.trim().matches("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")) {
+            return ResponseEntity.badRequest().body(Map.of("message", "请传入有效项目编码，未指定项目时省略 projectCode。"));
+        }
         String template = readGuide(key);
-        if (!"platform-basics".equals(key)) template = readGuide("platform-basics") + "\n\n---\n\n" + template;
+        if (includeBasics && !"platform-basics".equals(key)) template = readGuide("platform-basics") + GUIDE_SEPARATOR + template;
         String baseUrl = publicBaseUrl();
         String text = template
                 .replace("{{reachaiUrl}}", baseUrl == null ? "（你连接 MCP 用的 ReachAI 地址）" : baseUrl)
@@ -130,8 +162,9 @@ public class McpPlatformIntegrationService {
             } else if (summary.isMissingNode() || summary.path("discoveredCount").asInt(0) == 0) {
                 pages.putAll(warn("还没有登记业务页面", "在业务页面工作台扫描或添加页面，或让 AI 用「让业务页面支持 AI 操作」提示词处理"));
             } else {
-                pages.putAll(pass("已发现 " + summary.path("discoveredCount").asInt() + " 个页面，完成 "
-                        + summary.path("completedCount").asInt() + " 个，进行中 " + summary.path("activeCount").asInt() + " 个"));
+                pages.putAll(pass("已登记 " + summary.path("discoveredCount").asInt() + " 个页面。页面工作台单页任务已完成 "
+                        + summary.path("completedCount").asInt() + " 个，进行中 " + summary.path("activeCount").asInt()
+                        + " 个。按模块接入的页面请用 reachai_onboarding_checkpoint 核对。"));
             }
             checks.add(pages);
         }
@@ -159,31 +192,46 @@ public class McpPlatformIntegrationService {
                 node -> {
                     long active = countActiveModels(rows(node));
                     if (active > 0) return pass(active + " 个对话模型可用");
-                    if (actor.hasGlobalPermission(PlatformPermissions.MODEL_READ)) {
-                        try {
-                            ResponseEntity<?> globalResp = models.list(actor, null, "LLM", null, false, 0, 50);
-                            if (globalResp != null && globalResp.getStatusCode().is2xxSuccessful()) {
-                                List<JsonNode> globalRows = rows(unwrap(json.valueToTree(globalResp.getBody()))).stream()
-                                        .filter(row -> {
-                                            String scoped = row.path("projectCode").asText("");
-                                            return scoped.isBlank() || projectCode.equals(scoped);
-                                        })
-                                        .toList();
-                                long globalActive = countActiveModels(globalRows);
-                                if (globalActive > 0) return pass(globalActive + " 个全局对话模型可用");
-                            }
-                        } catch (RuntimeException ignored) {
-                        }
+                    if (!actor.hasGlobalPermission(PlatformPermissions.MODEL_READ)) {
+                        return warn("当前项目未查到可用的专属对话模型，当前账号无法核对全局模型",
+                                "使用业务账号实测助手，或请管理员核对可用的全局模型和助手的模型设置");
                     }
-                    return fail("没有可用的对话模型，智能体无法回答", "在模型中心接入一个对话模型（测试用 DeepSeek 即可）");
+                    if (node.path("total").asLong() > rows(node).size()) {
+                        return warn("当前页没有可用的项目对话模型", "在模型中心继续核对其余模型及助手配置");
+                    }
+                    try {
+                        ResponseEntity<?> response = models.list(actor, null, "LLM", null, false, 0, 50);
+                        if (response != null && response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
+                            JsonNode global = unwrap(json.valueToTree(response.getBody()));
+                            List<JsonNode> items = rows(global);
+                            long count = countActiveModels(items.stream()
+                                    .filter(row -> row.path("projectCode").asText("").isBlank()).toList());
+                            if (count > 0) return pass(count + " 个全局对话模型可用");
+                            if (global.path("total").asLong() <= items.size()) {
+                                return fail("项目和全局目录均未发现可用的对话模型", "在模型中心核对对话模型的配置和启用状态");
+                            }
+                        }
+                    } catch (RuntimeException ignored) {
+                        // Failure to inspect the global catalog does not establish model absence.
+                    }
+                    return warn("未能完整核对全局对话模型", "请管理员核对模型服务和助手配置");
                 }, "确认你有查看模型的权限");
 
         check(checks, "EMPLOYEE_MCP", "开放给员工 AI 工具的能力",
-                () -> publications.read(actor, McpPlatformPublicationPort.Read.LIST, null, Map.of("limit", 100, "offset", 0)),
+                () -> ops.read(actor, McpPlatformOpsReadPort.Read.EMPLOYEE_ACCESS_BY_PROJECT, null, Map.of("projectCode", projectCode)),
                 node -> {
-                    List<JsonNode> rows = rows(node);
-                    if (rows.isEmpty()) return warn("还没有 MCP 发布，员工的 Codex / Claude Code 还不能办这个系统的业务", "用「把能力开放给员工的 AI 工具」提示词建一个发布");
-                    return pass("平台已有 " + rows.size() + " 个 MCP 发布（请核对是否包含本项目能力）");
+                    if (!projectCode.equals(node.path("projectCode").asText()) || !node.path("found").asBoolean()) {
+                        return warn("本项目尚未绑定员工 MCP 服务", "在项目接入工作台确认开放，或核对 MCP 互联中心的员工接入设置");
+                    }
+                    if (!node.path("enabled").asBoolean() || !"PUBLISHED".equals(node.path("publicationState").asText())) {
+                        return warn("本项目的员工 MCP 尚未启用或发布", "核对绑定版本的发布状态和员工使用开关");
+                    }
+                    int total = node.path("toolCount").asInt();
+                    int hidden = node.path("hiddenToolCount").asInt();
+                    if (total <= hidden || hidden < 0) return warn("本项目没有可见的员工工具", "核对发布条目和工具的风险契约");
+                    String message = "本项目已开放 " + (total - hidden) + " 个工具，实际可用范围取决于员工权限";
+                    if (hidden > 0) return warn(message + "，另有 " + hidden + " 个工具隐藏", "补齐风险契约后重新发布");
+                    return pass(message);
                 }, "需要 MCP 开放的查看权限，没有也不影响业务系统本身的接入");
 
         check(checks, "SERVICES", "ReachAI 各服务",

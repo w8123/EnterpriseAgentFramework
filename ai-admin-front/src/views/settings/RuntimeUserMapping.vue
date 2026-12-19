@@ -16,8 +16,8 @@
       </template>
     </PageHeader>
 
-    <LiquidGlassNotice source="wallpaper" title="default 租户无需映射">
-      default 租户默认使用平台用户 ID 作为 Runtime 用户；其他租户必须存在唯一的 ACTIVE 映射，否则个人记忆会被拒绝访问。
+    <LiquidGlassNotice source="wallpaper" title="个人空间">
+      个人空间沿用人员 ID。历史业务身份请在组织与人员中关联。
     </LiquidGlassNotice>
 
     <LiquidGlassTable
@@ -29,7 +29,6 @@
     >
       <template #toolbar>
         <LiquidGlassFilterBar :loading="loading" query-label="查询" @query="loadMappings" @reset="resetFilters">
-          <LiquidGlassInput v-model="filters.tenantId" class="mapping-filter is-short" placeholder="租户 ID" aria-label="租户 ID" />
           <LiquidGlassInput v-model="platformUserIdText" class="mapping-filter is-short" inputmode="numeric" placeholder="平台用户 ID" aria-label="平台用户 ID" clearable />
           <LiquidGlassInput v-model="filters.runtimeUserId" :prefix-icon="Search" clearable placeholder="Runtime 用户 ID" aria-label="Runtime 用户 ID" />
           <LiquidGlassSelect v-model="filters.status" class="mapping-filter is-short" dropdown-title="映射状态" aria-label="映射状态">
@@ -39,7 +38,6 @@
         </LiquidGlassFilterBar>
       </template>
       <el-table :data="mappings" stripe>
-        <el-table-column prop="tenantId" label="租户" width="120" />
         <el-table-column prop="platformUserId" label="平台用户" width="110" />
         <el-table-column prop="runtimeUserId" label="Runtime 用户" min-width="180" show-overflow-tooltip />
         <el-table-column prop="globalUserId" label="globalUserId" min-width="150" show-overflow-tooltip />
@@ -63,9 +61,6 @@
 
     <AppDialog v-model="dialogOpen" title="新增运行时用户映射" width="520px" destroy-on-close>
       <el-form :model="form" label-width="130px">
-        <el-form-item label="租户 ID" required>
-          <el-input v-model="form.tenantId" maxlength="96" />
-        </el-form-item>
         <el-form-item label="平台用户 ID" required>
           <el-input-number v-model="form.platformUserId" :min="1" controls-position="right" style="width: 100%" />
         </el-form-item>
@@ -146,10 +141,6 @@ const form = reactive({
 })
 
 async function loadMappings() {
-  if (!filters.tenantId.trim()) {
-    ElMessage.warning('请填写租户 ID')
-    return
-  }
   loading.value = true
   try {
     const { data } = await listRuntimeUserMappings({
@@ -180,8 +171,8 @@ function openCreate() {
 }
 
 async function saveMapping() {
-  if (!form.tenantId.trim() || !form.platformUserId) {
-    ElMessage.warning('请填写租户 ID 和平台用户 ID')
+  if (!form.platformUserId) {
+    ElMessage.warning('请填写人员 ID')
     return
   }
   if (!form.runtimeUserId.trim() && !form.globalUserId.trim() && !form.externalUserId.trim()) {
@@ -208,7 +199,7 @@ async function saveMapping() {
 async function handleDelete(row: RuntimeUserMapping) {
   try {
     await ElMessageBox.confirm(
-      `撤销后平台用户 ${row.platformUserId} 在租户 ${row.tenantId} 下将无法访问 Runtime 用户 ${row.runtimeUserId} 的个人记忆。`,
+      `撤销后平台用户 ${row.platformUserId} 将无法访问 Runtime 用户 ${row.runtimeUserId} 的个人记忆。`,
       '撤销映射',
       { type: 'warning', confirmButtonText: '撤销', cancelButtonText: '取消' },
     )
@@ -224,7 +215,7 @@ onMounted(loadMappings)
 </script>
 
 <style scoped>
-/* 租户、平台用户和状态是短值，筛选条里收窄，把宽度留给 Runtime 用户 ID。 */
+/* 人员和状态是短值，筛选条里收窄，把宽度留给 Runtime 用户 ID。 */
 .workbench-list-surface :deep(.filter-bar__fields > .liquid-glass-control.mapping-filter.is-short) {
   flex: 1 1 130px;
   max-width: 170px;

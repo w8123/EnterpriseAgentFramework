@@ -1,6 +1,9 @@
 package com.enterprise.ai.control.mcp.api.management;
 
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
+import com.enterprise.ai.control.mcp.application.usage.UsageQuery;
+import com.enterprise.ai.control.mcp.application.usage.UsageEvidence;
+import com.enterprise.ai.control.mcp.application.usage.UsageWindow;
 import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.identity.PlatformAuthAuditService;
 import com.enterprise.ai.control.mcp.application.usage.AiAuditExportService;
@@ -51,17 +54,18 @@ public class McpUsageController {
     @GetMapping("/audit-export")
     public ResponseEntity<byte[]> auditExport(HttpServletRequest request,
                                               @RequestParam(required = false) Integer days,
-                                              @RequestParam(required = false) String projectCode) {
+                                              @RequestParam(required = false) String projectCode,
+                                         @RequestParam(required = false) Long asOf) {
         PlatformAuthenticatedSession session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
-        boolean platformWide = session.permissions().contains("*")
-                || session.hasGlobalPermission(McpHubManagementAccess.READ);
-        AiAuditExportService.Export export = auditExportService.export(days, projectCode,
-                readsRuns(session, projectCode), platformWide);
+        boolean platformWide = session.hasGlobalPermission(McpHubManagementAccess.READ);
+        AiAuditExportService.Export export = auditExportService.export(UsageWindow.of(days, projectCode, asOf),
+                readsRuns(session, projectCode), platformWide && session.hasGlobalPermission(PlatformPermissions.PLATFORM_READ));
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("days", export.days());
         details.put("projectCode", export.projectCode() == null ? "ALL" : export.projectCode());
         details.put("rows", export.rows());
         details.put("truncated", export.truncated());
+        details.put("notices", export.notices());
         authAuditService.record(session, "AI_USAGE_AUDIT_EXPORTED", "AI_USAGE",
                 export.projectCode() == null ? "ALL" : export.projectCode(), details);
         String name = "AI审计记录-" + (export.projectCode() == null ? "全部系统" : export.projectCode()) + "-近"
@@ -72,7 +76,8 @@ public class McpUsageController {
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .header("X-Audit-Rows", String.valueOf(export.rows()))
                 .header("X-Audit-Truncated", String.valueOf(export.truncated()))
-                .header("Access-Control-Expose-Headers", "Content-Disposition, X-Audit-Rows, X-Audit-Truncated")
+                .header("X-Audit-Notices", URLEncoder.encode(String.join(" ", export.notices()), StandardCharsets.UTF_8))
+                .header("Access-Control-Expose-Headers", "Content-Disposition, X-Audit-Rows, X-Audit-Truncated, X-Audit-Notices")
                 .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
                 .body(export.csv());
     }
@@ -81,41 +86,22 @@ public class McpUsageController {
     @GetMapping("/cost")
     public AiCostService.CostReport cost(HttpServletRequest request,
                                          @RequestParam(required = false) Integer days,
-                                         @RequestParam(required = false) String projectCode) {
+                                         @RequestParam(required = false) String projectCode,
+                                         @RequestParam(required = false) Long asOf) {
         PlatformAuthenticatedSession session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
-        return costService.report(days, projectCode, readsRuns(session, projectCode));
+        return costService.report(UsageWindow.of(days, projectCode, asOf), readsRuns(session, projectCode));
     }
 
-    private com.enterprise.ai.control.client.runtime.RuntimeProxyClient runtimeClient;
-    private com.enterprise.ai.control.mcp.infrastructure.runtime.RuntimeUsageRequestSigner runtimeSigner;
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setRuntimeUsage(com.enterprise.ai.control.client.runtime.RuntimeProxyClient runtimeClient,
-                                com.enterprise.ai.control.mcp.infrastructure.runtime.RuntimeUsageRequestSigner signer) {
-        this.runtimeClient = runtimeClient;
-        this.runtimeSigner = signer;
-    }
-
-    /**
-     * 推理与流程：业务系统内的助手有多少次靠推理完成、多少次走固定流程，各自的平均耗时和 Token。
-     * 数据来自运行记录，所以同样要能看运行记录；看不了时返回空。
-     */
     @GetMapping("/routes")
     public java.util.List<Map<String, Object>> routes(HttpServletRequest request,
-                                                      @RequestParam(required = false) Integer days,
-                                                      @RequestParam(required = false) String projectCode) {
-        PlatformAuthenticatedSession session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
-        if (runtimeClient == null || runtimeSigner == null || !readsRuns(session, projectCode)) {
-            return java.util.List.of();
+            @RequestParam(required = false) Integer days, @RequestParam(required = false) String projectCode,
+            @RequestParam(required = false) Long asOf) {
+        var session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
+        try {
+            return costService.decisionRoutes(UsageWindow.of(days, projectCode, asOf), readsRuns(session, projectCode));
+        } catch (RuntimeException failure) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "运行记录暂时读取不到", failure);
         }
-        int window = days == null || days <= 0 ? 30 : Math.min(days, 90);
-        ResponseEntity<java.util.List<Map<String, Object>>> response = runtimeClient.runOpsDecisionRoutes(
-                runtimeSigner.headers("/internal/runtime/usage/decision-routes"),
-                StringUtils.hasText(projectCode) ? projectCode.trim() : null, window);
-        if (response == null || !response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "运行记录暂时读取不到");
-        }
-        return response.getBody();
     }
 
     @GetMapping
@@ -123,15 +109,58 @@ public class McpUsageController {
                                         @RequestParam(required = false) Integer days,
                                         @RequestParam(required = false) String projectCode) {
         PlatformAuthenticatedSession session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
-        return service.report(days, projectCode, readsRuns(session, projectCode));
+        boolean platformWide = session.hasGlobalPermission(McpHubManagementAccess.READ);
+        return service.report(days, projectCode, readsRuns(session, projectCode),
+                code -> platformWide || session.hasResourcePermission(McpHubManagementAccess.READ, "PROJECT", null, code));
     }
 
     /** The embedded-chat part comes from run records, so it follows runops:read (global, or for that system). */
     static boolean readsRuns(PlatformAuthenticatedSession session, String projectCode) {
-        if (session.permissions().contains("*") || session.hasGlobalPermission(PlatformPermissions.RUNOPS_READ)) {
+        if (session.hasGlobalPermission(PlatformPermissions.RUNOPS_READ)) {
             return true;
         }
         return StringUtils.hasText(projectCode) && session.hasResourcePermission(
                 PlatformPermissions.RUNOPS_READ, "PROJECT", null, projectCode.trim());
     }
+
+    @GetMapping("/range")
+    public AiUsageService.Range range(HttpServletRequest request, @RequestParam(defaultValue = "30") int days,
+                                      @RequestParam(required = false) String projectCode) {
+        var session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
+        return service.range(UsageWindow.of(days, projectCode, null),
+                code -> session.hasResourcePermission(McpHubManagementAccess.READ, "PROJECT", null, code));
+    }
+
+    @GetMapping("/query")
+    public AiUsageService.Report query(HttpServletRequest request,
+            @RequestParam(defaultValue = "30") int days, @RequestParam(required = false) String projectCode,
+            @RequestParam(required = false) Long asOf, @RequestParam(defaultValue = "overview") String view,
+            @RequestParam(required = false) String keyword, @RequestParam(required = false) String channel,
+            @RequestParam(required = false) String sort, @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        var session = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
+        var query = new UsageQuery(view, keyword, channel, sort, page, size);
+        return service.query(UsageWindow.of(days, projectCode, asOf), readsRuns(session, projectCode),
+                code -> session.hasResourcePermission(McpHubManagementAccess.READ, "PROJECT", null, code), query);
+    }
+
+
+    @GetMapping("/evidence")
+    public UsageEvidence.Page evidence(HttpServletRequest request, @RequestParam UsageEvidence.Kind kind,
+            @RequestParam int days, @RequestParam(required = false) String projectCode, @RequestParam long asOf,
+            @RequestParam(defaultValue = "false") boolean failures, @RequestParam(required = false) String tool,
+            @RequestParam(required = false) Long connectionId, @RequestParam(required = false) Long businessUserId,
+            @RequestParam(defaultValue = "false") boolean unassigned, @RequestParam(defaultValue = "0") int offset,
+            @RequestParam(required = false) String tenantId, @RequestParam(required = false) String appId,
+            @RequestParam(required = false) String userId, @RequestParam(required = false) String globalId) {
+        var actor = access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
+        if (kind == UsageEvidence.Kind.CHAT && !readsRuns(actor, projectCode)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无权查看运行记录");
+        }
+        var window = UsageWindow.of(days, projectCode, asOf);
+        if (window.asOf() != asOf) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "统计范围已过期，请刷新报表");
+        return service.evidence(new UsageEvidence.Query(window, kind, failures, tool, connectionId, businessUserId,
+                unassigned, offset), tenantId, appId, userId, globalId);
+    }
+
 }

@@ -75,9 +75,18 @@ public class ControlAutomationWebhookController {
                 "/internal/runtime/automations/" + key + ":webhook",
                 payload,
                 key);
+        Object receipt = upstream.getBody();
+        if (upstream.getStatusCode().is2xxSuccessful() && receipt instanceof Map<?, ?> data) {
+            // A replayed delivery ID must not disclose an employee's result, trace or review note.
+            var safe = new LinkedHashMap<String, Object>();
+            for (String field : java.util.List.of("id", "automationKey", "occurrenceKey", "status", "sourceType", "scheduledAt")) {
+                if (data.containsKey(field)) safe.put(field, data.get(field));
+            }
+            receipt = safe;
+        }
         return ResponseEntity.status(upstream.getStatusCode())
                 .cacheControl(CacheControl.noStore())
-                .body(upstream.getBody());
+                .body(receipt);
     }
 
     private static byte[] readBoundedBody(HttpServletRequest request) throws IOException {

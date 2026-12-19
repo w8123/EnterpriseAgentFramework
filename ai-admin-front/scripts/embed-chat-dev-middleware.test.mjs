@@ -4,8 +4,33 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { embedChatDevMiddleware } from './embed-chat-dev-middleware.mjs'
+import { documentDevMiddleware, embedChatDevMiddleware } from './embed-chat-dev-middleware.mjs'
 import { browserBundleVersion } from './embed-chat-browser-bundle.mjs'
+
+test('document SDK only serves built distribution files', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'reachai-doc-route-'))
+  const files = ['index.mjs', 'reachai-documents.umd.js', 'style.css', 'private.js']
+  const middleware = documentDevMiddleware(root)
+  const server = createServer((req, res) => middleware(req, res, () => { res.statusCode = 418; res.end() }))
+  try {
+    for (const name of files) await writeFile(join(root, name), 'fixture')
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const base = 'http://127.0.0.1:' + server.address().port + '/sdk/documents/'
+    for (const name of files.slice(0, 3)) {
+      const res = await fetch(base + name)
+      assert.equal(await res.text(), 'fixture')
+      assert.match(res.headers.get('content-type'), name.endsWith('css') ? /css/ : /javascript/)
+    }
+    for (const path of ['private.js', 'versions/abc/index.mjs', '..%2Findex.mjs', 'manifest.json']) {
+      assert.equal((await fetch(base + path)).status, 404)
+    }
+    assert.equal((await fetch(base + 'index.mjs', { method: 'POST' })).status, 405)
+  } finally {
+    server.close()
+    for (const name of files) await unlink(join(root, name))
+    await rmdir(root)
+  }
+})
 
 test('development SDK route serves browser assets and rejects missing or unsafe paths', async () => {
   const root = await mkdtemp(join(tmpdir(), 'reachai-sdk-route-'))

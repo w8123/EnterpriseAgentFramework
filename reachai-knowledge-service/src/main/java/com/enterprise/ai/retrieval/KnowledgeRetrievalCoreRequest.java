@@ -30,4 +30,7 @@ public class KnowledgeRetrievalCoreRequest {
     private String metadataFilterLogic;
     private List<String> queries;
     private Integer contextWindowChunks;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private com.enterprise.ai.common.knowledge.WorkflowKnowledgeScope workflowScope;
 }

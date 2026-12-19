@@ -105,27 +105,27 @@ public class RuntimeAutomationLeaseRecoveryPersistenceTest {
     }
 
     @Test
-    void replacementWorkerClosesAbandonedAttemptAndRunBeforeSuccessfulRetry() {
+    void startedWorkRequiresReviewEvenWhenAnotherAttemptIsAvailable() {
         seed(2, true, false);
         var oldOccurrence = occurrences.selectById(301L);
         var oldAttempt = attempts.selectById(401L);
         worker.poll();
-        assertEquals("SUCCEEDED", occurrences.selectById(301L).getStatus(), this::recoveryState);
-        assertEquals(2, occurrences.selectById(301L).getAttemptCount());
+        assertEquals("REVIEW", occurrences.selectById(301L).getStatus(), this::recoveryState);
+        assertEquals(1, occurrences.selectById(301L).getAttemptCount());
         assertAbandonedClosed("FAILED");
         assertThrows(RuntimeAutomationExecutionPersistenceService.StaleAutomationLeaseException.class,
                 () -> persistence.complete(oldOccurrence, oldAttempt, "old-lease",
                         new RuntimeAutomationTargetExecutor.ExecutionOutcome(true, false, "old-trace", null, "late", Map.of(), false)));
         assertAbandonedClosed("FAILED");
-        assertEquals("SUCCEEDED", occurrences.selectById(301L).getStatus(), this::recoveryState);
-        verify(target, times(1)).execute(any(), any(), any(), anyString(), anyMap());
+        assertEquals("REVIEW", occurrences.selectById(301L).getStatus(), this::recoveryState);
+        verifyNoInteractions(target);
     }
 
     @Test
     void exhaustedLeaseClosesAttemptRunAndSlotWithoutAnotherExecution() {
         seed(1, true, false);
         worker.poll();
-        assertEquals("DEAD", occurrences.selectById(301L).getStatus());
+        assertEquals("REVIEW", occurrences.selectById(301L).getStatus());
         assertAbandonedClosed("DEAD");
         assertEquals(0, database.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_automation_execution_slot", Integer.class));
         verifyNoInteractions(target);
@@ -146,9 +146,10 @@ public class RuntimeAutomationLeaseRecoveryPersistenceTest {
     void completedBusinessEvidenceSurvivesLeaseRecovery() {
         seed(2, true, true);
         worker.poll();
-        assertEquals("FAILED", attempts.selectById(401L).getStatus());
+        assertEquals("SUCCEEDED", attempts.selectById(401L).getStatus());
         assertEquals("COMPLETED", database.jdbc().queryForObject("SELECT status FROM runtime_run WHERE trace_id='old-trace'", String.class));
         assertEquals("SUCCESS", database.jdbc().queryForObject("SELECT status FROM runtime_trace_span WHERE trace_id='old-trace'", String.class));
+        verifyNoInteractions(target);
         assertEquals("SUCCEEDED", occurrences.selectById(301L).getStatus(), this::recoveryState);
     }
 
@@ -177,7 +178,7 @@ public class RuntimeAutomationLeaseRecoveryPersistenceTest {
         failure.enabled.set(false);
         worker.poll();
         assertAbandonedClosed("FAILED");
-        assertEquals("SUCCEEDED", occurrences.selectById(301L).getStatus(), this::recoveryState);
+        assertEquals("REVIEW", occurrences.selectById(301L).getStatus(), this::recoveryState);
     }
 
     @Intercepts(@Signature(type = Executor.class, method = "update", args = {MappedStatement.class, Object.class}))
@@ -196,6 +197,8 @@ public class RuntimeAutomationLeaseRecoveryPersistenceTest {
         var attempt = attempts.selectById(401L);
         assertEquals(attemptStatus, attempt.getStatus());
         assertNotNull(attempt.getEndedAt());
+        assertFalse(attempt.getEndedAt().isAfter(databaseUtcTimestamp(6).plusSeconds(1)),
+                "Attempt and occurrence timestamps must share the database clock");
         assertEquals("AUTOMATION_LEASE_EXPIRED", attempt.getErrorCode());
         assertEquals("FAILED", database.jdbc().queryForObject("SELECT status FROM runtime_run WHERE trace_id='old-trace'", String.class));
         assertEquals("ERROR", database.jdbc().queryForObject("SELECT status FROM runtime_trace_span WHERE trace_id='old-trace'", String.class));

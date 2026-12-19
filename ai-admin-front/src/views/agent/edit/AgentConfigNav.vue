@@ -26,7 +26,7 @@
       <LiquidGlassButton source="wallpaper" :icon="Plus" type="primary">添加能力</LiquidGlassButton>
       <template #dropdown>
         <el-dropdown-menu>
-          <el-dropdown-item @click="showConfigSection('business')">业务能力检索</el-dropdown-item>
+          <el-dropdown-item @click="showConfigSection('business')">选择项目业务能力</el-dropdown-item>
           <el-dropdown-item @click="showConfigSection('workflows'); openWorkflowPicker()">添加 Workflow</el-dropdown-item>
           <el-dropdown-item :disabled="isNew" @click="showConfigSection('knowledge'); openKnowledgePicker()">添加知识库</el-dropdown-item>
           <el-dropdown-item v-if="canBindSkills" @click="showConfigSection('skills'); openSkillPicker()">添加 Skill</el-dropdown-item>
@@ -49,7 +49,7 @@ const { activeConfigSection, showConfigSection, generalWorkflowEntries, knowledg
 
 const tabs = computed(() => [
   { key: 'decision', label: '对话与决策', icon: ChatDotRound },
-  { key: 'business', label: '能力检索', icon: Grid },
+  { key: 'business', label: '能力管理', icon: Grid },
   { key: 'workflows', label: '流程调用', icon: Share, count: generalWorkflowEntries.value.length },
   { key: 'knowledge', label: '知识问答', icon: Reading, count: knowledgeTools.value.length },
   { key: 'skills', label: '技能绑定', icon: Link, count: skillBindings.value.length },

@@ -30,9 +30,26 @@ const chat = await createEafChat({
     if (!token) throw new Error(payload.message || 'ReachAI embed token missing')
     return { token, expiresIn: payload.data?.expiresIn || payload.expiresIn }
   },
-  page: { pageKey: 'orders.list', routePattern: location.pathname },
+  pageAwareness: true,
 })
 ```
+
+## Page and activity sharing
+
+Mount the chat once in the application's shared layout. Enable `pageAwareness: true`
+to attach the current page structure, alerts and recent interaction labels to
+each new message. This option defaults to false. The SDK observes the current
+document and does not require a per-page bridge or a custom action for reading
+the summary. It cannot see unloaded records, other documents or canvas content.
+Mark sensitive regions with `data-reachai-private` and review representative
+previews for information that filters may miss.
+
+People can pause sharing and preview their data in chat. Visible row contents
+and form values require explicit one-message approval. A changed or expired
+preview is withheld. Destroy the chat on logout or user changes. Page observations
+do not register actions, authorize writes or confirm a business outcome.
+For controlled actions, separately register an allowed bridge and supply the
+matching `page` descriptor. Forward the identity from the token provider unchanged.
 
 ## Public API
 
@@ -83,6 +100,7 @@ export interface EafChatOptions {
   apiBase?: string
   embedPathPrefix?: string
   stream?: boolean
+  pageAwareness?: boolean
   theme?: EafChatTheme
   locale?: 'zh-CN' | 'en-US' | string
   position?: 'inline' | 'bottom-right' | 'bottom-left'

@@ -47,7 +47,7 @@ public class RuntimeAgentExecutionContextResolver {
         if (configOpt.isEmpty()) {
             return Optional.of(new RuntimeAgentExecutionContext(
                     agent, null, List.of(), List.of(), List.of(), List.of(),
-                    new RuntimeAgentExecutionContext.ResolveTimings(agentMs, configMs, 0L, 0L, elapsedMs(totalStart))));
+                    new RuntimeAgentExecutionContext.ResolveTimings(agentMs, configMs, 0L, 0L, 0L, 0L, elapsedMs(totalStart))));
         }
         RuntimeAgentConfigVersionEntity config = configOpt.get();
 
@@ -129,7 +129,7 @@ public class RuntimeAgentExecutionContextResolver {
                 || !allowedStatus) {
             return Optional.of(new RuntimeAgentExecutionContext(
                     agent, null, List.of(), List.of(), List.of(), List.of(),
-                    new RuntimeAgentExecutionContext.ResolveTimings(agentMs, configMs, 0L, 0L, elapsedMs(totalStart))));
+                    new RuntimeAgentExecutionContext.ResolveTimings(agentMs, configMs, 0L, 0L, 0L, 0L, elapsedMs(totalStart))));
         }
 
         long toolStart = System.nanoTime();
@@ -169,11 +169,7 @@ public class RuntimeAgentExecutionContextResolver {
                 return Optional.of(active);
             }
         }
-        return Optional.ofNullable(configMapper.selectOne(Wrappers.<RuntimeAgentConfigVersionEntity>lambdaQuery()
-                .eq(RuntimeAgentConfigVersionEntity::getAgentId, agent.id())
-                .eq(RuntimeAgentConfigVersionEntity::getStatus, "ACTIVE")
-                .orderByDesc(RuntimeAgentConfigVersionEntity::getVersionNo)
-                .last("LIMIT 1")));
+        return Optional.empty();
     }
 
     private List<RuntimeAgentWorkflowToolSnapshot> loadEnabledTools(String agentId, Long configVersionId) {

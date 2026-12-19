@@ -29,14 +29,14 @@ class AiAuditExportServiceTest {
 
     @Test
     void exportsEveryKindNewestFirstWithBomAndChineseLabels() {
-        when(source.toolCalls(any(), any(), anyInt())).thenReturn(List.of(new ToolCall(T.minusHours(1), "yudao-erp",
+        when(source.toolCalls(any(), any(), any(), anyInt())).thenReturn(List.of(new ToolCall(T.minusHours(1), "yudao-erp",
                 "yudao_erp_stock_page", true, null, "run-1", "yudao-erp", "7", "张三", "CLAUDE_CODE")));
-        when(source.approvals(any(), any(), anyInt())).thenReturn(List.of(new Approval(T, "yudao-erp", "芋道 ERP",
+        when(source.approvals(any(), any(), any(), anyInt())).thenReturn(List.of(new Approval(T, "yudao-erp", "芋道 ERP",
                 "yudao_erp_customer_create", "新建客户", "SUCCEEDED", "manager01", T.plusMinutes(5), null, "run-2",
                 "yudao-erp", "7", "张三", "CODEX")));
-        when(source.runs(any(), anyInt(), anyInt())).thenReturn(List.of(new Run(T.minusHours(2), "trace-3", "EMBED",
+        when(source.runs(any(), anyInt(), anyInt(), org.mockito.ArgumentMatchers.anyLong())).thenReturn(List.of(new Run(T.minusHours(2), "trace-3", "EMBED",
                 "COMPLETED", "yudao-erp", "yudao-erp", "7", "ERP 助手", null, null, 1200)));
-        when(source.logins(any(), anyInt())).thenReturn(List.of(new Login(T.minusHours(3), "PLATFORM_LOGIN_SUCCEEDED",
+        when(source.logins(any(), any(), anyInt())).thenReturn(List.of(new Login(T.minusHours(3), "PLATFORM_LOGIN_SUCCEEDED",
                 "admin", "管理员", "{}")));
 
         AiAuditExportService.Export export = service.export(30, null, true, true);
@@ -55,13 +55,13 @@ class AiAuditExportServiceTest {
 
     @Test
     void withoutRunPermissionRunsAreSkippedAndLoginsNeedPlatformScope() {
-        when(source.toolCalls(any(), any(), anyInt())).thenReturn(List.of());
-        when(source.approvals(any(), any(), anyInt())).thenReturn(List.of());
+        when(source.toolCalls(any(), any(), any(), anyInt())).thenReturn(List.of());
+        when(source.approvals(any(), any(), any(), anyInt())).thenReturn(List.of());
 
         AiAuditExportService.Export export = service.export(7, "yudao-erp", false, true);
 
-        verify(source, never()).runs(any(), anyInt(), anyInt());
-        verify(source, never()).logins(any(), anyInt());
+        verify(source, never()).runs(any(), anyInt(), anyInt(), org.mockito.ArgumentMatchers.anyLong());
+        verify(source, never()).logins(any(), any(), anyInt());
         assertEquals(1, export.notices().size());
     }
 
@@ -71,4 +71,17 @@ class AiAuditExportServiceTest {
         assertEquals("\"a \"\"b\"\" c\"", AiAuditExportService.cell("a \"b\"\nc"));
         assertEquals("\"\"", AiAuditExportService.cell(null));
     }
+
+    @Test void truncatedRunOnlyCsvAndPartialCsvCarryVisibleNotices() {
+        var run = new Run(T, "r", "EMBED", "COMPLETED", "erp", "erp", null, "A", null, null, 1);
+        when(source.runs(any(), anyInt(), anyInt(), org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn(java.util.Collections.nCopies(50001, run));
+        var clipped = service.export(30, "erp", true, false);
+        assertTrue(clipped.truncated());
+        assertEquals(50000, clipped.rows());
+        assertTrue(new String(clipped.csv(), StandardCharsets.UTF_8).contains("超过导出上限"));
+        var partial = service.export(30, "erp", false, false);
+        assertTrue(new String(partial.csv(), StandardCharsets.UTF_8).contains("没有查看运行记录的权限"));
+    }
+
 }

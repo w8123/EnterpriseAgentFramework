@@ -80,7 +80,7 @@ export interface AgentMemoryPolicy {
   sessionMemoryEnabled: boolean
   sessionMemoryWindow: number
   personalMemoryRead: boolean
-  personalMemoryWrite: 'OFF' | 'EXPLICIT' | 'EXPLICIT_AND_CANDIDATE' | string
+  personalMemoryWrite: 'OFF' | 'EXPLICIT' | string
 }
 
 /** Agent sandbox consumption & workspace authorization policy, published with the config version. */
@@ -99,7 +99,6 @@ export interface AgentConfigVersion {
   agentId: string
   versionNo: number
   status: 'DRAFT' | 'ACTIVE' | 'ARCHIVED' | string
-  runtimeType: 'AGENTSCOPE' | string
   systemPrompt?: string | null
   modelInstanceId?: string | null
   maxPlanSteps: number

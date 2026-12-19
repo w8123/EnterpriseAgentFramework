@@ -90,7 +90,7 @@ class SupervisorExecutionTraceSkillTest {
                 .build();
         RuntimeAgentView agent = new RuntimeAgentView(
                 "agent-1", 1L, "project", "demo-agent", "Demo Agent", "description",
-                "PROJECT", null, true, 41L, 41L, 2, "ACTIVE", "AGENTSCOPE", 0, null, null);
+                "PROJECT", null, true, 41L, 41L, 2, "ACTIVE", "AGENTSCOPE", 0, null, null, null, null, null, null, null);
         service.skillActivation(trace, agent, config, Map.of("message", "hello"), List.of(binding),
                 List.of(new SkippedSkill(12L, 22L, "reachai/optional-skill", "2.0.0",
                         "STATUS_REVOKED")));
@@ -123,7 +123,7 @@ class SupervisorExecutionTraceSkillTest {
                 .id(41L).agentId("agent-1").versionNo(2).build();
         RuntimeAgentView agent = new RuntimeAgentView(
                 "agent-1", 1L, "project", "demo-agent", "Demo Agent", "description",
-                "PROJECT", null, true, 41L, 41L, 2, "ACTIVE", "AGENTSCOPE", 0, null, null);
+                "PROJECT", null, true, 41L, 41L, 2, "ACTIVE", "AGENTSCOPE", 0, null, null, null, null, null, null, null);
         com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor.ExecutionResult result =
                 new com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor.ExecutionResult(
                         true, "SIDECAR", "python", "scripts/run.py", 0, false, 25L,

@@ -27,6 +27,7 @@ COPY reachai-model-service/pom.xml reachai-model-service/pom.xml
 COPY reachai-knowledge-service/pom.xml reachai-knowledge-service/pom.xml
 COPY reachai-capability-service/pom.xml reachai-capability-service/pom.xml
 COPY reachai-runtime-service/pom.xml reachai-runtime-service/pom.xml
+COPY reachai-document-service/pom.xml reachai-document-service/pom.xml
 COPY reachai-control-service/pom.xml reachai-control-service/pom.xml
 COPY reachai-capability-sdk reachai-capability-sdk
 COPY reachai-workflow-jvm/pom.xml reachai-workflow-jvm/pom.xml
@@ -43,8 +44,10 @@ RUN --mount=type=cache,target=/root/.m2 \
 FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS frontend
 ARG YUDAO_FRONTEND_REPO
 ARG YUDAO_FRONTEND_COMMIT
+COPY deploy/quickstart/yudao/toolchain/package*.json /opt/pnpm/
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/* \
- && npm install -g pnpm@9.15.9
+ && npm ci --prefix /opt/pnpm --ignore-scripts --no-audit --no-fund
+ENV PATH="/opt/pnpm/node_modules/.bin:${PATH}"
 WORKDIR /yudao-ui
 RUN git init -q . && git remote add origin "$YUDAO_FRONTEND_REPO" \
  && git fetch -q --depth 1 origin "$YUDAO_FRONTEND_COMMIT" && git checkout -q FETCH_HEAD

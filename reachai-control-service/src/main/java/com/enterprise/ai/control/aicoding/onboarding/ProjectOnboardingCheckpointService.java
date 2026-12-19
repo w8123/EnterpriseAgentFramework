@@ -2,6 +2,9 @@ package com.enterprise.ai.control.aicoding.onboarding;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.control.aicoding.application.AiCodingTaskEventService;
+import com.enterprise.ai.control.mcp.application.CompositeMcpItemContractResolver;
+import com.enterprise.ai.control.mcp.domain.publication.McpToolProjection;
+import com.enterprise.ai.control.mcp.domain.publication.McpPublicationStatus;
 import com.enterprise.ai.control.aicoding.retrofit.ProjectRetrofitRecordContract;
 import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingClient;
 import com.enterprise.ai.control.identity.PlatformAiConnectionService;
@@ -101,6 +104,12 @@ public class ProjectOnboardingCheckpointService {
     private final ProjectOnboardingPageCatalogPort pageCatalogPort;
     private final ObjectMapper objectMapper;
     private PlatformAiConnectionService connectionService;
+    private CompositeMcpItemContractResolver contractResolver;
+
+    @Autowired
+    public void setContractResolver(CompositeMcpItemContractResolver resolver) {
+        contractResolver = resolver;
+    }
     private McpEmployeeAccessService employeeAccessService;
     private McpPublicationApplicationService publicationService;
     private McpPublicationRepository publicationRepository;
@@ -413,6 +422,16 @@ public class ProjectOnboardingCheckpointService {
             }
             if (item.actions() != null && !item.actions().isEmpty()) {
                 ArrayNode nextActions = buildActionsArray(item.actions());
+                // The SDK supplies the live contract. Business aliases belong to the checkpoint.
+                Map<String, String> aliases = new java.util.HashMap<>();
+                for (JsonNode prior : matchedPage.path("actions")) {
+                    String alias = text(prior.get("targetAlias"));
+                    if (!alias.isBlank()) aliases.put(text(prior.get("actionKey")), alias);
+                }
+                for (JsonNode next : nextActions) {
+                    String alias = aliases.get(text(next.get("actionKey")));
+                    if (alias != null) ((ObjectNode) next).put("targetAlias", alias);
+                }
                 if (!nextActions.equals(matchedPage.get("actions"))) {
                     matchedPage.set("actions", nextActions);
                     changed = true;
@@ -757,6 +776,7 @@ public class ProjectOnboardingCheckpointService {
         return buildView(project, entity, now);
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public synchronized Map<String, Object> confirmAndOpen(PlatformAuthenticatedSession actor,
                                                            String projectCode,
                                                            OpenConfirmationCommand command) {
@@ -766,13 +786,22 @@ public class ProjectOnboardingCheckpointService {
         if (command != null) {
             checkExpectedRevision(entity, command.expectedRevision());
         }
-        if (!Set.of(STAGE_READY_TO_OPEN, STAGE_OPENED, STAGE_RETROFITTING).contains(entity.getStage())) {
+        if (!Set.of(STAGE_READY_TO_OPEN, STAGE_OPENED).contains(entity.getStage())) {
             throw new IllegalStateException("当前模块尚未完成接入对账，请等模块就绪后再确认开放");
         }
 
         ObjectNode root = parseRoot(entity.getCheckpointJson());
         LocalDateTime now = LocalDateTime.now();
         String username = actor.user().getUsername();
+
+        for (JsonNode risk : root.path("pendingRiskItems")) {
+            if ("PENDING".equals(risk.path("resolution").asText("PENDING")))
+                throw new IllegalStateException("请先处理待确认的敏感操作");
+        }
+        Map<String,Object> coverage = coverage(project, root);
+        if (!Boolean.TRUE.equals(coverage.get("ready"))) {
+            throw new IllegalStateException("所选模块业务操作未覆盖，请先补齐原始清单、参数与已接纳契约，再确认开放");
+        }
 
         // 1. Apply and persist write confirmation policies
         Map<String, String> policyMap = new LinkedHashMap<>();
@@ -819,7 +848,7 @@ public class ProjectOnboardingCheckpointService {
         entity.setOpenedBy(username);
         entity.setOpenedAt(now);
         appendWorkLog(root, "web-open-" + (entity.getRevision() == null ? 1 : entity.getRevision() + 1), now,
-                "已确认开放 " + openedModules + " 个业务模块，员工 MCP 服务与页面操作正式生效");
+                "已确认开放 " + openedModules + " 个业务模块，请核实员工发布版本、角色权限和页面操作审核");
 
         persistEntity(entity, root, username, now);
         if (aiCodingTaskEventService != null) {
@@ -922,20 +951,16 @@ public class ProjectOnboardingCheckpointService {
                     else anyExplicitFalse = true;
                 }
                 ObjectNode normalized = normalizeModuleNode(modMap, previousByKey, selectionAlreadyConfirmed);
-                seenKeys.add(text(normalized.get("moduleKey")));
+                if (!seenKeys.add(text(normalized.get("moduleKey")))) {
+                    throw new IllegalArgumentException("模块编码重复");
+                }
                 nextModules.add(normalized);
             }
-            // Preserve previously OPENED modules even if an incremental batch report omitted them
-            for (Map.Entry<String, JsonNode> prevEntry : previousByKey.entrySet()) {
-                if (!seenKeys.contains(prevEntry.getKey())
-                        && "OPENED".equals(text(prevEntry.getValue().get("status")))
-                        && prevEntry.getValue() instanceof ObjectNode prevObj) {
-                    ObjectNode preserved = prevObj.deepCopy();
-                    preserved.put("selected", true);
-                    preserved.put("status", "OPENED");
-                    nextModules.add(preserved);
-                }
-            }
+            // An incremental report is a patch. Omitting a module cannot erase a gap.
+            previousByKey.forEach((key, previous) -> {
+                if (!seenKeys.contains(key)) nextModules.add(previous.deepCopy());
+            });
+            if (nextModules.size() > MAX_MODULES) throw new IllegalArgumentException("合并后的模块数量超限");
             applyScaleRecommendations(nextModules, selectionAlreadyConfirmed, anyExplicitTrue && anyExplicitFalse);
             root.set("modules", nextModules);
         }
@@ -970,7 +995,7 @@ public class ProjectOnboardingCheckpointService {
             for (Object rObj : rawRisks) {
                 if (rObj instanceof Map<?, ?> rMap) {
                     String itemKey = ProjectRetrofitRecordContract.requireCleanText("pendingRiskItems.itemKey", stringOrNull(rMap.get("itemKey")), 160);
-                    JsonNode prev = existingRisks.get(itemKey);
+                    JsonNode prev = existingRisks.remove(itemKey);
                     ObjectNode rNode = objectMapper.createObjectNode();
                     rNode.put("itemKey", itemKey);
                     rNode.put("moduleKey", ProjectRetrofitRecordContract.optionalCleanText("moduleKey", stringOrNull(rMap.get("moduleKey")), 96));
@@ -989,6 +1014,8 @@ public class ProjectOnboardingCheckpointService {
                     riskArr.add(rNode);
                 }
             }
+            existingRisks.values().forEach(riskArr::add);
+            if (riskArr.size() > 20) throw new IllegalArgumentException("合并后的待确认操作超限");
             root.set("pendingRiskItems", riskArr);
         }
 
@@ -1017,6 +1044,11 @@ public class ProjectOnboardingCheckpointService {
             appendWorkLog(root, eventId != null ? eventId : "ai-" + System.nanoTime(), now, logMessage);
         }
 
+        if (STAGE_READY_TO_OPEN.equals(entity.getStage())
+                && !Boolean.TRUE.equals(coverage(project, root).get("ready"))) {
+            entity.setStage(STAGE_RETROFITTING);
+            appendWorkLog(root, "coverage-" + entity.getRevision(), now, "业务覆盖检查未通过，请查看缺口并补齐后再申请开放");
+        }
         // Sync completed pages to Page Workbench catalog when requested or ready to open;
         // on initial module scan also sync scanned-only pages (AI_SCAN, 0 actions) so un-onboarded pages show clearly
         if (Boolean.TRUE.equals(command.get("syncPagesToCatalog")) || STAGE_READY_TO_OPEN.equals(entity.getStage())) {
@@ -1124,8 +1156,8 @@ public class ProjectOnboardingCheckpointService {
         boolean selected;
         if (wasOpened) {
             selected = true;
-        } else if (selectionAlreadyConfirmed && prev != null && prev.has("selected")) {
-            selected = prev.get("selected").asBoolean(true);
+        } else if (selectionAlreadyConfirmed) {
+            selected = prev != null && prev.path("selected").asBoolean(false);
         } else if (modMap.get("selected") instanceof Boolean explicitSel) {
             selected = explicitSel;
         } else if (prev != null && prev.has("selected")) {
@@ -1135,6 +1167,8 @@ public class ProjectOnboardingCheckpointService {
         }
 
         String status = stringOrNull(modMap.get("status"));
+        if ("OPENED".equalsIgnoreCase(status) && !wasOpened)
+            throw new IllegalArgumentException("模块须由工作台确认开放");
         String normalizedStatus = wasOpened
                 ? "OPENED"
                 : (status == null
@@ -1145,6 +1179,8 @@ public class ProjectOnboardingCheckpointService {
         modNode.put("moduleKey", moduleKey);
         modNode.put("moduleName", moduleName);
         if (description != null) modNode.put("description", description);
+        else if (prev != null && !modMap.containsKey("description") && prev.has("description"))
+            modNode.set("description", prev.path("description").deepCopy());
         modNode.put("selected", selected);
         modNode.put("status", normalizedStatus);
         if (modMap.get("recommended") instanceof Boolean explicitRec) {
@@ -1180,6 +1216,9 @@ public class ProjectOnboardingCheckpointService {
                                 ObjectNode aNode = objectMapper.createObjectNode();
                                 aNode.put("actionKey", ProjectRetrofitRecordContract.requireCleanText("actions.actionKey", stringOrNull(aMap.get("actionKey")), 120));
                                 aNode.put("title", ProjectRetrofitRecordContract.requireCleanText("actions.title", stringOrNull(aMap.get("title")), 160));
+                                String alias = ProjectRetrofitRecordContract.optionalCleanText(
+                                        "actions.targetAlias", stringOrNull(aMap.get("targetAlias")), 80);
+                                if (alias != null) aNode.put("targetAlias", alias);
                                 String aRisk = stringOrNull(aMap.get("riskLevel"));
                                 aNode.put("riskLevel", aRisk == null ? "READ" : aRisk.toUpperCase(Locale.ROOT));
                                 aNode.put("confirmRequired", Boolean.TRUE.equals(aMap.get("confirmRequired")) || "WRITE".equalsIgnoreCase(aRisk) || "HIGH".equalsIgnoreCase(aRisk));
@@ -1196,7 +1235,7 @@ public class ProjectOnboardingCheckpointService {
                 }
             }
         }
-        modNode.set("pages", pagesArr);
+        modNode.set("pages", prev != null && !modMap.containsKey("pages") ? prev.path("pages").deepCopy() : pagesArr);
 
         // Backend capabilities inside module
         ArrayNode capsArr = objectMapper.createArrayNode();
@@ -1214,7 +1253,10 @@ public class ProjectOnboardingCheckpointService {
                 }
             }
         }
-        modNode.set("capabilities", capsArr);
+        modNode.set("capabilities", prev != null && !modMap.containsKey("capabilities")
+                ? prev.path("capabilities").deepCopy() : capsArr);
+        modNode.set("operations", ProjectOperationCoverage.merge(objectMapper,
+                prev == null ? null : prev.get("operations"), modMap.get("operations")));
         return modNode;
     }
 
@@ -1432,90 +1474,60 @@ public class ProjectOnboardingCheckpointService {
         if (employeeAccessService == null || publicationService == null || publicationRepository == null) {
             return Map.of();
         }
-        try {
-            Optional<McpEmployeeAccess> existingAccess = employeeAccessService.findByProjectCode(project.projectCode());
-            McpPublication publication = null;
-            if (existingAccess.isPresent()) {
-                McpPublication bound = publicationRepository.findById(existingAccess.get().publicationId()).orElse(null);
-                if (bound != null && bound.currentRevisionId() != null) {
-                    publication = bound;
-                }
-            }
-            if (publication == null) {
-                McpPublicationRepository.Page found = publicationRepository.findPage(project.projectCode(), null, 50, 0);
-                // Prefer an already-published publication for this project (e.g. created from Retrofit Records)
-                publication = found.items().stream()
-                        .filter(p -> p.currentRevisionId() != null
-                                && p.name() != null
-                                && p.name().toLowerCase(Locale.ROOT).startsWith(project.projectCode().toLowerCase(Locale.ROOT)))
-                        .findFirst()
-                        .orElse(null);
-                if (publication == null) {
-                    String candidateName = project.projectCode() + "-employee";
-                    publication = found.items().stream()
-                            .filter(p -> candidateName.equalsIgnoreCase(p.name()))
-                            .findFirst()
-                            .orElse(null);
-                    if (publication == null) {
-                        publication = publicationService.create(candidateName, project.projectName() + " 员工 AI 工具服务");
-                    }
-                }
-            }
-
-            // Attach accepted project HTTP tools and SDK business methods if not already present
-            Set<String> existingRefs = new LinkedHashSet<>();
-            for (McpPublicationItem item : publicationRepository.findItems(publication.id())) {
-                existingRefs.add(item.sourceRef());
-            }
-            boolean addedAny = false;
-            List<Map<String, Object>> httpTools = loadProjectAcceptedTools(project.projectId());
-            for (Map<String, Object> tool : httpTools) {
-                String toolName = firstNonBlank(tool.get("keySlug"), tool.get("toolName"), tool.get("name"));
-                String risk = firstNonBlank(tool.get("riskLevel"), tool.get("sideEffect"), "READ");
-                if (toolName != null && !existingRefs.contains(toolName) && !"IRREVERSIBLE".equalsIgnoreCase(risk)) {
-                    try {
-                        publicationService.addItem(publication.id(), McpPublicationItemKind.CAPABILITY, toolName, null, null, null);
-                        existingRefs.add(toolName);
-                        addedAny = true;
-                    } catch (RuntimeException ignored) {
-                    }
-                }
-            }
-            for (Map<String, Object> method : loadProjectAcceptedBusinessMethods(project.projectId(), root)) {
-                if (!"ACCEPTED".equalsIgnoreCase(firstNonBlank(method.get("state")))) continue;
-                String invocationName = firstNonBlank(method.get("invocationName"));
-                String risk = firstNonBlank(method.get("sideEffect"), "READ");
-                if (invocationName != null && !existingRefs.contains(invocationName) && !"IRREVERSIBLE".equalsIgnoreCase(risk)) {
-                    try {
-                        publicationService.addItem(publication.id(), McpPublicationItemKind.CAPABILITY, invocationName, null, null, null);
-                        existingRefs.add(invocationName);
-                        addedAny = true;
-                    } catch (RuntimeException ignored) {
-                    }
-                }
-            }
-            if (!existingRefs.isEmpty() && (publication.currentRevisionId() == null || addedAny)) {
-                try {
-                    publicationService.publish(publication.id(), false);
-                } catch (RuntimeException ignored) {
-                }
-            }
-            McpEmployeeAccess saved = employeeAccessService.bindProjectPublication(
-                    publication.id(),
-                    project.projectId(),
-                    project.projectCode(),
-                    project.projectName(),
-                    true,
-                    writeApprovalRequired != null ? writeApprovalRequired : Boolean.TRUE);
-            Map<String, Object> out = new LinkedHashMap<>();
-            out.put("publicationId", publication.id());
-            out.put("publicationName", publication.name());
-            out.put("employeeAccessEnabled", saved.enabled());
-            out.put("writeApprovalRequired", saved.writeApprovalRequired());
-            return out;
-        } catch (RuntimeException ignored) {
-            return Map.of();
+        Optional<McpEmployeeAccess> access = employeeAccessService.findByProjectCode(project.projectCode());
+        McpPublication publication;
+        if (access.isPresent()) {
+            if (!access.get().enabled() || !Objects.equals(access.get().projectId(), project.projectId()))
+                throw new IllegalStateException("请先核实本项目员工服务的绑定和启用状态");
+            publication = publicationRepository.findById(access.get().publicationId())
+                    .orElseThrow(() -> new IllegalStateException("员工发布不存在，请核实绑定"));
+        } else {
+            String name = project.projectCode() + "-employee";
+            publication = publicationRepository.findPage(name, null, 50, 0).items().stream()
+                    .filter(p -> name.equalsIgnoreCase(p.name())).findFirst()
+                    .orElseGet(() -> publicationService.create(name, project.projectName() + " 员工 AI 工具服务"));
+            if (publication.currentRevisionId() != null)
+                throw new IllegalStateException("同名服务已有发布，请先在员工服务中确认项目绑定");
         }
+        if (publication.state() == McpPublicationStatus.SUSPENDED || publication.state().terminal())
+            throw new IllegalStateException("员工发布已暂停或归档，请先核实发布状态");
+        // Only attach scoped, accepted methods. Never publish unrelated changes or enable disabled items.
+        var methods = loadProjectAcceptedBusinessMethods(project.projectId(), root);
+        Set<String> required = new LinkedHashSet<>();
+        for (JsonNode module : root.path("modules")) {
+            if (!module.path("selected").asBoolean()) continue;
+            for (JsonNode cap : module.path("capabilities")) required.add(cap.path("name").asText());
+        }
+        Set<String> refs = new LinkedHashSet<>();
+        for (var method : methods) {
+            String ref = firstNonBlank(method.get("qualifiedName"));
+            if ("ACCEPTED".equals(method.get("state")) && ref != null && required.remove(method.get("name")))
+                refs.add(ref);
+        }
+        if (!required.isEmpty() || refs.isEmpty()) throw new IllegalStateException("项目方法状态已变化，请重新核对覆盖率");
+        var current = published(project);
+        for (var tool : current) {
+            if (tool.sourceKind() == McpPublicationItemKind.CAPABILITY) refs.remove(tool.sourceRef());
+        }
+        if (!refs.isEmpty()) {
+            if (!publicationService.matchesPublishedRevision(publication))
+                throw new IllegalStateException("员工发布有其他待核对的改动，请先单独处理");
+            for (McpPublicationItem item : publicationRepository.findItems(publication.id())) {
+                if (!item.enabled() && item.sourceKind() == McpPublicationItemKind.CAPABILITY && refs.contains(item.sourceRef()))
+                    throw new IllegalStateException("所选方法已在员工发布中停用，请先核对");
+            }
+            for (String ref : refs)
+                publicationService.addItem(publication.id(), McpPublicationItemKind.CAPABILITY, ref, null, null, null);
+            publicationService.publish(publication.id(), false);
+        }
+        McpEmployeeAccess saved = employeeAccessService.bindProjectPublication(
+                publication.id(), project.projectId(), project.projectCode(), project.projectName(), true,
+                writeApprovalRequired != null ? writeApprovalRequired : Boolean.TRUE);
+        var checked = coverage(project, root);
+        if (!Boolean.TRUE.equals(checked.get("ready")) || !Objects.equals(checked.get("published"), checked.get("required")))
+            throw new IllegalStateException("员工版尚未包含全部当前契约，请核对发布版本");
+        return Map.of("publicationId", publication.id(), "publicationName", publication.name(),
+                "employeeAccessEnabled", saved.enabled(), "writeApprovalRequired", saved.writeApprovalRequired());
     }
 
     @SuppressWarnings("unchecked")
@@ -1529,30 +1541,47 @@ public class ProjectOnboardingCheckpointService {
                 if (!name.isEmpty()) names.add(name);
             }
         }
-        if (names.isEmpty()) return List.of();
+        List<String> distinct = names.stream().distinct().toList();
+        List<Map<String, Object>> result = new ArrayList<>();
         try {
-            Map<String, Object> resp = capabilityClient.getBusinessMethodStates(projectId, names);
-            if (resp != null && resp.get("items") instanceof List<?> rawItems) {
-                List<Map<String, Object>> result = new ArrayList<>();
-                for (Object item : rawItems) {
-                    if (item instanceof Map<?, ?> m) {
-                        result.add((Map<String, Object>) m);
-                    }
+            for (int i = 0; i < distinct.size(); i += 50) {
+                List<String> batch = distinct.subList(i, Math.min(i + 50, distinct.size()));
+                var response = capabilityClient.getBusinessMethodStates(projectId, batch);
+                if (response == null || !(response.get("items") instanceof List<?> rows)) return List.of();
+                for (Object item : rows) {
+                    if (item instanceof Map<?, ?> row && batch.contains(row.get("name")))
+                        result.add((Map<String, Object>) row);
                 }
-                return result;
             }
-        } catch (RuntimeException ignored) {
+            return result;
+        } catch (RuntimeException unavailable) {
+            return List.of();
         }
-        return List.of();
     }
 
-    private List<Map<String, Object>> loadProjectAcceptedTools(long projectId) {
+    private List<McpToolProjection> published(ProjectMeta project) {
+        if (employeeAccessService == null || publicationRepository == null) return List.of();
         try {
-            List<Map<String, Object>> rows = capabilityClient.listProjectTools(projectId);
-            return rows == null ? List.of() : rows;
-        } catch (RuntimeException ignored) {
+            return employeeAccessService.findByProjectCode(project.projectCode())
+                    .filter(access -> access.enabled() && Objects.equals(access.projectId(), project.projectId()))
+                    .flatMap(access -> publicationRepository.findById(access.publicationId()))
+                    .filter(pub -> pub.state() == McpPublicationStatus.PUBLISHED && pub.currentRevisionId() != null)
+                    .flatMap(pub -> publicationRepository.findRevision(pub.id(), pub.currentRevisionId()))
+                    .map(rev -> rev.tools()).orElse(List.of());
+        } catch (RuntimeException unavailable) {
+            return List.of();
         }
-        return List.of();
+    }
+
+    private Map<String,Object> coverage(ProjectMeta project, ObjectNode root) {
+        boolean hasInventory = false;
+        for (JsonNode module : root.path("modules")) {
+            if (module.path("selected").asBoolean() && !module.path("operations").isEmpty()) hasInventory = true;
+        }
+        return ProjectOperationCoverage.inspect(objectMapper, root.path("modules"),
+                hasInventory ? loadProjectAcceptedBusinessMethods(project.projectId(), root) : List.of(),
+                ref -> contractResolver.resolve(McpPublicationItemKind.CAPABILITY, ref),
+                hasInventory ? published(project) : List.of());
     }
 
     private Map<String, Object> buildView(ProjectMeta project,
@@ -1595,6 +1624,7 @@ public class ProjectOnboardingCheckpointService {
         out.put("progressPercent", progressPercent);
         out.put("selectionConfirmed", root.path("selectionConfirmed").asBoolean(false));
         out.put("scopeGuidance", scopeGuidance);
+        out.put("coverage", coverage(project, root));
         out.put("repoContext", root.has("repoContext") ? objectMapper.convertValue(root.get("repoContext"), Map.class) : Map.of());
         out.put("modules", modules);
         out.put("excludedItems", excludedItems);
@@ -1603,7 +1633,7 @@ public class ProjectOnboardingCheckpointService {
         out.put("recentLogs", workLogs.size() <= 4 ? workLogs : workLogs.subList(0, 4));
         out.put("workLogs", workLogs);
         out.put("writeOperations", writeOperations);
-        out.put("resumePrompt", resumePrompt);
+        out.put("resumePrompt", resumePrompt + " 所选模块同步接入所有适用页面动作，核对页面检索和效果审核，按原页面和接口逐项盘点 operations，保留筛选、分页和排序参数。检查 coverage.items，补齐缺口或逐项写明排除原因。");
         out.put("startPrompt", buildStartPrompt(project.projectCode()));
         out.put("openedBy", entity == null ? null : entity.getOpenedBy());
         out.put("openedAt", entity == null ? null : formatTime(entity.getOpenedAt()));
@@ -1831,7 +1861,7 @@ public class ProjectOnboardingCheckpointService {
                     totalModules, totalPages, totalCaps,
                     SMALL_PROJECT_MAX_MODULES, SMALL_PROJECT_MAX_PAGES, SMALL_PROJECT_MAX_CAPABILITIES);
         } else {
-            summary = String.format("大项目（共 %d 个核心模块 · %d 张页面 · %d 个接口）：已先完成全量模块、页面与接口清单扫描；建议首批接入 %d 个核心模块跑通闭环，其余模块暂不生成代码（页面展示为「未接入」），后续可随时分批继续接入。",
+            summary = String.format("大项目（共 %d 个核心模块 · %d 张页面 · %d 个接口）：按源代码核对所选模块的完整操作清单，建议首批接入 %d 个核心模块跑通闭环，其余模块暂不生成代码（页面展示为「未接入」），后续可随时分批继续接入。",
                     totalModules, totalPages, totalCaps, recommendedKeys.size());
         }
 
@@ -1863,7 +1893,9 @@ public class ProjectOnboardingCheckpointService {
     private static String buildStartPrompt(String projectCode) {
         return "帮我把当前仓库接入 ReachAI 项目 " + projectCode
                 + "：先完成 SDK 与前端页面桥底座连接，再扫描全部业务模块、页面路由与后端接口清单并汇报到平台检查点（reachai_onboarding_checkpoint_report）。"
-                + "若项目在 6 模块 / 15 页面 / 30 接口以内则建议全量接入；超过阈值则仅默认预选 2~3 个核心试点模块，其余模块只保留扫描清单不生成注解与页面桥代码。后端暂统一采用 @ReachCapability 外观类。";
+                + "若项目在 6 模块 / 15 页面 / 30 接口以内则建议全量接入；超过阈值则仅默认预选 2~3 个核心试点模块，其余模块只保留扫描清单不生成注解与页面桥代码。"
+                + "所选模块默认完整改造，先从原页面、接口及业务方法建立 modules[].operations 清单，逐项核对筛选、排序、分页、明细与受控写入。"
+                + "所选模块逐页接入完整的安全页面动作，登记 pages[].actions 与 targetAlias，提供字段标题、实施版本、枚举值与中文选项。核对助手页面检索设置，由发布负责人审核动作效果。后端采用 @ReachCapability 外观类。检查 coverage.items，未覆盖项逐项补齐或写明排除理由，再复核员工发布、角色权限与真实查询。";
     }
 
     private static String buildResumePrompt(String projectCode, String stage, List<Map<String, Object>> modules) {
@@ -1885,11 +1917,11 @@ public class ProjectOnboardingCheckpointService {
             return "继续增量接入 ReachAI 项目 " + projectCode
                     + "：请先调用 reachai_onboarding_checkpoint 读取平台最新检查点，仅针对本次新增勾选的待接入模块（"
                     + String.join("、", queuedNames)
-                    + "，status=QUEUED）补齐后端 @ReachCapability 注解与前端 Page Bridge，不要改动已开放（OPENED）的 "
+                    + "，status=QUEUED）补齐后端 @ReachCapability 注解与前端 Page Bridge，保留既有发布，按覆盖缺口增量核对已开放的 "
                     + openedCount + " 个模块，也不要为未勾选的仅扫描模块生成代码；全部编译与 SDK 同步通过后汇报 stage=\"READY_TO_OPEN\"。";
         }
         return "继续接入 ReachAI 项目 " + projectCode
-                + "：请先调用 reachai_onboarding_checkpoint 读取平台已保存的进度与模块选择，仅针对已选中的模块从断点继续完成接入，未勾选的仅扫描模块不要生成代码，也不要重复扫描已完成的模块。";
+                + "：请先调用 reachai_onboarding_checkpoint 读取平台已保存的进度与模块选择，仅针对已选中的模块从断点继续完成接入，未勾选的仅扫描模块不要生成代码，已开放模块仅增量补缺。";
     }
 
     private void appendWorkLog(ObjectNode root, String eventId, LocalDateTime now, String message) {

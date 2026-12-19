@@ -36,6 +36,7 @@ public class RuntimeAgentWorkflowFreshnessController {
         return ResponseEntity.ok(configService.publishLatestWorkflowVersions(
                 agentId,
                 request == null ? null : request.expectedActiveConfigVersionId(),
+                request == null ? null : request.workflowVersions(),
                 request == null ? null : request.publishedBy()));
     }
 

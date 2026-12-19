@@ -7,6 +7,8 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.server.ResponseStatusException;
@@ -75,14 +77,15 @@ class KnowledgeBizIndexGatewayTest {
         }
     }
 
-    @Test
-    void streamsSignedDocumentImportMultipartWithAuthorizationScope() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"contract.pdf", "合同附件-验收说明.pdf"})
+    void streamsSignedDocumentImportMultipartWithAuthorizationScope(String filename) throws Exception {
         AtomicReference<CapturedRequest> captured = new AtomicReference<>();
         HttpServer server = server(captured);
         try {
             KnowledgeBizIndexGateway gateway = gateway(server, 1_048_576);
             MockMultipartFile file = new MockMultipartFile(
-                    "file", "contract.pdf", "application/pdf", "pdf-body".getBytes(StandardCharsets.UTF_8));
+                    "file", filename, "application/pdf", "pdf-body".getBytes(StandardCharsets.UTF_8));
             LinkedHashMap<String, String> fields = new LinkedHashMap<>();
             fields.put("knowledgeBaseCode", "contracts");
             fields.put("workspaceId", "workspace-a");
@@ -101,7 +104,7 @@ class KnowledgeBizIndexGatewayTest {
             String multipart = new String(request.body(), StandardCharsets.UTF_8);
             assertTrue(multipart.contains("name=\"workspaceId\""));
             assertTrue(multipart.contains("workspace-a"));
-            assertTrue(multipart.contains("name=\"file\"; filename=\"contract.pdf\""));
+            assertTrue(multipart.contains("name=\"file\"; filename=\"" + filename + "\""));
             assertTrue(multipart.contains("pdf-body"));
             try (var files = Files.list(temporaryDirectory)) {
                 assertEquals(0, files.count(), "signed document-import temp file must be removed");

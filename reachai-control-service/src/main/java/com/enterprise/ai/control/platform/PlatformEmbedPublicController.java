@@ -100,8 +100,8 @@ public class PlatformEmbedPublicController {
         this.businessSessionRevocation = revocation;
     }
 
-    /** Optional so embed keeps working where the user directory is not wired (tests, slim setups). */
-    @Autowired(required = false)
+    /** The identity directory must be available before a production exchange can issue a token. */
+    @Autowired
     void setBusinessUserSyncService(BusinessUserSyncService businessUserSyncService) {
         this.businessUserSyncService = businessUserSyncService;
     }
@@ -158,6 +158,7 @@ public class PlatformEmbedPublicController {
             timing.stop();
             timing.start("issue");
             String tenantId = attestedTenantId(principal);
+            syncBusinessUser(tenantId, request.projectCode(), principal);
             PlatformEmbedTokenIssueResult token = tokenService.issue(PlatformEmbedTokenIssueCommand.builder()
                     .tenantId(tenantId)
                     .appId(request.projectCode())
@@ -178,8 +179,7 @@ public class PlatformEmbedPublicController {
                             principal.attributes() == null ? Map.of() : principal.attributes()))
                     .build());
             timing.stop();
-            timing.start("identity_sync");
-            syncBusinessUser(tenantId, request.projectCode(), principal);
+            timing.start("session_hint");
             Map<String, String> sessionHint = new LinkedHashMap<>();
             sessionHint.put("appId", request.projectCode());
             sessionHint.put("agentId", request.agentId());
@@ -253,10 +253,10 @@ public class PlatformEmbedPublicController {
         if (tenant == null) {
             return "default";
         }
-        if (!(tenant instanceof String) || !StringUtils.hasText((String) tenant)) {
-            throw new IllegalArgumentException("principal.attributes.tenantId must be a non-empty string");
+        if (!"default".equals(tenant)) {
+            throw new IllegalArgumentException("business identity must be unique within the project");
         }
-        return ((String) tenant).trim();
+        return "default";
     }
 
     private void syncBusinessUser(String tenantId, String projectCode, BusinessPrincipal principal) {
@@ -268,7 +268,11 @@ public class PlatformEmbedPublicController {
                     tenantId, projectCode, principal.externalUserId(), principal.globalUserId(),
                     principal.userName(), principal.roles()));
         } catch (RuntimeException syncFailure) {
-            log.warn("business user sync skipped for project {}: {}", projectCode, syncFailure.getMessage());
+            if (syncFailure instanceof BusinessUserSyncService.BusinessUserDisabledException) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "personnel identity is disabled");
+            }
+            log.warn("business identity sync failed for project {} ({})", projectCode, syncFailure.getClass().getSimpleName());
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "business identity unavailable");
         }
     }
 
@@ -1149,7 +1153,12 @@ public class PlatformEmbedPublicController {
         if (!StringUtils.hasText(authorization) || !authorization.startsWith("Bearer ")) {
             throw new PlatformEmbedTokenException("Authorization Bearer embed token is required");
         }
-        return tokenService.verify(authorization.substring("Bearer ".length()).trim());
+        PlatformEmbedTokenClaims claims = tokenService.verify(authorization.substring("Bearer ".length()).trim());
+        if (businessUserSyncService != null && (!"default".equals(claims.getTenantId())
+                || businessUserSyncService.activeBusinessUserId("default",claims.getProjectCode(),claims.getExternalUserId()).isEmpty())) {
+            throw new PlatformEmbedTokenException("business identity unavailable");
+        }
+        return claims;
     }
 
     private Map<String, Object> verifyWithCapability(String appKey,
@@ -1457,7 +1466,13 @@ public class PlatformEmbedPublicController {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record EmbedChatMessageRequest(@JsonAlias({"content", "text"}) String message, List<String> officeFileIds,
                                           com.fasterxml.jackson.databind.JsonNode managedExecutorRequested,
-                                          com.fasterxml.jackson.databind.JsonNode pageObservation) {
+                                          com.fasterxml.jackson.databind.JsonNode pageObservation,
+                                          com.fasterxml.jackson.databind.JsonNode workspace) {
+        public EmbedChatMessageRequest(String message, List<String> officeFileIds,
+                                       com.fasterxml.jackson.databind.JsonNode managedExecutorRequested,
+                                       com.fasterxml.jackson.databind.JsonNode pageObservation) {
+            this(message, officeFileIds, managedExecutorRequested, pageObservation, null);
+        }
         public EmbedChatMessageRequest(String message, List<String> officeFileIds,
                                        com.fasterxml.jackson.databind.JsonNode managedExecutorRequested) {
             this(message, officeFileIds, managedExecutorRequested, null);
@@ -1496,6 +1511,13 @@ public class PlatformEmbedPublicController {
     }
 
     private static void validateOfficeSelection(EmbedChatMessageRequest request) {
+        var workspace = request.workspace();
+        if (workspace != null && !workspace.isNull()
+                && (!workspace.isObject() || !"document".equals(workspace.path("type").textValue())
+                || !workspace.path("blocks").isArray() || workspace.path("blocks").size() > 2000
+                || workspace.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 768 * 1024)) {
+            throw new IllegalArgumentException("Invalid document workspace");
+        }
         List<String> ids = request.officeFileIds();
         if (ids != null && (ids.size() > 8 || ids.stream().distinct().count() != ids.size()
                 || ids.stream().anyMatch(id -> id == null || !id.matches("[0-9a-f-]{36}")))) {
@@ -1505,6 +1527,10 @@ public class PlatformEmbedPublicController {
 
     private static void attachTurnOptions(EmbedChatMessageRequest request, Map<String, Object> body,
                                               PlatformEmbedTurnLeaseService.TurnAdmission admission) {
+        // Untrusted editor observation. Never merge it with session credentials or the routing context.
+        if (request.workspace() != null && request.workspace().isObject()) {
+            body.put("workspace", request.workspace());
+        }
         var requested = request.managedExecutorRequested();
         if (requested != null && requested.isBoolean() && requested.booleanValue()) {
             body.put("managedExecutorRequested", true);

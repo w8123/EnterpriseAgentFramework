@@ -285,6 +285,116 @@ class CapabilityScanProjectCatalogServiceTest {
     }
 
     @Test
+    void projectBackgroundCanBeSavedTrimmedPreservedAndCleared() {
+        AtomicReference<ScanProjectEntity> inserted = new AtomicReference<>();
+        when(scanProjectMapper.selectOne(any())).thenReturn(null);
+        when(scanProjectMapper.insert(any())).thenAnswer(invocation -> {
+            ScanProjectEntity entity = invocation.getArgument(0);
+            entity.setId(9L);
+            inserted.set(entity);
+            return 1;
+        });
+
+        String markdown = """
+                # 芋道 ERP 订单与仓储系统
+
+                - **核心域**：销售订单（SO）、采购入库（PO）、库存调拨
+                - **鉴权说明**：采用 JWT / OAuth2 Bearer 机制，api_key: header，密码与密钥由平台凭据中心托管
+                - **帮助入口**：[内部手册](https://erp.example.com:8443?contact=ops@example.com)
+                """;
+        ScanProjectEntity created = service.create(new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
+                "Orders", "orders", "REGISTERED", "prod", "订单团队", "PROJECT",
+                "https://api.example.com", "/api", null, null, "https://erp.example.com/",
+                "  \n" + markdown + "  \u3000"));
+
+        assertEquals(markdown.strip(), created.getProjectBackground());
+        assertEquals(markdown.strip(), inserted.get().getProjectBackground());
+
+        when(scanProjectMapper.selectById(9L)).thenReturn(created);
+        // Legacy 10-arg, 11-arg, and explicit null 12-arg requests all preserve existing projectBackground.
+        service.update(9L, new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
+                "Orders", "orders", "REGISTERED", "prod", "订单团队", "PROJECT",
+                "https://api.example.com", "/api", null, null));
+        assertEquals(markdown.strip(), created.getProjectBackground());
+
+        service.update(9L, new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
+                "Orders", "orders", "REGISTERED", "prod", "订单团队", "PROJECT",
+                "https://api.example.com", "/api", null, null, "https://erp.example.com/"));
+        assertEquals(markdown.strip(), created.getProjectBackground());
+
+        service.update(9L, new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
+                "Orders", "orders", "REGISTERED", "prod", "订单团队", "PROJECT",
+                "https://api.example.com", "/api", null, null, "https://erp.example.com/", null));
+        assertEquals(markdown.strip(), created.getProjectBackground());
+        verify(scanProjectMapper, never()).update(any(), any());
+
+        // A mock mapper does not bootstrap the column cache used by lambdaUpdate.
+        var config = new com.baomidou.mybatisplus.core.MybatisConfiguration();
+        config.addMapper(ScanProjectMapper.class);
+        service.update(9L, new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
+                "Orders", "orders", "REGISTERED", "prod", "订单团队", "PROJECT",
+                "https://api.example.com", "/api", null, null, "https://erp.example.com/", "  \n\t\u3000 "));
+        assertNull(created.getProjectBackground());
+        verify(scanProjectMapper).update(org.mockito.ArgumentMatchers.isNull(), any());
+    }
+
+    @Test
+    void validatesProjectBackgroundUtf16LengthBoundary() {
+        when(scanProjectMapper.selectOne(any())).thenReturn(null);
+        when(scanProjectMapper.insert(any())).thenReturn(1);
+
+        String exactBmp = "中".repeat(3000);
+        ScanProjectEntity bmpSaved = service.create(new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
+                "Orders BMP", "orders-bmp", "SCAN", "dev", null, "PRIVATE",
+                "https://api.example.com", "", null, null, null, "  " + exactBmp + "  "));
+        assertEquals(3000, bmpSaved.getProjectBackground().length());
+
+        String exactSurrogatePairs = "\uD83D\uDE00".repeat(1500);
+        assertEquals(3000, exactSurrogatePairs.length());
+        ScanProjectEntity emojiSaved = service.create(new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
+                "Orders Emoji", "orders-emoji", "SCAN", "dev", null, "PRIVATE",
+                "https://api.example.com", "", null, null, null, exactSurrogatePairs));
+        assertEquals(3000, emojiSaved.getProjectBackground().length());
+
+        assertThrows(IllegalArgumentException.class, () -> service.create(
+                new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
+                        "Too Long BMP", "too-long-bmp", "SCAN", "dev", null, "PRIVATE",
+                        "https://api.example.com", "", null, null, null, "中".repeat(3001))));
+        assertThrows(IllegalArgumentException.class, () -> service.create(
+                new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
+                        "Too Long Surrogates", "too-long-emoji", "SCAN", "dev", null, "PRIVATE",
+                        "https://api.example.com", "", null, null, null, "\uD83D\uDE00".repeat(1501))));
+    }
+
+    @Test
+    void rejectsEmbeddedSecretsAndNullCharsInProjectBackground() {
+        List<String> unsafeSamples = List.of(
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...",
+                "调用头 Authorization: Bearer eyJ" + "a".repeat(17) + "." + "b".repeat(15) + "." + "c".repeat(13),
+                "测试令牌 Bearer tok_live_abcdefghijklmnopqrstuvwxyz1234",
+                "模型 Key sk-proj-1234567890abcdefghijklmnop",
+                "项目秘钥 ras_1234567890abcdefghijklmnop",
+                "接入令牌 ren_1234567890abcdefghijklmnop",
+                "AI 编码 Key aic_1234567890abcdefghijklmnop",
+                "X-ReachAI-App-Key: rak_demo_key_123",
+                "带账密地址 https://admin:s3cr3t@erp.example.com/api",
+                "缓存连接 redis://:s3cr3t@10.0.0.5:6379/0",
+                "测试账号 password = P@ssw0rd123",
+                "生产密钥：my_secret_api_key_123",
+                "云凭证 AKIAIOSFODNN7EXAMPLE",
+                "非法空字符\0内容"
+        );
+        for (String sample : unsafeSamples) {
+            assertThrows(IllegalArgumentException.class, () -> service.create(
+                    new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
+                            "Orders", "orders", "REGISTERED", "prod", null, "PRIVATE",
+                            "https://api.example.com", "", null, null, null, sample)),
+                    "expected secret/control rejection for: " + sample);
+        }
+        verify(scanProjectMapper, never()).insert(any());
+    }
+
+    @Test
     void rejectsBlankName() {
         assertThrows(IllegalArgumentException.class,
                 () -> service.create(new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(

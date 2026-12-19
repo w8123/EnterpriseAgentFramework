@@ -37,13 +37,13 @@ public interface McpWriteApprovalRepository {
 
     SearchPage search(SearchQuery query, LocalDateTime now);
 
-    long countPending(LocalDateTime now);
+    long countPending(LocalDateTime now, List<String> projects);
 
     /**
      * @param state PENDING / EXECUTING / SUCCEEDED / FAILED / REJECTED / EXPIRED as people see it
      * @param keyword matches the employee name, account id or tool name
      */
-    record SearchQuery(String projectCode, String state, String keyword, int limit, int offset) {
+    record SearchQuery(List<String> projects, String state, String keyword, int limit, int offset) {
     }
 
     record SearchPage(List<McpWriteApproval> items, long total) {

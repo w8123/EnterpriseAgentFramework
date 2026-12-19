@@ -77,7 +77,6 @@ class ControlAiCodingAgentAuthoringServiceTest {
         assertEquals("AGENT_DRAFT_CONFLICT", stale.toBody().get("code"));
         org.mockito.Mockito.verify(fixture.drafts, never()).save(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
                 org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), anyMap());
-        verify(fixture.runtimeClient, never()).saveAgentConfigDraft(eq("agent-1"), anyMap());
     }
 
     @Test void preservesTheSubmittedRevisionWhenAnotherWriterWinsAfterContextRead() {
@@ -92,7 +91,6 @@ class ControlAiCodingAgentAuthoringServiceTest {
         org.mockito.Mockito.verify(fixture.drafts, org.mockito.Mockito.times(1)).context(7L, "orders", "agent-1");
         org.mockito.Mockito.verify(fixture.drafts, org.mockito.Mockito.times(1)).save(7L, "orders", "agent-1", REVISION, Map.of("systemPrompt", "edit"));
         org.mockito.Mockito.verifyNoMoreInteractions(fixture.drafts);
-        verify(fixture.runtimeClient, never()).saveAgentConfigDraft(eq("agent-1"), anyMap());
     }
 
     @Test void publishesOnlyCurrentReviewedDraftAndNeverAnOlderVersion() {
@@ -124,7 +122,6 @@ class ControlAiCodingAgentAuthoringServiceTest {
         assertEquals("b".repeat(64), result.get("baseRevision"));
         org.mockito.Mockito.verify(fixture.drafts, never()).publish(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
                 org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
-        verify(fixture.runtimeClient, never()).saveAgentConfigDraft(eq("agent-1"), anyMap());
     }
 
     @Test void projectPublicationStillRejectsRemoteBindingsBeforeAnyWrite() {
@@ -177,13 +174,11 @@ class ControlAiCodingAgentAuthoringServiceTest {
         assertEquals("PROJECT", identity.getValue().get("visibility"));
         ArgumentCaptor<Map<String, Object>> config = ArgumentCaptor.forClass(Map.class);
         verify(fixture.drafts).save(eq(7L), eq("orders"), eq("agent-1"), eq(REVISION), config.capture());
-        assertEquals("AGENTSCOPE", config.getValue().get("runtimeType"));
+        assertFalse(config.getValue().containsKey("runtimeType"));
         assertEquals("model-1", config.getValue().get("modelInstanceId"));
         assertEquals(List.of(), config.getValue().get("skills"));
         verify(fixture.drafts).publish(7L, "orders", "agent-1", "b".repeat(64), 21L);
         assertEquals("c".repeat(64), result.get("baseRevision"));
-        verify(fixture.runtimeClient, never()).saveAgentConfigDraft(eq("agent-1"), anyMap());
-        verify(fixture.runtimeClient, never()).publishAgentConfigVersion(eq("agent-1"), eq(21L), anyMap());
     }
 
     @Test
@@ -249,7 +244,6 @@ class ControlAiCodingAgentAuthoringServiceTest {
 
         assertEquals(HttpStatus.CONFLICT, failure.status());
         assertEquals("AGENT_DRAFT_CONFLICT", failure.toBody().get("code"));
-        verify(fixture.runtimeClient, never()).saveAgentConfigDraft(eq("agent-1"), anyMap());
     }
 
     @Test
@@ -301,7 +295,6 @@ class ControlAiCodingAgentAuthoringServiceTest {
 
         assertEquals(HttpStatus.FORBIDDEN, failure.status());
         assertEquals("SKILL_ACCESS_DENIED", failure.toBody().get("code"));
-        verify(fixture.runtimeClient, never()).saveAgentConfigDraft(eq("agent-1"), anyMap());
     }
 
     @Test

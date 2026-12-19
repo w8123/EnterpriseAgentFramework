@@ -55,12 +55,6 @@ public class RuntimeAgentDraftEditController {
         return configs.copyEditableDraft(command);
     }
 
-    @PostMapping("/internal/runtime/agent-config-drafts/publish")
-    public AgentDraftEditView publish(HttpServletRequest request, @RequestBody AgentDraftVersionCommand command) {
-        VerifiedInternalServiceAuth actor = requireAttestedActor(request, command.projectCode());
-        return configs.publishEditableDraft(command, "platform-user:" + actor.identityUserId());
-    }
-
     @PostMapping("/internal/runtime/agent-config-drafts/publication-context")
     public AgentDraftPublicationView publicationContext(HttpServletRequest request, @RequestBody AgentDraftVersionCommand command) {
         requireAttestedActor(request, command == null ? null : command.projectCode());

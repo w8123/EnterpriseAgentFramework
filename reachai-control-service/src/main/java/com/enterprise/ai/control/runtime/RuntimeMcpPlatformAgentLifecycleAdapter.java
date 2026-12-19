@@ -12,7 +12,7 @@ import java.util.Map;
 @Component
 @RequiredArgsConstructor
 final class RuntimeMcpPlatformAgentLifecycleAdapter implements McpPlatformAgentLifecyclePort {
-    private final ControlRuntimePublicController runtime;
+    private final AgentAuthoringService runtime;
     private final PlatformDelegatedRequestScope scope;
 
     @Override

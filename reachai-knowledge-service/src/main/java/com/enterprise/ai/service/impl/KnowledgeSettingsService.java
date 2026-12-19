@@ -214,6 +214,14 @@ public class KnowledgeSettingsService {
                 && (after.get("rerankModelInstanceId") == null || after.get("rerankModelInstanceId").toString().isBlank())) {
             throw invalid();
         }
+        if ((changes.containsKey("vectorWeight") || changes.containsKey("keywordWeight")
+                || changes.containsKey("searchMode")) && "hybrid".equals(after.get("searchMode"))) {
+            double vector = after.get("vectorWeight") instanceof Number n ? n.doubleValue() : 0.7;
+            double keyword = after.get("keywordWeight") instanceof Number n ? n.doubleValue() : 0.3;
+            if (vector + keyword <= 0) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "混合检索至少需要一路非零权重");
+            }
+        }
         int chunkSize = ((Number) after.get("chunkSize")).intValue();
         int chunkOverlap = ((Number) after.get("chunkOverlap")).intValue();
         if (chunkOverlap >= chunkSize) {

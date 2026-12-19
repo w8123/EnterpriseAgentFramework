@@ -61,6 +61,12 @@ class SupervisorProjectCapabilityToolboxTest {
         when(client.call(any())).thenReturn(new CallResult(true, false, Map.of("total", 2), null, null, null, null));
         var session = toolbox.openEvaluation(config("PROJECT_CAPABILITIES"), "yudao-erp", "1", "eval-01", host);
         assertTrue(session.evaluationReadOnly());
+        assertEquals("", session.prompt(java.util.Set.of()));
+        String discovery = session.prompt(java.util.Set.of(SupervisorProjectCapabilityToolbox.SEARCH_TOOL));
+        assertTrue(discovery.contains("discovery only"));
+        assertFalse(discovery.contains(SupervisorProjectCapabilityToolbox.CALL_TOOL));
+        assertTrue(session.prompt(java.util.Set.of(SupervisorProjectCapabilityToolbox.SEARCH_TOOL,
+                SupervisorProjectCapabilityToolbox.CALL_TOOL)).contains("only for READ"));
 
         session.invoke(SupervisorProjectCapabilityToolbox.SEARCH_TOOL, Map.of("query", "订单"));
         ToolResultBlock write = session.invoke(SupervisorProjectCapabilityToolbox.CALL_TOOL,
@@ -217,6 +223,93 @@ class SupervisorProjectCapabilityToolboxTest {
         assertTrue(TrustedPageDraftIntent.explicitPageRequest("打开库存页面", "库存", "物料", true));
         for (String message : List.of("不要打开库存", "如何打开库存", "查询库存", "打开其他页面"))
             assertFalse(TrustedPageDraftIntent.explicitPageRequest(message, "库存", "物料", true));
+    }
+
+    private RuntimeAgentConfigSnapshot scoped(int threshold) {
+        return RuntimeAgentConfigSnapshot.builder().toolCatalogMode("PROJECT_CAPABILITIES").configJson("""
+                {"businessDiscovery":{"scope":{"projectCode":"yudao-erp","mode":"CUSTOM",
+                "include":["CAPABILITY:yudao-erp:orders"]},"strategy":"AUTO","threshold":%d}}
+                """.formatted(threshold)).build();
+    }
+
+    @Test void smallAuthorizedCatalogCanCallWithoutSearchAndRejectsInventedNames() {
+        var session = toolbox.open(scoped(1), employee, false, host);
+        when(client.search(any())).thenReturn(new SearchResult(true, null, 1, List.of(Map.of(
+                "name", "orders", "description", "查询订单", "riskLevel", "READ", "revision", "100",
+                "inputSchema", Map.of("type", "object")))));
+        session.prepare(name -> true);
+        assertEquals("FULL", session.loadingDecision());
+        assertEquals(1, session.tools().size());
+        assertTrue(session.tools().get(0).getDescription().contains("查询订单"));
+        assertFalse(session.prompt(java.util.Set.of("call_business_capability")).contains("find_business_capabilities"));
+        session.invoke("call_business_capability", Map.of("name", "notAllowed"));
+        verify(client, times(0)).call(any());
+        when(client.call(any())).thenReturn(new CallResult(true, false, Map.of(), null, null, null, null));
+        session.invoke("call_business_capability", Map.of("name", "orders"));
+        var request = ArgumentCaptor.forClass(CallRequest.class);
+        verify(client).call(request.capture());
+        assertEquals("100", request.getValue().revision());
+        assertEquals("CUSTOM", request.getValue().scope().mode());
+        assertEquals(0, session.searchCount());
+    }
+
+    @Test void fallsBackWithoutPartialDescriptionsOrBypassingMiddleware() {
+        var session = toolbox.open(scoped(1), employee, false, host);
+        session.prepare(name -> !name.startsWith("find_"));
+        verify(client, times(0)).search(any());
+        when(client.search(any())).thenReturn(new SearchResult(true, null, 2, List.of()),
+                new SearchResult(true, null, 1, List.of(Map.of("name", "huge", "description", "大".repeat(7000)))));
+        session.prepare(name -> true);
+        assertEquals("THRESHOLD", session.loadingDecision());
+        assertEquals(2, session.tools().size());
+        session.prepare(name -> true);
+        assertEquals("BUDGET", session.loadingDecision());
+        assertEquals(0, session.loadedCount());
+        assertEquals(0, session.searchCount());
+    }
+
+    @Test void countIncludesInterfaceAndPageCandidatesTogetherAndFallbackDoesNotTrustGuessedNames() {
+        var pages = mock(RuntimeAssistantPageClient.class);
+        toolbox.setPageClient(pages);
+        var cfg = RuntimeAgentConfigSnapshot.builder().toolCatalogMode("PROJECT_CAPABILITIES").configJson("""
+                {"businessDiscovery":{"interfaces":true,"pages":true,"strategy":"AUTO","threshold":1}}
+                """).build();
+        var session = toolbox.open(cfg, employee, false, host);
+        session.bindPages("s", "agent", List.of(), "打开库存页面", "t");
+        when(client.search(any())).thenReturn(new SearchResult(true, null, 1, List.of(Map.of(
+                "name", "stock", "riskLevel", "READ", "revision", "100"))));
+        when(pages.search(any())).thenReturn(List.of(new Candidate(new Pin("stock", "read", 1L, 2, "hash"),
+                "库存", "查询", "库存", "PAGE_READ", Map.of(), null)));
+        session.prepare(name -> true);
+        assertEquals("THRESHOLD", session.loadingDecision());
+        assertEquals(0, session.loadedCount());
+        session.invoke("call_business_capability", Map.of("name", "stock"));
+        verify(client, times(0)).call(any());
+        session.invoke("find_business_capabilities", Map.of("query", "库存"));
+        when(client.call(any())).thenReturn(new CallResult(true, false, Map.of(), null, null, null, null));
+        session.invoke("call_business_capability", Map.of("name", "stock"));
+        verify(client).call(any());
+    }
+
+    @Test void fullPageCatalogUsesOnlyThisTurnsReviewedReferences() throws Exception {
+        var pages = mock(RuntimeAssistantPageClient.class);
+        toolbox.setPageClient(pages);
+        var cfg = RuntimeAgentConfigSnapshot.builder().toolCatalogMode("PROJECT_CAPABILITIES").configJson("""
+                {"businessDiscovery":{"interfaces":false,"pages":true,"strategy":"FULL"}}
+                """).build();
+        var session = toolbox.open(cfg, employee, false, host);
+        session.bindPages("s", "agent", List.of(), "打开库存页面", "t");
+        var pin = new Pin("stock", "read", 1L, 2, "hash");
+        when(pages.search(any())).thenReturn(List.of(new Candidate(pin, "库存", "查询", "库存", "PAGE_READ", Map.of(), null)));
+        session.prepare(name -> true);
+        assertEquals("navigate_to_page", session.tools().get(0).getName());
+        String description = session.tools().get(0).getDescription();
+        assertFalse(description.contains("hash"));
+        String ref = new ObjectMapper().readTree(description.substring(description.indexOf('['))).get(0).get("ref").asText();
+        when(pages.call(any())).thenReturn(new Result(true, "PAGE_BRIDGE_COMPLETED", Map.of()));
+        session.invoke("navigate_to_page", Map.of("ref", ref));
+        session.invoke("navigate_to_page", Map.of("ref", ref));
+        verify(pages).call(any());
     }
 
     private static RuntimeAgentConfigSnapshot config(String mode) {

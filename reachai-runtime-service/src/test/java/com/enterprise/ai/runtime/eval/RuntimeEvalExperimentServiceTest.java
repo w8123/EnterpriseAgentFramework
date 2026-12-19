@@ -190,20 +190,19 @@ class RuntimeEvalExperimentServiceTest {
             String fingerprint) {
         RuntimeAgentExecutionView agent = new RuntimeAgentExecutionView(
                 "agent-1", 7L, "orders", "orders-agent", "Orders Agent", "query orders",
-                "PROJECT", "[\"orders:user\"]", true, 100L, null, null);
+                "PROJECT", "[\"orders:user\"]", true, 100L, null, null, "STUDIO");
         RuntimeAgentConfigSnapshot config = RuntimeAgentConfigSnapshot.builder()
                 .id(configVersionId)
                 .agentId("agent-1")
                 .versionNo(configVersionId.intValue())
                 .status(status)
-                .runtimeType("AGENTSCOPE")
                 .policyProfile("STANDARD")
                 .toolCatalogMode("ALLOW_LIST")
                 .configJson("{}")
                 .build();
         RuntimeAgentExecutionContext context = new RuntimeAgentExecutionContext(
                 agent, config, List.of(), List.of(), List.of(), List.of(),
-                new RuntimeAgentExecutionContext.ResolveTimings(0, 0, 0, 0, 0));
+                new RuntimeAgentExecutionContext.ResolveTimings(0, 0, 0, 0L, 0L, 0, 0));
         RuntimeEvalTargetSnapshotEntity snapshot = new RuntimeEvalTargetSnapshotEntity();
         snapshot.setId(snapshotId);
         snapshot.setTenantId("default");

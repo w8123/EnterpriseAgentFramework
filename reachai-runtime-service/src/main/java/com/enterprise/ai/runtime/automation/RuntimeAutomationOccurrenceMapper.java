@@ -2,6 +2,7 @@ package com.enterprise.ai.runtime.automation;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -11,6 +12,11 @@ import java.util.List;
 
 @Mapper
 public interface RuntimeAutomationOccurrenceMapper extends BaseMapper<RuntimeAutomationOccurrenceEntity> {
+
+    // Match the database clock used for markRunning, complete and retry eligibility.
+    @Select("SELECT UTC_TIMESTAMP(6)")
+    @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
+    LocalDateTime databaseUtcNow();
 
     @Select("SELECT * FROM runtime_automation_occurrence WHERE id = #{id} FOR UPDATE")
     RuntimeAutomationOccurrenceEntity lockById(@Param("id") Long id);
@@ -24,11 +30,12 @@ public interface RuntimeAutomationOccurrenceMapper extends BaseMapper<RuntimeAut
 
     @Update("""
             UPDATE runtime_automation_occurrence
-            SET status = #{nextStatus}, available_at = UTC_TIMESTAMP(6),
+            SET replay_safe = CASE WHEN status = 'LEASED' THEN 1 ELSE 0 END,
+                status = #{nextStatus}, available_at = UTC_TIMESTAMP(6),
                 lease_owner = NULL, lease_token = NULL, leased_until = NULL,
                 last_error_code = 'AUTOMATION_LEASE_EXPIRED',
                 last_error_message = 'Execution lease expired before a terminal result',
-                completed_at = CASE WHEN #{nextStatus} IN ('DEAD', 'CANCELLED') THEN UTC_TIMESTAMP(6) ELSE NULL END,
+                completed_at = CASE WHEN #{nextStatus} IN ('DEAD', 'CANCELLED', 'REVIEW') THEN UTC_TIMESTAMP(6) ELSE NULL END,
                 updated_at = UTC_TIMESTAMP(6)
             WHERE id = #{id} AND status IN ('LEASED', 'RUNNING') AND lease_token = #{leaseToken}
               AND leased_until < UTC_TIMESTAMP(6)
@@ -51,8 +58,8 @@ public interface RuntimeAutomationOccurrenceMapper extends BaseMapper<RuntimeAut
             WHERE a.status <> 'ARCHIVED'
               AND o.attempt_count < o.max_attempts
               AND (
-                (o.status IN ('PENDING', 'RETRY') AND o.available_at <= UTC_TIMESTAMP(6))
-                OR (o.status IN ('LEASED', 'RUNNING') AND o.leased_until < UTC_TIMESTAMP(6))
+                ((o.status = 'PENDING' OR (o.status = 'RETRY' AND o.replay_safe = 1)) AND o.available_at <= UTC_TIMESTAMP(6))
+                OR (o.status = 'LEASED' AND o.leased_until < UTC_TIMESTAMP(6))
               )
               AND (
                 v.concurrency_policy <> 'QUEUE'
@@ -87,8 +94,8 @@ public interface RuntimeAutomationOccurrenceMapper extends BaseMapper<RuntimeAut
             WHERE id = #{id}
               AND attempt_count < max_attempts
               AND (
-                (status IN ('PENDING', 'RETRY') AND available_at <= UTC_TIMESTAMP(6))
-                OR (status IN ('LEASED', 'RUNNING') AND leased_until < UTC_TIMESTAMP(6))
+                ((status = 'PENDING' OR (status = 'RETRY' AND replay_safe = 1)) AND available_at <= UTC_TIMESTAMP(6))
+                OR (status = 'LEASED' AND leased_until < UTC_TIMESTAMP(6))
               )
             """)
     int claim(@Param("id") Long id,
@@ -138,7 +145,7 @@ public interface RuntimeAutomationOccurrenceMapper extends BaseMapper<RuntimeAut
             SET status = #{nextStatus}, available_at = #{availableAt},
                 lease_owner = NULL, lease_token = NULL, leased_until = NULL,
                 last_error_code = #{errorCode}, last_error_message = #{errorMessage},
-                completed_at = CASE WHEN #{nextStatus} IN ('FAILED', 'DEAD', 'CANCELLED', 'SKIPPED')
+                completed_at = CASE WHEN #{nextStatus} IN ('FAILED', 'DEAD', 'CANCELLED', 'SKIPPED', 'REVIEW')
                                     THEN UTC_TIMESTAMP(6) ELSE NULL END,
                 updated_at = UTC_TIMESTAMP(6)
             WHERE id = #{id} AND status IN ('LEASED', 'RUNNING') AND lease_token = #{leaseToken}
@@ -184,7 +191,7 @@ public interface RuntimeAutomationOccurrenceMapper extends BaseMapper<RuntimeAut
                 last_error_code = 'AUTOMATION_LEASE_EXHAUSTED',
                 last_error_message = 'Execution lease expired after the final allowed attempt',
                 completed_at = UTC_TIMESTAMP(6), updated_at = UTC_TIMESTAMP(6)
-            WHERE status IN ('LEASED', 'RUNNING') AND leased_until < UTC_TIMESTAMP(6)
+            WHERE status = 'LEASED' AND leased_until < UTC_TIMESTAMP(6)
               AND attempt_count >= max_attempts
             """)
     int markExpiredExhausted();

@@ -14,6 +14,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingClient;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -220,7 +221,7 @@ class PlatformIdentityControllerTest {
                         List.of(new PlatformIdentityController.PlatformUserRoleGrantCommand(3L, "GLOBAL", "*")));
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
-        verify(fixture.userRoleMapper).delete(any());
+        verify(fixture.userRoleMapper, never()).delete(any());
         verify(fixture.userRoleMapper).insert(any());
         verify(fixture.authAuditService).record(
                 any(),
@@ -248,7 +249,7 @@ class PlatformIdentityControllerTest {
         when(fixture.userMapper.selectById(7L)).thenReturn(user);
         when(fixture.roleMapper.selectBatchIds(any())).thenReturn(List.of(designerRole));
         when(fixture.roleMapper.selectOne(any())).thenReturn(adminRole);
-        when(fixture.userRoleMapper.selectGlobalRoleGrantsForUpdate(3L))
+        when(fixture.userRoleMapper.selectActiveGlobalPlatformAdministratorGrantsForUpdate())
                 .thenReturn(List.of(userRole(8L, 3L, "GLOBAL", "*")));
         when(fixture.userMapper.selectBatchIds(any())).thenReturn(List.of(otherAdmin));
         when(fixture.userRoleMapper.selectList(any())).thenReturn(List.of());
@@ -274,7 +275,7 @@ class PlatformIdentityControllerTest {
         PlatformRoleEntity adminRole = role(3L, "PLATFORM_ADMIN");
         when(fixture.userMapper.selectById(7L)).thenReturn(user);
         when(fixture.roleMapper.selectOne(any())).thenReturn(adminRole);
-        when(fixture.userRoleMapper.selectGlobalRoleGrantsForUpdate(3L))
+        when(fixture.userRoleMapper.selectActiveGlobalPlatformAdministratorGrantsForUpdate())
                 .thenReturn(List.of(userRole(7L, 3L, "GLOBAL", "*")));
 
         ResponseStatusException error = assertThrows(
@@ -336,6 +337,13 @@ class PlatformIdentityControllerTest {
         when(consoleAuthAvailability.current()).thenReturn(new PlatformConsoleAuthAvailability.Availability(
                 localEnabled,
                 localEnabled ? "PLATFORM_AUTH_CONFIGURED" : PlatformConsoleAuthAvailability.NOT_CONFIGURED));
+        var projects = mock(CapabilityProjectOnboardingClient.class);
+        when(projects.getProjectByCode(any())).thenAnswer(call -> java.util.Map.of("projectCode", call.getArgument(0, String.class)));
+        var accounts = new PlatformAccountRoleController(userMapper,roleMapper,userRoleMapper,
+                mock(PlatformPermissionMapper.class),mock(PlatformRolePermissionMapper.class),sessionMapper,
+                mock(PlatformAiConnectionService.class),mock(PlatformAuthAuditEventMapper.class),
+                new PlatformRequestAuthorization(authorizationService),authAuditService,passwordEncoder,projects,
+                authProviderMapper,mock(PersonnelDirectory.class));
         PlatformIdentityController controller = new PlatformIdentityController(
                 userMapper,
                 roleMapper,
@@ -349,7 +357,7 @@ class PlatformIdentityControllerTest {
                 authAuditService,
                 new PlatformSessionTokenCodec(),
                 new PlatformSessionCookieService(properties),
-                passwordEncoder);
+                passwordEncoder, accounts);
         return new Fixture(
                 controller,
                 userMapper,

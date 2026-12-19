@@ -44,4 +44,6 @@ public class RuntimeAutomationVersionEntity {
     private String fingerprintSha256;
     private String createdBy;
     private LocalDateTime createdAt;
+    private String runAsUserId;
+    private Boolean requireEmployee;
 }

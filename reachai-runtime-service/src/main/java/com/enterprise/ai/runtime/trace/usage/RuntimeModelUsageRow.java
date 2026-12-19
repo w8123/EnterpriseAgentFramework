@@ -8,6 +8,8 @@ import java.time.LocalDate;
 @Data
 public class RuntimeModelUsageRow {
     private LocalDate day;
+    private String tenantId;
+    private String globalUserId;
     private String appId;
     private String externalUserId;
     private String userId;
@@ -18,4 +20,6 @@ public class RuntimeModelUsageRow {
     private Long inputTokens;
     private Long outputTokens;
     private Long runs;
+    private Long dayRuns;
+    private Long modelRuns;
 }

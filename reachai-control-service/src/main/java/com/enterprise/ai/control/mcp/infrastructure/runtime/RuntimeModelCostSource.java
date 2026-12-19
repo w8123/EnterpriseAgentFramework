@@ -3,6 +3,7 @@ package com.enterprise.ai.control.mcp.infrastructure.runtime;
 import com.enterprise.ai.control.client.model.ControlModelCatalogClient;
 import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
 import com.enterprise.ai.control.mcp.application.usage.ModelCostSource;
+import com.enterprise.ai.control.mcp.application.usage.UsageWindow;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 
@@ -27,21 +28,23 @@ public class RuntimeModelCostSource implements ModelCostSource {
     }
 
     @Override
-    public List<TokenRow> tokens(String projectCode, int days) {
+    public List<TokenRow> tokens(String projectCode, int days, long asOf) {
         ResponseEntity<List<Map<String, Object>>> response = runtimeClient.runOpsModelTokens(
-                signer.headers("/internal/runtime/usage/model-tokens"), projectCode, days);
+                signer.headers("/internal/runtime/usage/model-tokens"), asOf, projectCode, days);
         if (response == null || !response.getStatusCode().is2xxSuccessful()) {
             throw new IllegalStateException("runtime model tokens returned "
                     + (response == null ? "nothing" : response.getStatusCode()));
         }
         List<Map<String, Object>> body = response.getBody();
-        if (body == null) {
-            return List.of();
+        if (body == null || body.stream().anyMatch(row -> !row.containsKey("dayRuns"))) {
+            throw new IllegalStateException("incompatible usage response");
         }
         return body.stream().map(row -> new TokenRow(day(row.get("day")), text(row.get("appId")),
                 text(row.get("externalUserId")), text(row.get("userId")), text(row.get("projectCode")),
                 text(row.get("entryType")), text(row.get("modelInstanceId")), number(row.get("calls")),
-                number(row.get("inputTokens")), number(row.get("outputTokens")), number(row.get("runs")))).toList();
+                number(row.get("inputTokens")), number(row.get("outputTokens")), number(row.get("runs")),
+                text(row.get("tenantId")), text(row.get("globalUserId")), number(row.get("dayRuns")),
+                number(row.get("modelRuns")))).toList();
     }
 
     @Override
@@ -103,4 +106,15 @@ public class RuntimeModelCostSource implements ModelCostSource {
             return null;
         }
     }
+
+    @Override
+    public List<Map<String, Object>> decisionRoutes(UsageWindow window) {
+        var response = runtimeClient.runOpsDecisionRoutes(signer.headers("/internal/runtime/usage/decision-routes"),
+                window.project(), window.days(), window.asOf());
+        if (response == null || !response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
+            throw new IllegalStateException("runtime decision routes unavailable");
+        }
+        return response.getBody();
+    }
+
 }

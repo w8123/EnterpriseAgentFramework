@@ -870,6 +870,7 @@ CREATE TABLE IF NOT EXISTS `capability_scan_project` (
     `base_url`      VARCHAR(256) NOT NULL                COMMENT '项目域名',
     `business_page_url` VARCHAR(2048) DEFAULT NULL       COMMENT '业务系统浏览器页面地址',
     `context_path`  VARCHAR(128) NOT NULL DEFAULT ''     COMMENT '公共路径前缀',
+    `project_background` TEXT        DEFAULT NULL         COMMENT '业务系统项目背景说明（纯文本或 Markdown，不含凭据）',
     `spec_file`     VARCHAR(256) DEFAULT NULL            COMMENT '上传的 OpenAPI 文档文件名（仅作来源标签）',
     `openapi_document` MEDIUMTEXT DEFAULT NULL          COMMENT '上传的 OpenAPI 文档内容；平台不读取服务器本地文件',
     `openapi_document_sha256` CHAR(64) DEFAULT NULL     COMMENT 'OpenAPI 文档内容 SHA-256',
@@ -890,6 +891,7 @@ CREATE TABLE IF NOT EXISTS `capability_scan_project` (
 
 -- 已存在、且建表时尚无鉴权列的旧库：由下列调用补齐；新库建表已含四列，此处为幂等 no-op
 CALL add_col_if_absent('capability_scan_project', 'business_page_url', 'VARCHAR(2048) DEFAULT NULL COMMENT ''业务系统浏览器页面地址'' AFTER `base_url`');
+CALL add_col_if_absent('capability_scan_project', 'project_background', 'TEXT DEFAULT NULL COMMENT ''业务系统项目背景说明（纯文本或 Markdown，不含凭据）'' AFTER `context_path`');
 CALL add_col_if_absent('capability_scan_project', 'auth_type',          'VARCHAR(32) NOT NULL DEFAULT ''none'' COMMENT ''鉴权: none / api_key'' AFTER `error_message`');
 CALL add_col_if_absent('capability_scan_project', 'auth_api_key_in',    'VARCHAR(16) DEFAULT NULL COMMENT ''api_key 时: header / query'' AFTER `auth_type`');
 CALL add_col_if_absent('capability_scan_project', 'auth_api_key_name',  'VARCHAR(128) DEFAULT NULL COMMENT ''API Key 参数名'' AFTER `auth_api_key_in`');
@@ -1031,6 +1033,62 @@ CALL add_idx_if_absent('capability_tool_definition', 'idx_tool_project_asset_typ
 -- ============================================================================
 -- 五、Runtime 根运行事实与执行子事件
 -- ============================================================================
+
+-- 当前归属 reachai-document-service
+CREATE TABLE IF NOT EXISTS)
+-- Owning service:
+--   - reachai-document-service:
+--       document_internal_auth_nonce
+--       document_workspace_doc
+--       document_workspace_version
+-- Impact: Pure additive tables; does not alter existing tables or business data.
+-- Execution order: Apply before starting or upgrading reachai-document-service.
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS `document_internal_auth_nonce` (
+  `nonce` VARCHAR(128) NOT NULL COMMENT '调用 Document 服务的内部签名防重放随机串',
+  `caller` VARCHAR(96) NOT NULL COMMENT '调用方服务标识（如 reachai-control-service）',
+  `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '首次消费时间（UTC）',
+  PRIMARY KEY (`nonce`),
+  KEY `idx_document_internal_auth_nonce_created` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Document 服务内部签名防重放表';
+
+CREATE TABLE IF NOT EXISTS `document_workspace_doc` (
+  `id` VARCHAR(64) NOT NULL COMMENT '文档稳定唯一标识（UUID）',
+  `tenant_id` VARCHAR(96) NOT NULL COMMENT '已验证租户标识',
+  `identity_source` VARCHAR(32) NOT NULL COMMENT '已验证身份来源（PLATFORM / EMBED_SESSION）',
+  `user_id` VARCHAR(128) NOT NULL COMMENT '已验证用户标识',
+  `project_code` VARCHAR(96) NOT NULL COMMENT '受控项目编码（平台固定 _personal，嵌入取自已验证会话项目）',
+  `scope_hash` CHAR(64) NOT NULL COMMENT '隔离四元组（tenant_id, identity_source, user_id, project_code）大小写敏感 SHA-256',
+  `external_ref` VARCHAR(512) DEFAULT NULL COMMENT '可选的同人同项目业务文件稳定标识',
+  `external_ref_hash` CHAR(64) NOT NULL COMMENT 'external_ref 非空时为 ref:<external_ref> 的 SHA-256，为空时为 doc:<id> 的 SHA-256',
+  `title` VARCHAR(255) NOT NULL COMMENT '当前版本文档标题',
+  `current_revision` INT NOT NULL COMMENT '当前乐观锁版本号（从 1 单调递增）',
+  `label` VARCHAR(128) DEFAULT NULL COMMENT '当前版本可选标签',
+  `content_json` LONGTEXT NOT NULL COMMENT '当前版本有界结构化文档 JSON（上限 12 MiB）',
+  `content_bytes` INT NOT NULL COMMENT 'content_json 的 UTF-8 字节长度',
+  `content_sha256` CHAR(64) NOT NULL COMMENT 'content_json 的 SHA-256 摘要',
+  `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间（UTC）',
+  `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '最新版本更新时间（UTC）',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_document_workspace_doc_ext_ref` (`scope_hash`, `external_ref_hash`),
+  KEY `idx_document_workspace_doc_list` (`scope_hash`, `updated_at`, `current_revision`, `id`),
+  KEY `idx_document_workspace_doc_owner` (`tenant_id`, `identity_source`, `user_id`, `project_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Document 工作区文档当前投影与乐观锁主表';
+
+CREATE TABLE IF NOT EXISTS `document_workspace_version` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '版本记录自增主键',
+  `doc_id` VARCHAR(64) NOT NULL COMMENT '所属文档 ID（关联 document_workspace_doc.id）',
+  `revision` INT NOT NULL COMMENT '不可变版本号（从 1 开始连续递增）',
+  `title` VARCHAR(255) NOT NULL COMMENT '该版本文档标题快照',
+  `label` VARCHAR(128) DEFAULT NULL COMMENT '该版本可选标签快照',
+  `content_json` LONGTEXT NOT NULL COMMENT '该版本有界结构化文档 JSON 快照（上限 12 MiB）',
+  `content_bytes` INT NOT NULL COMMENT 'content_json 的 UTF-8 字节长度',
+  `content_sha256` CHAR(64) NOT NULL COMMENT 'content_json 的 SHA-256 摘要',
+  `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '该版本创建时间（UTC）',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_document_workspace_ver_doc_rev` (`doc_id`, `revision`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Document 工作区文档不可变历史版本表';
 
 CREATE TABLE IF NOT EXISTS `runtime_internal_auth_nonce` (
     `nonce`      VARCHAR(128) NOT NULL                COMMENT 'Control→Runtime HMAC nonce',
@@ -1449,7 +1507,6 @@ CREATE TABLE IF NOT EXISTS `runtime_agent_config_version` (
     `agent_id`              VARCHAR(32)  NOT NULL COMMENT '关联 runtime_agent.id',
     `version_no`            INT          NOT NULL COMMENT 'Agent 内递增配置版本号',
     `status`                VARCHAR(16)  NOT NULL DEFAULT 'DRAFT' COMMENT 'DRAFT / ACTIVE / ARCHIVED',
-    `runtime_type`          VARCHAR(32)  NOT NULL DEFAULT 'AGENTSCOPE' COMMENT 'Supervisor Runtime 类型',
     `system_prompt`         MEDIUMTEXT   DEFAULT NULL,
     `model_instance_id`     VARCHAR(64)  DEFAULT NULL,
     `max_plan_steps`        INT          NOT NULL DEFAULT 6,
@@ -1464,7 +1521,7 @@ CREATE TABLE IF NOT EXISTS `runtime_agent_config_version` (
     `session_memory_enabled` TINYINT(1)  NOT NULL DEFAULT 1 COMMENT '会话记忆：同一对话的多轮上下文是否持久化',
     `session_memory_window` INT          NOT NULL DEFAULT 40 COMMENT '会话记忆窗口：保留最近 N 条消息（4-100）',
     `personal_memory_read`  TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否读取用户的个人长期记忆',
-    `personal_memory_write` VARCHAR(32)  NOT NULL DEFAULT 'OFF' COMMENT '个人长期记忆写入：OFF / EXPLICIT / EXPLICIT_AND_CANDIDATE',
+    `personal_memory_write` VARCHAR(32)  NOT NULL DEFAULT 'OFF' COMMENT '个人长期记忆写入：OFF / EXPLICIT',
     `config_json`           MEDIUMTEXT   DEFAULT NULL COMMENT '扩展配置；不得替代上方稳定字段',
     `published_by`          VARCHAR(64)  DEFAULT NULL,
     `published_at`          DATETIME     DEFAULT NULL,
@@ -4180,6 +4237,59 @@ CREATE TABLE IF NOT EXISTS `control_platform_user` (
     UNIQUE KEY `uk_platform_user_feishu` (`feishu_user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台管理用户';
 
+-- 统一人员沿用 control_platform_user.id。目录来源不持有密码，业务凭据仍归对应系统。
+CREATE TABLE IF NOT EXISTS control_personnel_version (
+    id INT PRIMARY KEY, revision BIGINT NOT NULL
+) ENGINE=InnoDB;
+INSERT IGNORE INTO control_personnel_version (id,revision) VALUES (1,0);
+
+CREATE TABLE IF NOT EXISTS control_personnel_profile (
+    user_id BIGINT PRIMARY KEY,
+    employee_no VARCHAR(64) COLLATE utf8mb4_bin NOT NULL UNIQUE,
+    origin VARCHAR(24) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS control_personnel_identity (
+    business_user_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL,
+    KEY idx_personnel_identity_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS control_personnel_unit (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    kind VARCHAR(16) NOT NULL, parent_id BIGINT NOT NULL DEFAULT 0,
+    name VARCHAR(96) NOT NULL,
+    UNIQUE KEY uk_personnel_unit (kind,parent_id,name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS control_personnel_appointment (
+    user_id BIGINT NOT NULL, org_id BIGINT NOT NULL, position_id BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id,org_id,position_id), KEY idx_personnel_org (org_id,position_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS control_personnel_team (
+    user_id BIGINT NOT NULL, team_id BIGINT NOT NULL,
+    PRIMARY KEY (user_id,team_id), KEY idx_personnel_team (team_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS control_project_access_rule (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    project_code VARCHAR(96) COLLATE utf8mb4_bin NOT NULL,
+    name VARCHAR(96) NOT NULL, role_id BIGINT NOT NULL,
+    org_id BIGINT, position_id BIGINT, team_id BIGINT,
+    include_children BOOLEAN NOT NULL DEFAULT FALSE,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE, expires_at DATETIME,
+    KEY idx_project_rule (project_code,enabled), KEY idx_rule_live (enabled,expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS control_project_suspension (
+    project_code VARCHAR(96) COLLATE utf8mb4_bin NOT NULL, user_id BIGINT NOT NULL,
+    PRIMARY KEY (user_id,project_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS control_project_grant_expiry (
+    grant_id BIGINT PRIMARY KEY, expires_at DATETIME NOT NULL
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS `control_platform_role` (
     `id`          BIGINT       NOT NULL AUTO_INCREMENT,
     `role_code`   VARCHAR(64)  NOT NULL,
@@ -4380,6 +4490,33 @@ VALUES
 ('workflow:credential:manage', '管理 Workflow 执行凭证', 'WORKFLOW_CREDENTIAL', 'MANAGE'),
 ('runops:read', '查看运行记录、Trace 与诊断', 'RUNOPS', 'READ'),
 ('runops:operate', '回放和操作运行', 'RUNOPS', 'OPERATE');
+
+INSERT IGNORE INTO control_platform_role (role_code,role_name,description,role_kind,status) VALUES
+('PROJECT_ADMIN','项目管理员','仅在受委派的业务系统内维护成员、团队授权规则与项目配置','SYSTEM','ACTIVE'),
+('PROJECT_EDITOR','项目编辑者','在指定项目中编辑和调试 Agent 与 Workflow，不含发布与凭据管理','SYSTEM','ACTIVE'),
+('PROJECT_VIEWER','项目观察者','查看指定项目中的业务能力、Agent 与 Workflow','SYSTEM','ACTIVE');
+
+INSERT IGNORE INTO control_platform_permission (permission_code,permission_name,resource_type,action)
+VALUES ('project:member:manage','管理项目成员与自动授权','PROJECT','MANAGE_MEMBERS'),
+       ('agent:delete','删除 Agent','AGENT','DELETE'),
+       ('workflow:delete','删除 Workflow','WORKFLOW','DELETE'),
+       ('workflow:rollback','回滚 Workflow 版本','WORKFLOW','ROLLBACK');
+
+UPDATE control_platform_permission SET permission_name='发布 Workflow 版本' WHERE permission_code='workflow:publish';
+
+INSERT IGNORE INTO control_platform_role_permission (role_id,permission_id)
+SELECT r.id,p.id FROM control_platform_role r JOIN control_platform_permission p
+WHERE r.role_kind='SYSTEM' AND (
+    (r.role_code IN ('PLATFORM_ADMIN','DEVELOPER','MANAGER','PROJECT_ADMIN')
+        AND p.permission_code IN ('agent:delete','workflow:delete','workflow:rollback'))
+ OR (r.role_code IN ('PROJECT_ADMIN','PROJECT_EDITOR','PROJECT_VIEWER')
+        AND p.permission_code IN ('platform:read','agent:read','workflow:read'))
+ OR (r.role_code IN ('PROJECT_ADMIN','PROJECT_EDITOR')
+        AND p.permission_code IN ('agent:write','agent:debug','workflow:write','workflow:debug'))
+ OR (r.role_code='PROJECT_ADMIN'
+        AND p.permission_code IN ('platform:write','agent:publish','workflow:publish','agent:evaluate','runops:read'))
+ OR (r.role_code IN ('PROJECT_ADMIN','PLATFORM_ADMIN') AND p.permission_code='project:member:manage')
+);
 
 INSERT IGNORE INTO `control_platform_role_permission` (`role_id`, `permission_id`)
 SELECT r.id, p.id FROM `control_platform_role` r JOIN `control_platform_permission` p
@@ -5023,6 +5160,9 @@ CREATE TABLE IF NOT EXISTS `runtime_automation` (
     `description`        VARCHAR(1000) DEFAULT NULL,
     `status`             VARCHAR(24)  NOT NULL COMMENT 'DRAFT / ACTIVE / PAUSED / COMPLETED / ARCHIVED',
     `current_version_id` BIGINT       DEFAULT NULL COMMENT '当前不可变 runtime_automation_version',
+    `draft_description` VARCHAR(1000) DEFAULT NULL,
+    `draft_name` VARCHAR(128) DEFAULT NULL,
+    `draft_version_id` BIGINT DEFAULT NULL,
     `next_fire_at`       DATETIME(6)  DEFAULT NULL COMMENT 'UTC 投影；真实时钟事实由 runtime_scheduler_task 持有',
     `last_fire_at`       DATETIME(6)  DEFAULT NULL COMMENT '最近名义触发时刻（UTC）',
     `revision`           BIGINT       NOT NULL DEFAULT 1 COMMENT '乐观锁修订号',
@@ -5065,6 +5205,8 @@ CREATE TABLE IF NOT EXISTS `runtime_automation_version` (
     `input_json`               MEDIUMTEXT   NOT NULL COMMENT '不含凭据、最大 64KiB 的版本化输入',
     `principal_type`           VARCHAR(40)  NOT NULL COMMENT 'AUTOMATION_SERVICE_ACCOUNT',
     `principal_id`             VARCHAR(128) NOT NULL,
+    `require_employee` TINYINT(1) DEFAULT NULL,
+    `run_as_user_id` VARCHAR(128) DEFAULT NULL,
     `principal_snapshot_json`  MEDIUMTEXT   NOT NULL COMMENT '租户/项目/授权人快照；userTrusted=false',
     `interaction_policy`       VARCHAR(32)  NOT NULL DEFAULT 'FAIL_CLOSED',
     `fingerprint_sha256`       CHAR(64)     NOT NULL,
@@ -5083,7 +5225,7 @@ CREATE TABLE IF NOT EXISTS `runtime_automation_occurrence` (
     `source_type`             VARCHAR(24)  NOT NULL COMMENT 'SCHEDULE / MANUAL / RETRY / WEBHOOK',
     `scheduled_at`            DATETIME(6)  NOT NULL COMMENT '名义调度 UTC 时刻',
     `available_at`            DATETIME(6)  NOT NULL,
-    `status`                  VARCHAR(24)  NOT NULL COMMENT 'PENDING / RETRY / LEASED / RUNNING / SUCCEEDED / FAILED / DEAD / CANCELLED / SKIPPED',
+    `status`                  VARCHAR(24)  NOT NULL COMMENT 'PENDING / RETRY / LEASED / RUNNING / SUCCEEDED / FAILED / DEAD / CANCELLED / SKIPPED / REVIEW / REVIEWED',
     `priority`                INT          NOT NULL DEFAULT 0,
     `attempt_count`           INT          NOT NULL DEFAULT 0,
     `max_attempts`            INT          NOT NULL DEFAULT 3,
@@ -5092,6 +5234,9 @@ CREATE TABLE IF NOT EXISTS `runtime_automation_occurrence` (
     `leased_until`            DATETIME(6)  DEFAULT NULL,
     `trace_id`                VARCHAR(64)  DEFAULT NULL,
     `interaction_id`          VARCHAR(128) DEFAULT NULL COMMENT 'fail-closed 人工交互证据',
+    `review_note` VARCHAR(500) DEFAULT NULL,
+    `reviewed_by` VARCHAR(128) DEFAULT NULL,
+    `replay_safe` TINYINT(1) DEFAULT NULL,
     `input_snapshot_json`     MEDIUMTEXT   NOT NULL,
     `principal_snapshot_json` MEDIUMTEXT   NOT NULL,
     `last_error_code`         VARCHAR(96)  DEFAULT NULL,
@@ -5104,6 +5249,8 @@ CREATE TABLE IF NOT EXISTS `runtime_automation_occurrence` (
     UNIQUE KEY `uk_runtime_automation_occurrence_key` (`occurrence_key`),
     KEY `idx_runtime_automation_occurrence_poll` (`status`, `available_at`, `priority`),
     KEY `idx_runtime_automation_occurrence_lease` (`status`, `leased_until`),
+    KEY `idx_automation_latest` (`automation_id`, `id`),
+    KEY `idx_automation_backlog` (`automation_id`, `status`),
     KEY `idx_runtime_automation_occurrence_history` (`automation_id`, `scheduled_at`),
     KEY `idx_runtime_automation_occurrence_trace` (`trace_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='每个 Automation 名义触发时刻的幂等执行实例';
@@ -5117,6 +5264,8 @@ CREATE TABLE IF NOT EXISTS `runtime_automation_attempt` (
     `lease_token`    VARCHAR(64)  DEFAULT NULL,
     `trace_id`       VARCHAR(64)  DEFAULT NULL,
     `result_summary` VARCHAR(4000) DEFAULT NULL,
+    `identity_reason` VARCHAR(96) DEFAULT NULL,
+    `identity_mode` VARCHAR(32) DEFAULT NULL,
     `error_code`     VARCHAR(96)  DEFAULT NULL,
     `error_message`  VARCHAR(2000) DEFAULT NULL,
     `started_at`     DATETIME(6)  DEFAULT NULL,

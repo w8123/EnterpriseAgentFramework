@@ -32,6 +32,7 @@ public class KnowledgeSettingsGateway implements McpPlatformKnowledgeSettingsPor
     private final McpPlatformModelCatalogPort models;
     private final PlatformAuthAuditService audit;
     private final ObjectMapper json;
+    private final KnowledgeReferenceGuard references;
     @Value("${reachai.knowledge.console-ingress.tenant-id:default}")
     private String consoleTenantId = "default";
 
@@ -97,6 +98,9 @@ public class KnowledgeSettingsGateway implements McpPlatformKnowledgeSettingsPor
         // When moving a KB across scope or project, the caller must hold write permission on the destination scope too.
         JsonNode targetResource = expectedResourceAfter(current.path("resource"), proposed.path("after"));
         require(actor, PlatformPermissions.KNOWLEDGE_WRITE, targetResource);
+        if (!resourceMatches(current.path("resource"), targetResource)) {
+            references.beforeMove(kbCode, targetResource);
+        }
         return preview;
     }
 

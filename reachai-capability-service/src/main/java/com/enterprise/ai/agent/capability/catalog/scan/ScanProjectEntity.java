@@ -1,5 +1,6 @@
 package com.enterprise.ai.agent.capability.catalog.scan;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -43,6 +44,11 @@ public class ScanProjectEntity {
     private String businessPageUrl;
 
     private String contextPath;
+
+    /** 业务系统项目背景说明（纯文本或 Markdown，不含凭据），供内部 Agent 理解系统领域上下文。 */
+    // Only explicit background edits may update this field. SDK heartbeats and scans can hold stale entities.
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    private String projectBackground;
 
     /** 上传的 OpenAPI 文档文件名，仅作来源标签。 */
     private String specFile;

@@ -42,7 +42,7 @@ USER root
 COPY office-requirements.txt /tmp/office-requirements.txt
 RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk \
  && rm -rf /var/lib/apt/lists/* \
- && python3 -m pip install --no-cache-dir --only-binary=:all: -r /tmp/office-requirements.txt \
+ && python3 -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/office-requirements.txt \
  && python3 -c "import openpyxl, docx, pptx, matplotlib, pandas"
 ENV REACHAI_SANDBOX_PROFILE=office
 USER 65532:65532
@@ -50,13 +50,13 @@ USER 65532:65532
 # --- Built-in Full Sandbox Target ---
 FROM node-runtime AS sandbox-full-node-deps
 WORKDIR /opt/reachai-node
-RUN printf '{"name":"reachai-sandbox-node-deps","private":true}\n' > package.json \
- && npm install --omit=dev --no-audit --no-fund --no-package-lock \
-    'dayjs@^1.11.13' 'exceljs@^4.4.0' 'sharp@^0.33.5' 'lodash@^4.17.21' \
+COPY full-node/package.json full-node/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund \
  && npm cache clean --force
 
 FROM sandbox-office AS sandbox-full
 USER root
+COPY full-requirements.txt /tmp/full-requirements.txt
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui \
     ffmpeg chromium tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng \
@@ -66,8 +66,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && chromium --version >/dev/null \
  && tesseract --version >/dev/null \
  && dpkg-query -W fonts-noto-cjk >/dev/null \
- && python3 -m pip install --no-cache-dir --only-binary=:all: \
-    'pillow>=10.4.0,<13' 'pymupdf>=1.24.0,<2' 'numpy>=2.0.0,<3'
+ && python3 -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/full-requirements.txt
 COPY --from=sandbox-full-node-deps /opt/reachai-node/node_modules /opt/reachai-node/node_modules
 RUN chmod -R a+rX /opt/reachai-node \
  && ln -sfn /opt/reachai-node/node_modules /node_modules

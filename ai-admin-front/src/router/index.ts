@@ -758,6 +758,12 @@ export const routes: RouteRecordRaw[] = [
       // ── 设置 / 护栏 ──
       // ── 个人中心 ──
       {
+        path: 'me/documents',
+        name: 'DocumentWorkspace',
+        component: () => import('@/views/me/DocumentWorkspace.vue'),
+        meta: { title: '文档工作台', layoutMode: 'studio', hideBreadcrumb: true },
+      },
+      {
         path: 'me/ai-connections',
         name: 'MyPlatformAiConnections',
         component: () => import('@/views/me/AiToolAccess.vue'),
@@ -803,8 +809,41 @@ export const routes: RouteRecordRaw[] = [
         name: 'PlatformUserSettings',
         component: () => import('@/views/settings/PlatformUserSettings.vue'),
         meta: {
-          breadcrumb: [{"title":"运行与治理"},{"title":"身份与权限"},{"title":"账号与权限"}],
-          title: '账号与权限',
+          breadcrumb: [{"title":"运行与治理"},{"title":"身份与权限"},{"title":"组织与人员"}],
+          title: '组织与人员',
+          layoutMode: 'standard',
+          requiredPermissions: [PLATFORM_PERMISSION_ADMIN],
+        },
+      },
+      {
+        path: 'settings/project-members',
+        name: 'ProjectMembers',
+        component: () => import('@/views/settings/ProjectMembers.vue'),
+        meta: {
+          breadcrumb: [{ title: '运行与治理' }, { title: '身份与权限' }, { title: '项目成员' }],
+          title: '项目成员',
+          layoutMode: 'standard',
+          requiredPermissions: ['project:member:manage'],
+        },
+      },
+      {
+        path: 'settings/access-roles',
+        name: 'AccessRoles',
+        component: () => import('@/views/settings/PlatformUserSettings.vue'),
+        meta: {
+          breadcrumb: [{ title: '运行与治理' }, { title: '身份与权限' }, { title: '角色与授权' }],
+          title: '角色与授权',
+          layoutMode: 'standard',
+          requiredPermissions: [PLATFORM_PERMISSION_ADMIN],
+        },
+      },
+      {
+        path: 'settings/access-audit',
+        name: 'AccessAudit',
+        component: () => import('@/views/settings/PlatformUserSettings.vue'),
+        meta: {
+          breadcrumb: [{ title: '运行与治理' }, { title: '身份与权限' }, { title: '安全审计' }],
+          title: '安全审计',
           layoutMode: 'standard',
           requiredPermissions: [PLATFORM_PERMISSION_ADMIN],
         },
@@ -814,8 +853,8 @@ export const routes: RouteRecordRaw[] = [
         name: 'BusinessUserDirectory',
         component: () => import('@/views/settings/BusinessUserDirectory.vue'),
         meta: {
-          breadcrumb: [{"title":"运行与治理"},{"title":"身份与权限"},{"title":"业务用户目录"}],
-          title: '业务用户目录',
+          breadcrumb: [{"title":"运行与治理"},{"title":"身份与权限"},{"title":"业务身份关联"}],
+          title: '业务身份关联',
           layoutMode: 'standard',
           requiredPermissions: [PLATFORM_PERMISSION_BUSINESS_USER_READ],
         },
@@ -825,8 +864,8 @@ export const routes: RouteRecordRaw[] = [
         name: 'AuthProviderSettings',
         component: () => import('@/views/settings/AuthProviderSettings.vue'),
         meta: {
-          breadcrumb: [{"title":"运行与治理"},{"title":"身份与权限"},{"title":"认证源配置"}],
-          title: '认证源配置',
+          breadcrumb: [{"title":"运行与治理"},{"title":"身份与权限"},{"title":"身份接入"}],
+          title: '身份接入',
           layoutMode: 'standard',
           requiredPermissions: [PLATFORM_PERMISSION_ADMIN],
         },

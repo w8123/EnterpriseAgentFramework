@@ -2,6 +2,7 @@ package com.enterprise.ai.control.mcp.infrastructure.runtime;
 
 import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
 import com.enterprise.ai.control.mcp.application.usage.EmbedUsageSource;
+import com.enterprise.ai.control.mcp.application.usage.UsageEvidence;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 
@@ -14,26 +15,32 @@ public class RuntimeEmbedUsageSource implements EmbedUsageSource {
 
     private final RuntimeProxyClient runtimeClient;
 
-    public RuntimeEmbedUsageSource(RuntimeProxyClient runtimeClient) {
+    private final RuntimeUsageRequestSigner signer;
+
+    public RuntimeEmbedUsageSource(RuntimeProxyClient runtimeClient, RuntimeUsageRequestSigner signer) {
         this.runtimeClient = runtimeClient;
+        this.signer = signer;
     }
 
     @Override
-    public List<EmbedUserRow> embedUsers(String projectCode, int days) {
-        ResponseEntity<List<Map<String, Object>>> response = runtimeClient.runOpsEmbedUserUsage(projectCode, days);
+    public List<EmbedUserRow> embedUsers(String projectCode, int days, long asOf) {
+        ResponseEntity<List<Map<String, Object>>> response = runtimeClient.employeeDays(
+                signer.headers("/internal/runtime/usage/employee-days"), projectCode, days, asOf);
         if (response == null || !response.getStatusCode().is2xxSuccessful()) {
             throw new IllegalStateException("runtime embed usage returned "
                     + (response == null ? "nothing" : response.getStatusCode()));
         }
         List<Map<String, Object>> body = response.getBody();
         if (body == null) {
-            return List.of();
+            throw new IllegalStateException("empty employee usage response");
         }
         return body.stream()
                 .map(row -> new EmbedUserRow(text(row.get("appId")), text(row.get("projectCode")),
                         text(row.get("externalUserId")), number(row.get("runCount")),
                         number(row.get("sessionCount")), number(row.get("failedCount")),
-                        time(row.get("lastStartedAt"))))
+                        time(row.get("lastStartedAt")), text(row.get("tenantId")), text(row.get("globalUserId")),
+                        number(row.get("completedCount")), number(row.get("timedOutCount")),
+                        number(row.get("cancelledCount")), number(row.get("suspendedCount"))))
                 .filter(row -> row.externalUserId() != null)
                 .toList();
     }
@@ -71,4 +78,19 @@ public class RuntimeEmbedUsageSource implements EmbedUsageSource {
         }
         return null;
     }
+
+    @Override
+    public List<UsageEvidence.Row> runs(UsageEvidence.Query query, String tenantId, String appId, String userId, String globalId) {
+        var window = query.window();
+        var response = runtimeClient.employeeRuns(signer.headers("/internal/runtime/usage/employee-runs"),
+                window.project(), window.days(), window.asOf(), query.failures(), tenantId, appId, userId, globalId,
+                UsageEvidence.Page.SIZE + 1, query.offset());
+        if (response == null || !response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
+            throw new IllegalStateException("运行明细暂时不可用");
+        }
+        return response.getBody().stream().map(row -> new UsageEvidence.Row(null, time(row.get("startedAt")),
+                text(row.get("projectCode")), userId, text(row.get("agentName")), text(row.get("status")),
+                text(row.get("errorCode")), text(row.get("traceId")))).toList();
+    }
+
 }

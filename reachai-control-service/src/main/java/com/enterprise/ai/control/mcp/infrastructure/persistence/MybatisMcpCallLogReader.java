@@ -23,10 +23,12 @@ public class MybatisMcpCallLogReader implements McpCallLogReader {
     }
 
     @Override
-    public Page page(String direction, Long publicationId, Long clientId, Long connectionId, String method,
+    public Page page(List<String> projects, String direction, Long publicationId, Long clientId, Long connectionId, String method,
                      String toolName, Boolean success, String errorCategory, Integer days,
                      int limit, int offset) {
+        if (projects != null && projects.isEmpty()) return new Page(List.of(), 0, limit, offset);
         var query = Wrappers.<McpCallLogEntity>lambdaQuery()
+                .in(projects != null, McpCallLogEntity::getProjectCode, projects)
                 .eq(StringUtils.hasText(direction), McpCallLogEntity::getDirection,
                         StringUtils.hasText(direction) ? direction.trim().toUpperCase() : null)
                 .eq(publicationId != null, McpCallLogEntity::getPublicationId, publicationId)

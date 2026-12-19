@@ -1,0 +1,47 @@
+--- a/packages/core/src/layout/cjk-line-metrics.ts
++++ b/packages/core/src/layout/cjk-line-metrics.ts
+@@ -4,4 +4,30 @@
+ import { trustedFontBytes, type ResolvedFont } from './font-resource.ts';
+ import { HEAD_TAG, OS2_TAG, tableDirectoryBase, tableOffset } from './sfnt-tables.ts';
++
++// ReachAI modification to EigenPal core v2.45.1. Match the Windows line box
++// for named CJK faces whose hhea extents exceed both Windows extents.
++// Do not change glyph advances, explicit spacing, font limits or fallbacks.
++const windowsBoxes = new WeakMap<ResolvedFont, { ascent: number; descent: number } | null>();
++
++function windowsBox(font: ResolvedFont) {
++  const known = windowsBoxes.get(font);
++  if (known !== undefined) return known;
++  const bytes = trustedFontBytes(font);
++  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
++  const base = tableDirectoryBase(view, bytes.byteLength, font.faceIndex);
++  const os2 = base === null ? null : tableOffset(view, bytes.byteLength, base, OS2_TAG, 86);
++  const head = base === null ? null : tableOffset(view, bytes.byteLength, base, HEAD_TAG, 54);
++  let box = null;
++  if (os2 !== null && head !== null && (view.getUint16(os2 + 62) & 0x80) === 0) {
++    const units = view.getUint16(head + 18);
++    const ascent = view.getUint16(os2 + 74);
++    const descent = view.getUint16(os2 + 76);
++    if (units >= 16 && units <= 16384 && ascent > 0 && descent > 0 && ascent + descent >= units) {
++      box = { ascent: ascent / units, descent: descent / units };
++    }
++  }
++  windowsBoxes.set(font, box);
++  return box;
++}
+
+ const CJK_LINE_BOX_FACTOR = 1.3;
+@@ -54,4 +80,13 @@
+   const factor = lineFactor(font);
+   if (factor === 0) return metrics;
++  if (drawnAsNamedFace && !oneEm) {
++    const win = windowsBox(font);
++    if (win && win.ascent * sizePt + roundingTolerance < metrics.baseline - lineGap &&
++        win.descent * sizePt + roundingTolerance < metrics.height - metrics.baseline) {
++      const box = (win.ascent + win.descent) * sizePt;
++      const leading = box * (CJK_LINE_BOX_FACTOR - 1);
++      return { height: box + leading, baseline: win.ascent * sizePt + leading / 2 };
++    }
++  }
+   // A named taller face scales its own box. Substitutes retain a larger native gap.
+   const height = drawnAsNamedFace

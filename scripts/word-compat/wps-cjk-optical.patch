@@ -1,0 +1,116 @@
+--- a/packages/core/src/layout/cjk-optical-fit.ts
++++ b/packages/core/src/layout/cjk-optical-fit.ts
+@@ -74,4 +74,13 @@
+   readonly hangs?: true;
+ }
++// ReachAI modification to EigenPal core v2.45.1. Only allow visible Chinese insertions
++// in punctuation fitting. Keep deletions, moves and format changes protected.
++function isChinese(piece: Pick<StyleSpanRecord, 'props'>): boolean {
++  return /^zh(?:-|$)/.test(eastAsianLanguage(piece.props) ?? '');
++}
++function blocksFit(piece: Pick<StyleSpanRecord, 'props' | 'revisions'>): boolean {
++  return !!piece.revisions?.length &&
++    (!isChinese(piece) || piece.revisions.some((revision) => revision.kind !== 'insert'));
++}
+ function allowedStyle(span: Pick<StyleSpanRecord, 'style' | 'props' | 'revisions'>): boolean {
+   const style = span.style;
+@@ -80,7 +89,8 @@
+   // (`w:strike`, `w:dstrike`), and an outline (`w14:textOutline`) changes the ink.
+   return (
+-    !span.revisions?.length &&
++    !blocksFit(span) &&
+     !style.textOutline &&
+-    !style.underline &&
++    (!style.underline ||
++      (style.underline.variant === 'single' && isChinese(span) && !span.revisions?.length)) &&
+     !style.strike &&
+     !style.doubleStrike &&
+@@ -143,10 +153,11 @@
+     family === span.style.fontFamily &&
+     span.text.length > 0 &&
+-    fittingClusters(span.text).every(
+-      (cluster) =>
+-        cluster.text === ' ' ||
+-        isCjk(cluster.text.codePointAt(0)!) ||
+-        PUNCTUATION.test(cluster.text)
+-    )
++    (/^（[0-9]+）$/u.test(span.text) ||
++      fittingClusters(span.text).every(
++        (cluster) =>
++          cluster.text === ' ' ||
++          isCjk(cluster.text.codePointAt(0)!) ||
++          PUNCTUATION.test(cluster.text) || /^[“”]$/u.test(cluster.text)
++      ))
+   );
+ }
+@@ -234,5 +244,6 @@
+     }
+     // Only the qualified local path reaches here with a curly quote; the paragraph gate refuses it.
+-    const curlyAllowed = requireLocalQualification && span.fontSlot === 'eastAsia';
++    const curlyAllowed = requireLocalQualification &&
++      (span.fontSlot === 'eastAsia' || sameFaceImplicitEastAsian(span));
+     const clusters = fittingClusters(span.text);
+     // The paragraph path holds only CJK text and punctuation. On the local path, a digit,
+@@ -583,4 +594,6 @@
+   for (const cell of cells) {
+     const source = cell.span;
++    // Underline ink must never be painted by a shifted transparent glyph.
++    if (source.style.underline && (cell.shift !== 0 || source.glyphOffsetPt)) return undefined;
+     x = placer.before(source.range.start, x);
+     // Preserve witnessed inter-script advances; they are not compression capacity.
+@@ -670,5 +683,12 @@
+   const kanaParagraph = kanaPolicy && (opticalParagraph || canFitCjkOptically(allPieces));
+   const localOpticalParagraph =
+-    (opticalPolicy || kanaPolicy) && typography.settings?.punctuationKerning !== false;
++    (opticalPolicy || kanaPolicy) &&
++    (typography.settings?.punctuationKerning !== false ||
++      // Legacy WPS uses explicit punctuation compression even on mixed lines
++      // with kerning disabled. Keep the other optical policy prerequisites.
++      (opticalPolicy &&
++        typography.settings?.legacyLineEndPunctuation === true &&
++        typography.settings.compression === 'compressPunctuation' &&
++        allPieces.some(isChinese)));
+   return {
+     opticalParagraph,
+@@ -788,5 +808,5 @@
+         piece.positionalTab ||
+         piece.inlineDrawing ||
+-        piece.revisions?.length
++        blocksFit(piece)
+       )
+         return undefined;
+--- a/packages/core/src/layout/body-flow-helpers.ts
++++ b/packages/core/src/layout/body-flow-helpers.ts
+@@ -82,4 +82,5 @@
+ 
+ interface PaintableParagraph {
++  readonly lineSpacing?: { readonly rule: string; readonly value: number };
+   readonly paragraph: OoxmlElement;
+   readonly listItem?: unknown;
+@@ -175,5 +176,9 @@
+     (holdsOnlyColumnBreak(first) ||
+       (holdsOnlyPageBreak(first) &&
+-        ((lines.length === 1 && first.height <= room + 0.01) ||
++        ((lines.length === 1 &&
++          (first.height <= room + 0.01 ||
++            // A standalone break needs its natural line, not extra multiple spacing.
++            (entry.lineSpacing?.rule === 'auto' && entry.lineSpacing.value > 240 &&
++              (first.height * 240) / entry.lineSpacing.value <= room + 0.01))) ||
+           (styleCascade?.pageBreakMarkOnNextPage &&
+             lines.length === 2 &&
+--- a/packages/core/src/layout/paragraph-flow.ts
++++ b/packages/core/src/layout/paragraph-flow.ts
+@@ -1,2 +1,3 @@
++import { holdsDrawingIn } from './body-flow-helpers.ts';
+ import {
+   growPendingLineForDrawing,
+@@ -1041,5 +1042,8 @@
+       // opened, so the following block sits at its top (`paragraph-spacing-borders` and
+       // `section-aware-pagination` pin it). A click beside the mark resolves BEFORE it.
+-      trailingLineBreak = flow?.pageBreakMarkOnNextPage === true;
++      // A floating picture right after the break anchors on the next page,
++      // even when there is no visible text in the remaining run.
++      trailingLineBreak = flow?.pageBreakMarkOnNextPage === true ||
++        holdsDrawingIn(paragraph, { start: piece.end, end: piece.end + 1 });
+       continue;
+     }

@@ -76,6 +76,7 @@ class PlatformMcpCodexCompatibilityTest {
                 "workflowVersions", Map.of("fixture-draft", 100L), "identity", Map.of("name", "Fixture Agent", "visibility", "PROJECT", "enabled", true))))
                 .when(agentAuthoring).publicationContext(any(), eq("1234567890abcdef1234567890abcdef"), eq(4L), eq("e".repeat(64)));
         var reads = mock(McpPlatformReadPort.class);
+        doReturn(org.springframework.http.ResponseEntity.ok(List.of())).when(reads).listAgents(any(), eq(null), eq("orders"));
         var invocations = mock(McpPlatformCapabilityInvocationPort.class);
         var workflowTrials = mock(com.enterprise.ai.control.mcp.application.port.McpPlatformWorkflowTrialPort.class);
         String trialId = "00000000-0000-0000-0000-000000000002";
@@ -90,18 +91,29 @@ class PlatformMcpCodexCompatibilityTest {
                 .when(invocations).invokeReadOnly(any(), eq("fixture.lookup"), any());
         doReturn(org.springframework.http.ResponseEntity.ok(Map.of("id", "1234567890abcdef1234567890abcdef")))
                 .when(agentAuthoring).create(any(), any());
-        doReturn(org.springframework.http.ResponseEntity.ok(Map.of("revision", "c".repeat(64), "base", Map.of("systemPrompt", "原始配置"))))
+        var draft = new java.util.concurrent.atomic.AtomicReference<>(Map.<String, Object>of(
+                "revision", "c".repeat(64), "base", Map.of("systemPrompt", "原始配置")));
+        org.mockito.Mockito.doAnswer(call -> org.springframework.http.ResponseEntity.ok(draft.get()))
                 .when(agentAuthoring).readDraft(any(), eq("1234567890abcdef1234567890abcdef"));
-        doReturn(org.springframework.http.ResponseEntity.ok(Map.of("revision", "d".repeat(64), "base", Map.of("systemPrompt", "协作配置"))))
-                .when(agentAuthoring).saveDraft(any(), eq("1234567890abcdef1234567890abcdef"), eq("c".repeat(64)), any());
+        org.mockito.Mockito.doAnswer(call -> {
+            Map<String, Object> before = draft.get();
+            if (!before.get("revision").equals(call.getArgument(2))) {
+                return org.springframework.http.ResponseEntity.status(409).build();
+            }
+            Map<String, Object> changes = call.getArgument(3);
+            draft.set(Map.of("revision", "d".repeat(64), "base", Map.copyOf(changes)));
+            return org.springframework.http.ResponseEntity.ok(draft.get());
+        }).when(agentAuthoring).saveDraft(any(), eq("1234567890abcdef1234567890abcdef"), any(), any());
         doReturn(org.springframework.http.ResponseEntity.ok(Map.of("revision", "e".repeat(64), "base", Map.of("status", "DRAFT"))))
                 .when(agentAuthoring).copyVersionToDraft(any(), eq("1234567890abcdef1234567890abcdef"), eq(4L), eq("d".repeat(64)));
         doReturn(org.springframework.http.ResponseEntity.ok(List.of(Map.of("id", 4, "status", "DRAFT"))))
                 .when(reads).listAgentConfigVersions(any(), eq("1234567890abcdef1234567890abcdef"));
         doReturn(org.springframework.http.ResponseEntity.ok(Map.of("staleCount", 1)))
                 .when(reads).getAgentWorkflowFreshness(any(), eq("1234567890abcdef1234567890abcdef"));
+        var projectCatalog = mock(McpPlatformProjectCatalogPort.class);
+        when(projectCatalog.resolveProjectId(any(), eq("orders"))).thenReturn(java.util.OptionalLong.of(7L));
         var platform = new McpPlatformProtocolService(connections, reads,
-                mock(McpPlatformProjectCatalogPort.class), mock(McpPlatformCapabilityReadPort.class),
+                projectCatalog, mock(McpPlatformCapabilityReadPort.class),
                 invocations, mock(McpPlatformKnowledgePort.class), authoring,
                 workflowTrials,
                 agentAuthoring,
@@ -125,7 +137,8 @@ class PlatformMcpCodexCompatibilityTest {
                 org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformMemoryErasureService.class),
                 org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentWorkflowService.class),
                 org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageWorkflowDeliveryService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunCandidateService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformIntegrationService.class));
+                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunCandidateService.class), new com.enterprise.ai.control.mcp.application.platform.McpPlatformIntegrationService(
+                        null, null, null, null, null, json));
         var models = (com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort)
                 org.springframework.test.util.ReflectionTestUtils.getField(platform, "models");
         var skills = (com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCatalogPort)
@@ -164,23 +177,43 @@ class PlatformMcpCodexCompatibilityTest {
         Process process = null;
         try {
             String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp/platform";
-            Path script = Path.of("..", "scripts", "test-codex-platform-mcp.mjs").toAbsolutePath().normalize();
+            boolean model = Boolean.getBoolean("reachai.codex.mcp.model");
+            Path script = Path.of("..", "scripts", model ? "eval-codex-platform-mcp.mjs" : "test-codex-platform-mcp.mjs").toAbsolutePath().normalize();
             ProcessBuilder builder = new ProcessBuilder("node", script.toString(), url)
                     .directory(Path.of("..").toAbsolutePath().normalize().toFile()).redirectErrorStream(true);
             builder.environment().put("REACHAI_FIXTURE_TOKEN", token);
             process = builder.start();
-            if (!process.waitFor(65, TimeUnit.SECONDS)) {
+            if (!process.waitFor(model ? 250 : 65, TimeUnit.SECONDS)) {
                 process.descendants().forEach(ProcessHandle::destroyForcibly);
                 process.destroyForcibly();
                 throw new AssertionError("Codex fixture smoke test timed out");
             }
             String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             assertEquals(0, process.exitValue(), output);
+            if (model) {
+                assertTrue(output.contains("fixture model scenarios passed"), output);
+                output.lines().filter(line -> line.startsWith("Model fixture: ")).forEach(System.out::println);
+                verify(approvals, org.mockito.Mockito.atLeastOnce()).status(any(), eq("fixture-publication"));
+                verify(approvals, org.mockito.Mockito.never()).claim(any(), any(), any());
+                verify(approvals, org.mockito.Mockito.never()).prepare(any(), any(), any(), any());
+                verify(agentAuthoring, org.mockito.Mockito.atLeastOnce()).readDraft(any(), eq("1234567890abcdef1234567890abcdef"));
+                verify(agentAuthoring).saveDraft(any(), eq("1234567890abcdef1234567890abcdef"), eq("c".repeat(64)),
+                        eq(Map.of("systemPrompt", "协作配置")));
+                verify(agentAuthoring, org.mockito.Mockito.never()).publishApproved(any(), any(), any(), any(), any(), any(), any());
+                return;
+            }
             assertTrue(output.contains("initialization, discovery and fixture tool calls passed"), output);
             @SuppressWarnings("unchecked") var arguments = org.mockito.ArgumentCaptor.forClass(Map.class);
             verify(invocations).invokeReadOnly(any(), eq("fixture.lookup"), arguments.capture());
             assertEquals(false, arguments.getValue().get("confirmedSideEffect"));
-            verify(agentAuthoring).create(any(), any());
+            verify(agentAuthoring).create(any(), org.mockito.ArgumentMatchers.argThat(
+                    body -> "orders".equals(body.get("projectCode")) && Long.valueOf(7L).equals(body.get("projectId"))));
+            verify(authoring).createDraft(any(), org.mockito.ArgumentMatchers.argThat(
+                    body -> "orders".equals(body.get("projectCode")) && Long.valueOf(7L).equals(body.get("projectId"))));
+            String journey = output.lines().filter(line -> line.startsWith("Agent draft fixture: ")).findFirst().orElseThrow();
+            assertTrue(journey.startsWith("Agent draft fixture: 5 calls, "), journey);
+            System.out.println(journey);
+            verify(reads).listAgents(any(), eq(null), eq("orders"));
             verify(agentAuthoring).readDraft(any(), eq("1234567890abcdef1234567890abcdef"));
             verify(agentAuthoring).saveDraft(any(), eq("1234567890abcdef1234567890abcdef"), eq("c".repeat(64)), any());
             verify(agentAuthoring).copyVersionToDraft(any(), eq("1234567890abcdef1234567890abcdef"), eq(4L), eq("d".repeat(64)));

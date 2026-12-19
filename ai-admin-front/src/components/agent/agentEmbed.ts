@@ -126,6 +126,8 @@ export function frontendSnippet(options: { reachAiBase: string; agentId: string 
     agentId: '${options.agentId}',
     apiBase: '${base}',
     position: 'bottom-right',
+    // 共享页面概况与近期操作。敏感区域标记 data-reachai-private，设为 false 可关闭。
+    pageAwareness: true,
     // 业务后端用当前登录用户换取嵌入令牌（Spring Boot starter 自动提供该接口）
     tokenProvider: async (context) => {
       const response = await fetch('${STARTER_EMBED_TOKEN_PATH}', {

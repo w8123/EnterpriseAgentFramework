@@ -27,6 +27,7 @@ class BusinessUserIdentityPersistenceTest {
         jdbc.execute("""
                 CREATE TABLE control_business_user (id BIGINT AUTO_INCREMENT PRIMARY KEY, tenant_id VARCHAR(96),
                  global_user_id VARCHAR(128), display_name VARCHAR(128), email VARCHAR(128), mobile VARCHAR(64),
+                 wecom_user_id VARCHAR(128), feishu_user_id VARCHAR(128),
                  status VARCHAR(24), source VARCHAR(32), last_seen_at TIMESTAMP, created_at TIMESTAMP, updated_at TIMESTAMP)
                 """);
         jdbc.execute("""
@@ -53,9 +54,9 @@ class BusinessUserIdentityPersistenceTest {
         controller = new BusinessUserDirectoryController(session.getMapper(BusinessUserMapper.class),
                 session.getMapper(ExternalUserBindingMapper.class), session.getMapper(ExternalUserRoleBindingMapper.class),
                 mock(PlatformRequestAuthorization.class), mock(PlatformAuthAuditService.class));
-        jdbc.update("INSERT INTO control_business_user(id,tenant_id,global_user_id,status) VALUES (7,'tenant-a','user-7','ACTIVE'),(8,'tenant-a','user-8','ACTIVE')");
-        jdbc.update("INSERT INTO control_external_user_binding(id,tenant_id,business_user_id,app_id,external_user_id,status) VALUES (11,'tenant-a',8,'old-app','old-user','ACTIVE')");
-        jdbc.update("INSERT INTO control_external_user_role_binding(tenant_id,business_user_id,app_id,external_user_id,role_code,status) VALUES ('tenant-a',8,'old-app','old-user','ADMIN','ACTIVE')");
+        jdbc.update("INSERT INTO control_business_user(id,tenant_id,global_user_id,status) VALUES (7,'default','user-7','ACTIVE'),(8,'default','user-8','ACTIVE')");
+        jdbc.update("INSERT INTO control_external_user_binding(id,tenant_id,business_user_id,app_id,external_user_id,status) VALUES (11,'default',8,'old-app','old-user','ACTIVE')");
+        jdbc.update("INSERT INTO control_external_user_role_binding(tenant_id,business_user_id,app_id,external_user_id,role_code,status) VALUES ('default',8,'old-app','old-user','ADMIN','ACTIVE')");
     }
     @AfterEach void close() { if (session != null) session.close(); }
 
@@ -65,26 +66,27 @@ class BusinessUserIdentityPersistenceTest {
                 new com.enterprise.ai.control.platform.PlatformEmbedSessionErasureLookup(
                         session.getMapper(com.enterprise.ai.control.platform.PlatformEmbedSessionMapper.class)));
         jdbc.update("UPDATE control_external_user_binding SET status='DISABLED' WHERE id=11");
-        jdbc.update("INSERT INTO control_embed_session(tenant_id,external_user_id,global_user_id,status) VALUES ('tenant-a','embed-user','global-user','EXPIRED'),(NULL,'old-default','old-global','EXPIRED')");
-        assertTrue(guard.hasPotentialBusinessIdentity("tenant-a", "old-user"));
-        assertTrue(guard.hasPotentialBusinessIdentity("tenant-a", "embed-user"));
-        assertTrue(guard.hasPotentialBusinessIdentity("tenant-a", "global-user"));
+        jdbc.update("INSERT INTO control_embed_session(tenant_id,external_user_id,global_user_id,status) VALUES ('default','embed-user','global-user','EXPIRED'),(NULL,'old-default','old-global','EXPIRED')");
+        assertTrue(guard.hasPotentialBusinessIdentity("default", "old-user"));
+        assertTrue(guard.hasPotentialBusinessIdentity("default", "embed-user"));
+        assertTrue(guard.hasPotentialBusinessIdentity("default", "global-user"));
         assertTrue(guard.hasPotentialBusinessIdentity("default", "old-default"));
         assertFalse(guard.hasPotentialBusinessIdentity("tenant-b", "embed-user"));
-        assertFalse(guard.hasPotentialBusinessIdentity("tenant-a", "other-user"));
+        assertFalse(guard.hasPotentialBusinessIdentity("default", "other-user"));
     }
 
     @Test void differentSystemsCannotLinkByClaimingTheSameGlobalId() {
         var sync = new BusinessUserSyncService(session.getMapper(BusinessUserMapper.class),
-                session.getMapper(ExternalUserBindingMapper.class), session.getMapper(ExternalUserRoleBindingMapper.class));
+                session.getMapper(ExternalUserBindingMapper.class), session.getMapper(ExternalUserRoleBindingMapper.class),
+                mock(PersonnelDirectory.class));
         var first = sync.sync(new BusinessUserSyncService.AttestedBusinessUser(
-                "tenant-a", "erp-a", "42", "claimed-person", "A", List.of()));
+                "default", "erp-a", "42", "claimed-person", "A", List.of()));
         var second = sync.sync(new BusinessUserSyncService.AttestedBusinessUser(
-                "tenant-a", "erp-b", "42", "claimed-person", "B", List.of()));
+                "default", "erp-b", "42", "claimed-person", "B", List.of()));
         assertNotEquals(first.businessUserId(), second.businessUserId());
         assertNotEquals(first.globalUserId(), second.globalUserId());
         assertEquals(first.businessUserId(), sync.sync(new BusinessUserSyncService.AttestedBusinessUser(
-                "tenant-a", "erp-a", "42", "different-claim", "A", List.of())).businessUserId());
+                "default", "erp-a", "42", "different-claim", "A", List.of())).businessUserId());
         assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM control_external_user_binding WHERE external_user_id='42'", Integer.class));
     }
 
@@ -93,14 +95,15 @@ class BusinessUserIdentityPersistenceTest {
         jdbc.execute("ALTER TABLE control_external_user_role_binding ALTER COLUMN external_user_id VARCHAR_IGNORECASE(128)");
         jdbc.execute("ALTER TABLE control_external_user_role_binding ALTER COLUMN source VARCHAR_IGNORECASE(32)");
         jdbc.update("INSERT INTO control_external_user_role_binding(id,tenant_id,business_user_id,app_id,external_user_id,role_code,source,status) VALUES "
-                + "(100,'tenant-a',8,'old-app','old-user','OLD','BUSINESS_SYSTEM_SYNC','ACTIVE'),"
-                + "(101,'tenant-a',8,'old-app','OLD-USER','OTHER','BUSINESS_SYSTEM_SYNC','ACTIVE'),"
-                + "(102,'tenant-a',8,'OLD-APP','old-user','OTHER_APP','BUSINESS_SYSTEM_SYNC','ACTIVE'),"
-                + "(103,'tenant-a',8,'old-app','old-user','MANUAL','business_system_sync','ACTIVE')");
+                + "(100,'default',8,'old-app','old-user','OLD','BUSINESS_SYSTEM_SYNC','ACTIVE'),"
+                + "(101,'default',8,'old-app','OLD-USER','OTHER','BUSINESS_SYSTEM_SYNC','ACTIVE'),"
+                + "(102,'default',8,'OLD-APP','old-user','OTHER_APP','BUSINESS_SYSTEM_SYNC','ACTIVE'),"
+                + "(103,'default',8,'old-app','old-user','MANUAL','business_system_sync','ACTIVE')");
         var sync = new BusinessUserSyncService(session.getMapper(BusinessUserMapper.class),
-                session.getMapper(ExternalUserBindingMapper.class), session.getMapper(ExternalUserRoleBindingMapper.class));
+                session.getMapper(ExternalUserBindingMapper.class), session.getMapper(ExternalUserRoleBindingMapper.class),
+                mock(PersonnelDirectory.class));
         sync.sync(new BusinessUserSyncService.AttestedBusinessUser(
-                "tenant-a", "old-app", "old-user", null, "name", List.of("NEW")));
+                "default", "old-app", "old-user", null, "name", List.of("NEW")));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM control_external_user_role_binding WHERE id=100", Integer.class));
         assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM control_external_user_role_binding WHERE id IN (101,102,103)", Integer.class));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM control_external_user_role_binding WHERE role_code='NEW'", Integer.class));
@@ -116,7 +119,7 @@ class BusinessUserIdentityPersistenceTest {
         controller.saveBusinessUserIdentity(request, 8L, command);
         assertEquals("new-app", jdbc.queryForObject("SELECT app_id FROM control_external_user_binding WHERE id=11", String.class));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM control_external_user_role_binding WHERE role_code='ADMIN'", Integer.class));
-        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM control_external_user_role_binding WHERE tenant_id='tenant-a' AND business_user_id=8 AND app_id='new-app' AND external_user_id='new-user' AND role_code='READER'", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM control_external_user_role_binding WHERE tenant_id='default' AND business_user_id=8 AND app_id='new-app' AND external_user_id='new-user' AND role_code='READER'", Integer.class));
     }
 
     @Test void creatingIdentityDoesNotOverwriteCaseDistinctExistingAccount() {
@@ -137,9 +140,10 @@ class BusinessUserIdentityPersistenceTest {
 
     @Test void repeatedIdentitySyncKeepsUnchangedRoleAndAppliesLaterChanges() {
         var sync = new BusinessUserSyncService(session.getMapper(BusinessUserMapper.class),
-                session.getMapper(ExternalUserBindingMapper.class), session.getMapper(ExternalUserRoleBindingMapper.class));
+                session.getMapper(ExternalUserBindingMapper.class), session.getMapper(ExternalUserRoleBindingMapper.class),
+                mock(PersonnelDirectory.class));
         var first = new BusinessUserSyncService.AttestedBusinessUser(
-                "tenant-a", "old-app", "old-user", null, "Test", List.of("reader"));
+                "default", "old-app", "old-user", null, "Test", List.of("reader"));
         sync.sync(first);
         Long roleId = jdbc.queryForObject("SELECT id FROM control_external_user_role_binding WHERE role_code='reader'", Long.class);
 
@@ -147,7 +151,7 @@ class BusinessUserIdentityPersistenceTest {
         assertEquals(roleId, jdbc.queryForObject("SELECT id FROM control_external_user_role_binding WHERE role_code='reader'", Long.class));
 
         sync.sync(new BusinessUserSyncService.AttestedBusinessUser(
-                "tenant-a", "old-app", "old-user", null, "Test", List.of("writer")));
+                "default", "old-app", "old-user", null, "Test", List.of("writer")));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM control_external_user_role_binding WHERE role_code='reader'", Integer.class));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM control_external_user_role_binding WHERE role_code='writer' AND status='ACTIVE'", Integer.class));
     }
@@ -156,8 +160,8 @@ class BusinessUserIdentityPersistenceTest {
         jdbc.execute("ALTER TABLE control_external_user_role_binding ALTER COLUMN app_id VARCHAR_IGNORECASE(96)");
         jdbc.execute("ALTER TABLE control_external_user_role_binding ALTER COLUMN external_user_id VARCHAR_IGNORECASE(128)");
         jdbc.update("INSERT INTO control_external_user_role_binding(id,tenant_id,business_user_id,app_id,external_user_id,role_code,source,status) VALUES "
-                + "(101,'tenant-a',8,'old-app','OLD-USER','OTHER_OLD','MANUAL','ACTIVE'),"
-                + "(102,'tenant-a',8,'new-app','NEW-USER','OTHER_NEW','MANUAL','ACTIVE')");
+                + "(101,'default',8,'old-app','OLD-USER','OTHER_OLD','MANUAL','ACTIVE'),"
+                + "(102,'default',8,'new-app','NEW-USER','OTHER_NEW','MANUAL','ACTIVE')");
         var command = new BusinessUserDirectoryController.ExternalIdentityCommand(
                 11L, "new-app", "new-user", "name", null, null, "ACTIVE", List.of("READER"));
         var saved = controller.saveBusinessUserIdentity(mock(HttpServletRequest.class), 8L, command);

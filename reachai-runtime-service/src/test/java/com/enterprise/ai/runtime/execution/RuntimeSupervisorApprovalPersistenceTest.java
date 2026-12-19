@@ -382,7 +382,7 @@ class RuntimeSupervisorApprovalPersistenceTest {
     @Test
     void pageDeclarationAndArgumentsAreBoundToTheConfirmedCheckpoint() throws Exception {
         var agent = new RuntimeAgentView("agent-1", 7L, "orders", "order-agent", "订单助手", null,
-                "PROJECT", null, true, 12L, 12L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null);
+                "PROJECT", null, true, 12L, 12L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null, null, null, null, null, null);
         var tool = com.enterprise.ai.runtime.agent.RuntimeAgentWorkflowToolSnapshot.builder()
                 .toolName("fill_customer").workflowId("wf-1").workflowVersionId(9L)
                 .permissionKey("customer:edit").riskLevel("PAGE_ACTION").build();
@@ -490,7 +490,7 @@ class RuntimeSupervisorApprovalPersistenceTest {
         var resolver = mock(RuntimeAgentExecutionContextResolver.class);
         var runtime = mock(SupervisorRuntimeAdapter.class);
         var disabled = new RuntimeAgentExecutionContext(new RuntimeAgentExecutionView("agent-1", 7L, "orders", "order-agent",
-                "订单助手", null, "PROJECT", null, false, 99L, null, null), config(12L), List.of(), List.of(), null);
+                "订单助手", null, "PROJECT", null, false, 99L, null, null, "STUDIO"), config(12L), List.of(), List.of(), List.of(), List.of(), null);
         when(resolver.resolvePinned("agent-1", 12L)).thenReturn(Optional.of(disabled));
         when(runtime.execute(any())).thenReturn(new SupervisorRuntimeAdapter.SupervisorResult(
                 true, "OK", "不应执行", "trace-original", List.of(), Map.of(), null));
@@ -564,7 +564,7 @@ class RuntimeSupervisorApprovalPersistenceTest {
     private void create(WorkflowExecutionIdentity identity, Map<String, Object> args) {
         var config = config(12L);
         var agent = new RuntimeAgentView("agent-1", 7L, "orders", "order-agent", "订单助手", null,
-                "PROJECT", null, true, 12L, 12L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null);
+                "PROJECT", null, true, 12L, 12L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null, null, null, null, null, null);
         id = factory.create(new SupervisorExecutionTraceService.TraceHandle("trace-original", "root", 1L, LocalDateTime.now()),
                 agent, config, "WORKFLOW", "update_order", "orders:write", "WRITE",
                 Map.of("message", "private-original-message", "sessionId", "session-1", "userId", "body-attacker"),
@@ -590,14 +590,13 @@ class RuntimeSupervisorApprovalPersistenceTest {
                 .agentId("agent-1")
                 .versionNo(id.intValue())
                 .status("ACTIVE")
-                .runtimeType("AGENTSCOPE")
                 .build();
         return config;
     }
 
     private RuntimeAgentExecutionContext context(Long version) {
         return new RuntimeAgentExecutionContext(new RuntimeAgentExecutionView("agent-1", 7L, "orders", "order-agent",
-                "订单助手", null, "PROJECT", null, true, 99L, null, null), config(version), List.of(), List.of(), null);
+                "订单助手", null, "PROJECT", null, true, 99L, null, null, "STUDIO"), config(version), List.of(), List.of(), List.of(), List.of(), null);
     }
 
     private RuntimeInteractionSessionEntity row() { return sessions.selectById(id); }

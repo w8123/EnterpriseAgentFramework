@@ -25,7 +25,7 @@ export default defineConfig({
       'src/utils/workflowPolyglotCodegen.test.ts',
       'src/utils/workflowP1StudioCodegen.test.ts',
       'src/utils/workflowBatchRunner.test.ts',
-      'src/utils/workflowGraphDiff.test.ts',
+      'src/utils/workflowGraphDiff*.test.ts',
       'src/utils/workflowForeignImport/**/*.test.ts',
     ],
     css: false,

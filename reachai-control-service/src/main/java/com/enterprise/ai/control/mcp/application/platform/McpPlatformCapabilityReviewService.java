@@ -8,6 +8,8 @@ import com.enterprise.ai.control.mcp.application.port.McpPlatformCapabilityRevie
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -59,7 +61,7 @@ public class McpPlatformCapabilityReviewService {
             if (!subject(projectCode, diffItemId).equals(claim.subject())) throw changed();
             var latest = snapshot(actor, projectCode, diffItemId, action, note);
             latest.put("invocationId", frozen.get("invocationId"));
-            if (!json.valueToTree(latest).equals(json.valueToTree(frozen))) throw changed();
+            if (!comparisonView(latest).equals(comparisonView(frozen))) throw changed();
         } catch (RuntimeException denied) {
             approvals.finish(actor, approvalId, "FAILED", "PLATFORM_APPROVAL_PRE_DISPATCH_FAILED");
             return refusal(denied);
@@ -80,6 +82,27 @@ public class McpPlatformCapabilityReviewService {
         if (response == null || !response.getStatusCode().is2xxSuccessful()) return unknown(actor, approvalId, projectCode, diffItemId);
         approvals.finish(actor, approvalId, "SUCCEEDED", null);
         return response;
+    }
+
+    // CapabilityChangeImpactService timestamps every lookup. Keep both the original
+    // approval payload and its digest intact, including timestamps inside contracts.
+    private JsonNode comparisonView(Map<String, Object> snapshot) {
+        JsonNode view = json.valueToTree(snapshot);
+        if (!(view.path("change") instanceof ObjectNode change)) throw changed();
+        JsonNode raw = change.path("impactJson");
+        if (!raw.isTextual()) return view;
+        try {
+            JsonNode impact = json.reader().with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(raw.textValue());
+            if (impact instanceof ObjectNode fields && fields.path("checkedAt").isTextual()) {
+                java.time.Instant.parse(fields.path("checkedAt").textValue());
+                fields.remove("checkedAt");
+                change.put("impactJson", json.writeValueAsString(fields));
+            }
+        } catch (java.io.IOException | java.time.format.DateTimeParseException invalid) {
+            throw changed();
+        }
+        return view;
     }
 
     private Map<String, Object> snapshot(ConnectionIdentity actor, String projectCode, long diffItemId, Action action, String note) {

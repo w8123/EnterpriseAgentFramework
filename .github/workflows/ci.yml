@@ -68,11 +68,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
-      - run: npm ci --prefix reachai-node --no-audit --no-fund
-      - run: npm install --prefix reachai-node --no-save --package-lock=false --no-audit --no-fund express@${{ matrix.express }}
-      - run: npm test --prefix reachai-node
-      - run: node ai-admin-front/scripts/check-node-sdk-snippet.cjs
-      - run: node scripts/check-node-sdk-consumer.mjs ${{ matrix.express }}
+      - run: node scripts/check-node-sdk-consumer.mjs ${{ matrix.express }} --test-sdk
 
   backend:
     name: 后端测试（Maven）
@@ -112,12 +108,17 @@ jobs:
           node ../scripts/pack-dotnet-sdk-artifacts.mjs
       - name: 验证 Python SDK 和下载制品
         run: |
-          python -m pip install 'setuptools==80.9.0' wheel
-          python -m pip install -e 'reachai-python[test]'
-          python -m pytest reachai-python/tests
-          python ai-admin-front/scripts/check-python-sdk-snippet.py
+          python -m pip install --require-hashes --only-binary=:all: -r reachai-python/build-requirements.txt -r reachai-python/test-requirements.txt
           python scripts/pack-python-sdk-artifacts.py --check
           python scripts/pack-python-sdk-artifacts.py
+          git diff --exit-code -- reachai-python/wheel-metadata reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk
+          sdk=reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk
+          wheel=("$sdk"/*.whl)
+          printf '%s --hash=sha256:%s\n' "$wheel" "$(cat "$wheel.sha256")" > "$RUNNER_TEMP/wheel.txt"
+          python -m pip install --no-index --no-deps --require-hashes -r "$RUNNER_TEMP/wheel.txt"
+          python -m pip check
+          python -m pytest reachai-python/tests
+          python ai-admin-front/scripts/check-python-sdk-snippet.py
       - name: 验证 Node SDK 和下载制品
         run: |
           npm ci --prefix reachai-node --no-audit --no-fund
@@ -141,7 +142,7 @@ jobs:
           python scripts/pack-php-sdk-artifacts.py
           git diff --exit-code -- reachai-control-service/src/main/resources/ai-assist/artifacts/php-sdk
       - name: 安装办公脚本回读测试依赖
-        run: python -m pip install --only-binary=':all:' -r sandbox-worker/office-requirements.txt
+        run: python -m pip install --require-hashes --only-binary=':all:' -r sandbox-worker/office-requirements.txt
       - name: 运行全部 Maven 模块测试
         env:
           REACHAI_OFFICE_TEST: '1'

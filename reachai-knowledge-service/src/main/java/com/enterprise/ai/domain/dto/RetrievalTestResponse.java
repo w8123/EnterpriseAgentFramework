@@ -46,6 +46,7 @@ public class RetrievalTestResponse {
         private String title;
         private String elementType;
         private String sectionPath;
+        private String sourceLocatorJson;
         private String knowledgeBaseCode;
         private Integer chunkIndex;
         private Integer hitCount;

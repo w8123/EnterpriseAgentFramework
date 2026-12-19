@@ -38,6 +38,8 @@ public interface RuntimeKnowledgeRetrievalClient {
         private String userId;
         /** Verified caller identity domain (e.g. "PLATFORM" or "PROJECT:<code>"). */
         private String identityDomain;
+        private String executionProjectCode;
+        private Long expectedBaseId;
         private Integer topK;
         private Float similarityThreshold;
         private String searchMode;

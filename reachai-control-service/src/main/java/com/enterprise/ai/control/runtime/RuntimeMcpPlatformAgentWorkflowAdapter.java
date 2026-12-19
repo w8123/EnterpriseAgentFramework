@@ -18,8 +18,8 @@ final class RuntimeMcpPlatformAgentWorkflowAdapter implements McpPlatformAgentWo
     private final PlatformDelegatedRequestScope scope;
 
     @Override
-    public ResponseEntity<?> publishLatest(PlatformAuthenticatedSession actor, String agentId, long expectedActiveConfigVersionId) {
-        Map<String, Object> body = Map.of("expectedActiveConfigVersionId", expectedActiveConfigVersionId, "publishedBy", actor.user().getUsername());
+    public ResponseEntity<?> publishLatest(PlatformAuthenticatedSession actor, String agentId, long expectedActiveConfigVersionId, java.util.Map<String, Long> workflowVersions) {
+        Map<String, Object> body = Map.of("expectedActiveConfigVersionId", expectedActiveConfigVersionId, "workflowVersions", workflowVersions);
         return scope.run(actor, request -> runtime.publishLatestAgentWorkflowVersions(request, agentId, body));
     }
 

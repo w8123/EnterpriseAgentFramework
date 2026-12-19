@@ -21,7 +21,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -37,16 +36,16 @@ final class SupervisorFinalAnswerGenerator {
     private final ReachAiAgentScopeChatModel model;
     private final RuntimeAgentExecutionCancellation cancellation;
     private final RuntimeAgentExecutionEventSink eventSink;
-    private final Duration timeout;
+    private final SupervisorDeadline deadline;
 
     SupervisorFinalAnswerGenerator(ReachAiAgentScopeChatModel model,
                                    RuntimeAgentExecutionCancellation cancellation,
                                    RuntimeAgentExecutionEventSink eventSink,
-                                   long totalTimeoutMs) {
+                                   SupervisorDeadline deadline) {
         this.model = model;
         this.cancellation = cancellation;
         this.eventSink = eventSink;
-        this.timeout = Duration.ofMillis(Math.max(30_000L, totalTimeoutMs));
+        this.deadline = deadline;
     }
 
     record Prompt(String userMessage, String internalDraft, String resultGuidance, List<Msg> history) {}
@@ -78,6 +77,7 @@ final class SupervisorFinalAnswerGenerator {
             throw cancelled;
         } catch (Exception ex) {
             cancellation.throwIfCancelled();
+            deadline.remaining();
             ModelStreamFailure streamFailure = ModelStreamFailure.findIn(ex);
             if (streamFailure != null
                     && streamFailure.isContextLengthExceeded()
@@ -85,7 +85,7 @@ final class SupervisorFinalAnswerGenerator {
                 try {
                     Optional<List<Msg>> compacted = contextEngineering
                             .compactForFinalOverflow(reactAgent, runtimeContext)
-                            .block(timeout);
+                            .block(deadline.remaining());
                     if (compacted != null && compacted.isPresent()) {
                         return publishFallback(stream(messages(prompt, compacted.get())));
                     }
@@ -148,10 +148,11 @@ final class SupervisorFinalAnswerGenerator {
     }
 
     private String stream(List<Msg> finalMessages) {
+        deadline.remaining();
         cancellation.throwIfCancelled();
         List<ChatResponse> responses = model.stream(finalMessages, List.of(), noToolsOptions())
                 .collectList()
-                .block(timeout);
+                .block(deadline.remaining());
         cancellation.throwIfCancelled();
         String answer = "";
         if (responses != null) {
@@ -168,6 +169,7 @@ final class SupervisorFinalAnswerGenerator {
     }
 
     private String publishFallback(String answer) {
+        deadline.remaining();
         if (!model.didStreamContent() && !answer.isEmpty() && !cancellation.isCancelled()) {
             eventSink.emit("message.delta", Map.of("text", answer));
         }

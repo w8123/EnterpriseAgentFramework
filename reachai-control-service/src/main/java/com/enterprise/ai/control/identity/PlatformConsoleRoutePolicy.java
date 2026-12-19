@@ -118,6 +118,8 @@ public final class PlatformConsoleRoutePolicy {
 
     private static List<String> independentProtocolPatterns() {
         List<String> patterns = new ArrayList<>(List.of(
+            "/api/iam/personnel/preview",
+            "/api/iam/personnel/confirm",
             "/api/embed/**",
             "/api/employee-portal/**",
             "/embed/**",

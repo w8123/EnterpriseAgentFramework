@@ -1,10 +1,12 @@
 package com.enterprise.ai.control.mcp.application.platform;
 
+import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.mcp.application.protocol.McpProtocolApplicationService.McpToolCallResult;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.ResponseEntity;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -58,6 +60,15 @@ final class McpPlatformToolSupport {
 
     record Tool(String name, String description, String permission, Map<String, Object> properties,
                 List<String> required, boolean readOnly) {
+        // Only adapt a mandatory, unambiguous project ID. Optional IDs can have platform-wide semantics.
+        boolean acceptsProjectReference() {
+            return required.contains("projectId") && !properties.containsKey("projectCode");
+        }
+
+        List<String> unconditionalFields() {
+            return acceptsProjectReference() ? required.stream().filter(key -> !key.equals("projectId")).toList() : required;
+        }
+
         Tool(String name, String description, String permission, Map<String, Object> properties,
              List<String> required) {
             this(name, description, permission, properties, required, true);
@@ -96,7 +107,7 @@ final class McpPlatformToolSupport {
         return Map.of("qualifiedName", text("业务方法完整标识"), "invocationId", text("本次调用的 UUID"),
                 "expectedContractHash", text("上下文中的 currentContractHash"),
                 "expectedExecutionRevision", text("上下文中的 executionRevision"),
-                "input", Map.of("type", "object", "description", "按上下文参数契约提供的输入"));
+                "input", McpPlatformInputSchemas.dynamic("从业务方法调用上下文读取输入契约，按契约提供"));
     }
 
     static Map<String, Object> httpInvocationProperties() {
@@ -105,7 +116,8 @@ final class McpPlatformToolSupport {
                 "expectedSourceSetRevision", text("API 的 sourceSetRevision"),
                 "connectionRevision", integer("有效连接的 revision"),
                 "expectedCredentialRevision", text("连接的 credentialRevision；有凭据时必填"),
-                "pathParams", Map.of("type", "object"), "queryParams", Map.of("type", "object"),
+                "pathParams", McpPlatformInputSchemas.dynamic("按已接纳的 HTTP API 契约提供路径变量"),
+                "queryParams", McpPlatformInputSchemas.dynamic("按已接纳的 HTTP API 契约提供查询参数"),
                 "body", Map.of("description", "按 API 契约提供的请求体"));
     }
 
@@ -309,6 +321,23 @@ final class McpPlatformToolSupport {
         }
     }
 
+    static String utf8Text(Map<String, Object> args,
+                           String name,
+                           int maxBytes,
+                           boolean allowEmpty) {
+        Object raw = args.get(name);
+        if (!(raw instanceof String value)) {
+            throw new McpDomainException("MCP_PARAMS_INVALID", name + " is required");
+        }
+        if (!allowEmpty && value.isBlank()) {
+            throw new McpDomainException("MCP_PARAMS_INVALID", name + " must not be blank");
+        }
+        if (value.getBytes(StandardCharsets.UTF_8).length > maxBytes) {
+            throw new McpDomainException("MCP_PARAMS_INVALID", name + " exceeds maximum UTF-8 byte size");
+        }
+        return value;
+    }
+
     static String optionalText(Map<String, Object> args, String name) {
         Object raw = args.get(name);
         if (raw == null) return null;
@@ -389,6 +418,14 @@ final class McpPlatformToolSupport {
         Map<String, Object> secret = new LinkedHashMap<>();
         map.forEach((key, item) -> secret.put(String.valueOf(key), item));
         return secret;
+    }
+
+    static long projectIdForCode(McpPlatformProtocolService ctx, PlatformAuthenticatedSession actor,
+                                 Map<String, Object> args, String code) {
+        if (args.containsKey("projectId")) return requiredLong(args, "projectId");
+        return ctx.projects.resolveProjectId(actor, code).orElseThrow(() ->
+                new McpDomainException("MCP_PARAMS_INVALID",
+                        "找不到唯一可见的项目。请核对 projectCode 和项目权限，不要移除项目范围后重试。"));
     }
 
     static String projectCode(Map<String, Object> arguments) {

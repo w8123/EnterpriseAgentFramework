@@ -1,7 +1,8 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { wordKernel } from './scripts/word-kernel.mjs'
 import { resolve } from 'path'
-import { embedChatDevMiddleware } from './scripts/embed-chat-dev-middleware.mjs'
+import { documentDevMiddleware, embedChatDevMiddleware } from './scripts/embed-chat-dev-middleware.mjs'
 import { forwardDevOrigin } from './scripts/forward-dev-origin.mjs'
 import { browserBundleVersion } from './scripts/embed-chat-browser-bundle.mjs'
 
@@ -21,6 +22,7 @@ export default defineConfig(({ command }) => {
   },
   plugins: [
     vue(),
+    wordKernel(),
     {
       name: 'reachai-embed-chat-bundle-manifest',
       apply: 'build',
@@ -36,6 +38,7 @@ export default defineConfig(({ command }) => {
       name: 'reachai-embed-chat-dev-assets',
       apply: 'serve',
       configureServer(server) {
+        server.middlewares.use(documentDevMiddleware(resolve(__dirname, 'dist-sdk/documents')))
         server.middlewares.use(embedChatDevMiddleware(resolve(__dirname, 'dist-sdk/embed-chat')))
       },
     },

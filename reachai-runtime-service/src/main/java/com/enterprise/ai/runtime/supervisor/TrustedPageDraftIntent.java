@@ -45,6 +45,40 @@ final class TrustedPageDraftIntent {
                 .map(alias -> alias.toLowerCase(Locale.ROOT)).anyMatch(text::contains);
     }
 
+    /** Only a reviewed read can use a unique, verbatim option label instead of a labeled raw code. */
+    static boolean readArgumentsMatch(String message, Map<String,Object> args, Map<String,String> labels,
+                                      com.fasterxml.jackson.databind.JsonNode schema) {
+        if (schema == null || !StringUtils.hasText(message) || args == null || labels == null) return false;
+        var literals = new java.util.LinkedHashMap<>(args);
+        if (!schema.path("properties").isObject()) return valuesAppearInMessage(message,args,labels);
+        String unquoted = message.replaceAll("“[^”]*”|\"[^\"]*\"", "");
+        var fields = schema.path("properties").fields();
+        var used = new java.util.HashSet<String>();
+        while (fields.hasNext()) {
+            var field = fields.next();
+            var names = field.getValue().path("x-enumLabels");
+            if (!names.isArray()) continue;
+            var values = field.getValue().path("enum");
+            if (!values.isArray() || values.size() != names.size()) return false;
+            int selected = -1;
+            for (int i=0; i<names.size(); i++) {
+                String label = names.get(i).asText();
+                int at = unquoted.indexOf(label);
+                if (at < 0) continue;
+                if (label.length() < 2 || selected >= 0 || at != unquoted.lastIndexOf(label)
+                        || !used.add(label) || unquoted.matches("(?s).*(排除|除了|不要|不是|不含|不选|非|不看|除外|以外|或者|而非).*")) return false;
+                selected = i;
+            }
+            if (selected < 0) continue;
+            String key = field.getKey();
+            Object arg = args.get(key);
+            if (arg == null || !labels.containsKey(key) || !values.get(selected).asText().equals(String.valueOf(arg)))
+                return false;
+            literals.remove(key);
+        }
+        return valuesAppearInMessage(message,literals,labels);
+    }
+
     /** Require each exact value next to its approved schema label; ambiguous text fails closed. */
     static boolean valuesAppearInMessage(String message, Map<String, Object> args, Map<String, String> approvedLabels) {
         if (!StringUtils.hasText(message) || args == null || approvedLabels == null) return false;

@@ -58,6 +58,14 @@ public class DocumentImportJobController {
                 access(request, workspaceId, projectCode, resourceScope)));
     }
 
+    @PostMapping("/knowledge-bases/{knowledgeBaseCode}/recent-jobs")
+    public ApiResult<java.util.List<DocumentImportJobResponse>> recent(HttpServletRequest request,
+            @PathVariable String knowledgeBaseCode, @RequestBody ScopeAssertion assertion) {
+        if (assertion == null) throw new IllegalArgumentException("知识库授权作用域不能为空");
+        return ApiResult.ok(documentImportJobService.recent(knowledgeBaseCode,
+                access(request, assertion.workspaceId(), assertion.projectCode(), assertion.resourceScope())));
+    }
+
     @GetMapping("/jobs/{jobId}/scope")
     public ApiResult<DocumentImportResourceScope> jobScope(HttpServletRequest request,
                                                            @PathVariable String jobId) {
@@ -101,7 +109,7 @@ public class DocumentImportJobController {
         return ApiResult.ok(documentImportJobService.describeFileScope(fileId));
     }
 
-    @PostMapping("/files/{fileId}/reparse")
+    @PostMapping({"/files/{fileId}/reparse", "/files/{fileId}/reparse-preview"})
     public ApiResult<DocumentImportJobResponse> reparse(
             HttpServletRequest request,
             @PathVariable String fileId,

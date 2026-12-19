@@ -116,6 +116,13 @@ reachai/                 （root 安装在 /opt/reachai，其他用户在 ~/reac
 
 **`reachai.env` 和 `data/secrets.properties` 很重要**：前者有数据库密码，后者用来加密模型 API Key 等敏感信息。不要贴到聊天里，不要提交到 Git，备份时一定要带上（见 [日常运维](operations.md)）。
 
+## 按需开启文档工作台
+
+1. 已有库先备份，按 [SQL 清单](../../sql/README.md) 应用文档增量。新建空库沿用自动初始化。
+2. 在部署目录的 `reachai.env` 中给 `COMPOSE_PROFILES` 追加 `document`，保留原有各项。例如原值为 `mysql` 时改成 `mysql,document`。同时设置 `REACHAI_DOCUMENT_ENABLED=true`。使用包含文档模块的新镜像，按原方式更新服务。
+3. 独立 JAR 环境启动 `reachai-document-service`，默认端口 18609。给 Control 设置上述开关和内网 `REACHAI_DOCUMENT_SERVICE_URL`。两端沿用相同的内部密钥与 MySQL 配置，勿向浏览器开放服务端口。反向代理须允许完整请求体，文档命令上限 13 MiB。
+4. 确认文档服务的 `/actuator/health` 可用，登录后打开「我的 → 文档工作台」，新建、保存并重新打开一份测试稿。业务系统接入另见[嵌入文档工作台](../developer/embed-documents.md)。
+
 ## 确认安装成功
 
 ```bash

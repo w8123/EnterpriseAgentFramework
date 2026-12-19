@@ -180,6 +180,7 @@
         </el-form-item>
         <el-form-item v-if="editingTargetMode === 'one'" label="能力标识" required>
           <el-input v-model="editing.targetName" placeholder="能力的唯一标识，可在业务能力或 API 详情页复制" />
+          <small class="cell-sub">{{ employeeAclHint }}</small>
         </el-form-item>
         <el-form-item label="决策" required>
           <el-radio-group v-model="editing.permission">
@@ -220,6 +221,7 @@
             :rows="4"
             placeholder="每行一个能力标识"
           />
+          <small class="cell-sub">{{ employeeAclHint }}</small>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="batchForm.note" placeholder="选填" />
@@ -248,6 +250,7 @@
             :rows="3"
             placeholder="每行一个能力标识，例如 orders.search"
           />
+          <small class="cell-sub">{{ employeeAclHint }}</small>
         </el-form-item>
         <el-form-item>
           <LiquidGlassButton type="primary" :loading="explaining" @click="handleExplain">开始检查</LiquidGlassButton>
@@ -338,6 +341,7 @@ const rules = ref<ToolAclRule[]>([])
 const roles = ref<string[]>([])
 const roleRuleCounts = ref<Record<string, number>>({})
 /** 能力标识 → 中文名；目录读不到时页面退回显示标识本身 */
+const employeeAclHint = '员工 MCP 请从对应服务的「解析预览」复制调用权限标识，工具别名可能与它不同。'
 const toolTitles = ref(new Map<string, string>())
 const totalCount = ref(0)
 

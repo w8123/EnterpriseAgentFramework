@@ -21,58 +21,24 @@ final class McpPlatformPermissionPolicy {
             "reachai_business_index_get", "reachai_business_index_stats", "reachai_business_index_search");
     static final Set<String> WORKFLOW_TRIAL_TOOLS = Set.of("reachai_workflow_trial_read_only", "reachai_workflow_trial_status");
     static final Set<String> READ_ONLY_TRIAL_TOOLS = Set.of("reachai_workflow_trial_read_only",
-            "reachai_business_method_invoke_read_only", "reachai_http_api_invoke_read_only");
+            "reachai_business_method_invoke_read_only", "reachai_http_api_invoke_read_only",
+            "reachai_model_test", "reachai_model_test_draft", "reachai_model_test_connection_model",
+            "reachai_model_provider_account_models", "reachai_model_provider_discover_draft",
+            "reachai_knowledge_retrieval_test", "reachai_skill_market_probe");
     static final Set<String> AGENT_RELEASE_TOOLS = Set.of("reachai_agent_request_publish", "reachai_agent_execute_approved_publish");
-    static final Set<String> APPROVAL_TOOLS = Set.of("reachai_business_method_request_write", "reachai_business_method_execute_approved",
-            "reachai_http_api_request_write", "reachai_http_api_execute_approved", "reachai_agent_request_publish", "reachai_agent_execute_approved_publish",
-            "reachai_workflow_request_publish", "reachai_workflow_execute_approved_publish",
-            "reachai_knowledge_settings_request_save", "reachai_knowledge_settings_execute_approved_save",
-            "reachai_workflow_page_assistant_request_sync", "reachai_workflow_page_assistant_execute_approved_sync",
-            "reachai_workflow_request_rollback", "reachai_workflow_execute_approved_rollback",
-            "reachai_knowledge_import_job_request_commit", "reachai_knowledge_import_job_execute_approved_commit",
-            "reachai_knowledge_import_job_request_cancel", "reachai_knowledge_import_job_execute_approved_cancel",
-            "reachai_skill_version_request_review", "reachai_skill_version_request_lifecycle", "reachai_skill_version_execute_approved_change",
-            "reachai_tool_acl_request_change", "reachai_tool_acl_execute_approved_change", "reachai_tool_acl_request_batch_grant",
-            "reachai_business_index_request_change", "reachai_business_index_execute_approved_change",
-            "reachai_agent_request_lifecycle_change", "reachai_agent_execute_approved_lifecycle_change",
-            "reachai_http_api_connection_request_change", "reachai_http_api_connection_execute_approved_change",
-            "reachai_business_system_request_change", "reachai_business_system_request_credential", "reachai_business_system_execute_approved_change",
-            "reachai_onboarding_enrollment_request", "reachai_onboarding_enrollment_execute",
-            "reachai_knowledge_chunk_request_change", "reachai_knowledge_chunk_execute_approved_change",
-            "reachai_model_request_change", "reachai_model_execute_approved_change",
-            "reachai_model_provider_account_request_change", "reachai_model_provider_account_execute_approved_change",
-            "reachai_mcp_publication_request_change", "reachai_mcp_publication_execute_approved_change",
-            "reachai_automation_request_change", "reachai_automation_execute_approved_change",
-            "reachai_run_request_replay", "reachai_run_execute_approved_replay",
-            "reachai_account_request_change", "reachai_account_execute_approved_change",
-            "reachai_identity_mapping_request_change", "reachai_identity_mapping_execute_approved_change",
-            "reachai_knowledge_request_delete", "reachai_knowledge_execute_approved_delete",
-            "reachai_capability_change_request_review", "reachai_capability_change_execute_approved_review",
-            "reachai_embed_request_change", "reachai_embed_execute_approved_change",
-            "reachai_workflow_credential_request_change", "reachai_workflow_credential_execute_approved_change",
-            "reachai_memory_erasure_request_create", "reachai_memory_erasure_execute_approved_create",
-            "reachai_agent_workflow_request_publish", "reachai_agent_workflow_execute_approved_publish",
-            "reachai_page_workflow_delivery_request", "reachai_page_workflow_delivery_execute_approved",
-            "reachai_prompt_request_change", "reachai_prompt_execute_approved_change",
-            "reachai_skill_request_metadata_update", "reachai_skill_execute_approved_metadata_update",
-            "reachai_skill_request_author", "reachai_skill_execute_approved_author",
-            "reachai_skill_version_request_edit", "reachai_skill_version_execute_approved_edit",
-            "reachai_model_price_request_update", "reachai_model_price_execute_approved_update",
-            "reachai_model_connection_request_create", "reachai_model_connection_execute_approved_create",
-            "reachai_model_template_request_create", "reachai_model_template_execute_approved_create",
-            "reachai_page_copilot_request_provision", "reachai_page_copilot_execute_approved_provision",
-            "reachai_mcp_usage_activity_request_generate", "reachai_mcp_usage_activity_execute_approved_generate",
-            "reachai_business_user_request_update", "reachai_business_user_execute_approved_update",
-            "reachai_workflow_sdk_param_request_update", "reachai_workflow_sdk_param_execute_approved_update",
-            "reachai_workflow_external_api_key_request_revoke", "reachai_workflow_external_api_key_execute_approved_revoke");
+    static final Set<String> APPROVAL_TOOLS = McpPlatformApprovalRoutes.names();
     static final Set<String> KNOWLEDGE_IMPORT_WRITE_TOOLS = Set.of("reachai_knowledge_import_job_retry", "reachai_knowledge_import_file_reparse",
             "reachai_knowledge_import_job_request_commit", "reachai_knowledge_import_job_execute_approved_commit",
             "reachai_knowledge_import_job_request_cancel", "reachai_knowledge_import_job_execute_approved_cancel");
     static final Set<String> PAGE_ASSISTANT_SYNC_TOOLS = Set.of("reachai_workflow_page_assistant_context",
             "reachai_workflow_page_assistant_request_sync", "reachai_workflow_page_assistant_execute_approved_sync");
-    static final Set<String> OPEN_WORLD_TOOLS = Set.of("reachai_workflow_trial_read_only",
-            "reachai_business_method_invoke_read_only", "reachai_business_method_execute_approved",
-            "reachai_http_api_invoke_read_only", "reachai_http_api_execute_approved");
+    static boolean openWorld(Tool tool) {
+        return READ_ONLY_TRIAL_TOOLS.contains(tool.name())
+                || "reachai_automation_run_now".equals(tool.name())
+                || "reachai_automation_occurrence_retry".equals(tool.name())
+                || "reachai_business_method_execute_approved".equals(tool.name())
+                || "reachai_http_api_execute_approved".equals(tool.name());
+    }
 
     private McpPlatformPermissionPolicy() {
     }
@@ -188,8 +154,10 @@ final class McpPlatformPermissionPolicy {
         if (PAGE_ASSISTANT_SYNC_TOOLS.contains(tool.name())) {
             return hasPermission(identity, PlatformPermissions.WORKFLOW_READ) && hasPermission(identity, PlatformPermissions.WORKFLOW_WRITE);
         }
-        if (Set.of("reachai_workflow_request_publish", "reachai_workflow_execute_approved_publish",
-                "reachai_workflow_request_rollback", "reachai_workflow_execute_approved_rollback").contains(tool.name())) {
+        if (Set.of("reachai_workflow_request_rollback", "reachai_workflow_execute_approved_rollback").contains(tool.name())) {
+            return hasPermission(identity, PlatformPermissions.WORKFLOW_READ) && hasPermission(identity, PlatformPermissions.WORKFLOW_ROLLBACK);
+        }
+        if (Set.of("reachai_workflow_request_publish", "reachai_workflow_execute_approved_publish").contains(tool.name())) {
             return hasPermission(identity, PlatformPermissions.WORKFLOW_READ) && hasPermission(identity, PlatformPermissions.WORKFLOW_PUBLISH);
         }
         if (Set.of("reachai_skill_market_probe", "reachai_skill_market_import",

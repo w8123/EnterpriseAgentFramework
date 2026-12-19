@@ -176,11 +176,11 @@ class PlatformMcpReadFlowTest {
                 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reachai_read","arguments":{"tool":"reachai_workflow_get","arguments":{"workflowId":"wf-orders"}}}}
                 """, true)).andExpect(status().isOk()).andExpect(jsonPath("$.result.isError").value(false))
                 .andExpect(jsonPath("$.result.structuredContent.data.id").value("wf-orders"));
-        // Legacy cached direct tool names remain backward-compatible before the IDE restarts.
+        // Even a known operation with a valid target is rejected as a top-level tool.
         mvc.perform(request(token, """
                 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"reachai_workflow_get","arguments":{"workflowId":"wf-orders"}}}
-                """, true)).andExpect(status().isOk()).andExpect(jsonPath("$.result.isError").value(false))
-                .andExpect(jsonPath("$.result.structuredContent.data.id").value("wf-orders"));
+                """, true)).andExpect(status().isOk()).andExpect(jsonPath("$.error.code").value(-32002))
+                .andExpect(jsonPath("$.result").doesNotExist());
         mvc.perform(request(token, """
                 {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"reachai_read","arguments":{"tool":"reachai_workflow_get","arguments":{"workflowId":"wf-billing"}}}}
                 """, true)).andExpect(status().isOk()).andExpect(jsonPath("$.error.code").value(-32002));
@@ -203,7 +203,7 @@ class PlatformMcpReadFlowTest {
                 mock(McpPlatformProjectCatalogPort.class), mock(McpPlatformCapabilityReadPort.class),
                 mock(McpPlatformCapabilityInvocationPort.class), mock(McpPlatformKnowledgePort.class),
                 mock(McpPlatformWorkflowAuthoringPort.class), mock(com.enterprise.ai.control.mcp.application.port.McpPlatformWorkflowTrialPort.class),
-                new RuntimeMcpPlatformAgentAuthoringAdapter(controller, actorScope),
+                new RuntimeMcpPlatformAgentAuthoringAdapter(controller.authoring(), actorScope),
                 mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentReleaseService.class),
                 mock(com.enterprise.ai.control.identity.PlatformAiApprovalService.class), new ObjectMapper(), audit, org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowReleaseService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeSettingsPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeSettingsApprovalService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageAssistantSyncService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowRollbackService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeImportService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformSkillGovernanceService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillMarketPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformBusinessSystemReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.governance.ControlToolAclPlatformOperations.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformToolAclService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessSystemChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeChunkService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformUploadToolsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCapturePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelWritePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformPublicationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPublicationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformAutomationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAutomationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunOpsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessIndexService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformA2aReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentLifecycleService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformHttpConnectionService.class),
                 org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformIdentityMappingService.class),
@@ -243,13 +243,17 @@ class PlatformMcpReadFlowTest {
                 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}
                 """, false)).andExpect(status().isOk());
         mvc.perform(request(token, """
-                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"reachai_agent_create","arguments":{
-                "agentId":"1234567890abcdef1234567890abcdef","name":"订单助手","keySlug":"orders-assistant","projectId":12,"projectCode":"orders"}}}
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"reachai_write_draft","arguments":{"tool":"reachai_agent_create","arguments":{
+                "agentId":"1234567890abcdef1234567890abcdef","name":"订单助手","keySlug":"orders-assistant","projectId":12,"projectCode":"orders"}}}}
                 """, true)).andExpect(status().isOk()).andExpect(jsonPath("$.result.isError").value(false))
                 .andExpect(jsonPath("$.result.structuredContent.data.name").value("订单助手"));
         mvc.perform(request(token, """
-                {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reachai_agent_create","arguments":{
-                "agentId":"1234567890abcdef1234567890abcde0","name":"other","keySlug":"other-agent","projectId":13,"projectCode":"billing"}}}
+                {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reachai_write_draft","arguments":{"tool":"reachai_agent_create","arguments":{
+                "agentId":"1234567890abcdef1234567890abcde0","name":"other","keySlug":"other-agent","projectId":13,"projectCode":"billing"}}}}
+                """, true)).andExpect(status().isOk()).andExpect(jsonPath("$.error.code").value(-32002));
+        mvc.perform(request(token, """
+                {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"reachai_agent_create","arguments":{
+                "agentId":"1234567890abcdef1234567890abcded","name":"direct","keySlug":"direct","projectId":12,"projectCode":"orders"}}}
                 """, true)).andExpect(status().isOk()).andExpect(jsonPath("$.error.code").value(-32002));
         verify(runtimeClient, times(1)).createAgent(any());
         verify(audit, times(2)).record(eq(session), eq("PLATFORM_AI_TOOL_STARTED"),

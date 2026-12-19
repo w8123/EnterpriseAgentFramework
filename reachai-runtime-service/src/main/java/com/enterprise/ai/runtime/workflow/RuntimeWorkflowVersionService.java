@@ -25,6 +25,10 @@ public class RuntimeWorkflowVersionService {
     private final RuntimeWorkflowReleaseEventMapper releaseEvents;
     private final RuntimeWorkflowReferenceIndex referenceIndex;
 
+    public List<RuntimeWorkflowVersionEntity> listReferencedGraphs() {
+        return versionMapper.listReferencedGraphs();
+    }
+
     public List<RuntimeWorkflowVersionEntity> listVersions(String workflowId) {
         return versionMapper.listByWorkflow(workflowId);
     }

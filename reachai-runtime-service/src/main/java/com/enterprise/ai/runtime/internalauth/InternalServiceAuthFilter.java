@@ -32,6 +32,7 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
             "/internal/runtime/workflows/studio/read-only-trials",
             "/internal/runtime/workflows/ai-coding/page-assistant/smoke-test",
             "/internal/runtime/agents/execute",
+            "/internal/runtime/documents/execute",
             "/internal/runtime/agents/execute/stream");
 
     private static final java.util.regex.Pattern SDK_DEFINITION_SYNC_PATH =
@@ -221,7 +222,6 @@ public class InternalServiceAuthFilter extends OncePerRequestFilter {
                 || "/internal/runtime/agent-config-drafts/versions".equals(path)
                 || "/internal/runtime/agent-config-drafts/save".equals(path)
                 || "/internal/runtime/agent-config-drafts/copy".equals(path)
-                || "/internal/runtime/agent-config-drafts/publish".equals(path)
                 || "/internal/runtime/agent-config-drafts/publication-context".equals(path)
                 || "/internal/runtime/agent-config-drafts/publish-approved".equals(path);
     }

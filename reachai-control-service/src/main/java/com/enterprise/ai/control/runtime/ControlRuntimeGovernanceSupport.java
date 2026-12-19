@@ -26,7 +26,6 @@ final class ControlRuntimeGovernanceSupport {
 
     private record PageAssistantOwner(PlatformAuthenticatedSession session, Long projectId, String projectCode) { }
 
-    private record AgentDraftOwner(PlatformAuthenticatedSession session, Long projectId, String projectCode) { }
 
     static PlatformAuthenticatedSession requireRuntimePermission(ControlRuntimePublicController c, String permission) {
         return c.runtimeManagementAccess == null ? null : c.runtimeManagementAccess.require(permission);
@@ -126,9 +125,9 @@ final class ControlRuntimeGovernanceSupport {
 
     static ResponseEntity<Object> deleteWorkflow(ControlRuntimePublicController c, String id) {
         if (c.runtimeManagementAccess != null) {
-            PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.WORKFLOW_WRITE);
+            PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.WORKFLOW_DELETE);
             ResponseEntity<Object> current = c.runtimeProxyClient.getWorkflow(id);
-            requireRuntimeResponseProject(c, session, PlatformPermissions.WORKFLOW_WRITE, current);
+            requireRuntimeResponseProject(c, session, PlatformPermissions.WORKFLOW_DELETE, current);
             if (!current.getStatusCode().is2xxSuccessful()) return current;
         }
         ResponseEntity<Object> response = c.runtimeProxyClient.deleteWorkflow(id);
@@ -229,205 +228,6 @@ final class ControlRuntimeGovernanceSupport {
         return session;
     }
 
-    static ResponseEntity<Object> updateAgent(ControlRuntimePublicController c,
-                                              String id,
-                                              Map<String, Object> body) {
-        if (c.runtimeManagementAccess != null) {
-            PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.AGENT_WRITE);
-            ResponseEntity<Object> current = c.runtimeProxyClient.getAgent(id);
-            requireRuntimeResponseProject(c, session, PlatformPermissions.AGENT_WRITE, current);
-            if (!current.getStatusCode().is2xxSuccessful()) return current;
-            if (body != null && (body.containsKey("projectId") || body.containsKey("projectCode"))) {
-                requireRuntimeBodyProject(c, session, PlatformPermissions.AGENT_WRITE, body);
-            }
-        }
-        c.agentBindingGuard.requireProjectMigrationAllowed(id, body);
-        return c.runtimeProxyClient.updateAgent(id, body);
-    }
-
-    static ResponseEntity<Object> deleteAgent(ControlRuntimePublicController c, String id) {
-        if (c.runtimeManagementAccess != null) {
-            PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.AGENT_WRITE);
-            ResponseEntity<Object> current = c.runtimeProxyClient.getAgent(id);
-            requireRuntimeResponseProject(c, session, PlatformPermissions.AGENT_WRITE, current);
-            if (!current.getStatusCode().is2xxSuccessful()) return current;
-        }
-        return c.runtimeProxyClient.deleteAgent(id);
-    }
-
-    static ResponseEntity<Object> listAgentConfigVersions(ControlRuntimePublicController c, String agentId) {
-        if (c.runtimeManagementAccess != null) {
-            PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.AGENT_READ);
-            ResponseEntity<Object> current = c.runtimeProxyClient.getAgent(agentId);
-            if (current == null) return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
-            requireRuntimeResponseProject(c, session, PlatformPermissions.AGENT_READ, current);
-            if (!current.getStatusCode().is2xxSuccessful()) return current;
-        }
-        return c.runtimeProxyClient.listAgentConfigVersions(agentId);
-    }
-
-    static ResponseEntity<Object> platformAgentDraftContext(ControlRuntimePublicController c, String agentId) {
-        AgentDraftOwner owner = authorizeAgentDraft(c, agentId, PlatformPermissions.AGENT_READ);
-        return verifyAgentDraftResponse(agentId, owner, c.agentDraftGateway.context(
-                agentId, owner.projectId(), owner.projectCode(), owner.session()));
-    }
-
-    static ResponseEntity<Object> platformAgentConfigVersions(ControlRuntimePublicController c, String agentId) {
-        AgentDraftOwner owner = authorizeAgentDraft(c, agentId, PlatformPermissions.AGENT_READ);
-        ResponseEntity<Object> response = c.agentDraftGateway.versions(
-                agentId, owner.projectId(), owner.projectCode(), owner.session());
-        if (response == null) return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
-        if (!response.getStatusCode().is2xxSuccessful()) return response;
-        if (!(response.getBody() instanceof Map<?, ?> result) || !agentId.equals(result.get("agentId"))
-                || !result.containsKey("projectId") || !result.containsKey("projectCode")
-                || result.get("projectId") != null && !(result.get("projectId") instanceof Number)
-                || result.get("projectCode") != null && !(result.get("projectCode") instanceof String)
-                || !Objects.equals(owner.projectId(), normalizedLong(result.get("projectId")))
-                || !Objects.equals(owner.projectCode(), normalizedText(result.get("projectCode")))
-                || !(result.get("versions") instanceof List<?> versions)) {
-            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
-        }
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(versions);
-    }
-
-    static ResponseEntity<Object> platformAgentPublicationContext(ControlRuntimePublicController c,
-                                                                  String agentId,
-                                                                  Long versionId,
-                                                                  String revision) {
-        AgentDraftOwner owner = authorizeAgentDraft(c, agentId, PlatformPermissions.AGENT_PUBLISH);
-        c.runtimeManagementAccess.requireProject(
-                owner.session(), PlatformPermissions.AGENT_READ, owner.projectId(), owner.projectCode());
-        return verifyAgentDraftResponse(agentId, owner, c.agentDraftGateway.publicationContext(
-                agentId, owner.projectId(), owner.projectCode(), revision, versionId, owner.session()));
-    }
-
-    static ResponseEntity<Object> platformAgentPublishApproved(ControlRuntimePublicController c,
-                                                               HttpServletRequest request,
-                                                               String agentId,
-                                                               Long versionId,
-                                                               String revision,
-                                                               Long projectId,
-                                                               String projectCode,
-                                                               Map<String, Long> workflowVersions) {
-        AgentDraftOwner owner = authorizeAgentDraft(c, agentId, PlatformPermissions.AGENT_PUBLISH);
-        c.runtimeManagementAccess.requireProject(
-                owner.session(), PlatformPermissions.AGENT_READ, owner.projectId(), owner.projectCode());
-        if (!Objects.equals(projectId, owner.projectId()) || !Objects.equals(projectCode, owner.projectCode())) {
-            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("code", "AGENT_DRAFT_CHANGED"));
-        }
-        c.agentBindingGuard.revalidateForPublish(request, agentId, versionId);
-        return verifyAgentDraftResponse(agentId, owner, c.agentDraftGateway.publishApproved(
-                agentId, projectId, projectCode, revision, versionId, workflowVersions, owner.session()));
-    }
-
-    static ResponseEntity<Object> saveAgentDraftIfUnchanged(ControlRuntimePublicController c,
-                                                            HttpServletRequest request,
-                                                            String agentId,
-                                                            Map<String, Object> body) {
-        if (body == null || !body.keySet().equals(Set.of("baseRevision", "changes"))
-                || !(body.get("baseRevision") instanceof String revision) || !revision.matches("[a-f0-9]{64}")
-                || !(body.get("changes") instanceof Map<?, ?> raw) || raw.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Agent draft revision and changes are required");
-        }
-        Map<String, Object> changes = new LinkedHashMap<>();
-        for (var entry : raw.entrySet()) {
-            if (!(entry.getKey() instanceof String key)) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Agent draft fields must be strings");
-            }
-            changes.put(key, entry.getValue());
-        }
-        ResponseEntity<Object> response = platformAgentDraftSave(c, request, agentId, revision, changes);
-        return ResponseEntity.status(response.getStatusCode()).cacheControl(CacheControl.noStore()).body(response.getBody());
-    }
-
-    static ResponseEntity<Object> platformAgentDraftSave(ControlRuntimePublicController c,
-                                                         HttpServletRequest request,
-                                                         String agentId,
-                                                         String revision,
-                                                         Map<String, Object> changes) {
-        AgentDraftOwner owner = authorizeAgentDraft(c, agentId, PlatformPermissions.AGENT_WRITE);
-        Map<String, Object> attested = c.agentBindingGuard.assembleDraft(request, agentId, changes);
-        return verifyAgentDraftResponse(agentId, owner, c.agentDraftGateway.save(
-                agentId, owner.projectId(), owner.projectCode(), revision, attested, owner.session()));
-    }
-
-    static ResponseEntity<Object> copyAgentDraftIfUnchanged(ControlRuntimePublicController c,
-                                                            String agentId,
-                                                            Long configVersionId,
-                                                            Map<String, Object> body) {
-        ResponseEntity<Object> response = platformAgentDraftCopy(c, agentId, configVersionId, checkedDraftRevision(body));
-        return ResponseEntity.status(response.getStatusCode()).cacheControl(CacheControl.noStore()).body(response.getBody());
-    }
-
-    static ResponseEntity<Object> platformAgentDraftCopy(ControlRuntimePublicController c,
-                                                         String agentId,
-                                                         Long configVersionId,
-                                                         String revision) {
-        AgentDraftOwner owner = authorizeAgentDraft(c, agentId, PlatformPermissions.AGENT_WRITE);
-        return verifyAgentDraftResponse(agentId, owner, c.agentDraftGateway.copy(
-                agentId, owner.projectId(), owner.projectCode(), revision, configVersionId, owner.session()));
-    }
-
-    static ResponseEntity<Object> publishAgentDraftIfUnchanged(ControlRuntimePublicController c,
-                                                               HttpServletRequest request,
-                                                               String agentId,
-                                                               Long configVersionId,
-                                                               Map<String, Object> body) {
-        String revision = checkedDraftRevision(body);
-        AgentDraftOwner owner = authorizeAgentDraft(c, agentId, PlatformPermissions.AGENT_PUBLISH);
-        c.agentBindingGuard.revalidateForPublish(request, agentId, configVersionId);
-        ResponseEntity<Object> response = verifyAgentDraftResponse(agentId, owner, c.agentDraftGateway.publish(
-                agentId, owner.projectId(), owner.projectCode(), revision, configVersionId, owner.session()));
-        return ResponseEntity.status(response.getStatusCode()).cacheControl(CacheControl.noStore()).body(response.getBody());
-    }
-
-    private static String checkedDraftRevision(Map<String, Object> body) {
-        if (body == null || !body.keySet().equals(Set.of("baseRevision"))
-                || !(body.get("baseRevision") instanceof String revision) || !revision.matches("[a-f0-9]{64}")) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Agent draft revision is required");
-        }
-        return revision;
-    }
-
-    private static AgentDraftOwner authorizeAgentDraft(ControlRuntimePublicController c,
-                                                       String agentId,
-                                                       String permission) {
-        if (c.runtimeManagementAccess == null || c.agentDraftGateway == null) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Agent draft service is unavailable");
-        }
-        PlatformAuthenticatedSession session = requireRuntimePermission(c, permission);
-        ResponseEntity<Object> current = c.runtimeProxyClient.getAgent(agentId);
-        if (current == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
-        if (!current.getStatusCode().is2xxSuccessful()) throw new ResponseStatusException(current.getStatusCode());
-        requireRuntimeResponseProject(c, session, permission, current);
-        if (!(current.getBody() instanceof Map<?, ?> agent) || !agentId.equals(agent.get("id"))
-                || !agent.containsKey("projectId") || !agent.containsKey("projectCode")
-                || agent.get("projectId") != null && !(agent.get("projectId") instanceof Number)
-                || agent.get("projectCode") != null && !(agent.get("projectCode") instanceof String)) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Agent owner response is invalid");
-        }
-        Long projectId = normalizedLong(agent.get("projectId"));
-        String projectCode = normalizedText(agent.get("projectCode"));
-        return new AgentDraftOwner(session, projectId, projectCode);
-    }
-
-    private static ResponseEntity<Object> verifyAgentDraftResponse(String agentId,
-                                                                   AgentDraftOwner owner,
-                                                                   ResponseEntity<Object> response) {
-        if (response == null) return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
-        if (!response.getStatusCode().is2xxSuccessful()) return response;
-        if (!(response.getBody() instanceof Map<?, ?> result) || !agentId.equals(result.get("agentId"))
-                || !result.containsKey("projectId") || !result.containsKey("projectCode")
-                || result.get("projectId") != null && !(result.get("projectId") instanceof Number)
-                || result.get("projectCode") != null && !(result.get("projectCode") instanceof String)
-                || !Objects.equals(owner.projectId(), normalizedLong(result.get("projectId")))
-                || !Objects.equals(owner.projectCode(), normalizedText(result.get("projectCode")))
-                || !(result.get("revision") instanceof String revision) || !revision.matches("[a-f0-9]{64}")) {
-            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
-        }
-        return response;
-    }
-
     static ResponseEntity<Object> getAgentWorkflowFreshness(ControlRuntimePublicController c, String agentId) {
         PlatformAuthenticatedSession session = null;
         if (c.runtimeManagementAccess != null) {
@@ -452,15 +252,17 @@ final class ControlRuntimeGovernanceSupport {
                                                                      HttpServletRequest request,
                                                                      String agentId,
                                                                      Map<String, Object> body) {
-        if (c.runtimeManagementAccess != null) {
-            PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.AGENT_PUBLISH);
-            requireRuntimeResponseProject(
-                    c, session, PlatformPermissions.AGENT_PUBLISH, c.runtimeProxyClient.getAgent(agentId));
-        }
+        PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.AGENT_PUBLISH);
+        requireRuntimeResponseProject(c, session, PlatformPermissions.AGENT_PUBLISH, c.runtimeProxyClient.getAgent(agentId));
+        if (session == null || session.user() == null || session.user().getId() == null)
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        if (body == null || !(body.get("workflowVersions") instanceof Map<?, ?> pins))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Workflow versions are required");
         Map<String, Object> runtimeBody = new LinkedHashMap<>();
-        Long expected = normalizedLong(body == null ? null : body.get("expectedActiveConfigVersionId"));
+        Long expected = normalizedLong(body.get("expectedActiveConfigVersionId"));
         runtimeBody.put("expectedActiveConfigVersionId", expected);
-        runtimeBody.put("publishedBy", normalizedText(body == null ? null : body.get("publishedBy")));
+        runtimeBody.put("workflowVersions", pins);
+        runtimeBody.put("publishedBy", "platform-user:" + session.user().getId());
         if (expected != null) {
             c.agentBindingGuard.revalidateForPublish(request, agentId, expected);
         }
@@ -473,6 +275,7 @@ final class ControlRuntimeGovernanceSupport {
         boolean attachToAgent = body == null || !Boolean.FALSE.equals(body.get("attachToAgent"));
         String kbCode = normalizedText(body == null ? null : body.get("knowledgeBaseCode"));
         String verifiedPublishedBy = null;
+        Long expectedBaseId = null;
         if (c.runtimeManagementAccess != null) {
             String agentPermission = attachToAgent ? PlatformPermissions.AGENT_PUBLISH : PlatformPermissions.AGENT_WRITE;
             PlatformAuthenticatedSession session = requireRuntimePermission(c, agentPermission);
@@ -480,16 +283,29 @@ final class ControlRuntimeGovernanceSupport {
             requireRuntimeResponseProject(c, session, agentPermission, agent);
             requireRuntimeResponseProject(c, session, PlatformPermissions.WORKFLOW_PUBLISH, agent);
             requireRuntimePermission(c, PlatformPermissions.KNOWLEDGE_READ);
-            if (c.knowledgeCatalogPort != null && kbCode != null) {
+            if (c.knowledgeCatalogPort == null || kbCode == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "无法确认知识库使用范围");
+            }
+            {
                 ResponseEntity<?> kbRead = c.knowledgeCatalogPort.read(
                         session,
-                        com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.Operation.STATS,
+                        com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.Operation.BASE_DETAIL,
                         Map.of("kbCode", kbCode));
                 if (kbRead == null || !kbRead.getStatusCode().is2xxSuccessful()) {
                     throw new org.springframework.web.server.ResponseStatusException(
                             kbRead == null ? org.springframework.http.HttpStatus.BAD_GATEWAY : kbRead.getStatusCode(),
                             "knowledge base is not readable in caller scope");
                 }
+                String project = c.runtimeManagementAccess.projectCode(agent.getBody());
+                if (!(kbRead.getBody() instanceof com.fasterxml.jackson.databind.JsonNode kb)
+                        || !kbCode.equals(kb.path("code").asText()) || !kb.path("id").canConvertToLong()
+                        || kb.path("status").asInt() != 1
+                        || !new com.enterprise.ai.common.knowledge.WorkflowKnowledgeScope(project, null).allows(
+                            kb.path("id").asLong(), kb.path("scope").asText(),
+                            kb.path("workspaceId").asText(null), kb.path("projectCode").asText(null))) {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "目标 Agent 所属项目无法使用该知识库");
+                }
+                expectedBaseId = kb.path("id").asLong();
             }
             if (session.user() != null) {
                 verifiedPublishedBy = normalizedText(session.user().getDisplayName());
@@ -503,6 +319,7 @@ final class ControlRuntimeGovernanceSupport {
         Map<String, Object> runtimeBody = new LinkedHashMap<>();
         runtimeBody.put("attachToAgent", attachToAgent);
         runtimeBody.put("knowledgeBaseCode", kbCode);
+        if (expectedBaseId != null) runtimeBody.put("expectedBaseId", expectedBaseId);
         runtimeBody.put("knowledgeBaseName", normalizedText(body == null ? null : body.get("knowledgeBaseName")));
         runtimeBody.put("modelInstanceId", normalizedText(body == null ? null : body.get("modelInstanceId")));
         runtimeBody.put("publishedBy", verifiedPublishedBy);

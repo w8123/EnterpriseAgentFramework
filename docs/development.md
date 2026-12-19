@@ -1,16 +1,16 @@
 # 开发
 
-先读 [AGENTS.md](../AGENTS.md)，再根据[文档入口](README.md)定位相关主题。按实际代码、配置和接口处理问题，不从任务记录推断服务、数据库或浏览器的当前状态。
+开发 ReachAI 时遵循[仓库约定](../AGENTS.md)。按[架构](architecture.md)定位负责的服务，再选择构建与验证方式。
 
 ## 构建与启动
 
-使用 JDK 17、Maven、Node.js 和 npm；具体依赖与版本取自 `pom.xml`、`ai-admin-front/package.json`。安装和启用基础设施见[运维](operations.md)。
+使用 JDK 17、Maven、Node.js 和 npm。直接用 Maven 构建 Control 还需要 Python 3，Windows 默认调用 `python`，其他系统调用 `python3`，可用 `-Dpython.executable=路径` 指定解释器。安装和启用基础设施见[运维](operations.md)。
 
 ```powershell
 mvn -pl reachai-control-service,reachai-runtime-service,reachai-capability-service,reachai-knowledge-service,reachai-model-service -am -DskipTests compile
 ```
 
-本地一条命令启动用 `./dev.sh up`（Windows：`.\dev.ps1 up`），它生成 `reachai.env`、用 Docker 起 MySQL、编译并按 Model → Knowledge → Capability → Runtime → Control 启动服务和管理端。也可以使用仓库 `.run/` 配置或各模块的 `mvn spring-boot:run`：五个服务都会读取当前目录或上一级的 `reachai.env`（同名环境变量优先），空库自动按 `sql/initV2.sql` 建表，本机密钥首次启动生成到 `reachai.env` 旁边的 `.reachai/secrets.properties`。只把需要用户决定的项写进 `reachai.env.example`；很少调整的参数直接写成 `application.yml` 的默认值。
+本地一条命令启动用 `./dev.sh up`（Windows：`.\dev.ps1 up`），它生成 `reachai.env`、用 Docker 起 MySQL、编译并按 Model → Knowledge → Capability → Runtime → Control 启动服务和管理端。Windows 在 `REACHAI_DOCUMENT_ENABLED=true` 且文档服务 URL 指向回环地址时，会在 Runtime 之前启动 Document（默认端口 `18609`），远程地址由外部管理。已有数据库先按[安装说明](admin/install.md#按需开启文档工作台)升级。也可以使用仓库 `.run/` 配置或各模块的 `mvn spring-boot:run`。各服务都会读取当前目录或上一级的 `reachai.env`（同名环境变量优先），空库自动按 `sql/initV2.sql` 建表，本机密钥首次启动生成到 `reachai.env` 旁边的 `.reachai/secrets.properties`。只把需要用户决定的项写进 `reachai.env.example`；很少调整的参数直接写成 `application.yml` 的默认值。
 
 ```powershell
 Set-Location ai-admin-front
@@ -20,9 +20,19 @@ npm run dev
 
 Vite 默认端口 5200。浏览器 API 经 Control，代理规则以 [vite.config.ts](../ai-admin-front/vite.config.ts)为准。
 
-Python SDK 在 `reachai-python/` 单独构建，支持 Python 3.10–3.13。安装 `python -m pip install -e 'reachai-python[test]'` 后运行 `python -m pytest reachai-python/tests`。更新 SDK 后运行 `python scripts/pack-python-sdk-artifacts.py` 生成 Control 分发的 wheel 与摘要；`python scripts/pack-python-sdk-artifacts.py --check` 校验包和源码的一致性。需要 `setuptools` 和 `wheel` 构建依赖；实际依赖约束与接入说明见 [Python SDK](../reachai-python/README.md)。
+Python SDK 支持 Python 3.10–3.13。Maven 只用 Python 标准库从源码和 `reachai-python/wheel-metadata/` 离线重建 wheel，核对摘要后写入 Control 的构建输出。仓库不存放 wheel。修改 SDK 后，使用 Python 3.12 虚拟环境运行以下命令，提交更新的元数据及摘要。接入说明见 [Python SDK](../reachai-python/README.md)。
 
-Node.js SDK 在 `reachai-node/` 单独构建，执行 `npm ci --prefix reachai-node` 与 `npm test --prefix reachai-node`；更新 SDK 后执行 `node scripts/pack-node-sdk-artifacts.mjs` 生成 Control 分发的包与摘要，`node scripts/pack-node-sdk-artifacts.mjs --check` 校验包与源码的一致性。运行版本、Express 适配及接入约束见 [Node.js SDK](../reachai-node/README.md)。
+```sh
+python -m pip install --require-hashes --only-binary=:all: -r reachai-python/build-requirements.txt
+python scripts/pack-python-sdk-artifacts.py
+python scripts/pack-python-sdk-artifacts.py --check
+```
+
+CI 和镜像的 Python 依赖锁定在 `reachai-python/` 与 `sandbox-worker/` 的 `*-requirements.txt`。用 `uv pip compile --python-version 3.12 --python-platform x86_64-unknown-linux-gnu --only-binary :all: --generate-hashes --no-header --no-annotate 输入文件 -o 输出文件` 更新。构建和 Office 依赖取同名 `.in`，测试依赖以 `reachai-python/pyproject.toml` 加 `--extra test -c reachai-python/build-requirements.txt` 生成，完整沙箱的增量依赖以 `full-requirements.in` 加 `-c sandbox-worker/office-requirements.txt` 生成。
+
+Node.js SDK 在 `reachai-node/` 单独构建，执行 `npm ci --prefix reachai-node` 与 `npm test --prefix reachai-node`；更新 SDK 后执行 `node scripts/pack-node-sdk-artifacts.mjs` 生成 Control 分发的包与摘要，`node scripts/pack-node-sdk-artifacts.mjs --check` 校验包与源码的一致性。用 `node scripts/check-node-sdk-consumer.mjs 4` 和 `node scripts/check-node-sdk-consumer.mjs 5` 分别验证两套锁定的 Express 消费端。运行版本、Express 适配及接入约束见 [Node.js SDK](../reachai-node/README.md)。
+
+管理执行器镜像的 CLI 版本由 `managed-executor-worker/runners/package.json` 和对应锁文件固定。变更版本时在该目录使用 `npm install --save-exact --package-lock-only --ignore-scripts` 指定新包版本，并同步更新 Dockerfile 的版本参数。参数与锁定版本不符时构建会停止。
 
 PHP SDK 在 `reachai-php/` 执行 `php tests/run.php`（零依赖）；更新 SDK 后执行 `python scripts/pack-php-sdk-artifacts.py` 生成 Control 分发的 Composer 制品包，`--check` 校验一致性。`reachai-php/tests/e2e/` 的模拟平台和驱动脚本可对真实 Laravel/ThinkPHP 应用跑注册、同步、调用和换票。接入方式见 [PHP SDK](../reachai-php/README.md)。
 
@@ -67,7 +77,11 @@ node --test scripts/open-source-sync.test.mjs
 | 前端 | 相关行为测试、`npm run build`（包含未使用本地符号与参数检查），并核对真实页面的交互与布局 |
 | 体验初始化 Agent | `python scripts/test-quickstart-agent-revisions.py`，使用隔离 API 夹具，不执行真实初始化 |
 | 数据库 | 同步 `sql/initV2.sql`；已有环境需要时提供 upgrade SQL，执行后回读结构与中文 |
-| 文档与规则 | 文档链接检查和 `git diff --check` |
+| 文档与规则 | 按[文档维护](#文档维护)检查引用、服务清单与发布内容 |
+
+平台 MCP 改动先运行 `node scripts/report-platform-ai-coverage.mjs` 和 `node --test scripts/inventory-human-api-operations.test.mjs scripts/report-platform-ai-coverage.test.mjs`。前端请求与工具关联只说明有相关能力，不能证明任务已跑通。
+
+本机已安装 Codex CLI 时，用 `mvn -pl reachai-control-service -am "-Dtest=PlatformMcpCodexCompatibilityTest" "-Dsurefire.failIfNoSpecifiedTests=false" "-Dreachai.codex.mcp.smoke=true" test` 通过回环地址验证协议和固定操作序列。另加 `"-Dreachai.codex.mcp.model=true"` 切换为模型自主调用测试，使用已登录账号并消耗模型额度。两种模式都只连接临时测试服务，后端用模拟数据，不验证真实账号权限、部署或业务结果。
 
 Java SDK 跨平台安装器运行 `node --test scripts/install-java-sdk.test.mjs` 验证摘要失败阻断；设置 `REACHAI_TEST_REAL_MAVEN` 为 Maven 命令或绝对路径，并先构建 `reachai-capability-sdk`，可额外验证安装到隔离本地仓库。
 
@@ -81,6 +95,36 @@ git diff --check
 
 服务启动后再运行 `node scripts/check-physical-service-smoke.mjs`；更新运行包后用 `node scripts/check-local-service-artifact-freshness.mjs` 核对实际制品。命令执行成功只证明其检查范围，不能代替业务验收。
 
+### Word 内核与 SDK 验证
+
+Windows 环境需要 Chrome、WPS、Poppler 的 `pdftotext` 和样本使用的授权字体。先在 `ai-admin-front` 构建 `npm run build:documents`。以下命令在 `scripts/word-compat` 目录运行，使用 PowerShell 7、Node 22.3+ 和 Python 3.11+。首次运行源码对照时会获取固定版本的 EigenPal，已有对应检出可传入 `-Source`。
+
+```powershell
+npm ci --ignore-scripts
+python -m pip install -r requirements.txt
+python -m unittest test_long_fixtures
+./verify.ps1 -WpsOptical
+node sdk-smoke.mjs
+./verify-roundtrip.ps1 -RunDirectory (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
+```
+
+`verify.ps1` 使用合成夹具对比内核源码和补丁。`verify-roundtrip.ps1` 用打包 SDK 和本地模拟保存接口验证 50、100、300 页固定分页文档。验证获准的本机 DOCX 时，加上 `-TrustedCorpus` 和目录路径，每次指定一个新的私有输出目录。输入目录只读，输出含原文副本、分页正文和 PDF，不能放进仓库或上传。使用前关闭正在编辑的 WPS 文档。预检不代替对文件来源的信任。
+
+查看输出目录下的 `report.json`。脚本核对未改动导出字节、选区、单字修改后全部段落和标识、图片与历史修订，以及 WPS 修改前后逐页栅格。分页按两端都只出现一次的归一化 12 字符片段核对，记录覆盖页数和偏移页。页数相同但正文跨页时比较器返回 2。正文片段不覆盖重复内容、图形和无文本页面，仍需在目标桌面软件中人工检查。
+
+## Windows 与 UTF-8
+
+含中文的脚本、JSON、SQL 或请求体优先保存为 UTF-8 文件再执行。通过 PowerShell 管道向原生程序传递内容前，先在当前会话设置编码。
+
+```powershell
+$utf8 = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = $utf8
+[Console]::InputEncoding = $utf8
+[Console]::OutputEncoding = $utf8
+```
+
+API 或数据库写入中文后回读。若出现连续问号或其他乱码，先排查编码再继续验收。
+
 ## 排错顺序
 
 1. 用同一接口、身份、数据或错误签名复现问题。
@@ -93,4 +137,15 @@ git diff --check
 
 ## 文档维护
 
-每个主题只保留当前规则、必要示例、源码入口和明确限制。删除重复说明、历史状态、测试流水、讨论过程与旧执行提示词；不创建归档。新增或移动文档同步引用和检查器，仍需验证的条件写入[当前边界](status.md)，不保留第二套计划。
+更新事实时先确定它由谁维护。保留有当前使用者的兼容行为、拒绝条件和恢复方法。删除已失效的说明、讨论记录和重复清单，不另建归档。
+
+| 发生了什么变化 | 改哪里 |
+| --- | --- |
+| 产品角色、对象或职责改变 | [产品](product.md)和[架构](architecture.md)。新增服务同时登记模块 README、数据归属和接口 |
+| 页面、按钮、菜单或操作流程改变 | [角色手册](README.md)包含用户目标、步骤与可观察结果。界面变化时在一键体验环境运行 `node scripts/capture-manual-screenshots.mjs <截图名前缀>`，核对替换后的截图 |
+| 协议、运行条件或默认行为改变 | 更新对应技术参考或契约。手册链接到规则，数值与枚举优先引用其定义，避免抄写多份。环境待验项写入[当前边界](status.md) |
+| AI 可见工具或使用方法改变 | 核对同一任务的前端交接文本、平台指南、工具描述与实际输入契约。涉及内置 Skill 时遵守[版本规则](agent.md#内置包与来源) |
+
+新增、移动、合并或删除文章时同步入口、引用、锚点及相关检查器。运行 `node scripts/check-documentation.mjs`、`node --test scripts/check-documentation.test.mjs` 和 `git diff --check`。
+
+开发库的官网只发布明确登记的来源。修改手册时核对 `reachai-website/docs.config.js`，在官网目录执行 `npm run check`、`npm test`、`npm run build` 和 `npm run check:dist`，确认网页、搜索、Markdown 与 AI 索引一致。

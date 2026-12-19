@@ -7,6 +7,8 @@ import com.enterprise.ai.control.identity.BusinessUserSyncService;
 import com.enterprise.ai.control.knowledge.CapabilityProjectRequestVerificationGateway;
 import com.enterprise.ai.control.pageworkbench.application.PageCatalogApplicationService;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ActionView;
+import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageView;
+import com.enterprise.ai.control.runtime.EmbedPageObservation;
 import com.enterprise.ai.common.internalauth.InternalServiceHmac;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -499,7 +501,7 @@ class PlatformEmbedPublicControllerTest {
                                         "global-1",
                                         "Alice",
                                         List.of("operator"),
-                                        Map.of("dept", "ops", "tenantId", "42"))));
+                                        Map.of("dept", "ops"))));
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals(200, response.getBody().getCode());
@@ -511,7 +513,7 @@ class PlatformEmbedPublicControllerTest {
         assertEquals("bzjs12", claims.getProjectCode());
         assertEquals("orders-bot", claims.getAgentId());
         assertEquals("user-1", claims.getExternalUserId());
-        assertEquals("42", claims.getTenantId());
+        assertEquals("default", claims.getTenantId());
         verify(verifier).verify(argThat(signed -> "bzjs12".equals(signed.projectCode())
                 && "app-bzjs12".equals(signed.appKey())
                 && "POST".equals(signed.method())
@@ -520,7 +522,7 @@ class PlatformEmbedPublicControllerTest {
                 && "nonce-1".equals(signed.nonce())
                 && signed.bodySha256().matches("[0-9a-f]{64}")
                 && "body-signature".equals(signed.signature())));
-        verify(businessUsers).sync(argThat(user -> "42".equals(user.tenantId())
+        verify(businessUsers).sync(argThat(user -> "default".equals(user.tenantId())
                 && "user-1".equals(user.externalUserId())));
         assertEquals("page-1", claims.getPageInstanceId());
         verify(capabilityProxyClient).verifyEmbedTokenExchange(
@@ -531,6 +533,70 @@ class PlatformEmbedPublicControllerTest {
                 argThat(body -> "bzjs12".equals(body.get("projectCode"))
                         && "orders-bot".equals(body.get("agentId"))
                         && "http://localhost:5173".equals(body.get("origin"))));
+    }
+
+    @Test
+    void rejectsLegacyPartitionBeforeCreatingBusinessIdentity() {
+        ObjectMapper objectMapper = new ObjectMapper();
+        PlatformEmbedTokenProperties tokenProperties = new PlatformEmbedTokenProperties();
+        tokenProperties.setSecret("test-embed-token-secret");
+        PlatformEmbedTokenService tokenService = new PlatformEmbedTokenService(objectMapper, tokenProperties);
+        CapabilityProxyClient capabilityProxyClient = mock(CapabilityProxyClient.class);
+        RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
+        PlatformEmbedPublicController controller = testController(
+                tokenService,
+                mock(PlatformEmbedSessionService.class),
+                mock(PlatformEmbedChatEventService.class),
+                capabilityProxyClient,
+                runtimeProxyClient,
+                mock(com.enterprise.ai.control.runtime.RuntimeTrustedAgentExecutionGateway.class),
+                mock(PlatformEmbedStreamRelay.class),
+                mock(PlatformPageActionEventMapper.class));
+        BusinessUserSyncService businessUsers = mock(BusinessUserSyncService.class);
+        controller.setBusinessUserSyncService(businessUsers);
+        CapabilityProjectRequestVerificationGateway verifier = mock(CapabilityProjectRequestVerificationGateway.class);
+        controller.setProjectRequestVerifier(verifier);
+        when(capabilityProxyClient.verifyEmbedTokenExchange(
+                eq("app-bzjs12"),
+                eq("1700000000000"),
+                eq("nonce-1"),
+                eq("signature-1"),
+                any())).thenReturn(ResponseEntity.ok(Map.of(
+                "projectCode", "bzjs12",
+                "appKey", "app-bzjs12",
+                "tokenTtlSeconds", 900)));
+        when(runtimeProxyClient.listEmbedAgentIdentities("bzjs12", "embed-identity")).thenReturn(ResponseEntity.ok((Object) List.of(Map.of(
+                "id", "agent-1",
+                "keySlug", "orders-bot",
+                "projectCode", "bzjs12",
+                "enabled", true))));
+
+        ResponseEntity<ApiResult<PlatformEmbedPublicController.EmbedTokenExchangeResponse>> response =
+                exchange(controller,
+                        "app-bzjs12",
+                        null,
+                        "1700000000000",
+                        null,
+                        "nonce-1",
+                        null,
+                        "signature-1",
+                        null,
+                        new PlatformEmbedPublicController.EmbedTokenExchangeRequest(
+                                "bzjs12",
+                                "orders-bot",
+                                "orders.list",
+                                "page-1",
+                                "/orders",
+                                "http://localhost:5173",
+                                new PlatformEmbedPublicController.BusinessPrincipal(
+                                        "user-1",
+                                        "global-1",
+                                        "Alice",
+                                        List.of("operator"),
+                                        Map.of("dept", "ops", "tenantId", "42"))));
+
+        assertEquals(HttpStatus.FORBIDDEN, response.getStatusCode());
+        org.mockito.Mockito.verifyNoInteractions(businessUsers);
     }
 
     @Test
@@ -651,11 +717,32 @@ class PlatformEmbedPublicControllerTest {
                 "toolCalls", List.of("orders.search"),
                 "metadata", Map.of("traceId", "trace-1"))));
 
+        PageCatalogApplicationService catalog = mock(PageCatalogApplicationService.class);
+        controller.setPageCatalog(catalog);
+        PageView page = mock(PageView.class);
+        when(page.projectCode()).thenReturn("bzjs12");
+        when(page.pageKey()).thenReturn("orders.list");
+        when(page.lifecycleStatus()).thenReturn("ACTIVE");
+        when(page.routePattern()).thenReturn("/orders");
+        when(page.name()).thenReturn("订单列表");
+        when(catalog.findPageByKey("bzjs12", "orders.list")).thenReturn(java.util.Optional.of(page));
+        var observation = objectMapper.valueToTree(Map.of(
+                "version", 1, "boundPage", true, "projectCode", "forged", "pageKey", "forged",
+                "title", "临时页面信息", "recent", List.of("点击 查询")));
         ResponseEntity<ApiResult<PlatformEmbedPublicController.EmbedChatMessageResponse>> response =
                 controller.sendMessage(
                         "embed-1",
                         "Bearer " + token,
-                        new PlatformEmbedPublicController.EmbedChatMessageRequest("查订单"));
+                        new PlatformEmbedPublicController.EmbedChatMessageRequest("查订单", null, null, observation));
+        verify(catalog).findPageByKey("bzjs12", "orders.list");
+        verify(trustedExecutionClient).executeTrusted(argThat(body ->
+                        "bzjs12".equals(body.get("projectCode")) && "orders.list".equals(body.get("pageKey"))
+                        && body.get(EmbedPageObservation.KEY) instanceof EmbedPageObservation
+                        && !body.containsKey("pageObservation")),
+                eq("EMBED_SESSION"), any(), eq("user-1"), any());
+        verify(chatEventMapper, org.mockito.Mockito.never()).insert(argThat(event ->
+                String.valueOf(event.getContent()).contains("临时页面信息")
+                        || String.valueOf(event.getPayloadJson()).contains("临时页面信息")));
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals(200, response.getBody().getCode());

@@ -32,24 +32,22 @@ class ControlRuntimeAgentSkillPublishTest {
         Map<String, Object> binding = Map.of("skillId", 11L, "skillVersionId", 21L);
         Map<String, Object> config = new LinkedHashMap<>();
         config.put("id", 31L);
+        config.put("agentId", "agent-1");
         config.put("status", "DRAFT");
         config.put("skills", List.of(binding));
-        when(runtime.listAgentConfigVersions("agent-1"))
-                .thenReturn(ResponseEntity.ok(List.of(config)));
+        when(runtime.agentVersion("agent-1", 31L)).thenReturn(ResponseEntity.ok(config));
         var gateway = AgentDraftPublishTestAccess.configure(controller, runtime, "finance-core");
         when(assembler.assemble(eq(request), eq(config), eq("finance-core"))).thenReturn(config);
-        when(runtime.publishAgentConfigVersion("agent-1", 31L, Map.of("publishedBy", "alice")))
-                .thenReturn(ResponseEntity.ok(Map.of("id", 31L, "status", "ACTIVE")));
 
         ResponseEntity<Object> response = controller.publishAgentDraftIfUnchanged(
-                request, "agent-1", 31L, Map.of("baseRevision", AgentDraftPublishTestAccess.REVISION));
+                request, "agent-1", 31L, Map.of("baseRevision", AgentDraftPublishTestAccess.REVISION, "workflowVersions", Map.of()));
 
         assertEquals(200, response.getStatusCode().value());
         var ordered = inOrder(runtime, assembler, gateway);
-        ordered.verify(runtime).listAgentConfigVersions("agent-1");
+        ordered.verify(runtime).agentVersion("agent-1", 31L);
         ordered.verify(runtime).getAgent("agent-1");
         ordered.verify(assembler).assemble(request, config, "finance-core");
-        ordered.verify(gateway).publish(eq("agent-1"), eq(7L), eq("finance-core"), eq(AgentDraftPublishTestAccess.REVISION), eq(31L), org.mockito.ArgumentMatchers.any());
+        ordered.verify(gateway).publishApproved(eq("agent-1"), eq(7L), eq("finance-core"), eq(AgentDraftPublishTestAccess.REVISION), eq(31L), eq(Map.of()), org.mockito.ArgumentMatchers.any());
     }
 
     @Test
@@ -66,6 +64,7 @@ class ControlRuntimeAgentSkillPublishTest {
         persistedBinding.put("visibility", "PUBLIC");
         Map<String, Object> config = new LinkedHashMap<>();
         config.put("id", 31L);
+        config.put("agentId", "agent-1");
         config.put("skills", List.of(persistedBinding));
 
         Map<String, Object> canonicalBinding = new LinkedHashMap<>(persistedBinding);
@@ -74,18 +73,15 @@ class ControlRuntimeAgentSkillPublishTest {
         Map<String, Object> canonical = new LinkedHashMap<>(config);
         canonical.put("skills", List.of(canonicalBinding));
 
-        when(runtime.listAgentConfigVersions("agent-1"))
-                .thenReturn(ResponseEntity.ok(List.of(config)));
+        when(runtime.agentVersion("agent-1", 31L)).thenReturn(ResponseEntity.ok(config));
         var gateway = AgentDraftPublishTestAccess.configure(controller, runtime, "finance-core");
         when(assembler.assemble(eq(request), eq(config), eq("finance-core"))).thenReturn(canonical);
 
         var failure = assertThrows(org.springframework.web.server.ResponseStatusException.class,
-                () -> controller.publishAgentDraftIfUnchanged(request, "agent-1", 31L, Map.of("baseRevision", AgentDraftPublishTestAccess.REVISION)));
+                () -> controller.publishAgentDraftIfUnchanged(request, "agent-1", 31L, Map.of("baseRevision", AgentDraftPublishTestAccess.REVISION, "workflowVersions", Map.of())));
 
         assertEquals(409, failure.getStatusCode().value());
         org.mockito.Mockito.verifyNoInteractions(gateway);
-        verify(runtime, never()).publishAgentConfigVersion(
-                eq("agent-1"), eq(31L), org.mockito.ArgumentMatchers.anyMap());
     }
 
     @Test

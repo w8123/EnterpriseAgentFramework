@@ -142,6 +142,14 @@
         @open-detail="codeAgentDrawerVisible = true"
         @open-resource-grants="openResourceGrants"
       />
+      <ProjectBackgroundCard
+        v-if="projectSection === 'overview' && isCurrentRouteProject && project"
+        :project-background="project.projectBackground"
+        :can-write="canWriteProject"
+        :detail-unavailable="isProjectBackgroundDetailUnavailable"
+        :reset-key="`${project.id}:${project.projectCode || projectCode}`"
+        @edit="openEditDialog"
+      />
       <section v-if="projectSection === 'overview'" class="workbench-grid" aria-label="项目工作入口">
         <LiquidGlassCard
           v-for="group in workbenchGroups"
@@ -610,6 +618,32 @@
         </section>
 
         <section class="edit-project-section glass-surface-control">
+          <GlassSectionHeader title="项目背景" description="介绍系统用途、常用术语和核心业务规则。">
+            <template #icon><el-icon><Document /></el-icon></template>
+          </GlassSectionHeader>
+          <ProjectBackgroundField
+            v-model="editForm.projectBackground"
+            :disabled="editSaving || isProjectBackgroundDetailUnavailable"
+            :show-label="false"
+            :min-rows="5"
+            :max-rows="12"
+            :unloaded-hint="isProjectBackgroundDetailUnavailable ? '项目详情加载失败。已保留原背景，请重新加载后编辑。' : ''"
+          />
+          <ProjectBackgroundDraft
+            v-if="editDialogVisible && project && canWriteProject && !isProjectBackgroundDetailUnavailable"
+            :key="project.id"
+            :project-id="project.id"
+            :code="project.projectCode || ''"
+            :name="project.name"
+            :current="editForm.projectBackground"
+            :pages="pageRegistry"
+            :actions="pageActions"
+            :disabled="editSaving"
+            @apply="editForm.projectBackground = $event"
+          />
+        </section>
+
+        <section class="edit-project-section glass-surface-control">
           <GlassSectionHeader title="接入配置" description="维护 SDK / 扫描接入地址与访问凭据。">
             <template #icon><el-icon><Connection /></el-icon></template>
           </GlassSectionHeader>
@@ -643,7 +677,8 @@
             <el-input v-model="editForm.businessPageUrl" placeholder="例如 https://erp.example.com" maxlength="2048" />
           </el-form-item>
           <template v-if="isEditingSdkProject">
-            <el-row class="edit-project-row" :gutter="14">
+            <p v-if="project?.sdkRegistrationStatus === 'PENDING'">首次注册完成后可管理对接凭据。</p>
+            <el-row v-else class="edit-project-row" :gutter="14">
               <el-col :span="12">
                 <el-form-item label="App Key" :required="!project?.registryCredentialConfigured">
                   <el-input
@@ -738,6 +773,7 @@ import {
   Box,
   Connection,
   Delete,
+  Document,
   DocumentCopy,
   EditPen,
   Grid,
@@ -783,6 +819,9 @@ import SdkAgentReadinessPanel from '@/views/registry/components/SdkAgentReadines
 import ProjectResourceGrantsDrawer from '@/views/registry/components/ProjectResourceGrantsDrawer.vue'
 import ProjectWorkbenchLoadErrorState from '@/views/registry/components/ProjectWorkbenchLoadErrorState.vue'
 import ProjectBizIndexCard from '@/views/registry/components/ProjectBizIndexCard.vue'
+import ProjectBackgroundDraft from '@/views/registry/components/ProjectBackgroundDraft.vue'
+import ProjectBackgroundCard from '@/views/registry/components/ProjectBackgroundCard.vue'
+import ProjectBackgroundField from '@/views/registry/components/ProjectBackgroundField.vue'
 import { platformSessionUser } from '@/auth/platformSession'
 import { normalizeBusinessPageUrl } from '@/utils/businessPageUrl'
 import { hasPlatformResourcePermission, PLATFORM_PERMISSION_WRITE } from '@/auth/platformAccess'
@@ -790,7 +829,11 @@ import { hasPlatformResourcePermission, PLATFORM_PERMISSION_WRITE } from '@/auth
 const { theme } = useTheme()
 // 管理人员等只读角色能查看项目，但看不到编辑、删除和 AI Coding 秘钥。
 const canWriteProject = computed(() => hasPlatformResourcePermission(
-  platformSessionUser.value?.permissionGrants, PLATFORM_PERMISSION_WRITE, 'PROJECT', null, projectCode.value,
+  platformSessionUser.value?.permissionGrants,
+  PLATFORM_PERMISSION_WRITE,
+  'PROJECT',
+  null,
+  project.value?.projectCode || projectCode.value,
 ))
 
 const visibilityOptions = VISIBILITY_SELECT_OPTIONS
@@ -816,6 +859,8 @@ const {
   projectCode,
   project,
   instances,
+  pageRegistry,
+  pageActions,
   loading,
   loadingInstances,
   loadingPageCatalog,
@@ -833,6 +878,14 @@ const {
   loadAiCodingAccess: (projectId) => loadAiCodingAccessFn(projectId),
 })
 const businessPageUrl = computed(() => normalizeBusinessPageUrl(project.value?.businessPageUrl))
+const isCurrentRouteProject = computed(() => {
+  const current = project.value
+  if (!current?.id || !projectCode.value) return false
+  return current.projectCode === projectCode.value || String(current.id) === projectCode.value
+})
+const isProjectBackgroundDetailUnavailable = computed(() =>
+  Boolean(projectDetailLoadError.value) && project.value?.projectBackground === undefined,
+)
 
 const {
   editDialogVisible,
@@ -926,6 +979,7 @@ const {
 } = useRegistryProjectDetailActions({
   project,
   projectCode,
+  canWriteProject,
   offlineInstanceCount,
   refresh,
   loadInstances,

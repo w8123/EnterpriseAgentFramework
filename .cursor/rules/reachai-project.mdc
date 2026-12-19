@@ -3,4 +3,4 @@ description: ReachAI project rules for AI coding agents
 alwaysApply: true
 ---
 
-先读根目录 [AGENTS.md](../../AGENTS.md)，再从[文档入口](../../docs/README.md)进入当前任务。只维护现行契约与必要操作；不保存独立项目记忆、历史方案或执行流水。源码、SQL、配置和实际结果决定实现，文档中的待验条件不构成执行授权。
+先读根目录 [AGENTS.md](../../AGENTS.md)，按其中的任务入口和验证要求工作。

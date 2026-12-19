@@ -40,7 +40,7 @@ class SupervisorGuardDecisionPersistenceTest {
         approvals = mock(SupervisorApprovalInteractionService.class);
         policy = new SupervisorToolPolicyService(new com.enterprise.ai.runtime.runops.RuntimeGuardDecisionWriter(logs), approvals, json);
         agent = new RuntimeAgentView("agent-1", 7L, "orders", "order-agent", "订单助手", null,
-                "PROJECT", null, true, 12L, 12L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null);
+                "PROJECT", null, true, 12L, 12L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null, null, null, null, null, null);
         config = RuntimeAgentConfigSnapshot.builder().id(12L).agentId("agent-1")
                 .toolCatalogMode("ALLOW_LIST").policyProfile("STANDARD").configJson("{\"policy\":{}}").build();
         trace = new SupervisorExecutionTraceService.TraceHandle("trace-guard", "root", 1L, LocalDateTime.now());

@@ -2,7 +2,16 @@
 
 AI Coding 将接入和改造目标交给外部编码工具，并在平台中保留任务、交付物与真实验收。页面识别、只读分析、代码实施和业务验收分别建模，不把提交文字或任务完成消息当作上线证据。
 
-盘点管理端任务时可运行 `node scripts/inventory-human-api-operations.mjs --json`，从前端源码提取 HTTP 请求、浏览器存储与 Vue 事件绑定位置；`node scripts/report-platform-ai-coverage.mjs --json` 显示与现有平台 AI 工具的关联及未关联请求。两者均标记无法静态解析的表达式；这些位置与关联不等于完整任务或功能等价，具体交互、后端授权和运行验收仍须分别核对。
+## 一次交接中 AI 看到什么
+
+| 阶段 | 维护位置与检查方法 |
+| --- | --- |
+| 页面生成需求 | [场景模板](../ai-admin-front/src/components/ai-access/prompts)传递任务和页面数据。未指定的项目不作为指南参数，页面错误和示例不授予写入权限 |
+| 连接发现能力 | [平台 MCP](protocols.md) 提供身份、主题和工具目录。[指南](../reachai-control-service/src/main/resources/ai-assist/guides)说明如何选择操作，输入参数与权限以本次连接为准 |
+| 员工办理业务 | [员工连接](business/own-ai-tool.md)使用业务身份。写入可能直接生效，也可能提交审批。嵌入式助手按 [Agent 本轮配置](agent.md#每一轮怎么选工具)提供工具 |
+| 变更后核对 | `node --test scripts/inventory-human-api-operations.test.mjs scripts/report-platform-ai-coverage.test.mjs` 检查请求分类、关联工具、前端引用和服务端指南注册。运行时可见性另由 MCP、Supervisor 测试核对 |
+
+`node scripts/inventory-human-api-operations.mjs --json` 提取前端请求、浏览器存储与事件绑定位置。`node scripts/report-platform-ai-coverage.mjs --json` 只统计管理端请求，区分同一请求位置的不同路径，保留不能静态解析的表达式。嵌入 SDK 和员工门户单列。命中关联工具只能说明有相关操作，不能证明完整业务流程已开放或验收。
 
 ## 入口和身份
 
@@ -56,7 +65,9 @@ AI Coding 将接入和改造目标交给外部编码工具，并在平台中保�
 | 校验 / Patch / 调试 / 发布 | `/api/workflows/{workflowId}/ai-coding/{validate|patch|run|publish}` |
 | 页面助手资源与安全测试 | `/api/workflows/{workflowId}/ai-coding/page-assistant/**` |
 
-先读取上下文与当前修订，再生成结构化 Patch，经服务端 mutation 和 GraphSpec 校验后保存；dry-run 不写入。资源绑定、项目范围和权限由服务端复核，不能直接写 Canvas 冒充流程。发布仍执行 [Workflow 发布契约](workflow.md)。
+先读取上下文与当前修订，再生成结构化 Patch，经服务端修改规则和 GraphSpec 校验后保存。补丁的 dry-run 不写入。资源绑定、项目范围和权限由服务端复核，不能直接写 Canvas 冒充流程。发布仍执行 [Workflow 发布契约](workflow.md)。
+
+项目 REST 上下文的 `nodeTypes` 来自 [AgentGraphNodeType.catalog()](../reachai-runtime-service/src/main/java/com/enterprise/ai/agent/graph/AgentGraphNodeType.java)，描述节点类型、画布映射、类别和重试属性。平台 MCP 的 `reachai_workflow_node_types` 与页面任务中的 `workflowAuthoring.nodeTypes` 还提供节点开放标志和 `enabledVariants`。按当前授权通道读取，结合[调用渠道与交互限制](workflow.md#等待用户与恢复)验证实际图，不从枚举名称推断可发布性。
 
 页面助手冒烟测试由持有平台会话和项目 `workflow:debug` 权限的用户发起。业务页面的可信客户端将有效 Embed 令牌放在 `X-ReachAI-Embed-Token` 请求头，并在请求体的 `runtimeContext.embedSessionId` 指定该页面会话；令牌不得放入 AI 对话、Workflow 输入、日志或 Artifact。Control 核对令牌、会话与 Workflow 项目后，通过签名内部请求传递身份。页面动作尚无隔离沙箱：`dryRun` 缺省或为 `true` 时不会执行；明确设为 `false` 后会触发真实页面动作，每个动作都需业务页面用户确认。当前仅支持页面动作及安全的流程节点，包含 TOOL、HTTP_REQUEST 等外部执行节点的图会在执行前拒绝。源码和隔离测试不等于已部署或已通过业务验收，状态见 [status](status.md)。
 
@@ -76,6 +87,6 @@ AI Coding 将接入和改造目标交给外部编码工具，并在平台中保�
 
 Runtime 管理任务排队、租约、审批、取消、Artifact 和事件。Control 负责产品任务投影和用户权限。托管 Worker 支持 Codex app-server 和 OpenCode JSON 事件流。Docker 和 Kubernetes 使用固定的 Worker 镜像，OpenSandbox 可为单个任务加载独立的执行器版本，见[执行器版本与托管任务](operations.md#执行器版本与托管任务)。AI Coding 托管入口仍只支持 Codex。
 
-执行配置必须明确 Profile、网络、凭据 Broker、资源、时限与留存；无人值守环境不继承用户电脑或平台主密钥。部署与攻击测试按[运维](operations.md)完成，冻结方向不因源码存在而自动放量。
+执行配置必须明确 Profile、网络、凭据 Broker、资源、时限与留存；无人值守环境不继承用户电脑或平台主密钥。部署与攻击测试按[运维](operations.md)完成。目标环境的验收条件见[当前边界](status.md)。
 
 平台分发的 onboarding、Workflow 与 Agent Skill 包是可执行交付物，按[版本规则](agent.md#内置包与来源)维护，不能当作普通说明文档随意改字节。

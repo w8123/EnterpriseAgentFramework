@@ -6,7 +6,7 @@
 
 先明确目标环境、制品、配置、数据库与数据归属。新库可以执行 [sql/initV2.sql](../sql/initV2.sql)，也可以让服务首次启动时自动建表（连接到空库时按内置的 initV2.sql 初始化，`REACHAI_BOOTSTRAP_SCHEMA_INIT=false` 关闭）；已有库按 [SQL 说明](../sql/README.md)选择适用升级；不在已有库重跑初始化。结构变更需核对备份、DDL 隐式提交和恢复路径，执行后回读表、列、索引、种子与中文。
 
-配置写在 `reachai.env`（本地源码开发模板见仓库根目录 [reachai.env.example](../reachai.env.example)，容器化生产部署模板见 [deploy/reachai.env.example](../deploy/reachai.env.example)）或同名环境变量。非 Kubernetes 环境首次在空库上启动时，会在 `REACHAI_HOME`（默认 `reachai.env` 旁边的 `.reachai`，否则 `~/.reachai`）生成 `secrets.properties`，五个服务必须读同一个目录，并且要和数据库一起备份；Kubernetes 不会自动生成，必须从 Secret 注入。禁用正式环境不需要的本地登录与 bootstrap。内部签名、模型凭据、工作流凭据、存储身份和会话策略分别管理；不把开发专用值投入生产。
+配置写在 `reachai.env`（本地源码开发模板见仓库根目录 [reachai.env.example](../reachai.env.example)，容器化生产部署模板见 [deploy/reachai.env.example](../deploy/reachai.env.example)）或同名环境变量。非 Kubernetes 环境首次在空库上启动时，会在 `REACHAI_HOME`（默认 `reachai.env` 旁边的 `.reachai`，否则 `~/.reachai`）生成 `secrets.properties`，使用同一套自动生成密钥的服务必须读同一个目录，并且要和数据库一起备份；Kubernetes 不会自动生成，必须从 Secret 注入。禁用正式环境不需要的本地登录与 bootstrap。内部签名、模型凭据、工作流凭据、存储身份和会话策略分别管理；不把开发专用值投入生产。
 
 平台 AI 业务方法和 HTTP API 写入审核另需为 Control 配置 `REACHAI_PLATFORM_AI_APPROVAL_KEY_ID` 和 `REACHAI_PLATFORM_AI_APPROVAL_KEY_BASE64`；后者是安全生成的 32 字节密钥的 Base64，须通过密钥管理注入并妥善备份，不自动生成或写入仓库。多实例必须使用同一密钥与标识；更换或丢失密钥会使尚未消费的审批无法解密，须重新申请。未配置时写入审批不可用。已有库先按 SQL 说明准备连接与审批表；上线后用真实账号核验审核、吊销、过期、来源或凭据漂移、并发消费及结果未知的查询。
 
@@ -89,6 +89,14 @@ Agent 委派的 `managedExecutor.executorProvider` 缺省为 `CODEX`。试验 Op
 Runtime 的 `REACHAI_AUTOMATION_ENABLED`、`REACHAI_EVAL_WORKER_ENABLED`、`REACHAI_MANAGED_EXECUTOR_ENABLED` 与 `REACHAI_MANAGED_EXECUTOR_AUTO_ROUTE_ENABLED` 各自控制能力，默认值与其他上限以服务 `application.yml` 为准。开启自动路由前，使用[手动委派用例](evals/managed-executor-explicit-routing-v1.json)和[智能委派用例](evals/managed-executor-auto-route-shadow-v1.json)分别对相应配置做影子评测。真实智能委派需要同时启用托管执行器、平台自动路由和已发布版本的智能委派。只关闭自动路由会退回手动模式，关闭托管执行器会停用两种方式。
 
 可复用评测数据位于 [evals/](evals/)。Managed Executor 影子评测不得产生真实执行、Job、审批或 Artifact；正例召回、误路由和调用次数按待开放场景设置明确门禁。
+
+## 办公文件存储与验证
+
+[办公脚本](agent.md#办公文件)使用 Runtime 管理的文件副本。按 `deploy/reachai.env.example` 开启 sandbox profile、sidecar 和共享密钥，选择 `REACHAI_SANDBOX_IMAGE_SUFFIX=-office`，将 `REACHAI_OFFICE_WORKSPACE_ROOT` 指向 Runtime 可写的专用持久目录。留空关闭文件存储。镜像构建目标为 `sandbox-office`，依赖见 `sandbox-worker/office-requirements.txt`。默认的 `REACHAI_OFFICE_STORAGE=local` 仅适用于单实例 Runtime。目录内含原文件数据，应限制访问并按业务要求配置卷加密。不要让多个进程共享该目录。
+
+多实例使用 `REACHAI_OFFICE_STORAGE=s3`，此时不使用本地目录。为各副本配置同一专用桶和 `REACHAI_OFFICE_S3_ENDPOINT`、`REACHAI_OFFICE_S3_BUCKET`、`REACHAI_OFFICE_S3_REGION`。仅向 Runtime 注入 `REACHAI_OFFICE_S3_ACCESS_KEY` 和 `REACHAI_OFFICE_S3_SECRET_KEY`，Compose 可从启动进程的环境传入，避免写进共享环境文件。服务端必须支持单次 PUT 的 `If-None-Match: *` 与 `If-Match` 条件写入。对 `reachai-office/v1/` 配置加密和一天过期规则，启用版本控制的桶还需清理非当前版本。应用按文件过期时间过滤，桶的物理删除按对象最近写入时间和存储端调度执行。切换后端不会搬迁旧文件。
+
+可用 `node scripts/check-office-image.mjs` 构建并验证临时镜像。验证已发布助手时，仅使用独立测试环境，提供以 `/api/embed` 结尾的 `REACHAI_OFFICE_ACCEPT_URL`、助手 ID `REACHAI_OFFICE_ACCEPT_AGENT`、短期 Embed Token `REACHAI_OFFICE_ACCEPT_TOKEN` 及其签发时的页面实例 ID `REACHAI_OFFICE_ACCEPT_PAGE_INSTANCE`。测试令牌的页面标识为 `office-acceptance`，路由为 `/office-acceptance`。本机 Python 需要安装 openpyxl。设置 `REACHAI_OFFICE_ACCEPT_CONFIRM=yes` 后运行 `node scripts/check-office-published-agent.mjs`。脚本会新建会话、上传合成数据、触发两轮模型调用，校验汇总金额、图表、Word 附录、旧版本和幻灯片。脚本删除下载到本机的临时文件，测试站保留会话与执行记录。
 
 ## 故障与恢复
 

@@ -51,7 +51,7 @@ public final class ReachAiBootstrapEnvironmentPostProcessor implements Environme
     static final String RETIRED_ENV_RESOURCE = "reachai/retired-environment-variables.properties";
     static final Set<String> SERVICES = Set.of(
             "reachai-model-service", "reachai-knowledge-service", "reachai-capability-service",
-            "reachai-runtime-service", "reachai-control-service");
+            "reachai-runtime-service", "reachai-control-service", "reachai-document-service");
 
     private final Log log;
 

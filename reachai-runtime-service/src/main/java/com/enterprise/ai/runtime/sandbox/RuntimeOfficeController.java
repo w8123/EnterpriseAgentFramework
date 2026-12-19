@@ -52,7 +52,7 @@ public class RuntimeOfficeController {
                     yield ResponseEntity.ok(true);
                 }
                 case "LIST" -> ResponseEntity.ok(store.list(scope));
-                case "UPLOAD" -> executor.available() && "SIDECAR".equals(executor.backendName())
+                case "UPLOAD" -> executor.available() && SkillSandboxExecutor.supportsOfficeWorkspace(executor.backendName())
                         ? ResponseEntity.ok(store.upload(scope, request.name(), request.contentBase64()))
                         : ResponseEntity.status(503).build();
                 case "DOWNLOAD" -> ResponseEntity.ok(store.download(scope, request.fileId()));

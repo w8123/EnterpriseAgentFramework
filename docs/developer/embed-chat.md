@@ -32,6 +32,7 @@ const chat = await ReachAI.createEafChat({
   agentId: 'erp-assistant',               // Agent 编码
   apiBase: 'https://reachai.example.com', // ReachAI 地址
   position: 'bottom-right',
+  pageAwareness: true,                  // 全局启用页面概况和近期操作
   tokenProvider: async (context) => {
     // 向业务系统自己的后端换令牌，带上业务系统的登录凭证
     const response = await fetch('/reachai/embed/token', {
@@ -62,6 +63,14 @@ const chat = await ReachAI.createEafChat({
 
 一键体验里芋道的前端接法见 [芋道 ERP 接入实战](yudao-example.md)。
 
+### 在全局布局启用页面感知
+
+将上面的初始化代码放在业务应用的公共布局。单页应用切换路由时保持同一个助手，多页应用在共用模板中引入。升级旧版时同步替换 SDK 和样式，并显式设置 `pageAwareness: true`。省略该选项或设为 `false` 时不采集。
+
+助手会在用户发消息时读取当前页面的标题、导航、弹窗、按钮、表单标签、列名、选中数量、提示和近期操作。使用原生 HTML 或常见组件的页面通常无需逐页注册。给控件提供清晰的标题、`label` 或 `aria-label` 可以改善识别。把敏感区域或整个页面标为 `data-reachai-private`，例如 `<section data-reachai-private>…</section>`。上传前在代表性业务页面核对 **共享页面概况 → 预览** 和 **预览表格和表单**。若提示或字段中仍会出现敏感数据，先排除相应区域。
+
+感知范围为当前文档。iframe 内部、画布、未渲染的分页数据和仅存在于前端状态中的业务信息可能不可见。需要可靠查询完整数据时使用授权业务能力。需要助手执行具体页面动作时再按第 4 步注册。系统介绍在 [项目背景](connect-project.md#填写项目背景) 中统一维护。
+
 ## 第 3 步：退出登录时
 
 员工退出业务系统时，调用 `chat.destroy()` 销毁助手，停止续签。
@@ -84,7 +93,9 @@ const chat = await ReachAI.createEafChat({
 
 审核的实施版本与字段名称是受信业务方对行为的声明，平台不会因此证明浏览器实际代码的行为。审核前应检查实现，包括自动保存和间接写入；业务数据写入应使用受业务系统权限约束的后端方法。业务目标和字段名称应填写用户会直接说出的短语，例如“个人信息”“昵称”“地址”；当前匹配要求原话包含对应短语，不会自动识别同义词。
 
-只读查询和草稿填写可在 [Agent 配置](agent.md)的 **能力检索** 中开启 **页面操作**。仅查询页面要求目录风险为 READ 或 READ_ONLY。确认页面使用静态路由并已连接页面桥，按员工角色配置动作权限。需要跨文档续办时，请使用 Workflow。
+对已选模块，编程工具默认检查每个页面的实际控件，注册对应操作。筛选操作应复用页面查询函数，更新可见控件和列表，等待请求完成后再返回结果。用 `metadata.implementationRef` 标明实现版本，用 `metadata.permissionKey` 关联业务权限。查询字段用 `title` 提供业务名称，枚举可成对声明 `enum` 与 `x-enumLabels`，例如 `{"type":"integer","title":"订单状态","enum":[0,1],"x-enumLabels":["待支付","已支付"]}`。仅查询页面时，助手可用原话中唯一明确的已审核选项匹配枚举值。草稿和写入不适用该规则。
+
+只读查询和草稿填写可在 [Agent 配置](agent.md)的 **能力管理** 中开启 **页面操作**。仅查询页面要求目录风险为 READ 或 READ_ONLY。确认页面使用静态路由并已连接页面桥，按员工角色配置动作权限。需要跨文档续办时，请使用 Workflow。
 
 如需把草稿操作绑定为固定流程，审核后在 Workflow Studio 完成接入。
 
@@ -109,9 +120,13 @@ const chat = await ReachAI.createEafChat({
 
 ## 遇到问题
 
+**对话正常，员工从助手复制的 Codex 配置却连不上。** 如果用业务站点同源代理，并开启了员工 AI 工具接入，检查生成配置的服务地址。在业务站点只将准确路径 `/mcp/employee` 转发到 ReachAI 员工 MCP 入口，保留授权头、请求方法和流式响应。避免转发整个 `/mcp` 或管理 API。用员工连接执行工具发现，并核对可见范围。平台开发连接与员工连接的凭据不能混用。
+
 **助手不出现。** 打开浏览器控制台看报错。常见原因：SDK 脚本或样式没加载、`apiBase` 写错、容器元素不存在。
 
-**换令牌返回 403。** 来源不在 Agent 的白名单里，或员工角色不在 Agent 的「使用范围」里。
+**Vite 2 开发预览正常，生产构建报 `Transforming async generator functions` 或 `Transforming for-await loops`。** 嵌入 SDK 的流式响应使用异步迭代。若宿主支持的浏览器都兼容 ES2020，可在 `vite.config.js` 设置 `build: { target: 'es2020' }`，再执行生产构建。需要兼容旧浏览器时，先核对宿主的转译工具链和运行环境。验收时使用真实 Agent 配置打开页面，确认能收到流式回复。
+
+**换令牌返回 403。** 核对来源白名单、Agent 使用范围和[身份解析中的平台租户](business-identity.md#第-1-段身份解析嵌入助手时需要)。嵌入预检不会验证真实登录用户的属性。
 
 **换令牌返回 401。** 业务后端没拿到登录态。检查 `fetch` 有没有带 Cookie 或认证头，`/reachai/**` 有没有被登录拦截挡住。
 

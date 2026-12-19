@@ -27,9 +27,10 @@ import static com.enterprise.ai.control.mcp.application.platform.McpPlatformTool
 
 /** Platform profile/status/approvals, personal memory, memory erasure, Tool ACL, accounts, identity mappings, MCP Hub, and A2A Hub Platform MCP tools. */
 final class McpPlatformGovernanceHubTools {
+    private static final String ACL_TARGET =
+            "能力标识。员工 MCP 请先用 reachai_mcp_publication_resolve_preview 核对项目和版本，取解析成功的 tool.sourceRef，勿用条目顶层 sourceRef、工具名或别名。";
 
     static final List<Tool> TOOLS = List.of(
-            new Tool("reachai_platform_profile", "查看当前连接所属的平台账号、授权角色和范围。", null, Map.of(), List.of()),
             new Tool("reachai_tool_acl_list", "分页查看工具调用权限规则（哪些角色可以或不能调用哪些工具）。",
                     PlatformPermissions.TOOL_ACL_READ, Map.of("current", integer("页码，从 1 开始"), "size", integer("每页数量，1–100"),
                     "roleCode", text("按角色筛选"), "targetKind", Map.of("type", "string", "enum", List.of("TOOL", "ALL"), "description", "按目标类型筛选")),
@@ -38,14 +39,15 @@ final class McpPlatformGovernanceHubTools {
             new Tool("reachai_tool_acl_explain", "按当前规则判断这些角色能否调用这些工具，只读，不改规则。",
                     PlatformPermissions.TOOL_ACL_READ, Map.of("roles", Map.of("type", "array", "maxItems", 20, "items", Map.of("type", "string", "maxLength", 64)),
                     "targets", Map.of("type", "array", "minItems", 1, "maxItems", 50, "items", Map.of("type", "object", "additionalProperties", false,
-                            "properties", Map.of("kind", Map.of("type", "string", "enum", List.of("TOOL", "ALL")), "name", Map.of("type", "string", "maxLength", 256)))),
-                    "projectId", integer("项目编号"), "projectCode", text("项目编码")), List.of("roles", "targets")),
+                            "properties", Map.of("kind", Map.of("type", "string", "enum", List.of("TOOL", "ALL")), "name", Map.of("type", "string", "maxLength", 256, "description", ACL_TARGET)))),
+                    "projectId", integer("项目编号，项目规则同时限定编码时请一并提供编码"),
+                    "projectCode", text("项目编码，只传编码会在当前账号可见的项目中解析编号")), List.of("roles", "targets")),
             new Tool("reachai_tool_acl_request_change", "申请本人审核一次调用权限规则修改：新建、修改、启停或删除。冻结现有规则（含更新时间）与要写入的规则；申请不会改变规则。",
                     PlatformPermissions.TOOL_ACL_MANAGE, Map.of("operation", Map.of("type", "string", "enum", List.of("CREATE", "UPDATE", "TOGGLE", "DELETE"), "description", "操作"),
                     "aclId", integer("规则编号；新建时不传"),
                     "rule", Map.of("type", "object", "additionalProperties", false, "description", "新建或修改时的完整规则；启停时只传 enabled；删除时不传",
                             "properties", Map.of("roleCode", text("角色编码"), "projectId", integer("项目编号，不传表示平台级"), "projectCode", text("项目编码"),
-                                    "targetKind", Map.of("type", "string", "enum", List.of("TOOL", "ALL")), "targetName", text("工具名称"),
+                                    "targetKind", Map.of("type", "string", "enum", List.of("TOOL", "ALL")), "targetName", text(ACL_TARGET),
                                     "permission", Map.of("type", "string", "enum", List.of("ALLOW", "DENY")), "note", text("备注"),
                                     "enabled", Map.of("type", "boolean"))),
                     "invocationId", text("本次申请的小写 UUID")), List.of("operation", "invocationId"), false),
@@ -53,7 +55,7 @@ final class McpPlatformGovernanceHubTools {
                     PlatformPermissions.TOOL_ACL_MANAGE, Map.of("roleCode", text("角色编码"), "projectId", integer("项目编号，不传表示平台级"),
                     "projectCode", text("项目编码"), "permission", Map.of("type", "string", "enum", List.of("ALLOW", "DENY")), "note", text("备注"),
                     "targets", Map.of("type", "array", "maxItems", 100, "items", Map.of("type", "object", "additionalProperties", false,
-                            "properties", Map.of("kind", Map.of("type", "string", "enum", List.of("TOOL", "ALL")), "name", Map.of("type", "string", "maxLength", 256)))),
+                            "properties", Map.of("kind", Map.of("type", "string", "enum", List.of("TOOL", "ALL")), "name", Map.of("type", "string", "maxLength", 256, "description", ACL_TARGET)))),
                     "invocationId", text("本次申请的小写 UUID")), List.of("roleCode", "targets", "invocationId"), false),
             new Tool("reachai_tool_acl_execute_approved_change", "执行本人已批准的一次调用权限规则修改；规则已被他人改动时拒绝。结果未知时查询原审批并重新读取规则列表，不新建申请重试。",
                     PlatformPermissions.TOOL_ACL_MANAGE, Map.of("approvalId", text("已批准的审批标识")), List.of("approvalId"), false),
@@ -64,7 +66,7 @@ final class McpPlatformGovernanceHubTools {
                     PlatformPermissions.MCP_HUB_READ, Map.of("publicationId", integer("发布编号")), List.of("publicationId")),
             new Tool("reachai_mcp_publication_revisions", "列出 MCP 发布的历史修订，用于选择回滚目标。",
                     PlatformPermissions.MCP_HUB_READ, Map.of("publicationId", integer("发布编号")), List.of("publicationId")),
-            new Tool("reachai_mcp_publication_resolve_preview", "预览每个条目会投影成什么工具，以及哪些条目解析失败；不冻结任何内容。",
+            new Tool("reachai_mcp_publication_resolve_preview", "预览条目解析结果。员工 MCP 权限按 tool.sourceRef 校验。预览基于当前配置，需另行核对已发布版本。",
                     PlatformPermissions.MCP_HUB_READ, Map.of("publicationId", integer("发布编号")), List.of("publicationId")),
             new Tool("reachai_mcp_publication_precheck", "发布前检查：所有启用条目都能解析，并给出工具数量、风险汇总和不可逆工具数。",
                     PlatformPermissions.MCP_HUB_READ, Map.of("publicationId", integer("发布编号")), List.of("publicationId")),
@@ -89,7 +91,7 @@ final class McpPlatformGovernanceHubTools {
                     PlatformPermissions.MCP_HUB_READ, Map.of("operation", Map.of("type", "string", "enum",
                             List.of("PUBLISH", "SUSPEND", "RESUME", "ARCHIVE", "ROLLBACK", "EMPLOYEE_ACCESS", "CLIENT_UPDATE", "CLIENT_REVOKE"), "description", "操作"),
                     "publicationId", integer("发布编号"), "targetId", integer("回滚的修订编号或客户端编号"),
-                    "fields", Map.of("type", "object", "description", "PUBLISH: irreversibleAcknowledged；EMPLOYEE_ACCESS: projectId、projectCode、displayName、enabled、writeApprovalRequired（未传保持原值）；CLIENT_UPDATE: roles、toolScope、enabled、expiresAt"),
+                    "fields", McpPlatformInputSchemas.publication(),
                     "invocationId", text("本次申请的小写 UUID")), List.of("operation", "publicationId", "invocationId"), false),
             new Tool("reachai_mcp_publication_execute_approved_change", "执行本人已批准的一次 MCP 发布变更；发布或客户端在此期间被改动时拒绝。结果未知时查询原审批并重新读取发布详情，不新建申请重试。",
                     PlatformPermissions.MCP_HUB_READ, Map.of("approvalId", text("已批准的审批标识")), List.of("approvalId"), false),
@@ -106,7 +108,7 @@ final class McpPlatformGovernanceHubTools {
                     PlatformPermissions.PLATFORM_ADMIN, Map.of("operation", Map.of("type", "string", "enum",
                             List.of("UPDATE_USER", "REVOKE_SESSIONS", "REPLACE_GRANTS", "CREATE_ROLE", "UPDATE_ROLE"), "description", "操作"),
                     "targetId", integer("账号编号（账号操作）或角色编号（UPDATE_ROLE）；新建角色时不传"),
-                    "fields", Map.of("type", "object", "description", "UPDATE_USER：displayName、email、mobile、status 中要改的字段；REPLACE_GRANTS：grants 为完整的新授权列表，每项 roleId、scopeType（GLOBAL/PROJECT）、scopeValue；CREATE_ROLE：roleCode、roleName、description、status、permissionIds；UPDATE_ROLE：roleName、description、status、permissionIds、acknowledgeAssignedUsers；REVOKE_SESSIONS 不传"),
+                    "fields", McpPlatformInputSchemas.account(),
                     "invocationId", text("本次申请的小写 UUID")), List.of("operation", "invocationId"), false),
             new Tool("reachai_account_execute_approved_change", "执行本人已批准的一次账号或角色变更；账号、授权或角色已被改动时拒绝。结果未知时查询原审批并重新读取账号和角色，不新建申请重试。",
                     PlatformPermissions.PLATFORM_ADMIN, Map.of("approvalId", text("已批准的审批标识")), List.of("approvalId"), false),
@@ -123,7 +125,7 @@ final class McpPlatformGovernanceHubTools {
                     PlatformPermissions.RUNTIME_USER_MAPPING_MANAGE, Map.of("operation", Map.of("type", "string", "enum",
                             List.of("MAPPING_CREATE", "MAPPING_DELETE", "BUSINESS_IDENTITY_SAVE"), "description", "操作"),
                     "targetId", integer("MAPPING_DELETE：映射编号；BUSINESS_IDENTITY_SAVE：业务用户编号；新建映射时不传"),
-                    "fields", Map.of("type", "object", "description", "MAPPING_CREATE：tenantId、platformUserId 必填，runtimeUserId、globalUserId、externalUserId、projectId、projectCode 可选；MAPPING_DELETE：只传 tenantId；BUSINESS_IDENTITY_SAVE：appId、externalUserId 必填，id（改已有身份时）、externalUserName、deptId、deptName、status、roles 可选"),
+                    "fields", McpPlatformInputSchemas.identity(),
                     "invocationId", text("本次申请的小写 UUID")), List.of("operation", "fields", "invocationId"), false),
             new Tool("reachai_identity_mapping_execute_approved_change", "执行本人已批准的一次身份映射修改；映射或身份已被改动时拒绝。结果未知时查询原审批并重新读取，不新建申请重试。",
                     PlatformPermissions.RUNTIME_USER_MAPPING_MANAGE, Map.of("approvalId", text("已批准的审批标识")), List.of("approvalId"), false),
@@ -330,8 +332,14 @@ final class McpPlatformGovernanceHubTools {
                         Math.max(1, boundedInt(arguments, "size", 20, 100)), optionalText(arguments, "roleCode"),
                         optionalText(arguments, "targetKind") == null ? null : enumText(arguments, "targetKind", Set.of("TOOL", "ALL")));
             case "reachai_tool_acl_roles" -> ctx.toolAcl.roles(actor);
-            case "reachai_tool_acl_explain" -> ctx.toolAcl.explain(actor, stringList(arguments, "roles", 20), aclTargets(arguments),
-                        optionalLong(arguments, "projectId"), optionalText(arguments, "projectCode"));
+            case "reachai_tool_acl_explain" -> {
+                String code = optionalText(arguments, "projectCode");
+                Long id = optionalLong(arguments, "projectId");
+                if (code != null && id == null) {
+                    id = projectIdForCode(ctx, actor, arguments, code);
+                }
+                yield ctx.toolAcl.explain(actor, stringList(arguments, "roles", 20), aclTargets(arguments), id, code);
+            }
             case "reachai_tool_acl_request_change" -> ctx.toolAclChanges.request(identity,
                         ControlToolAclPlatformOperations.Operation.valueOf(enumText(arguments, "operation", Set.of("CREATE", "UPDATE", "TOGGLE", "DELETE"))),
                         optionalLong(arguments, "aclId"), aclRule(arguments), invocationId(arguments));

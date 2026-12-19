@@ -224,8 +224,8 @@
             </section>
             <section class="config-section">
               <h3>为已登录用户签发对话令牌</h3>
-              <p v-if="sdkLanguage === 'java'">需要页面对话时，注册 <code>ReachAiEmbedPrincipalResolver</code> Bean，从已验证的业务登录态解析用户、租户与角色。Starter 会提供 <code>POST /reachai/embed/token</code>，用于服务端换取短期 Embed Token。</p>
-              <p v-else>需要页面对话时，实现所选 SDK 的登录用户解析器，从已验证的登录态解析用户、租户与角色，并挂载 SDK 的 <code>POST /reachai/embed/token</code>。</p>
+              <p v-if="sdkLanguage === 'java'">需要页面对话时，注册 <code>ReachAiEmbedPrincipalResolver</code> Bean，从已验证的业务登录态解析项目内唯一用户标识与角色。Starter 会提供 <code>POST /reachai/embed/token</code>，用于服务端换取短期 Embed Token。</p>
+              <p v-else>需要页面对话时，实现所选 SDK 的登录用户解析器，从已验证的登录态解析项目内唯一用户标识与角色，并挂载 SDK 的 <code>POST /reachai/embed/token</code>。</p>
               <p>在业务后端建立可信身份，浏览器仅传页面上下文。需要退出即失效时，绑定业务会话并在退出时由后端通知 ReachAI 撤销。</p>
               <el-link :href="embedGuideUrl" type="primary" target="_blank" rel="noopener noreferrer">查看登录态、令牌与退出处理</el-link>
             </section>

@@ -37,7 +37,7 @@ not downgrade risk after inspecting an internal branch.
 - `START/END` are Studio-only canvas nodes and never belong in GraphSpec nodes or edges.
 - List every terminal intent/default branch node in `graphSpec.exitNodeIds`.
 - When extracting query/filter parameters from natural language, use `PARAMETER_EXTRACT` with `config.extractMode=llm` unless the user explicitly asks for expression-only extraction.
-- Every branch returning structured read data must end in a downstream `INTERACTION/PRESENT_OUTPUT` card. Use `list_card` for page/list rows and `output_card`/`card`/`detail` for a single object, with an explicit `nodeOutput.<producerNodeId>` data expression. Blocking interaction variants are not part of the current PAGE_ASSISTANT authoring contract.
+- Every branch returning structured read data must end in a downstream `INTERACTION/PRESENT_OUTPUT` card. Use `list_card` for page/list rows and `output_card`/`card`/`detail` for a single object, with an explicit `nodeOutput.<producerNodeId>` data expression. Keep this result card non-blocking. A separate pause requires an explicitly supported variant in `workflowAuthoring.nodeTypes` and a caller able to resume it.
 
 ## Catalog
 

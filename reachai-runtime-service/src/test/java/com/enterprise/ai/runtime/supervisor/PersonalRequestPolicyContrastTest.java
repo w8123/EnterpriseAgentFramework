@@ -21,7 +21,7 @@ class PersonalRequestPolicyContrastTest {
         var service = new SupervisorToolPolicyService(mock(RuntimeGuardDecisionWriter.class), approvals, new ObjectMapper());
         var trace = new SupervisorExecutionTraceService.TraceHandle("trace", "span", 1L, LocalDateTime.now());
         var agent = new RuntimeAgentView("agent", 7L, "mall", "assistant", "商城助手", null,
-                "PROJECT", "[\"user\"]", true, 7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null);
+                "PROJECT", "[\"user\"]", true, 7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null, null, null, null, null, null);
         var config = RuntimeAgentConfigSnapshot.builder().id(7L).agentId("agent")
                 .toolCatalogMode("ALLOW_LIST").policyProfile("STANDARD")
                 .configJson("{\"policy\":{\"allowedTenantIds\":[\"tenant\"],\"permissionRoles\":{\"profile:edit\":[\"user\"]}}}").build();

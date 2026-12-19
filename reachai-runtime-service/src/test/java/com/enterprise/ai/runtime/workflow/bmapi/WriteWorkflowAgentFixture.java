@@ -88,7 +88,7 @@ final class WriteWorkflowAgentFixture {
             return new ModelChatResult(200, "success", response);
         };
         var supervisor = new AgentScopeSupervisorRuntimeAdapter(model, null, null, workflowQuery, graphExecutor,
-                interactions, RuntimeSessionMemoryService.transientOnly(), guard, trace, json);
+                interactions, RuntimeSessionMemoryService.transientOnly(), guard, trace, json, null, null);
         supervisor.setBusinessMethodRiskGuard(org.mockito.Mockito.mock(com.enterprise.ai.runtime.supervisor.SupervisorBusinessMethodRiskGuard.class));
         supervisor.setWorkflowInputProtection(inputProtection);
         var execution = new RuntimeAgentExecutionService(resolver, supervisor, approvals,

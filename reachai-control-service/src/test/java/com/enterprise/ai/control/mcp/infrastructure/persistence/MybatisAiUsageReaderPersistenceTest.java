@@ -3,6 +3,8 @@ package com.enterprise.ai.control.mcp.infrastructure.persistence;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.enterprise.ai.control.mcp.application.usage.AiUsageReader;
+import com.enterprise.ai.control.mcp.application.usage.UsageWindow;
+import com.enterprise.ai.control.mcp.application.usage.UsageEvidence;
 import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,14 +37,14 @@ class MybatisAiUsageReaderPersistenceTest {
                 CREATE TABLE control_mcp_call_log (
                   id BIGINT AUTO_INCREMENT PRIMARY KEY, direction VARCHAR(16), method VARCHAR(64),
                   tool_name VARCHAR(128), project_code VARCHAR(96), success BOOLEAN, created_at TIMESTAMP,
-                  connection_id BIGINT, external_user_id VARCHAR(128), tool_client_name VARCHAR(64))
+                  connection_id BIGINT, external_user_id VARCHAR(128), tool_client_name VARCHAR(64), error_category VARCHAR(64), trace_id VARCHAR(64))
                 """);
         jdbc.execute("""
                 CREATE TABLE control_mcp_write_approval (
                   id BIGINT AUTO_INCREMENT PRIMARY KEY, connection_id BIGINT, business_user_id BIGINT,
                   external_user_id VARCHAR(128), user_name VARCHAR(128), tool_kind VARCHAR(32),
                   project_code VARCHAR(96), system_name VARCHAR(128), tool_name VARCHAR(128),
-                  tool_description VARCHAR(1000), state VARCHAR(16), created_at TIMESTAMP)
+                  tool_description VARCHAR(1000), state VARCHAR(16), created_at TIMESTAMP, expires_at TIMESTAMP, trace_id VARCHAR(64), error_code VARCHAR(64))
                 """);
         jdbc.execute("""
                 CREATE TABLE control_ai_tool_connection (
@@ -69,9 +71,9 @@ class MybatisAiUsageReaderPersistenceTest {
         jdbc.execute("""
                 CREATE TABLE control_external_user_binding (
                   id BIGINT AUTO_INCREMENT PRIMARY KEY, business_user_id BIGINT, app_id VARCHAR(96),
-                  external_user_id VARCHAR(128), external_user_name VARCHAR(128))
+                  external_user_id VARCHAR(128), external_user_name VARCHAR(128), created_at TIMESTAMP, tenant_id VARCHAR(96) DEFAULT 'default')
                 """);
-        jdbc.execute("CREATE TABLE control_business_user (id BIGINT PRIMARY KEY, display_name VARCHAR(128))");
+        jdbc.execute("CREATE TABLE control_business_user (id BIGINT PRIMARY KEY, display_name VARCHAR(128), tenant_id VARCHAR(96) DEFAULT 'default', global_user_id VARCHAR(128))");
 
         var configuration = new MybatisConfiguration();
         configuration.setMapUnderscoreToCamelCase(true);
@@ -101,7 +103,7 @@ class MybatisAiUsageReaderPersistenceTest {
         call(8, "billing", "tools/call", "billing_list_invoices", true, now.minusHours(1));
         call(null, "yudao-erp", "tools/call", "yudao_erp_query_stock", true, now.minusHours(1));
 
-        List<AiUsageReader.CallRow> rows = reader.employeeCalls(now.minusDays(30), null).stream()
+        List<AiUsageReader.CallRow> rows = reader.employeeCalls(now.minusDays(30), now, null).stream()
                 .sorted(Comparator.comparing(AiUsageReader.CallRow::toolName)).toList();
         assertEquals(List.of("billing_list_invoices", "yudao_erp_create_customer", "yudao_erp_query_stock"),
                 rows.stream().map(AiUsageReader.CallRow::toolName).toList());
@@ -110,7 +112,7 @@ class MybatisAiUsageReaderPersistenceTest {
         assertEquals(2, stock.calls());
         assertEquals(1, stock.failed());
 
-        assertEquals(2, reader.employeeCalls(now.minusDays(30), "yudao-erp").size());
+        assertEquals(2, reader.employeeCalls(now.minusDays(30), now, "yudao-erp").size());
     }
 
     @Test
@@ -121,7 +123,7 @@ class MybatisAiUsageReaderPersistenceTest {
         approval(7, "REJECTED", now.minusHours(2));
         approval(7, "PENDING", now.minusDays(40));
 
-        List<AiUsageReader.ApprovalRow> rows = reader.approvals(now.minusDays(30), "yudao-erp").stream()
+        List<AiUsageReader.ApprovalRow> rows = reader.approvals(now.minusDays(30), now, "yudao-erp").stream()
                 .sorted(Comparator.comparing(AiUsageReader.ApprovalRow::state)).toList();
         assertEquals(List.of("REJECTED", "SUCCEEDED"), rows.stream().map(AiUsageReader.ApprovalRow::state).toList());
         assertEquals(2, rows.get(1).count());
@@ -153,10 +155,11 @@ class MybatisAiUsageReaderPersistenceTest {
         jdbc.update("INSERT INTO control_agent_skill_version (skill_id, version, status, source_type, created_by, created_at) VALUES (4, '1.0.0', 'PUBLISHED', 'RUN_CAPTURE', 'admin', ?)", now.minusDays(1));
         jdbc.update("INSERT INTO control_agent_skill_version (skill_id, version, status, source_type, created_by, created_at) VALUES (5, '1.0.0', 'PUBLISHED', 'UPLOAD', 'admin', ?)", now.minusDays(1));
 
-        assertEquals(1, reader.capturedSkillCount(now.minusDays(30), null));
-        assertEquals(0, reader.capturedSkillCount(now.minusDays(30), "billing"));
-        List<AiUsageReader.SkillRow> skills = reader.capturedSkills(now.minusDays(30), "yudao-erp", 10);
+        assertEquals(1, reader.capturedSkillCount(now.minusDays(30), now, null));
+        assertEquals(0, reader.capturedSkillCount(now.minusDays(30), now, "billing"));
+        List<AiUsageReader.SkillRow> skills = reader.capturedSkills(now.minusDays(30), now, "yudao-erp", 10);
         assertEquals(1, skills.size());
+        assertEquals(0, reader.capturedSkillCount(now.minusDays(30), now.minusDays(2), null));
         assertEquals("在芋道 ERP 中新建客户", skills.get(0).displayName());
     }
 
@@ -182,4 +185,46 @@ class MybatisAiUsageReaderPersistenceTest {
         jdbc.update("INSERT INTO control_mcp_write_approval (connection_id, business_user_id, external_user_id, user_name, tool_kind, project_code, system_name, tool_name, tool_description, state, created_at) VALUES (?, 11, '101', '张三', 'CLAUDE_CODE', 'yudao-erp', '芋道 ERP', 'yudao_erp_create_customer', '新建客户', ?, ?)",
                 connectionId, state, at);
     }
+
+    @Test
+    void recognizesExpiredRequestsBeforeTheApprovalListIsOpened() {
+        approval(7, "PENDING", now.minusHours(2));
+        jdbc.update("UPDATE control_mcp_write_approval SET expires_at=?", now.minusHours(1));
+        assertEquals("EXPIRED", reader.approvals(now.minusDays(1), now, null).get(0).state());
+    }
+
+
+    @Test void identityLookupContinuesPastTheBatchBoundaryAndIncludesTenant() {
+        jdbc.update("""
+                INSERT INTO control_external_user_binding (business_user_id, app_id, external_user_id, tenant_id)
+                SELECT x, 'erp', CAST(x AS VARCHAR), 'one' FROM SYSTEM_RANGE(1,501) AS seq(x)
+                """);
+        jdbc.update("INSERT INTO control_external_user_binding (business_user_id, app_id, external_user_id, tenant_id) VALUES (600, 'erp','1','two')");
+        jdbc.update("INSERT INTO control_business_user (id,tenant_id) SELECT x,'one' FROM SYSTEM_RANGE(1,501) AS seq(x)");
+        jdbc.update("INSERT INTO control_business_user (id,tenant_id) VALUES (600,'two')");
+        var keys = java.util.stream.IntStream.rangeClosed(1,501)
+                .mapToObj(n -> new AiUsageReader.AccountKey("one", "erp", String.valueOf(n))).toList();
+        assertEquals(501, reader.accounts(keys).size());
+        assertEquals(600, reader.accounts(List.of(new AiUsageReader.AccountKey("two", "erp", "1"))).get(0).businessUserId());
+    }
+
+
+    @Test void evidenceMatchesCallsApprovalsAndAuthorizationScope() {
+        var window = UsageWindow.of(90, "yudao-erp", null);
+        var at = now.minusDays(45);
+        call(7, "yudao-erp", "tools/call", "price", false, at);
+        call(7, "billing", "tools/call", "price", false, at);
+        call(7, "yudao-erp", "assistant/tools/call", "price", true, at);
+        call(7, "yudao-erp", "tools/call", "reachai_approval_status", false, at);
+        call(7, "yudao-erp", "tools/call", "price", false, now.plusHours(1));
+        var calls = reader.evidence(new UsageEvidence.Query(window, UsageEvidence.Kind.CALL, true, null, 7L, null, false, 0));
+        assertEquals(1, calls.size());
+        assertEquals("price", calls.get(0).label());
+        assertEquals(1, reader.evidence(new UsageEvidence.Query(window, UsageEvidence.Kind.ASSISTANT, false, "price", 7L, null, false, 0)).size());
+        approval(7, "FAILED", at);
+        approval(7, "SUCCEEDED", at);
+        assertEquals(1, reader.evidence(new UsageEvidence.Query(window, UsageEvidence.Kind.APPROVAL, true, null, null, 11L, false, 0)).size());
+        assertEquals(0, reader.evidence(new UsageEvidence.Query(window, UsageEvidence.Kind.APPROVAL, false, null, null, 12L, false, 0)).size());
+    }
+
 }

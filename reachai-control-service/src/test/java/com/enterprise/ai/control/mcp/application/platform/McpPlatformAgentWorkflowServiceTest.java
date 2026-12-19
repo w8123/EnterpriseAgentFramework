@@ -25,9 +25,9 @@ class McpPlatformAgentWorkflowServiceTest {
         stub(7, 12L);
         service.request(actor, McpPlatformAgentWorkflowService.Operation.PUBLISH_LATEST, "agent-1", null, null, null, "inv");
         Map<String, Object> frozen = frozen();
-        doReturn(ResponseEntity.ok(Map.of("agentId", "agent-1"))).when(agents).publishLatest(actor.session(), "agent-1", 7L);
+        doReturn(ResponseEntity.ok(Map.of("agentId", "agent-1"))).when(agents).publishLatest(actor.session(), "agent-1", 7L, Map.of("wf-1", 12L));
         assertEquals(200, service.execute(actor, "approval").getStatusCode().value());
-        verify(agents, times(1)).publishLatest(actor.session(), "agent-1", 7L);
+        verify(agents, times(1)).publishLatest(actor.session(), "agent-1", 7L, Map.of("wf-1", 12L));
         verify(approvals).finish(actor, "approval", "SUCCEEDED", null);
         assertEquals(7, ((Number) frozen.get("activeConfigVersionId")).intValue());
     }
@@ -38,7 +38,7 @@ class McpPlatformAgentWorkflowServiceTest {
         frozen();
         stub(7, 13L);
         assertEquals(409, service.execute(actor, "approval").getStatusCode().value());
-        verify(agents, never()).publishLatest(any(), anyString(), anyLong());
+        verify(agents, never()).publishLatest(any(), anyString(), anyLong(), org.mockito.ArgumentMatchers.anyMap());
         verify(approvals).finish(actor, "approval", "FAILED", "PLATFORM_APPROVAL_PRE_DISPATCH_FAILED");
     }
 

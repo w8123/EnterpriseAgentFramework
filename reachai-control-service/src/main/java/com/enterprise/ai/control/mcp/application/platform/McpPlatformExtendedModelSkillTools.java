@@ -5,7 +5,6 @@ import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
 import org.springframework.http.ResponseEntity;
 
-import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -151,7 +150,7 @@ final class McpPlatformExtendedModelSkillTools {
                     "执行本人已批准的一次从模板创建模型实例；申请中填写过的 connection 密钥（如 apiKey）必须在 secrets 中按相同字段名再次传入核对指纹。结果未知时先查询模型列表。",
                     PlatformPermissions.MODEL_MANAGE,
                     Map.of("approvalId", text("已批准的审批单标识"),
-                            "secrets", Map.of("type", "object", "description", "申请时 connection 中包含的新密钥键值对（如 apiKey），无新密钥时可省略")),
+                            "secrets", McpPlatformInputSchemas.secrets()),
                     List.of("approvalId"),
                     false)
     );
@@ -272,23 +271,6 @@ final class McpPlatformExtendedModelSkillTools {
             throw new McpDomainException("MCP_PARAMS_INVALID", name + " exceeds maximum length");
         }
         return trimmed;
-    }
-
-    private static String utf8Text(Map<String, Object> args,
-                                   String name,
-                                   int maxBytes,
-                                   boolean allowEmpty) {
-        Object raw = args.get(name);
-        if (!(raw instanceof String value)) {
-            throw new McpDomainException("MCP_PARAMS_INVALID", name + " is required");
-        }
-        if (!allowEmpty && value.isBlank()) {
-            throw new McpDomainException("MCP_PARAMS_INVALID", name + " must not be blank");
-        }
-        if (value.getBytes(StandardCharsets.UTF_8).length > maxBytes) {
-            throw new McpDomainException("MCP_PARAMS_INVALID", name + " exceeds maximum UTF-8 byte size");
-        }
-        return value;
     }
 
     private static Map<String, Object> extractPriceFields(Map<String, Object> args) {

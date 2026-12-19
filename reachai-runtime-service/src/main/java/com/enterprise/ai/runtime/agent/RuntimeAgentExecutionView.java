@@ -21,13 +21,6 @@ public record RuntimeAgentExecutionView(
         LocalDateTime updatedAt,
         String definitionAuthority) {
 
-    public RuntimeAgentExecutionView(String id, Long projectId, String projectCode, String keySlug, String name,
-            String description, String visibility, String allowedRolesJson, Boolean enabled,
-            Long activeConfigVersionId, LocalDateTime createdAt, LocalDateTime updatedAt) {
-        this(id, projectId, projectCode, keySlug, name, description, visibility, allowedRolesJson, enabled,
-                activeConfigVersionId, createdAt, updatedAt, "STUDIO");
-    }
-
     public static RuntimeAgentExecutionView fromEntity(RuntimeAgentEntity entity) {
         if (entity == null) {
             return null;

@@ -125,6 +125,8 @@
           </div>
 
           <div class="agent-card-footer" @click.stop>
+            <AutomationLinks type="AGENT" :target-id="agent.id" :project-code="agentProjectCode(agent)"
+              :version-id="agent.enabled !== false ? agent.activeConfigVersionId : null" />
             <el-button
               v-for="action in visibleAgentActions(agent)"
               :key="action.id"
@@ -202,9 +204,11 @@
           <el-table-column prop="updatedAt" label="更新时间" width="170">
             <template #default="{ row }">{{ formatDateTime(row.updatedAt) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="250" fixed="right">
+          <el-table-column label="操作" width="310" fixed="right">
             <template #default="{ row }">
-              <div class="row-actions">
+              <div class="row-actions" @click.stop>
+                <AutomationLinks type="AGENT" :target-id="row.id" :project-code="agentProjectCode(row)"
+                  :version-id="row.enabled !== false ? row.activeConfigVersionId : null" />
                 <el-button
                   v-for="action in visibleAgentActions(row)"
                   :key="action.id"
@@ -283,6 +287,7 @@
 </template>
 
 <script setup lang="ts">
+import AutomationLinks from '@/views/automation/AutomationLinks.vue'
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import { formatDateTime } from '@/utils/dateTime'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -311,6 +316,7 @@ import {
   hasPlatformGlobalPermissionGrant,
   hasPlatformResourcePermission,
   PLATFORM_PERMISSION_AGENT_DEBUG,
+  PLATFORM_PERMISSION_AGENT_DELETE,
   PLATFORM_PERMISSION_AGENT_EVALUATE,
   PLATFORM_PERMISSION_AGENT_WRITE,
   PLATFORM_PERMISSION_RUNOPS_READ,
@@ -355,6 +361,10 @@ function agentProjectCode(agent: Agent) {
   return agent.projectCode || projectCodeById(agent.projectId)
 }
 
+function canDeleteAgent(agent: Agent) {
+  return agent.definitionAuthority !== 'SDK' && canUseAgentPermission(PLATFORM_PERMISSION_AGENT_DELETE, agentProjectCode(agent))
+}
+
 function canWriteAgent(agent: Agent) {
   return agent.definitionAuthority !== 'SDK' && canToggleAgent(agent)
 }
@@ -366,7 +376,8 @@ function canToggleAgent(agent: Agent) {
 function visibleAgentActions(agent: Agent) {
   const projectCode = agentProjectCode(agent)
   return agentListActions(agent).filter((action) => {
-    if (action.id === 'edit' || action.id === 'delete') {
+    if (action.id === 'delete') return canDeleteAgent(agent)
+    if (action.id === 'edit') {
       return canWriteAgent(agent)
     }
     if (action.id === 'debug') {
@@ -754,7 +765,7 @@ async function handleToggle(agent: Agent, enabled: boolean) {
 
 async function handleDelete(id: string) {
   const agent = agents.value.find((item) => item.id === id)
-  if (!agent || !pageProjectScope.canLoadData.value || !canWriteAgent(agent)) return
+  if (!agent || !pageProjectScope.canLoadData.value || !canDeleteAgent(agent)) return
   const requestKey = pageProjectScope.requestKey.value
   try {
     await ElMessageBox.confirm('确认删除该 Agent？', '删除 Agent', { type: 'warning' })

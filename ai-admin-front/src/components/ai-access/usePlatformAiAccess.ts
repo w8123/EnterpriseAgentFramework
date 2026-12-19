@@ -49,13 +49,18 @@ const EXAMPLE_OPTIONS = {
   developer: [
     { tool: 'reachai_project_onboarding_start', phrase: '帮我接入 ReachAI' },
     { tool: 'reachai_doctor', phrase: '查看我的项目接入情况' },
-    { tool: 'reachai_integration_guide', phrase: '协助我接入业务系统' },
+    { tool: 'reachai_onboarding_resources', phrase: '查看接入业务系统需要的资源' },
     { tool: 'reachai_workflow_create_draft', phrase: '帮我创建一个 Workflow 草稿' },
   ],
   manager: [
     { tool: 'reachai_mcp_usage', phrase: '查看 AI 使用情况' },
     { tool: 'reachai_mcp_employee_write_approvals', phrase: '查看员工 AI 写操作审批' },
     { tool: 'reachai_agents_list', phrase: '查看智能体列表' },
+  ],
+  project: [
+    { tool: 'reachai_projects_list', phrase: '查看我能访问的项目' },
+    { tool: 'reachai_agents_list', phrase: '列出项目内的智能体' },
+    { tool: 'reachai_workflow_create_draft', phrase: '在当前项目创建一个 Workflow 草稿' },
   ],
   admin: [
     { tool: 'reachai_doctor', phrase: '帮我检查一个项目的接入配置' },
@@ -176,8 +181,8 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     reachai_catalog: '浏览与检索平台工具目录',
     reachai_tool_schema: '查看平台工具最新参数契约',
     reachai_read: '执行平台只读查询工具',
-    reachai_trial: '执行平台只读试运行与探测工具',
-    reachai_write_draft: '执行平台工作区草稿变更工具',
+    reachai_trial: '试运行与探测，可能产生真实请求和费用',
+    reachai_write_draft: '保存草稿或直接变更平台状态',
     reachai_approval: '提交或执行平台本人审核操作',
   }
 

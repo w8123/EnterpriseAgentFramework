@@ -72,6 +72,15 @@ final class SupervisorWorkflowExecutionScope {
                 .doFinally(signal -> releaseOnce());
     }
 
+    /** A downstream model step may synchronously replan as soon as it receives a tool result. */
+    static <T> Mono<T> releaseBeforeResult(Mono<T> action, Runnable release) {
+        var done = new AtomicBoolean();
+        Runnable once = () -> {
+            if (done.compareAndSet(false, true)) release.run();
+        };
+        return action.doOnTerminate(once).doOnCancel(once);
+    }
+
     private void releaseOnce() {
         // A cancelled callable may still unwind after a newer attempt reserves the same tool.
         if (reservationReleased.compareAndSet(false, true)) releaseReservation.run();

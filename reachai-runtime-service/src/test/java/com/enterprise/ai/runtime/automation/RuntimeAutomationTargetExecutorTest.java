@@ -221,6 +221,34 @@ class RuntimeAutomationTargetExecutorTest {
     }
 
     @Test
+    void fileDeliverySnapshotBlocksServiceFallbackEvenForAnOlderOptionalIdentityPolicy() {
+        target.setRunAsUserId("platform-user:7");
+        target.setRequireEmployee(false);
+        target.setTargetSnapshotJson("{\"fileOutput\":true}");
+        var result = run(Map.of());
+        assertFalse(result.success());
+        assertTrue(result.beforeDispatch());
+        assertEquals("AUTOMATION_EMPLOYEE_REQUIRED", result.code());
+        assertEquals("BLOCKED", result.metadata().get("automationRunAs"));
+    }
+
+    @Test
+    void employeeOnlyPolicyBlocksBeforeDispatchWhenControlCannotVerifyIdentity() {
+        agentTarget(true, "ACTIVE");
+        target.setRunAsUserId("platform-user:7");
+        target.setRequireEmployee(true);
+        when(runAsControl.resolveAutomationRunAs(any())).thenThrow(new IllegalStateException("down"));
+
+        var result = run(Map.of());
+
+        assertFalse(result.success());
+        assertEquals("BLOCKED", result.metadata().get("automationRunAs"));
+        assertEquals("RETRY", RuntimeAutomationReplayPolicy.failureStatus(result, false));
+        assertEquals("DEAD", RuntimeAutomationReplayPolicy.failureStatus(result, true));
+        verifyNoInteractions(agentExecution);
+    }
+
+    @Test
     void controlOutageFallsBackToTheServiceAccountInsteadOfFailingTheRun() {
         agentTarget(true, "ACTIVE");
         target.setCreatedBy("platform-user:7");

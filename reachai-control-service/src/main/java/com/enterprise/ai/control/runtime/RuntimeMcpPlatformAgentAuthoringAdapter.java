@@ -12,41 +12,41 @@ import java.util.Map;
 @Component
 @RequiredArgsConstructor
 final class RuntimeMcpPlatformAgentAuthoringAdapter implements McpPlatformAgentAuthoringPort {
-    private final ControlRuntimePublicController controller;
+    private final AgentAuthoringService authoring;
     private final RuntimeMcpActorScope actorScope;
     private final PlatformDelegatedRequestScope delegate = new PlatformDelegatedRequestScope();
 
     @Override
     public ResponseEntity<?> create(PlatformAuthenticatedSession actor, Map<String, Object> body) {
-        return actorScope.run(actor, () -> controller.createAgent(body));
+        return actorScope.run(actor, () -> authoring.createAgent(body));
     }
 
     @Override
     public ResponseEntity<?> readDraft(PlatformAuthenticatedSession actor, String agentId) {
-        return actorScope.run(actor, () -> controller.platformAgentDraftContext(agentId));
+        return actorScope.run(actor, () -> authoring.platformAgentDraftContext(agentId));
     }
 
     @Override
     public ResponseEntity<?> saveDraft(PlatformAuthenticatedSession actor, String agentId, String baseRevision,
                                        Map<String, Object> changes) {
-        return delegate.run(actor, request -> controller.platformAgentDraftSave(request, agentId, baseRevision, changes));
+        return delegate.run(actor, request -> authoring.platformAgentDraftSave(request, agentId, baseRevision, changes));
     }
 
     @Override
     public ResponseEntity<?> copyVersionToDraft(PlatformAuthenticatedSession actor, String agentId,
                                                 Long configVersionId, String baseRevision) {
-        return actorScope.run(actor, () -> controller.platformAgentDraftCopy(agentId, configVersionId, baseRevision));
+        return actorScope.run(actor, () -> authoring.platformAgentDraftCopy(agentId, configVersionId, baseRevision));
     }
 
     @Override
     public ResponseEntity<?> publicationContext(PlatformAuthenticatedSession actor, String agentId, Long versionId, String revision) {
-        return actorScope.run(actor, () -> controller.platformAgentPublicationContext(agentId, versionId, revision));
+        return actorScope.run(actor, () -> authoring.platformAgentPublicationContext(agentId, versionId, revision));
     }
 
     @Override
     public ResponseEntity<?> publishApproved(PlatformAuthenticatedSession actor, String agentId, Long versionId, String revision,
                                               Long projectId, String projectCode, Map<String, Long> workflowVersions) {
-        return delegate.run(actor, request -> controller.platformAgentPublishApproved(request, agentId, versionId, revision,
+        return delegate.run(actor, request -> authoring.platformAgentPublishApproved(request, agentId, versionId, revision,
                 projectId, projectCode, workflowVersions));
     }
 }

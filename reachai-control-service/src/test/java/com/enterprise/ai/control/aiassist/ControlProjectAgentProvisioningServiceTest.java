@@ -43,8 +43,6 @@ class ControlProjectAgentProvisioningServiceTest {
         when(drafts.versions("agent-1")).thenReturn(Map.of("versions", List.of()));
         assertTrue(assertThrows(IllegalArgumentException.class, () -> service.provision(7L, Map.of())).getMessage().contains("unpublished draft"));
         verify(drafts).context("agent-1"); verify(drafts).versions("agent-1"); verifyNoMoreInteractions(drafts);
-        verify(runtime, never()).saveAgentConfigDraft(anyString(), anyMap());
-        verify(runtime, never()).publishAgentConfigVersion(anyString(), anyLong(), anyMap());
     }
     @Test void activeConfigIsReusedEvenWhenAnotherDraftExists() {
         var active = Map.<String, Object>of("id", 20L, "agentId", "agent-1", "status", "ACTIVE", "systemPrompt", "custom");

@@ -218,7 +218,7 @@ class WorkflowTrustedIdentityEntryTest {
                 mock(SupervisorApprovalInteractionService.class), json);
         var supervisor = new AgentScopeSupervisorRuntimeAdapter(model, null, control,
                 mock(RuntimeWorkflowExecutionQuery.class), executor, interactions,
-                RuntimeSessionMemoryService.transientOnly(), policy, traces, json);
+                RuntimeSessionMemoryService.transientOnly(), policy, traces, json, null, null);
         supervisor.setBusinessMethodRiskGuard(mock(com.enterprise.ai.runtime.supervisor.SupervisorBusinessMethodRiskGuard.class));
         var tool = RuntimeAgentWorkflowToolSnapshot.builder().agentId("demo-agent").agentConfigVersionId(10L)
                 .workflowId("wf-one").workflowVersionId(11L).toolName("identity_probe")
@@ -228,13 +228,13 @@ class WorkflowTrustedIdentityEntryTest {
         var version = RuntimeWorkflowPublishedVersionView.builder().id(11L).workflowId("wf-one").version("1")
                 .status("ACTIVE").snapshotJson("{\"defaultModelInstanceId\":null}").graphSpecSnapshotJson(graph).build();
         var agent = new RuntimeAgentExecutionView("demo-agent", global ? null : 1L, global ? null : "demo",
-                "demo-agent", "Demo", null, global ? "GLOBAL" : "PROJECT", null, true, 10L, null, null);
+                "demo-agent", "Demo", null, global ? "GLOBAL" : "PROJECT", null, true, 10L, null, null, "STUDIO");
         var config = RuntimeAgentConfigSnapshot.builder().id(10L).agentId("demo-agent").versionNo(1)
-                .runtimeType("AGENTSCOPE").status("ACTIVE").systemPrompt("Use identity_probe once, then answer.")
+                .status("ACTIVE").systemPrompt("Use identity_probe once, then answer.")
                 .modelInstanceId("model-1").policyProfile("DEV_ALLOW_ALL").toolCatalogMode("ALLOW_LIST")
                 .maxPlanSteps(6).maxWorkflowCalls(2).maxReplans(0).totalTimeoutMs(10_000).workflowTimeoutMs(5_000)
                 .pageBridgeTimeoutMs(2_000).parallelReadOnly(false).configJson("{}").build();
-        var context = new RuntimeAgentExecutionContext(agent, config, List.of(tool),
+        var context = new RuntimeAgentExecutionContext(agent, config, List.of(tool), List.of(), List.of(),
                 List.of(new RuntimeResolvedWorkflowTarget(tool, workflow, version)), null);
         var resolver = mock(RuntimeAgentExecutionContextResolver.class);
         when(resolver.resolve("demo-agent")).thenReturn(Optional.of(context));

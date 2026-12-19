@@ -58,7 +58,8 @@ public class ControlProjectAgentProvisioningDraftGateway {
             }
             public Map<String, Object> publish(String id, String revision, Long version) {
                 return ControlAiCodingAgentDraftGateway.checkedResponse(json, "publish", projectId, code, id, version,
-                        platformDrafts.publish(id, projectId, code, revision, version, actor));
+                        // Initial onboarding never binds Workflows. A non-empty dependency set must conflict.
+                        platformDrafts.publishApproved(id, projectId, code, revision, version, Map.of(), actor));
             }
         };
     }

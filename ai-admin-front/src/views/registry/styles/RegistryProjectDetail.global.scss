@@ -181,6 +181,27 @@
     var(--inner-highlight);
 }
 
+.edit-project-form .el-textarea__inner {
+  border-radius: 10px;
+  background: var(--surface-solid-control);
+  color: var(--text-primary);
+  box-shadow:
+    0 0 0 1px var(--border-readable) inset,
+    var(--inner-highlight);
+}
+
+.edit-project-form .el-textarea__inner:hover {
+  box-shadow:
+    0 0 0 1px rgb(var(--brand-primary-rgb) / 0.34) inset,
+    var(--inner-highlight);
+}
+
+.edit-project-form .el-textarea__inner:focus {
+  box-shadow:
+    0 0 0 1px var(--brand-active) inset,
+    0 0 0 3px rgb(var(--brand-selected-rgb) / 0.56);
+}
+
 .edit-project-form .el-input__inner,
 .edit-project-form .el-select__placeholder,
 .edit-project-form .el-select__selected-item {
@@ -188,6 +209,7 @@
 }
 
 .edit-project-form .el-input__inner::placeholder,
+.edit-project-form .el-textarea__inner::placeholder,
 .edit-project-form .form-hint {
   color: var(--text-muted);
 }

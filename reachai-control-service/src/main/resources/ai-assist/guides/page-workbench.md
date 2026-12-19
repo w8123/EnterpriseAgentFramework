@@ -9,8 +9,8 @@
 1. 先领取任务：调用 reachai_ai_coding_task_claim，taskId="本次页面交接的任务编号"，claimCode="本次页面签发的一次性领取码"。
 2. 调用 reachai_ai_coding_task_context 读取任务上下文，再用 reachai_page_workbench_read（projectCode="{{projectCode}}"）看页面列表、就绪度和分析发现。
 3. 按上下文的范围改页面代码，只动任务涉及的页面；不扫描无关模块。
-4. 执行中用 reachai_ai_coding_task_event 写真实进度，有歧义用 reachai_ai_coding_task_ask 提问，长时间构建前后调用 reachai_ai_coding_task_heartbeat。
+4. 执行中用 reachai_ai_coding_task_event 写真实进度，有歧义用 reachai_ai_coding_task_ask 提问，这些请求会刷新在线状态。长时间没有任务请求时按任务指引补心跳。
 5. 在真实浏览器里自检页面动作，再用 reachai_ai_coding_task_artifact 提交结果。
 6. 返回 ACCEPTANCE_READY 或 COMPLETED 时告诉我「现在可以回到 ReachAI 验收」；其他状态如实说明。
 
-领取任务后，再读取 reachai_integration_guide（topic="ai-coding-task"）中的状态恢复、心跳和验收规则。
+领取任务后，再读取 reachai_guide（topic="ai-coding-task"）中的状态恢复、心跳和验收规则。

@@ -22,6 +22,7 @@ import {
   PLATFORM_PERMISSION_AGENT_READ,
   PLATFORM_PERMISSION_WORKFLOW_READ,
   PLATFORM_PERMISSION_WORKFLOW_WRITE,
+  PLATFORM_PERMISSION_WORKFLOW_DELETE,
 } from '@/auth/platformAccess'
 import { providePageProjectScope, usePageProjectScope } from '@/composables/usePageProjectScope'
 import { useAppStore } from '@/store/app'
@@ -290,6 +291,7 @@ function authenticate(
   globalRead = false,
   globalWrite = false,
   agentGlobal = false,
+  allowDelete = false,
 ) {
   sessionSequence += 1
   const grants = projectCodes.map((projectCode) => projectGrant(
@@ -299,6 +301,10 @@ function authenticate(
   writableProjectCodes.forEach((projectCode) => {
     grants.push(projectGrant(PLATFORM_PERMISSION_WORKFLOW_WRITE, projectCode))
   })
+  if (allowDelete) {
+    writableProjectCodes.forEach(code => grants.push(projectGrant(PLATFORM_PERMISSION_WORKFLOW_DELETE, code)))
+    if (globalWrite) grants.push(globalGrant(PLATFORM_PERMISSION_WORKFLOW_DELETE))
+  }
   if (globalRead) grants.push(globalGrant(PLATFORM_PERMISSION_WORKFLOW_READ))
   if (globalWrite) grants.push(globalGrant(PLATFORM_PERMISSION_WORKFLOW_WRITE))
   if (agentGlobal) grants.push(globalGrant(PLATFORM_PERMISSION_AGENT_READ))
@@ -864,8 +870,17 @@ describe('WorkflowList project scope integration', () => {
     expect(mocks.createWorkflow).not.toHaveBeenCalled()
   })
 
-  it('shows draft delete entry only for deletable drafts with write permission across project and platform rows', async () => {
-    authenticate(['project-a', 'project-b'], ['project-a'], true, false)
+  it('keeps draft deletion unavailable to a project editor with write only', async () => {
+    authenticate(['project-a'], ['project-a'])
+    mocks.listWorkflows.mockResolvedValue({ data: [createWorkflow('draft-no-delete', 1, 'project-a')] })
+    const mounted = await mountWorkflowList('/workflows?projectId=1&projectCode=project-a')
+    const actions = mounted.workflowWrapper.find('[data-column-label="操作"]').text()
+    expect(actions).toContain('编排')
+    expect(actions).not.toContain('删除')
+  })
+
+  it('shows draft delete entry only for deletable drafts with delete permission across project and platform rows', async () => {
+    authenticate(['project-a', 'project-b'], ['project-a'], true, false, false, true)
     const deletableDraft = createWorkflow('draft-a', 1, 'project-a')
     const activeWorkflow: WorkflowWorkingCopy = {
       ...createWorkflow('active-a', 1, 'project-a'),
@@ -891,7 +906,7 @@ describe('WorkflowList project scope integration', () => {
     expect(cellText('draft-b')).not.toContain('编排')
     expect(cellText('draft-platform')).not.toContain('删除')
 
-    authenticate([], [], true, true)
+    authenticate([], [], true, true, false, true)
     await settle()
     const refreshedPlatformCell = mounted.workflowWrapper
       .find('[data-column-label="操作"] [data-row-id="draft-platform"]')
@@ -900,7 +915,7 @@ describe('WorkflowList project scope integration', () => {
   })
 
   it('confirms and deletes a draft without navigating to studio, then refreshes the list', async () => {
-    authenticate(['project-a'], ['project-a'])
+    authenticate(['project-a'], ['project-a'], false, false, false, true)
     const draftA = createWorkflow('draft-del', 1, 'project-a')
     mocks.listWorkflows
       .mockResolvedValueOnce({ data: [draftA] })
@@ -924,7 +939,7 @@ describe('WorkflowList project scope integration', () => {
   })
 
   it('does not delete when confirmation is cancelled and surfaces API errors when deletion fails', async () => {
-    authenticate(['project-a'], ['project-a'])
+    authenticate(['project-a'], ['project-a'], false, false, false, true)
     const draftA = createWorkflow('draft-cancel', 1, 'project-a')
     mocks.listWorkflows.mockResolvedValue({ data: [draftA] })
     vi.mocked(ElMessageBox.confirm).mockRejectedValueOnce('cancel')
@@ -952,7 +967,7 @@ describe('WorkflowList project scope integration', () => {
   })
 
   it('aborts a pending delete if the route scope changes before confirmation resolves', async () => {
-    authenticate(['project-a', 'project-b'], ['project-a', 'project-b'])
+    authenticate(['project-a', 'project-b'], ['project-a', 'project-b'], false, false, false, true)
     const draftA = createWorkflow('draft-race', 1, 'project-a')
     mocks.listWorkflows.mockResolvedValue({ data: [draftA] })
     let resolveConfirm!: () => void

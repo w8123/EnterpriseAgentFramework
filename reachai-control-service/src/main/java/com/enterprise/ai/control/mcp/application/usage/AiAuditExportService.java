@@ -68,20 +68,24 @@ public class AiAuditExportService {
      * @param includeLogins  the viewer manages the whole platform (logins are not tied to one system)
      */
     public Export export(Integer days, String projectCode, boolean includeRuns, boolean includeLogins) {
-        int safeDays = days == null || days <= 0 ? 30 : Math.min(days, 90);
-        String project = StringUtils.hasText(projectCode) ? projectCode.trim() : null;
-        LocalDateTime since = LocalDateTime.now().minusDays(safeDays);
+        return export(UsageWindow.of(days, projectCode, null), includeRuns, includeLogins);
+    }
+
+    public Export export(UsageWindow window, boolean includeRuns, boolean includeLogins) {
+        int safeDays = window.days();
+        String project = window.project();
+        LocalDateTime since = window.since();
         int budget = MAX_ROWS + 1;
         List<Line> lines = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
 
-        for (ToolCall call : source.toolCalls(since, project, budget)) {
+        for (ToolCall call : source.toolCalls(since, window.until(), project, budget)) {
             lines.add(new Line(call.at(), "AI 工具调用", person(call.userName(), call.externalUserId()),
                     account(call.appId(), call.externalUserId()), TOOL_LABELS.getOrDefault(call.toolKind(), "AI 工具"),
                     call.projectCode(), call.toolName(), call.success() ? "成功" : "失败", null, null,
                     call.success() ? null : call.errorCategory(), null, call.runId()));
         }
-        for (Approval approval : source.approvals(since, project, budget)) {
+        for (Approval approval : source.approvals(since, window.until(), project, budget)) {
             String what = StringUtils.hasText(approval.toolDescription())
                     ? approval.toolDescription() + "（" + approval.toolName() + "）" : approval.toolName();
             lines.add(new Line(approval.at(), "写操作审批", person(approval.userName(), approval.externalUserId()),
@@ -93,12 +97,12 @@ public class AiAuditExportService {
         }
         if (includeRuns) {
             try {
-                List<Run> runs = source.runs(project, safeDays, budget);
-                Map<AccountKey, String> names = names(runs);
+                List<Run> runs = source.runs(project, safeDays, budget, window.asOf());
+                Map<AccountKey, AccountRow> names = names(runs);
                 for (Run run : runs) {
                     String app = StringUtils.hasText(run.appId()) ? run.appId() : run.projectCode();
-                    String name = run.externalUserId() == null ? null
-                            : names.get(new AccountKey(app, run.externalUserId()));
+                    AccountRow binding = AccountRow.resolve(names, new AccountKey(run.tenantId(), app, run.externalUserId()), run.globalUserId(), run.at());
+                    String name = binding == null ? null : binding.name();
                     String what = firstText(run.workflowName(), run.agentName(), "-");
                     lines.add(new Line(run.at(), ENTRY_LABELS.getOrDefault(run.entryType(), run.entryType()),
                             run.externalUserId() == null ? "-" : person(name, run.externalUserId()),
@@ -113,8 +117,9 @@ public class AiAuditExportService {
         } else {
             skipped.add("你没有查看运行记录的权限，导出不含业务系统内对话和自动化。");
         }
+        if (!includeLogins && project == null) skipped.add("没有全平台读取权限，本次不含登录记录。");
         if (includeLogins && project == null) {
-            for (Login login : source.logins(since, budget)) {
+            for (Login login : source.logins(since, window.until(), budget)) {
                 Map<String, String> details = loginDetails(login.detailsJson());
                 String label = LOGIN_EVENTS.getOrDefault(login.eventType(), login.eventType());
                 String ip = details.get("ip");
@@ -130,7 +135,11 @@ public class AiAuditExportService {
         lines.sort(Comparator.comparing(Line::at, Comparator.nullsLast(Comparator.reverseOrder())));
         boolean truncated = lines.size() > MAX_ROWS;
         List<Line> kept = truncated ? lines.subList(0, MAX_ROWS) : lines;
-        return new Export(csv(kept), kept.size(), truncated, safeDays, project, skipped);
+        if (truncated) skipped.add("超过导出上限，仅保留最近 50000 条，请缩小范围。");
+        String scope = (project == null ? "全部业务系统" : project) + " · " + time(since) + " 至 " + time(window.until());
+        String sources = "工具调用、审批" + (includeRuns && skipped.stream().noneMatch(s -> s.contains("运行记录")) ? "、业务运行" : "")
+                + (includeLogins && project == null ? "、登录" : "");
+        return new Export(csv(kept, scope, sources, skipped), kept.size(), truncated, safeDays, project, List.copyOf(skipped));
     }
 
     /** Login audit details are flat metadata written by Control itself (never credentials). */
@@ -150,26 +159,26 @@ public class AiAuditExportService {
         return details;
     }
 
-    private Map<AccountKey, String> names(List<Run> runs) {
+    private Map<AccountKey, AccountRow> names(List<Run> runs) {
         Set<AccountKey> keys = new LinkedHashSet<>();
         for (Run run : runs) {
             String app = StringUtils.hasText(run.appId()) ? run.appId() : run.projectCode();
             if (StringUtils.hasText(app) && StringUtils.hasText(run.externalUserId())) {
-                keys.add(new AccountKey(app, run.externalUserId()));
+                keys.add(new AccountKey(run.tenantId(), app, run.externalUserId()));
             }
         }
-        Map<AccountKey, String> names = new HashMap<>();
+        Map<AccountKey, AccountRow> names = new HashMap<>();
         if (keys.isEmpty()) return names;
         List<AccountKey> list = new ArrayList<>(keys);
         for (int start = 0; start < list.size(); start += 500) {
             for (AccountRow row : reader.accounts(list.subList(start, Math.min(list.size(), start + 500)))) {
-                if (StringUtils.hasText(row.name())) names.put(new AccountKey(row.appId(), row.externalUserId()), row.name());
+                names.put(row.key(), row);
             }
         }
         return names;
     }
 
-    static byte[] csv(List<Line> lines) {
+    static byte[] csv(List<Line> lines, String scope, String sources, List<String> notices) {
         StringBuilder out = new StringBuilder("﻿");
         appendRow(out, HEADER);
         for (Line line : lines) {
@@ -178,6 +187,8 @@ public class AiAuditExportService {
                     text(line.decidedBy()), time(line.decidedAt()), text(line.error()), text(line.tokens()),
                     text(line.runId())));
         }
+        appendRow(out, List.of("", "导出范围", scope, sources));
+        for (String notice : notices) appendRow(out, List.of("", "导出说明", notice));
         return out.toString().getBytes(StandardCharsets.UTF_8);
     }
 

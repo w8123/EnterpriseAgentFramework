@@ -39,9 +39,6 @@ final class RuntimeAgentConfigValidator {
     }
 
     static void validatePublishable(ObjectMapper objectMapper, RuntimeAgentConfigVersionEntity target) {
-        if (!"AGENTSCOPE".equalsIgnoreCase(target.getRuntimeType())) {
-            throw new IllegalArgumentException("Supervisor runtimeType must be AGENTSCOPE");
-        }
         if (!StringUtils.hasText(target.getSystemPrompt())) {
             throw new IllegalArgumentException("发布前请先填写 Agent 的系统提示词");
         }
@@ -61,6 +58,7 @@ final class RuntimeAgentConfigValidator {
             if (!root.isObject()) {
                 throw new IllegalArgumentException("Agent configJson must be a JSON object");
             }
+            AgentPolicyConfig.read(root);
             validateBusinessDiscovery(root.get("businessDiscovery"));
             validateManagedExecutorConfig(root.get("managedExecutor"));
             validateHandoffAgentsConfig(root.get("handoffAgents"));
@@ -72,13 +70,32 @@ final class RuntimeAgentConfigValidator {
         }
     }
 
+    static void validateBusinessProject(ObjectMapper mapper, String json, String projectCode) {
+        validateDraftBusinessProject(mapper, json, () -> projectCode);
+    }
+
+    static void validateDraftBusinessProject(ObjectMapper mapper, String json, java.util.function.Supplier<String> projectCode) {
+        if (!StringUtils.hasText(json)) return;
+        try {
+            var settings = mapper.readTree(json).get("businessDiscovery");
+            validateBusinessDiscovery(settings);
+            if (settings != null && settings.has("scope") && !settings.path("scope").path("projectCode").asText().equals(projectCode.get()))
+                throw new IllegalArgumentException("能力范围与当前项目不匹配，请重新选择");
+        } catch (java.io.IOException invalid) {
+            throw new IllegalArgumentException("Agent configJson must be valid JSON", invalid);
+        }
+    }
+
     private static void validateBusinessDiscovery(JsonNode config) {
         if (config == null) return;
         if (!config.isObject()) throw new IllegalArgumentException("businessDiscovery must be an object");
+        com.enterprise.ai.common.agent.AgentCapabilityScope.parse(config.get("scope"));
+        com.enterprise.ai.common.agent.AgentCapabilityLoading.read(config);
         config.fields().forEachRemaining(entry -> {
             JsonNode value = entry.getValue();
             boolean valid = switch (entry.getKey()) {
                 case "interfaces", "pages", "actions", "hybrid" -> value.isBoolean();
+                case "scope", "strategy", "threshold" -> true;
                 case "limit" -> value.isIntegralNumber() && value.canConvertToInt()
                         && value.intValue() >= 1 && value.intValue() <= 8;
                 case "embeddingModelInstanceId", "rerankModelInstanceId" ->

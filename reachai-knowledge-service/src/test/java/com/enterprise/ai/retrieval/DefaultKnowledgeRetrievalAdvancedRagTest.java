@@ -42,6 +42,7 @@ class DefaultKnowledgeRetrievalAdvancedRagTest {
         KnowledgeBase kb = new KnowledgeBase();
         kb.setId(10L);
         kb.setCode("kb_after_sales");
+        kb.setScope("SHARED");
         kb.setSearchMode("vector");
         kb.setTopK(5);
         kb.setSimilarityThreshold(0.5f);

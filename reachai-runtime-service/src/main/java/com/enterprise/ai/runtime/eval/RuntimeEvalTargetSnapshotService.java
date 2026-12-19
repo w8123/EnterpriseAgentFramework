@@ -72,10 +72,6 @@ public class RuntimeEvalTargetSnapshotService {
         if (context.config() == null) {
             throw new IllegalArgumentException("Eval target Agent config not found: " + configVersionId);
         }
-        if (!"AGENTSCOPE".equalsIgnoreCase(context.config().getRuntimeType())) {
-            throw new IllegalArgumentException("Eval target Agent runtimeType must be AGENTSCOPE");
-        }
-
         String snapshotJson = canonicalSnapshotJson(context);
         String fingerprint = sha256(snapshotJson);
         String normalizedTenantId = firstText(tenantId, "default");
@@ -360,7 +356,7 @@ public class RuntimeEvalTargetSnapshotService {
                 "agentId", config.getAgentId(),
                 "versionNo", config.getVersionNo(),
                 "sourceStatus", normalized(config.getStatus()),
-                "runtimeType", normalized(config.getRuntimeType()),
+                "runtimeType", normalized(RuntimeAgentConfigSnapshot.ENGINE),
                 "systemPrompt", config.getSystemPrompt(),
                 "modelInstanceId", config.getModelInstanceId(),
                 "maxPlanSteps", config.getMaxPlanSteps(),
@@ -640,12 +636,14 @@ public class RuntimeEvalTargetSnapshotService {
                 null,
                 null,
                 text(agentMap.get("definitionAuthority")));
+        if (!RuntimeAgentConfigSnapshot.ENGINE.equals(requiredText(configMap, "runtimeType"))) {
+            throw new IllegalArgumentException("Unsupported Agent evaluation engine");
+        }
         RuntimeAgentConfigSnapshot config = RuntimeAgentConfigSnapshot.builder()
                 .id(requiredLong(configMap, "id"))
                 .agentId(requiredText(configMap, "agentId"))
                 .versionNo(integerValue(configMap.get("versionNo")))
                 .status(requiredText(configMap, "sourceStatus"))
-                .runtimeType(requiredText(configMap, "runtimeType"))
                 .systemPrompt(text(configMap.get("systemPrompt")))
                 .modelInstanceId(text(configMap.get("modelInstanceId")))
                 .maxPlanSteps(integerValue(configMap.get("maxPlanSteps")))
@@ -765,7 +763,7 @@ public class RuntimeEvalTargetSnapshotService {
 
         return new RuntimeAgentExecutionContext(
                 agent, config, List.copyOf(tools), List.copyOf(skills), List.copyOf(remoteAgents),
-                List.copyOf(targets), new RuntimeAgentExecutionContext.ResolveTimings(0, 0, 0, 0, 0));
+                List.copyOf(targets), new RuntimeAgentExecutionContext.ResolveTimings(0, 0, 0, 0L, 0L, 0, 0));
     }
 
     private JsonNode sortNode(JsonNode node) {

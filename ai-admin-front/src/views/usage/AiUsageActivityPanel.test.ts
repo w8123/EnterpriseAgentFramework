@@ -8,6 +8,7 @@ import type { ModelInstance } from '@/types/model'
 
 const mocks = vi.hoisted(() => ({
   getActivityReport: vi.fn(),
+  getActivitySetting: vi.fn(),
   getActivityInsights: vi.fn(),
   generateActivityInsights: vi.fn(),
   updateActivityInsight: vi.fn(),
@@ -16,8 +17,14 @@ const mocks = vi.hoisted(() => ({
   getModelInstances: vi.fn(),
 }))
 
-vi.mock('@/auth/usePlatformCan', () => ({ usePlatformCan: () => ({ can: () => true, canAny: () => true }) }))
+vi.mock('element-plus', async importOriginal => ({
+  ...(await importOriginal<typeof import('element-plus')>()),
+  ElMessageBox: { confirm: vi.fn().mockResolvedValue('confirm') },
+}))
+
+vi.mock('@/auth/platformSession', () => ({ platformSessionUser: { value: { permissions: ['*'] } } }))
 vi.mock('@/api/mcp', () => ({
+  getActivitySetting: (...a: unknown[]) => mocks.getActivitySetting(...a),
   getActivityReport: (...a: unknown[]) => mocks.getActivityReport(...a),
   getActivityInsights: (...a: unknown[]) => mocks.getActivityInsights(...a),
   generateActivityInsights: (...a: unknown[]) => mocks.generateActivityInsights(...a),
@@ -146,6 +153,7 @@ describe('AiUsageActivityPanel', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('「新增客户」容易失败')
     expect(wrapper.text()).toContain('1 次重试后成功')
+    expect(mocks.getModelInstances).toHaveBeenCalledWith({ modelType: 'LLM', projectCode: undefined })
     await wrapper.findAll('.glass-button').find((b) => b.text() === '重新归纳')!.trigger('click')
     await flushPromises()
     expect(mocks.generateActivityInsights).toHaveBeenCalledWith('yudao-erp', { days: 30, modelInstanceId: 'm2' })
@@ -164,6 +172,8 @@ describe('AiUsageActivityPanel', () => {
       .mockReturnValueOnce(new Promise((resolve) => { finishFirst = resolve }))
       .mockResolvedValueOnce({ data: [{ ...insight, id: 9, title: '另一个系统的结论' }] })
     const wrapper = mountPanel('yudao-erp')
+    await flushPromises()
+    await wrapper.get('[data-name="insights"]').trigger('click')
     await flushPromises()
     await wrapper.setProps({ projectCode: 'crm' })
     await flushPromises()
@@ -186,6 +196,50 @@ describe('AiUsageActivityPanel', () => {
     expect(mocks.updateActivitySetting).toHaveBeenCalledWith('yudao-erp', {
       enabled: true, captureSearch: true, hideUserNames: false, retentionDays: 90,
     })
+  })
+
+  it('closes the settings editor and hides the previous system while switching', async () => {
+    mocks.getActivityReport.mockResolvedValueOnce({ data: report() }).mockImplementationOnce(() => new Promise(() => {}))
+    const wrapper = mountPanel('yudao-erp')
+    await flushPromises()
+    await wrapper.findAll('.glass-button').find((b) => b.text() === '采集设置')!.trigger('click')
+    expect(wrapper.find('.drawer').exists()).toBe(true)
+    await wrapper.setProps({ projectCode: 'crm' })
+    expect(wrapper.find('.drawer').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('新增客户')
+    expect(mocks.updateActivitySetting).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('loads actual settings independently on report failure and never saves guessed defaults', async () => {
+    mocks.getActivityReport.mockRejectedValue(new Error('timeout'))
+    mocks.getActivitySetting.mockRejectedValue(new Error('设置读取失败'))
+    const wrapper = mountPanel('yudao-erp')
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '采集设置')!.trigger('click')
+    await flushPromises()
+    expect(mocks.getActivitySetting).toHaveBeenCalledWith('yudao-erp')
+    expect(wrapper.text()).toContain('设置读取失败')
+    expect(wrapper.find('.drawer').exists()).toBe(false)
+    expect(mocks.updateActivitySetting).not.toHaveBeenCalled()
+  })
+
+  it('refreshes employee activity without fetching insights until opened', async () => {
+    mocks.getActivityReport.mockResolvedValue({ data: report() })
+    const wrapper = mountPanel('yudao-erp')
+    await flushPromises()
+    expect(mocks.getActivityInsights).not.toHaveBeenCalled()
+    await wrapper.setProps({ refreshVersion: 1 })
+    await flushPromises()
+    expect(mocks.getActivityReport).toHaveBeenCalledTimes(2)
+    await wrapper.get('[data-name="insights"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('input.prompt').setValue('保留本次编辑')
+    await wrapper.setProps({ refreshVersion: 2 })
+    await flushPromises()
+    expect(mocks.getActivityReport).toHaveBeenCalledTimes(3)
+    expect(mocks.getActivityInsights).toHaveBeenCalledTimes(1)
+    expect(wrapper.get<HTMLInputElement>('input.prompt').element.value).toBe('保留本次编辑')
   })
 
   it('deletes an insight and keeps collection settings available even if report loading fails', async () => {

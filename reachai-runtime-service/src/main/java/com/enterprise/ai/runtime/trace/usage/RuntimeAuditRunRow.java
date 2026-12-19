@@ -12,6 +12,8 @@ public class RuntimeAuditRunRow {
     private String entryType;
     private String status;
     private String projectCode;
+    private String tenantId;
+    private String globalUserId;
     private String appId;
     private String externalUserId;
     private String userId;

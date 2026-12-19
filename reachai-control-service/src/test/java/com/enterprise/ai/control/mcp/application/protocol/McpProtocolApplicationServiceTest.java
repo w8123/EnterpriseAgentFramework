@@ -56,6 +56,8 @@ class McpProtocolApplicationServiceTest {
         publicationRepository = mock(McpPublicationRepository.class);
         callAuditRepository = mock(McpCallAuditRepository.class);
         aclDecisionService = mock(ControlToolAclDecisionService.class);
+        when(aclDecisionService.decideAll(eq(List.of("ops")), eq(8L), eq("orders"), any())).thenReturn(Map.of(
+                "orders:order_search", "ALLOW", "orders:order_sync", "ALLOW", "orders:order_cancel", "ALLOW"));
         executionGateway = mock(McpRuntimeExecutionGateway.class);
         service = new McpProtocolApplicationService(
                 clientRepository, publicationRepository, callAuditRepository,
@@ -219,6 +221,17 @@ class McpProtocolApplicationServiceTest {
                 (com.fasterxml.jackson.databind.JsonNode) tools.get(0).get("inputSchema");
         assertEquals("object", schema.get("type").asText());
         assertTrue(schema.get("properties").has("id"));
+    }
+
+    @Test
+    void toolsListRequiresAnExplicitToolAclAllowEvenInsideTheClientScope() {
+        var session = session(client(McpClientStatus.ACTIVE, List.of()),
+                revision(List.of(tool("order_search", "READ"), tool("order_sync", "WRITE"), tool("unknown", "READ"))));
+        when(aclDecisionService.decideAll(eq(List.of("ops")), eq(8L), eq("orders"), any())).thenReturn(
+                Map.of("orders:order_search", "ALLOW", "orders:order_sync", "DENY_EXPLICIT"));
+        var tools = service.visibleTools(session);
+        assertEquals(List.of("order_search"), tools.stream().map(t -> t.get("name")).toList());
+        assertEquals(true, ((Map<?, ?>) tools.get(0).get("annotations")).get("readOnlyHint"));
     }
 
     @Test

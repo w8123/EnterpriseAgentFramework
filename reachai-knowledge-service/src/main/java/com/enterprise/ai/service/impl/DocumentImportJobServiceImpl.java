@@ -30,6 +30,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -195,6 +196,7 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
             throw new IllegalStateException("只有 PARSED 状态的任务可以正式入库，当前状态: " + job.getStatus());
         }
         requireCurrentTarget(job);
+        if (Integer.valueOf(1).equals(job.getAutoCommit())) return toResponse(job, null);
         job.setAutoCommit(1);
         jobRepository.update(null, new LambdaUpdateWrapper<DocumentImportJob>()
                 .eq(DocumentImportJob::getId, job.getId())
@@ -214,6 +216,9 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
         requireCurrentTarget(job);
         boolean hasParseArtifact = job.getParseArtifactObjectKey() != null && !job.getParseArtifactObjectKey().isBlank();
         job.setStatus(hasParseArtifact ? DocumentImportJobStatus.PARSED.name() : DocumentImportJobStatus.QUEUED.name());
+        // A manual retry of a replacement needs a fresh comparison against the current paragraphs.
+        boolean replacement = StringUtils.hasText(job.getReplaceFileId());
+        if (replacement) job.setAutoCommit(0);
         job.setStage(hasParseArtifact ? "PARSED" : "PARSING");
         job.setNextAttemptAt(null);
         job.setLeaseOwner(null);
@@ -232,6 +237,7 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
                 .set(DocumentImportJob::getLeaseUntil, null)
                 .set(DocumentImportJob::getErrorCode, null)
                 .set(DocumentImportJob::getErrorMessage, null)
+                .set(replacement, DocumentImportJob::getAutoCommit, 0)
                 .set(!hasParseArtifact, DocumentImportJob::getAttemptCount, 0));
         dispatchAfterCommit(jobId);
         return toResponse(job, null);
@@ -277,7 +283,7 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
                 sourceObjectKey, oldFile.getSourceSha256(), mapSplitType(knowledgeBase.getSplitType()),
                 normalizeChunkSize(knowledgeBase.getChunkSize()),
                 normalizeChunkOverlap(knowledgeBase.getChunkOverlap(), normalizeChunkSize(knowledgeBase.getChunkSize())),
-                true, verifiedAccess);
+                false, verifiedAccess);
         job.setReplaceFileId(fileId);
         job.setReplaceFileRowId(oldFile.getId());
         job.setReplaceFileGeneration(originalGeneration);
@@ -318,6 +324,38 @@ public class DocumentImportJobServiceImpl implements DocumentImportJobService {
     @Override
     public DocumentImportResourceScope describeKnowledgeBaseScope(String knowledgeBaseCode) {
         return resourceScope(requireKnowledgeBase(knowledgeBaseCode));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<DocumentImportJobResponse> recent(String knowledgeBaseCode, DocumentImportAccessContext accessContext) {
+        var access = requireAccessContext(accessContext);
+        var kb = requireKnowledgeBase(knowledgeBaseCode);
+        requireScopeAssertion(kb, access);
+        var scope = resourceScope(kb);
+        String collection = com.enterprise.ai.domain.KnowledgeBaseSettings.requireVectorCollectionName(kb);
+        String project = scope.getProjectCode();
+        var query = new LambdaQueryWrapper<DocumentImportJob>()
+                .eq(DocumentImportJob::getTenantId, access.tenantId())
+                .eq(DocumentImportJob::getCreatedByActorId, access.actorId())
+                .eq(DocumentImportJob::getKnowledgeBaseId, kb.getId())
+                .eq(DocumentImportJob::getKnowledgeBaseCode, kb.getCode())
+                .eq(DocumentImportJob::getVectorCollectionName, collection)
+                .eq(DocumentImportJob::getResourceScope, scope.getScope())
+                .eq(DocumentImportJob::getWorkspaceId, scope.getWorkspaceId())
+                .eq(project != null, DocumentImportJob::getProjectCode, project)
+                .isNull(project == null, DocumentImportJob::getProjectCode)
+                .orderByDesc(DocumentImportJob::getId).last("LIMIT 30");
+        // Some DB collations compare case-insensitively. Use exact identity before releasing a filename.
+        return jobRepository.selectList(query).stream().filter(job ->
+                Objects.equals(access.actorId(), job.getCreatedByActorId())
+                        && Objects.equals(access.tenantId(), job.getTenantId())
+                        && Objects.equals(kb.getCode(), job.getKnowledgeBaseCode())
+                        && Objects.equals(collection, job.getVectorCollectionName())
+                        && Objects.equals(scope.getWorkspaceId(), job.getWorkspaceId())
+                        && Objects.equals(project, job.getProjectCode())
+                        && Objects.equals(scope.getScope(), job.getResourceScope()))
+                .map(job -> toResponse(job, null)).toList();
     }
 
     @Override

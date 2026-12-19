@@ -168,18 +168,58 @@ function functionName(node) {
   return null
 }
 
-function surface(file) {
+function surface(file, node) {
+  // Only calls in the embedded client use a business-page session. Other document clients stay in scope.
+  if (file === 'ai-admin-front/src/documents/client.ts') {
+    for (let parent = node?.parent; parent; parent = parent.parent) {
+      if (ts.isFunctionDeclaration(parent) && parent.name?.text === 'createEmbedClient') return 'embedded-sdk'
+    }
+  }
   if (file.startsWith('ai-admin-front/src/sdk/')) return 'embedded-sdk'
   if (file === 'ai-admin-front/src/views/EmployeePortal.vue') return 'employee-portal'
   return 'admin-frontend'
 }
 
-/** Extract request sites, not claims that a request is usable or AI-accessible. */
-export function collectRequestSites(file, text) {
+function pathBranches(expression) {
+  if (expression && ts.isParenthesizedExpression(expression)) return pathBranches(expression.expression)
+  if (expression && ts.isConditionalExpression(expression)) {
+    return [...pathBranches(expression.whenTrue), ...pathBranches(expression.whenFalse)]
+  }
+  return [expression]
+}
+
+// Resolve only literal named exports from local files already included in the inventory.
+// Dynamic exports and untrusted paths stay unresolved. No frontend module gets executed.
+function addImportedRoots(source, bindings, sources) {
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue
+    const spec = statement.moduleSpecifier.text
+    const named = statement.importClause?.namedBindings
+    if (!named || !ts.isNamedImports(named) || !spec.startsWith('.')) continue
+    const file = path.posix.join(path.posix.dirname(source.fileName), spec.replace(/\.ts$/, '') + '.ts')
+    const text = sources.get(file)
+    if (!text || !text.includes('/api/')) continue
+    const module = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS)
+    for (const stmt of module.statements) {
+      if (!ts.isVariableStatement(stmt) || !(stmt.declarationList.flags & ts.NodeFlags.Const)
+          || !stmt.modifiers?.some(mod => mod.kind === ts.SyntaxKind.ExportKeyword)) continue
+      for (const decl of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name) || !decl.initializer || !ts.isStringLiteralLike(decl.initializer)
+            || !decl.initializer.text.startsWith('/api/')) continue
+        const ref = named.elements.find(el => (el.propertyName ?? el.name).text === decl.name.text)
+        if (ref) bindings.constants.set(ref.name.text, decl.initializer)
+      }
+    }
+  }
+}
+
+/** Count distinct paths at one call independently; keep unresolved branches visible. */
+export function collectRequestSites(file, text, sources) {
   const sourceText = file.endsWith('.vue') ? stripVueMarkup(text) : text
   const source = ts.createSourceFile(file, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
   const clients = imports(source)
   const bindings = topLevelBindings(source)
+  if (sources && clients.size) addImportedRoots(source, bindings, sources)
   const sites = []
 
   function visit(node) {
@@ -197,13 +237,24 @@ export function collectRequestSites(file, text) {
         method = fetchMethod(node)
       }
       if (client) {
-        const rendered = renderExpression(node.arguments[0], bindings, functionParameters(node))
+        const parameters = functionParameters(node)
         const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1
-        sites.push({
-          file, line, function: functionName(node), surface: surface(file), client: client.name,
-          method, path: client.base + rendered.value,
-          pathResolved: !rendered.unresolved, methodResolved: method !== 'UNKNOWN',
-        })
+        const paths = new Set()
+        for (const branch of pathBranches(node.arguments[0])) {
+          const rendered = renderExpression(branch, bindings, parameters)
+          // A property called id can stand for a whole path segment, never for the route prefix.
+          if (rendered.unresolved && rendered.value.startsWith('/api/')) {
+            rendered.value = rendered.value.replace(/\/\{\?\w+(?:\??\.\w+)*\??\.id\}(?=\/|$)/g, '/{id}')
+            rendered.unresolved = rendered.value.includes('{?')
+          }
+          if (paths.has(rendered.value)) continue
+          paths.add(rendered.value)
+          sites.push({
+            file, line, function: functionName(node), surface: surface(file, node), client: client.name,
+            method, path: client.base + rendered.value,
+            pathResolved: !rendered.unresolved, methodResolved: method !== 'UNKNOWN',
+          })
+        }
       }
     }
     ts.forEachChild(node, visit)
@@ -278,7 +329,8 @@ function walk(root, relative) {
 export function buildInventory(root) {
   const files = walk(root, 'ai-admin-front/src')
   const sources = files.map((file) => ({ file, text: fs.readFileSync(path.join(root, file), 'utf8') }))
-  const sites = sources.flatMap(({ file, text }) => collectRequestSites(file, text))
+  const localFiles = new Map(sources.map(({ file, text }) => [file, text]))
+  const sites = sources.flatMap(({ file, text }) => collectRequestSites(file, text, localFiles))
   const storageSites = sources.flatMap(({ file, text }) => collectStorageSites(file, text))
   const vueEventSites = sources.flatMap(({ file, text }) => collectVueEventSites(file, text))
   const counts = (key) => Object.fromEntries(

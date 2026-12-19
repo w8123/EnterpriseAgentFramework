@@ -1,6 +1,5 @@
 package com.enterprise.ai.control.runtime;
 
-import com.enterprise.ai.common.agent.AgentDraftProtocol;
 import com.enterprise.ai.control.a2a.application.remoteagent.A2aRemoteBindingSnapshotAssembler;
 import com.enterprise.ai.control.agentskill.AgentSkillBindingSnapshotAssembler;
 import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
@@ -567,9 +566,9 @@ public class ControlRuntimePublicController {
     public ResponseEntity<Object> rollbackWorkflowVersion(@PathVariable String workflowId,
                                                           @PathVariable Long versionId,
                                                           @RequestBody(required = false) Map<String, Object> body) {
-        PlatformAuthenticatedSession session = requireRuntimePermission(this, PlatformPermissions.WORKFLOW_PUBLISH);
+        PlatformAuthenticatedSession session = requireRuntimePermission(this, PlatformPermissions.WORKFLOW_ROLLBACK);
         requireRuntimeResponseProject(
-                this, session, PlatformPermissions.WORKFLOW_PUBLISH, runtimeProxyClient.getWorkflow(workflowId));
+                this, session, PlatformPermissions.WORKFLOW_ROLLBACK, runtimeProxyClient.getWorkflow(workflowId));
         return workflowReleaseGateway.rollback(workflowId, versionId, body, session);
     }
 
@@ -782,9 +781,7 @@ public class ControlRuntimePublicController {
 
     @PostMapping("/api/agents")
     public ResponseEntity<Object> createAgent(@RequestBody Map<String, Object> body) {
-        PlatformAuthenticatedSession session = requireRuntimePermission(this, PlatformPermissions.AGENT_WRITE);
-        requireRuntimeBodyProject(this, session, PlatformPermissions.AGENT_WRITE, body);
-        return runtimeProxyClient.createAgent(body);
+        return authoring().createAgent(body);
     }
 
     @GetMapping("/api/agents/{id}")
@@ -798,66 +795,64 @@ public class ControlRuntimePublicController {
     @PutMapping("/api/agents/{id}")
     public ResponseEntity<Object> updateAgent(@PathVariable String id,
                                               @RequestBody Map<String, Object> body) {
-        return ControlRuntimeGovernanceSupport.updateAgent(this, id, body);
+        return authoring().updateAgent(id, body);
     }
 
     @DeleteMapping("/api/agents/{id}")
     public ResponseEntity<Object> deleteAgent(@PathVariable String id) {
-        return ControlRuntimeGovernanceSupport.deleteAgent(this, id);
+        return authoring().deleteAgent(id);
     }
 
     @GetMapping("/api/agents/{agentId}/config-versions")
     public ResponseEntity<Object> listAgentConfigVersions(@PathVariable String agentId) {
-        return ControlRuntimeGovernanceSupport.listAgentConfigVersions(this, agentId);
+        return authoring().listAgentConfigVersions(agentId);
     }
 
-    /** Internal platform-tool entry; owner and binding facts are derived from the human console chain. */
-    ResponseEntity<Object> platformAgentDraftContext(String agentId) {
-        return ControlRuntimeGovernanceSupport.platformAgentDraftContext(this, agentId);
+    @GetMapping("/api/agents/{agentId}/config-versions/{versionId}")
+    public ResponseEntity<Object> getAgentVersion(@PathVariable String agentId, @PathVariable Long versionId) {
+        return authoring().detail(agentId, versionId);
+    }
+
+    @GetMapping("/api/agents/{agentId}/config-versions/history")
+    public ResponseEntity<Object> agentHistory(@PathVariable String agentId, @RequestParam int page, @RequestParam int size) {
+        if (page < 1 || size < 1 || size > 50) return ResponseEntity.badRequest().build();
+        return authoring().history(agentId, page, size);
+    }
+
+    AgentAuthoringService authoring() {
+        return new AgentAuthoringService(runtimeProxyClient, runtimeManagementAccess, agentBindingGuard, agentDraftGateway);
     }
 
     ResponseEntity<Object> platformAgentConfigVersions(String agentId) {
-        return ControlRuntimeGovernanceSupport.platformAgentConfigVersions(this, agentId);
+        return authoring().platformAgentConfigVersions(agentId);
     }
 
     @GetMapping("/api/agents/{agentId}/config-versions/draft-context")
     public ResponseEntity<Object> agentDraftContext(@PathVariable String agentId) {
-        ResponseEntity<Object> response = platformAgentDraftContext(agentId);
+        ResponseEntity<Object> response = authoring().platformAgentDraftContext(agentId);
         return ResponseEntity.status(response.getStatusCode()).cacheControl(CacheControl.noStore()).body(response.getBody());
     }
 
-    ResponseEntity<Object> platformAgentPublicationContext(String agentId, Long versionId, String revision) {
-        return ControlRuntimeGovernanceSupport.platformAgentPublicationContext(this, agentId, versionId, revision);
-    }
-
-    ResponseEntity<Object> platformAgentPublishApproved(HttpServletRequest request, String agentId, Long versionId,
-                                                        String revision, Long projectId, String projectCode,
-                                                        Map<String, Long> workflowVersions) {
-        return ControlRuntimeGovernanceSupport.platformAgentPublishApproved(
-                this, request, agentId, versionId, revision, projectId, projectCode, workflowVersions);
+    @PostMapping("/api/agents/{agentId}/config-versions/{configVersionId}/publication-context")
+    public ResponseEntity<Object> reviewAgentPublication(@PathVariable String agentId,
+                                                         @PathVariable Long configVersionId,
+                                                         @RequestBody Map<String, Object> body) {
+        return authoring().platformAgentPublicationContext(agentId, configVersionId,
+                body.get("baseRevision") instanceof String revision ? revision : null);
     }
 
     @PutMapping("/api/agents/{agentId}/config-versions/draft-if-unchanged")
     public ResponseEntity<Object> saveAgentDraftIfUnchanged(HttpServletRequest request,
                                                             @PathVariable String agentId,
                                                             @RequestBody Map<String, Object> body) {
-        return ControlRuntimeGovernanceSupport.saveAgentDraftIfUnchanged(this, request, agentId, body);
-    }
-
-    ResponseEntity<Object> platformAgentDraftSave(HttpServletRequest request, String agentId,
-                                                  String revision, Map<String, Object> changes) {
-        return ControlRuntimeGovernanceSupport.platformAgentDraftSave(this, request, agentId, revision, changes);
+        return authoring().saveAgentDraftIfUnchanged(request, agentId, body);
     }
 
     @PostMapping("/api/agents/{agentId}/config-versions/{configVersionId}/copy-to-draft-if-unchanged")
     public ResponseEntity<Object> copyAgentDraftIfUnchanged(@PathVariable String agentId,
                                                             @PathVariable Long configVersionId,
                                                             @RequestBody Map<String, Object> body) {
-        return ControlRuntimeGovernanceSupport.copyAgentDraftIfUnchanged(this, agentId, configVersionId, body);
-    }
-
-    ResponseEntity<Object> platformAgentDraftCopy(String agentId, Long configVersionId, String revision) {
-        return ControlRuntimeGovernanceSupport.platformAgentDraftCopy(this, agentId, configVersionId, revision);
+        return authoring().copyAgentDraftIfUnchanged(agentId, configVersionId, body);
     }
 
     @PostMapping("/api/agents/{agentId}/config-versions/{configVersionId}/publish-if-unchanged")
@@ -865,44 +860,7 @@ public class ControlRuntimePublicController {
                                                                @PathVariable String agentId,
                                                                @PathVariable Long configVersionId,
                                                                @RequestBody Map<String, Object> body) {
-        return ControlRuntimeGovernanceSupport.publishAgentDraftIfUnchanged(
-                this, request, agentId, configVersionId, body);
-    }
-
-    @PutMapping("/api/agents/{agentId}/config-versions/draft")
-    public ResponseEntity<Object> saveAgentConfigDraft(HttpServletRequest request,
-                                                       @PathVariable String agentId,
-                                                       @RequestBody Map<String, Object> body) {
-        if (runtimeManagementAccess != null) {
-            PlatformAuthenticatedSession session = requireRuntimePermission(this, PlatformPermissions.AGENT_WRITE);
-            requireRuntimeResponseProject(
-                    this, session, PlatformPermissions.AGENT_WRITE, runtimeProxyClient.getAgent(agentId));
-        }
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(AgentDraftProtocol.revisionRequired());
-    }
-
-    @PostMapping("/api/agents/{agentId}/config-versions/{configVersionId}/publish")
-    public ResponseEntity<Object> publishAgentConfigVersion(HttpServletRequest request,
-                                                            @PathVariable String agentId,
-                                                            @PathVariable Long configVersionId,
-                                                            @RequestBody(required = false) Map<String, Object> body) {
-        if (runtimeManagementAccess != null) {
-            PlatformAuthenticatedSession session = requireRuntimePermission(this, PlatformPermissions.AGENT_PUBLISH);
-            requireRuntimeResponseProject(
-                    this, session, PlatformPermissions.AGENT_PUBLISH, runtimeProxyClient.getAgent(agentId));
-        }
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(AgentDraftProtocol.revisionRequired());
-    }
-
-    @PostMapping("/api/agents/{agentId}/config-versions/{configVersionId}/copy-to-draft")
-    public ResponseEntity<Object> copyAgentConfigVersionToDraft(@PathVariable String agentId,
-                                                                @PathVariable Long configVersionId) {
-        if (runtimeManagementAccess != null) {
-            PlatformAuthenticatedSession session = requireRuntimePermission(this, PlatformPermissions.AGENT_WRITE);
-            requireRuntimeResponseProject(
-                    this, session, PlatformPermissions.AGENT_WRITE, runtimeProxyClient.getAgent(agentId));
-        }
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(AgentDraftProtocol.revisionRequired());
+        return authoring().publishAgentDraftIfUnchanged(request, agentId, configVersionId, body);
     }
 
     @GetMapping("/api/agents/{agentId}/workflow-freshness")

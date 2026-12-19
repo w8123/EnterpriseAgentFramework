@@ -67,6 +67,7 @@
       </LiquidGlassCard>
       <nav v-if="assistantSurfaceEnabled && !isMobile" class="my-home-shortcuts" aria-label="个人设置">
         <RouterLink v-if="hasPlatformRole" to="/me/ai-connections"><Monitor aria-hidden="true" />AI 工具接入<ArrowRight aria-hidden="true" /></RouterLink>
+        <RouterLink to="/me/documents"><Document aria-hidden="true" />文档工作台<ArrowRight aria-hidden="true" /></RouterLink>
         <RouterLink to="/me/memories"><Collection aria-hidden="true" />我的记忆<ArrowRight aria-hidden="true" /></RouterLink>
       </nav>
     </div>
@@ -108,7 +109,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { ArrowRight, ChatDotRound, CircleCheck, Clock, Collection, Link, Loading, Monitor, TopRight, Warning } from '@element-plus/icons-vue'
+import { ArrowRight, ChatDotRound, CircleCheck, Clock, Collection, Document, Link, Loading, Monitor, TopRight, Warning } from '@element-plus/icons-vue'
 import WorkbenchPage from '@/components/common/WorkbenchPage.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import AppDialog from '@/components/common/AppDialog.vue'

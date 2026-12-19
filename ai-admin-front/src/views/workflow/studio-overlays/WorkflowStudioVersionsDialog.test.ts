@@ -20,7 +20,7 @@ vi.mock('@/api/agentWorkflowFreshness', () => ({
 
 vi.mock('@/auth/platformAccess', () => ({
   PLATFORM_PERMISSION_AGENT_PUBLISH: 'agent:publish',
-  PLATFORM_PERMISSION_WORKFLOW_PUBLISH: 'workflow:publish',
+  PLATFORM_PERMISSION_WORKFLOW_ROLLBACK: 'workflow:rollback',
   hasPlatformResourcePermission: () => true,
 }))
 

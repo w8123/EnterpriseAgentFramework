@@ -57,10 +57,10 @@
             <el-icon class="menu-icon"><component :is="entry.icon" /></el-icon>
             <span class="menu-label">{{ entry.label }}</span>
             <span
-              v-if="entry.index === AI_APPROVALS_PATH && workflowApprovalCount > 0"
+              v-if="entry.index === AI_APPROVALS_PATH && sidebarCount > 0"
               class="menu-badge"
-              :aria-label="`${workflowApprovalCount} 条待审批`"
-            >{{ workflowApprovalCount > 99 ? '99+' : workflowApprovalCount }}</span>
+              :aria-label="`${sidebarCount} 条待审批`"
+            >{{ sidebarCount > 99 ? '99+' : sidebarCount }}</span>
           </el-menu-item>
 
           <el-sub-menu
@@ -319,7 +319,7 @@
         class="footer-entry"
         :class="{ active: Boolean(activeFooterPanel) }"
         type="button"
-        :aria-label="`个人中心，${profileName}，当前角色：${currentWorkspace.label}`"
+        :aria-label="`个人中心，${profileName}，当前工作台：${currentWorkspace.label}`"
         :title="collapsed ? `个人中心 · ${profileName}` : undefined"
         aria-haspopup="dialog"
         :aria-expanded="Boolean(activeFooterPanel)"
@@ -338,14 +338,14 @@
         source="wallpaper"
         :circle="collapsed"
         native-type="button"
-        :aria-label="`切换角色，当前角色：${currentWorkspace.label}`"
-        :title="collapsed ? `切换角色 · 当前：${currentWorkspace.label}` : undefined"
+        :aria-label="`切换工作台，当前工作台：${currentWorkspace.label}`"
+        :title="collapsed ? `切换工作台 · 当前：${currentWorkspace.label}` : undefined"
         aria-haspopup="dialog"
         :aria-expanded="roleSwitchOpen"
         @click="openRoleSwitch"
       >
         <el-icon aria-hidden="true"><Switch /></el-icon>
-        <span v-if="!collapsed">切换角色</span>
+        <span v-if="!collapsed">切换工作台</span>
         <el-icon v-if="!collapsed" class="footer-role-switch-arrow" aria-hidden="true"><ArrowRight /></el-icon>
       </LiquidGlassButton>
     </footer>
@@ -390,7 +390,7 @@ import { useSidebarKeyboardNavigation } from './useSidebarKeyboardNavigation'
 import { useSidebarMenuGroups } from './useSidebarMenuGroups'
 import { useSidebarFooterPopover } from './useSidebarFooterPopover'
 
-const { count: workflowApprovalCount } = useWorkflowApprovalCount()
+const { sidebarCount } = useWorkflowApprovalCount()
 
 const props = withDefaults(defineProps<{
   collapsed?: boolean

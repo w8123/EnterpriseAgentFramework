@@ -35,4 +35,7 @@ public class RuntimeAutomationOccurrenceEntity {
     private LocalDateTime completedAt;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+    private Boolean replaySafe;
+    private String reviewedBy;
+    private String reviewNote;
 }

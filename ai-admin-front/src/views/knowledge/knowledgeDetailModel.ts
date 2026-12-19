@@ -38,12 +38,12 @@ export function knowledgeScopeHint(scope?: string | null, projectCode?: string |
   const normalized = (scope || '').trim().toUpperCase()
   if (normalized === 'PROJECT') {
     const label = projectCode?.trim() || '当前项目'
-    return `本库限定在项目「${label}」内使用，支持同项目的知识写入节点与检索调用；终端用户在对话中查到的就是下面这些段落。`
+    return `本库限定在项目「${label}」内使用，支持同项目的知识写入节点与检索调用。实际回答还受工作流参数和证据预算影响。`
   }
   if (normalized === 'SHARED') {
-    return '本库为全局共享知识库；终端用户在对话中查到的就是下面这些段落。'
+    return '本库为全局共享知识库。实际回答还受工作流参数和证据预算影响。'
   }
-  return '本库在当前工作区内共享；终端用户在对话中查到的就是下面这些段落。'
+  return '本库在当前工作区内共享。实际回答还受工作流参数和证据预算影响。'
 }
 
 export function usageFor(usages: KnowledgeUsage[] | null | undefined, code: string): KnowledgeUsage {
@@ -76,5 +76,5 @@ export function usageSummary(usage: KnowledgeUsage): string {
 export type HitSourceFilter = 'RUNTIME' | 'CONSOLE' | 'ALL'
 
 export function hitSourceLabel(source?: KnowledgeHitLog['source']): string {
-  return source === 'RUNTIME' ? '真实对话' : '测试与评测'
+  return source === 'RUNTIME' ? '运行检索' : '测试与评测'
 }

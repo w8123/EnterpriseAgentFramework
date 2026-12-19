@@ -73,6 +73,7 @@ export const developerShots = [
     await settle(page, 2500)
   }),
   devPage('dev-agent-overview', 'Agent 配置', '/agent', page => openAgent(page)),
+  devPage('dev-agent-business', 'Agent 能力管理', '/agent', page => openAgent(page, '能力管理')),
   devPage('dev-agent-embed', 'Agent 的嵌入设置', '/agent', page => openAgent(page, '嵌入')),
   // 芋道的业务方法要求真实员工身份，管理台调试用的是平台账号，调用会被拒绝，所以这里只拍调试页本身。
   devPage('dev-agent-debug', 'Agent 调试', '/agent', async page => {

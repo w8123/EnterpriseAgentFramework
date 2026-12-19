@@ -1,6 +1,7 @@
 package com.enterprise.ai.common.page;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.enterprise.ai.common.agent.AgentCapabilityScope;
 import java.util.List;
 import java.util.Map;
 
@@ -9,10 +10,21 @@ public final class AssistantPageContract {
     private AssistantPageContract() {}
 
     public record Caller(String tenantId, String projectCode, String externalUserId, String agentId,
-                         String sessionId, List<String> roles, Map<String, List<String>> permissionRoles) {}
+                         String sessionId, List<String> roles, Map<String, List<String>> permissionRoles,
+                         AgentCapabilityScope scope) {
+        public Caller(String tenantId, String projectCode, String externalUserId, String agentId,
+                      String sessionId, List<String> roles, Map<String, List<String>> permissionRoles) {
+            this(tenantId, projectCode, externalUserId, agentId, sessionId, roles, permissionRoles, null);
+        }
+    }
 
     public record Search(Caller caller, String query, String pageKey, boolean pagesOnly, int limit,
-                         boolean hybrid, String embeddingModelInstanceId, String rerankModelInstanceId) {}
+                         boolean hybrid, String embeddingModelInstanceId, String rerankModelInstanceId, boolean catalog) {
+        public Search(Caller caller, String query, String pageKey, boolean pagesOnly, int limit,
+                      boolean hybrid, String embeddingModelInstanceId, String rerankModelInstanceId) {
+            this(caller, query, pageKey, pagesOnly, limit, hybrid, embeddingModelInstanceId, rerankModelInstanceId, false);
+        }
+    }
 
     public record Pin(String pageKey, String actionKey, Long approvalId, long revision, String catalogHash) {}
 

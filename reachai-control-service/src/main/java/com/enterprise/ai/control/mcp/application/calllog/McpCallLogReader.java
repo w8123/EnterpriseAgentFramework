@@ -9,7 +9,7 @@ import java.util.List;
  */
 public interface McpCallLogReader {
 
-    Page page(String direction, Long publicationId, Long clientId, Long connectionId, String method,
+    Page page(List<String> projects, String direction, Long publicationId, Long clientId, Long connectionId, String method,
               String toolName, Boolean success, String errorCategory, Integer days,
               int limit, int offset);
 

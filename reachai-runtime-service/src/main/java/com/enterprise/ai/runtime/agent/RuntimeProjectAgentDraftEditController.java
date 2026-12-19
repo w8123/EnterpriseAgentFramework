@@ -32,6 +32,7 @@ public class RuntimeProjectAgentDraftEditController {
     @PostMapping("/internal/runtime/project-agent-config-drafts/save")
     public AgentDraftEditView save(HttpServletRequest request, @RequestBody AgentDraftEditCommand command) {
         requireProject(request, command == null ? null : command.projectId(), command == null ? null : command.projectCode());
+        if (command.identity() != null) throw new IllegalArgumentException("Only the console can edit Agent identity with a draft");
         return configs.saveEditableDraft(command);
     }
 

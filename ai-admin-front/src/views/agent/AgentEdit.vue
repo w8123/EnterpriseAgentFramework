@@ -94,11 +94,11 @@
           <AiHandoffButton v-if="!isNew && canWriteAgent && !codeDefined" scenario="agent-config" :context="{ agentId }" />
           <el-button v-if="!isNew && canDebugAgent" :icon="VideoPlay" :aria-expanded="debugOpen" @click="toggleDebug">{{ debugOpen ? '收起调试' : '调试' }}</el-button>
           <el-button v-if="isNew || canWriteAgent" :type="isNew ? 'primary' : 'default'" :disabled="publishing || publishingLatestWorkflows || debugBusy || pageLoading" :loading="saving" @click="handleSave">保存草稿</el-button>
-          <el-button v-if="!isNew && canPublishAgent && (!codeDefined || draftConfig)" type="primary" :disabled="saving || publishingLatestWorkflows || debugBusy || pageLoading" :loading="publishing" @click="handlePublish">发布配置</el-button>
+          <el-button v-if="!isNew && canPublishAgent && (!codeDefined || draftConfig)" type="primary" :disabled="identityBusy || hasChanges || !draftConfig" :title="hasChanges || !draftConfig ? '请先保存草稿' : '核对草稿及 Workflow 版本后发布'" :loading="publishing" @click="handlePublish">发布配置</el-button>
         </template>
         <template v-else>
           <AiHandoffButton v-if="!isNew && canWriteAgent && !codeDefined" scenario="agent-config" :context="{ agentId }" />
-          <el-button v-if="codeDefined && draftConfig && canPublishAgent" type="primary" :disabled="saving || publishingLatestWorkflows || debugBusy || pageLoading" :loading="publishing" @click="handlePublish">发布配置</el-button>
+          <el-button v-if="codeDefined && draftConfig && canPublishAgent" type="primary" :disabled="identityBusy || hasChanges || !draftConfig" :title="hasChanges || !draftConfig ? '请先保存草稿' : '核对草稿及 Workflow 版本后发布'" :loading="publishing" @click="handlePublish">发布配置</el-button>
           <el-button v-if="canDebugAgent" :icon="VideoPlay" @click="openDebug">调试</el-button>
           <el-button v-if="canWriteAgent" type="primary" :icon="EditPen" @click="activeSection = 'config'">返回配置</el-button>
         </template>
@@ -120,8 +120,8 @@
         要使用新版 Workflow，请在业务代码中提高 Agent 修订号，登记后核对并发布新草稿。
       </span>
       <span v-else class="agent-workflow-freshness-alert__detail">
-        需要重新发布 Agent 才会用到新版本。点击「发布配置」会同时发布草稿并改用最新 Workflow 版本；
-        「更新并发布」只更新 Workflow 版本，其余线上配置保持不变，未发布的草稿不受影响。
+        需要重新发布 Agent 才会用到新版本。「更新并发布」只更新线上流程，保留草稿。
+        要同时发布其他修改，请先保存草稿，再点击「发布配置」核对版本。
       </span>
       <template v-if="canPublishAgent && !codeDefined" #actions>
         <LiquidGlassButton
@@ -229,7 +229,7 @@
       :can-manage="canManageEmbed"
     />
 
-    <AgentVersionsPanel v-if="!isNew && activeSection === 'versions'" :busy="debugBusy || saving || publishing" />
+    <AgentVersionsPanel v-if="!isNew && activeSection === 'versions'" :busy="identityBusy" />
 
     <AgentBasicSection v-if="!codeDefined" />
     <AgentConfigNav v-if="!codeDefined && activeSection === 'config'" />
@@ -260,7 +260,7 @@
             <div v-else class="suggestion-empty">
               <el-icon><Opportunity /></el-icon>
               <strong>暂无沉淀建议</strong>
-              <span>{{ isNew ? '创建并发布 Agent 后，才能根据运行记录查看建议。' : '请先在能力检索中开启按需查找项目业务能力。' }}</span>
+              <span>{{ isNew ? '创建并发布 Agent 后，才能根据运行记录查看建议。' : '请先在能力管理中启用项目业务能力。' }}</span>
             </div>
           </WorkbenchPanel>
         </section>
@@ -508,9 +508,9 @@ function openProjectResourceGrants(payload?: { modelAlias?: string; executorAlia
   max-width: min(28ch, 42vw);
 }
 .agent-inline::placeholder { color: inherit; opacity: 1; }
-.agent-inline:hover, .agent-roles:hover, .agent-meta :deep(.el-select__wrapper:hover) { background: var(--surface-control); }
+.agent-inline:hover, .agent-roles:hover, .agent-meta :deep(.el-select__wrapper:hover) { background: var(--surface-hover); }
 .agent-inline:focus-visible, .agent-roles:focus-within, .agent-meta :deep(.el-select__wrapper.is-focused) {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--brand-primary);
   outline-offset: -2px;
   background: var(--surface-solid-control);
 }
@@ -519,7 +519,6 @@ function openProjectResourceGrants(payload?: { modelAlias?: string; executorAlia
 .agent-meta .agent-roles, .agent-meta :deep(.el-select__wrapper) {
   min-height: 26px;
   padding: 2px 5px;
-  box-shadow: none;
   font-size: inherit;
   background: transparent;
 }
@@ -527,7 +526,7 @@ function openProjectResourceGrants(payload?: { modelAlias?: string; executorAlia
 .agent-studio { display:flex; flex:1; min-height:0; min-width:0; gap:14px; position:relative; }
 .agent-config-form { container:editor / inline-size; min-width:0; }
 .agent-workbench__main { flex:1; min-height:0; overflow:auto; padding:1px 2px 3px; }
-.agent-workbench__main :deep(:is(#agent-config-memory, #agent-config-business, #agent-config-middleware) .workbench-panel__body) {
+.agent-workbench__main :deep(:is(#agent-config-memory, #agent-config-middleware) .workbench-panel__body) {
   width:100%;
   max-width:1060px;
   margin-inline:auto;
@@ -541,7 +540,7 @@ function openProjectResourceGrants(payload?: { modelAlias?: string; executorAlia
 .agent-debug-dock { flex:0 0 clamp(380px,34%,700px); display:flex; flex-direction:column; padding:12px; border-radius:var(--radius-lg); min-width:0; min-height:0; overflow:hidden; }
 .dock-controls { padding:0 6px 8px; }
 .dock-controls strong { flex:1; }
-.debug-warning { color:var(--el-color-warning-dark-2); font-size:13px; }
+.debug-warning { color:var(--status-warning); font-size:13px; }
 .expanded .agent-config-form { display:none; }
 .expanded .agent-debug-dock { flex:1; }
 @media(max-width:1180px) {

@@ -36,8 +36,8 @@ final class SupervisorToolFactoryAndDelegationRunner {
         return new AgentTool() {
             @Override public String getName() { return PLAN_TOOL; }
             @Override public String getDescription() {
-                return "Record the execution plan before calling any Workflow or A2A remote-Agent tool, "
-                        + "and record a revised plan after a failed tool. After a failure, use an empty "
+                return "Plan Workflow, A2A, Managed Executor or handoff calls (except an eligible single direct flow), "
+                        + "and revise only after a failed planned call. After a failure, use an empty "
                         + "workflowToolNames list only when no permitted execution tool can safely continue.";
             }
             @Override public Map<String, Object> getParameters() {
@@ -48,9 +48,9 @@ final class SupervisorToolFactoryAndDelegationRunner {
                                 "steps", Map.of("type", "array", "items", Map.of("type", "string"),
                                         "description", "Ordered executable plan steps"),
                                 "workflowToolNames", Map.of("type", "array", "items", Map.of("type", "string"),
-                                        "description", "Exact ordered Workflow or A2A remote-Agent tool names to execute; use only permitted names. "
+                                        "description", "Exact ordered permitted Workflow, A2A, Managed Executor or handoff names. Exclude all other tools. "
                                                 + "A verified read-only Workflow may appear more than once for distinct queries; never repeat a write. "
-                                                + "May be empty only in a revised plan that abandons a failed Workflow path"),
+                                                + "May be empty only in a revised plan that abandons a failed planned path"),
                                 "reason", Map.of("type", "string", "description", "Why this plan or replan is needed")),
                         "required", List.of("summary", "steps", "workflowToolNames"),
                         "additionalProperties", false);
@@ -65,7 +65,7 @@ final class SupervisorToolFactoryAndDelegationRunner {
         return new AgentTool() {
             @Override public String getName() { return FINAL_ANSWER_TOOL; }
             @Override public String getDescription() {
-                return "Call this exactly once when ready to produce the final user-facing answer. "
+                return "Call once after completing tool work, never for a plain reply without tools. "
                         + "After this tool returns, reply with plain text only; tools are disabled.";
             }
             @Override public Map<String, Object> getParameters() {
@@ -151,10 +151,8 @@ final class SupervisorToolFactoryAndDelegationRunner {
         }
         String reservationError = state.reservePlannedWorkflow(toolName);
         if (reservationError != null) return Mono.just(ToolResultBlock.error(reservationError));
-        int callNo = state.managedExecutorCallCount.incrementAndGet();
-        if (state.workflowCallCount.get() + state.a2aCallCount.get() + callNo
-                > state.request.config().getMaxWorkflowCalls()) {
-            state.managedExecutorCallCount.decrementAndGet();
+        int callNo = state.beginPlannedCall(state.managedExecutorCallCount);
+        if (callNo == 0) {
             state.releasePlannedWorkflow(toolName);
             return Mono.just(ToolResultBlock.error("Supervisor planned tool call limit exceeded"));
         }
@@ -172,7 +170,8 @@ final class SupervisorToolFactoryAndDelegationRunner {
                     }
                 })
                 .subscribeOn(Schedulers.boundedElastic())
-                .doFinally(signal -> state.releasePlannedWorkflow(toolName));
+                .transform(action -> SupervisorWorkflowExecutionScope.releaseBeforeResult(action,
+                        () -> state.releasePlannedWorkflow(toolName)));
     }
 
     private static ToolResultBlock runManagedExecutor(SupervisorRunState state, int callNo, String toolName, Map<String, Object> args) {
@@ -226,8 +225,6 @@ final class SupervisorToolFactoryAndDelegationRunner {
                     "success", false,
                     "code", code,
                     "retryable", false)));
-        } finally {
-            state.releasePlannedWorkflow(toolName);
         }
     }
 
@@ -305,9 +302,8 @@ final class SupervisorToolFactoryAndDelegationRunner {
         }
         String reservationError = state.reservePlannedWorkflow(toolName);
         if (reservationError != null) return Mono.just(ToolResultBlock.error(reservationError));
-        int callNo = state.a2aCallCount.incrementAndGet();
-        if (state.workflowCallCount.get() + state.managedExecutorCallCount.get() + callNo > state.request.config().getMaxWorkflowCalls()) {
-            state.a2aCallCount.decrementAndGet();
+        int callNo = state.beginPlannedCall(state.a2aCallCount);
+        if (callNo == 0) {
             state.releasePlannedWorkflow(toolName);
             return Mono.just(ToolResultBlock.error("Supervisor planned tool call limit exceeded"));
         }
@@ -324,7 +320,8 @@ final class SupervisorToolFactoryAndDelegationRunner {
                     }
                 })
                 .subscribeOn(Schedulers.boundedElastic())
-                .doFinally(signal -> state.releasePlannedWorkflow(toolName));
+                .transform(action -> SupervisorWorkflowExecutionScope.releaseBeforeResult(action,
+                        () -> state.releasePlannedWorkflow(toolName)));
     }
 
     private static ToolResultBlock runRemoteAgent(SupervisorRunState state, int callNo, RemoteAgentBinding binding, Map<String, Object> args) {
@@ -382,8 +379,6 @@ final class SupervisorToolFactoryAndDelegationRunner {
                     "remoteAgentKey", binding.getRemoteAgentKeySnapshot(),
                     "retryable", false,
                     "deliveryOutcome", code.contains("UNCERTAIN") ? "UNCERTAIN" : "FAILED")));
-        } finally {
-            state.releasePlannedWorkflow(toolName);
         }
     }
 

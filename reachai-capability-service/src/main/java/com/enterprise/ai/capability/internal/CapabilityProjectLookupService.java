@@ -50,6 +50,15 @@ public class CapabilityProjectLookupService {
         body.put("sdkLanguage", project.getSdkLanguage());
         body.put("environment", project.getEnvironment());
         body.put("visibility", project.getVisibility());
+        body.put("projectBackground", normalizeBackground(project.getProjectBackground()));
         return body;
+    }
+
+    private String normalizeBackground(String value) {
+        if (!StringUtils.hasText(value)) {
+            return null;
+        }
+        String trimmed = value.strip();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 }

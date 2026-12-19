@@ -36,7 +36,6 @@
           <el-form-item label="权限与风险策略" class="wide">
             <el-select v-model="supervisor.policyProfile">
               <el-option label="标准策略" value="STANDARD" />
-              <el-option label="严格策略" value="STRICT" />
               <el-option label="研发模式（放宽租户与权限检查）" value="DEV_ALLOW_ALL" />
             </el-select>
           </el-form-item>
@@ -44,7 +43,7 @@
           <el-form-item label="最多执行步骤">
             <el-input-number controls-position="right" v-model="supervisor.maxPlanSteps" :min="1" :max="20" />
           </el-form-item>
-          <el-form-item label="最多调用 Workflow">
+          <el-form-item label="计划内调用上限" title="Workflow、A2A、托管执行器和 Agent 移交共用此上限">
             <el-input-number controls-position="right" v-model="supervisor.maxWorkflowCalls" :min="1" :max="20" />
           </el-form-item>
           <el-form-item label="最多重新规划">

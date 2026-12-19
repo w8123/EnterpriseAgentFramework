@@ -59,7 +59,7 @@ public final class ReachAiLocalDevelopmentDefaultsEnvironmentPostProcessor
                 addIfMissing(environment, defaults, "reachai.context.personal-memory.index-identity-secret",
                         DEVELOPMENT_PERSONAL_MEMORY_IDENTITY_SECRET);
             }
-            case "reachai-capability-service" -> addIfMissing(
+            case "reachai-capability-service", "reachai-document-service" -> addIfMissing(
                     environment, defaults, "reachai.internal.service-secret",
                     DEVELOPMENT_INTERNAL_SERVICE_SECRET);
             case "reachai-knowledge-service" -> {

@@ -16,6 +16,7 @@
 ##   milvus   知识库向量检索（多占约 1.5G 内存）
 ##   redis    Runtime 会话状态存 Redis（多实例部署时才需要）
 ##   sandbox  独立零特权代码与 Agent Skill 脚本沙箱（无外网隔离网络，约占 40M 内存）
+##   document 可选文档服务（reachai-document，端口 18609）
 ##
 name: ${REACHAI_PROJECT_NAME:-reachai}
 
@@ -221,12 +222,29 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
 
+  reachai-document:
+    <<: *server
+    profiles: ["document"]
+    command: ["document"]
+    environment:
+      <<: *server-env
+      JAVA_OPTS: ${REACHAI_JAVA_OPTS_DOCUMENT:--Xms128m -Xmx512m -XX:+UseSerialGC}
+      REACHAI_DOCUMENT_PORT: 18609
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:18609/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+
   reachai-control:
     <<: *server
     command: ["control"]
     environment:
       <<: *server-env
       JAVA_OPTS: ${REACHAI_JAVA_OPTS_CONTROL:--Xms128m -Xmx640m -XX:+UseSerialGC}
+      REACHAI_DOCUMENT_ENABLED: ${REACHAI_DOCUMENT_ENABLED:-false}
+      REACHAI_DOCUMENT_SERVICE_URL: ${REACHAI_DOCUMENT_SERVICE_URL:-http://reachai-document:18609}
     healthcheck:
       test: ["CMD", "curl", "-fs", "http://localhost:18603/actuator/health"]
       interval: 10s

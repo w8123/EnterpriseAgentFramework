@@ -8,7 +8,7 @@
   >
     <div class="form-grid two">
       <el-form-item label="运行时">
-        <el-input model-value="AgentScope Java 2.0.5" disabled />
+        <el-input model-value="AgentScope Java" disabled />
       </el-form-item>
       <el-form-item label="可调用 Workflow">
         <el-input model-value="仅限当前已添加的 Workflow" disabled />
@@ -16,14 +16,13 @@
       <el-form-item label="权限与风险策略" class="wide">
         <el-select v-model="supervisor.policyProfile">
           <el-option label="标准策略" value="STANDARD" />
-          <el-option label="严格策略" value="STRICT" />
           <el-option label="研发模式（放宽租户与权限检查）" value="DEV_ALLOW_ALL" />
         </el-select>
       </el-form-item>
       <el-form-item label="最多执行步骤">
         <el-input-number v-model="supervisor.maxPlanSteps" :min="1" :max="20" />
       </el-form-item>
-      <el-form-item label="最多调用 Workflow">
+      <el-form-item label="计划内调用上限">
         <el-input-number v-model="supervisor.maxWorkflowCalls" :min="1" :max="20" />
       </el-form-item>
       <el-form-item label="最多重新规划">
@@ -51,16 +50,16 @@
     <LiquidGlassNotice
       class="advanced-settings-note"
       type="info"
-      title="总超时是 Agent 完成整次任务的时间上限，应大于单个 Workflow 超时；等待用户确认的时间不计入页面操作超时。"
+      title="主回答、工具执行、压缩和补答共用本轮总超时。等待用户确认后开始新一轮。Workflow、A2A、托管执行器和 Agent 移交共用计划内调用上限。"
       source="backdrop"
     />
 
-    <el-form-item v-if="showCustomPolicy" label="自定义策略（JSON）">
+    <el-form-item label="自定义策略（JSON）">
       <el-input
-        v-model="entryConfigText"
+        v-model="policyText"
         type="textarea"
         :rows="6"
-        placeholder='策略 JSON，如 {"policy":{"allowedTenantIds":["default"],"permissionRoles":{"team:read":["operator"]},"irreversibleMode":"DENY"}}'
+        placeholder='策略 JSON，如 {"allowedTenantIds":["default"],"permissionRoles":{"team:read":["operator"]},"irreversibleMode":"DENY"}'
       />
     </el-form-item>
     <template #footer>
@@ -70,29 +69,23 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
 import AppDrawer from '@/components/common/AppDrawer.vue'
 import { useAgentEditorContext } from './useAgentEditor'
 import { LiquidGlassNotice, LiquidGlassButton } from '@/components/common/liquid-glass'
 
 const {
   advancedSettingsVisible,
-  entryConfigText,
+  policyText,
   supervisor,
   totalTimeoutSeconds,
   workflowTimeoutSeconds,
   pageBridgeTimeoutSeconds,
   policyProfileHint,
-  isDevelopmentPolicy,
 } = useAgentEditorContext()
 
-/** 自定义策略只在研发模式或已有内容时显示，避免业务配置时误填。 */
-const showCustomPolicy = computed(() => isDevelopmentPolicy.value
-  || !['', '{}'].includes((entryConfigText.value || '').replace(/\s+/g, '')))
 </script>
 
 <style scoped lang="scss">
-.agent-workbench__main,
 .form-grid {
   min-width: 0;
 }
@@ -120,16 +113,6 @@ const showCustomPolicy = computed(() => isDevelopmentPolicy.value
     }
 
   .wide {
-      grid-column: auto;
-    }
-
-  .workflow-tool-zero-state .el-button {
-      width: 100%;
-    }
-}
-
-@media (max-width: 720px) {
-  .config-card-settings-grid .wide {
       grid-column: auto;
     }
 }

@@ -87,6 +87,7 @@ const { currentWorkspace } = useSidebarWorkspace()
 const workspaceDescription = computed(() => ({
   developer: '用你习惯的 AI 工具，协助接入业务系统、改造项目和开发智能体。',
   manager: '用你习惯的 AI 工具，协助了解使用情况、运营智能体和处理管理工作。',
+  project: '用你习惯的 AI 工具，查看授权项目并协助维护项目内的智能体和工作流。',
   admin: '用你习惯的 AI 工具，协助检查和管理 ReachAI 平台。',
   my: '用你习惯的 AI 工具，连接 ReachAI，让 AI 协助你完成工作。',
   all: '用你习惯的 AI 工具，连接 ReachAI，让 AI 协助你完成工作。',

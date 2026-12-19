@@ -65,6 +65,15 @@ class KnowledgeContentManagementTest {
     }
 
     @Test
+    void fileAvailabilityCountsOnlyTheEnabledParagraphsInTheOwnerLibrary() {
+        var original = service.getFilesByKbCode("kb").get(0);
+        assertEquals(3, original.getChunkCount());
+        assertEquals(2, original.getActiveChunkCount());
+        db.jdbc().update("UPDATE knowledge_chunk SET enabled=0 WHERE knowledge_base_id=7");
+        assertEquals(0, service.getFilesByKbCode("kb").get(0).getActiveChunkCount());
+    }
+
+    @Test
     void chunkSearchKeepsKeywordEnabledRankingAndMinimumLimit() {
         assertEquals(List.of(12L, 11L), ids(service.listChunks("kb", "匹配", null, 20)));
         assertEquals(List.of(11L), ids(service.listChunks("kb", "匹配", 1, 20)));
@@ -93,13 +102,13 @@ class KnowledgeContentManagementTest {
     }
 
     @Test
-    void outerTransactionFailureRollsBackTheEditedFields() {
-        var patch = new ChunkUpdateRequest(); patch.setContent("修改正文");
+    void outerTransactionFailureRollsBackMetadata() {
+        var patch = new ChunkUpdateRequest(); patch.setTitle("修改标题");
         assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(status -> {
-            assertEquals("修改正文", service.updateChunk(11L, patch).getContent());
+            assertEquals("修改标题", service.updateChunk(11L, patch).getTitle());
             throw new IllegalStateException("later owner failure");
         }));
-        assertEquals("匹配正文", db.jdbc().queryForObject("SELECT content FROM knowledge_chunk WHERE id=11", String.class));
+        assertEquals("原标题", db.jdbc().queryForObject("SELECT title FROM knowledge_chunk WHERE id=11", String.class));
     }
 
     @ParameterizedTest

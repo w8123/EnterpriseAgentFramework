@@ -198,8 +198,8 @@ public class RuntimeUserMappingController {
 
     private String normalizeTenant(String value) {
         String tenant = required(value, "tenantId").toLowerCase(Locale.ROOT);
-        if (tenant.length() > 96 || !tenant.matches("[A-Za-z0-9._:-]+")) {
-            throw new IllegalArgumentException("Context tenantId is invalid");
+        if (!"default".equals(tenant)) {
+            throw new IllegalArgumentException("仅支持当前企业目录");
         }
         return tenant;
     }

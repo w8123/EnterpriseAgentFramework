@@ -52,7 +52,7 @@ public class McpHubManagementAccess {
     public PlatformAuthenticatedSession requireAnyScoped(HttpServletRequest request, String projectCode,
                                                          String... permissions) {
         PlatformAuthenticatedSession session = requireAny(request, permissions);
-        if (session.permissions() != null && session.permissions().contains("*")) {
+        if (session.hasGlobalPermission("*")) {
             return session;
         }
         boolean hasGlobal = java.util.Arrays.stream(permissions).anyMatch(session::hasGlobalPermission);
@@ -90,4 +90,28 @@ public class McpHubManagementAccess {
         }
         return session.user().getUsername().trim();
     }
+
+    /** null means unrestricted. A project-only grant never produces an empty IN clause. */
+    static java.util.List<String> readableProjects(PlatformAuthenticatedSession session, String requested) {
+        if (StringUtils.hasText(requested)) {
+            checkProject(session, READ, requested.trim());
+            return java.util.List.of(requested.trim());
+        }
+        if (session.hasGlobalPermission(READ)) return null;
+        var projects = session.permissionGrants().stream()
+                .filter(grant -> "PROJECT".equalsIgnoreCase(grant.scopeType()))
+                .map(com.enterprise.ai.control.identity.PlatformPermissionGrant::scopeValue)
+                .filter(StringUtils::hasText).map(String::trim)
+                .filter(code -> session.hasResourcePermission(READ, "PROJECT", null, code))
+                .distinct().toList();
+        if (projects.isEmpty()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "缺少项目读取权限");
+        return projects;
+    }
+
+    static void checkProject(PlatformAuthenticatedSession session, String permission, String code) {
+        if (!session.hasResourcePermission(permission, "PROJECT", null, code)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "没有该项目的操作权限");
+        }
+    }
+
 }

@@ -77,6 +77,8 @@ class McpWriteApprovalServiceTest {
                 tool("erpOrderUpdate", "WRITE")), null, LocalDateTime.now())));
         when(sync.activeAccount(eq("default"), eq(7L), eq("yudao-erp")))
                 .thenReturn(Optional.of(new BusinessSystemAccount("yudao-erp", "1", "张三", List.of("erp_user"))));
+        when(acl.decideAll(any(), eq(1L), eq("yudao-erp"), any())).thenReturn(Map.of(
+                "yudao-erp.erpStockPage", "ALLOW", "yudao-erp.erpCustomerCreate", "ALLOW", "yudao-erp.erpOrderUpdate", "ALLOW"));
         when(acl.decide(any(), eq(1L), eq("yudao-erp"), eq("TOOL"), any()))
                 .thenReturn(ControlToolAclDecisionService.DECISION_ALLOW);
         connection = connections.create(new AiToolConnection(null, "default", 7L, "yudao-erp", "1", "张三",
@@ -94,6 +96,8 @@ class McpWriteApprovalServiceTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> create = (Map<String, Object>) tools.get(1).get("annotations");
         assertEquals(true, create.get("requiresApproval"));
+        assertTrue(tools.get(1).get("description").toString().contains(McpEmployeeProtocolService.APPROVAL_STATUS_TOOL));
+        assertTrue(protocol.instructions(protocol.authenticate(KEY)).contains("不能当作已执行"));
         assertEquals(false, create.get("readOnlyHint"));
         @SuppressWarnings("unchecked")
         Map<String, Object> createMeta = (Map<String, Object>) tools.get(1).get("_meta");
@@ -116,6 +120,7 @@ class McpWriteApprovalServiceTest {
         verify(gateway, never()).executeAsEmployee(any());
         assertTrue(first.result().success());
         assertEquals("PENDING", first.result().output().get("approvalStatus"));
+        assertTrue(first.result().output().get("message").toString().contains(McpEmployeeProtocolService.APPROVAL_STATUS_TOOL));
         assertEquals(first.result().output().get("approvalId"), again.result().output().get("approvalId"));
         assertEquals(2, approvals.rows.size());
         McpWriteApproval stored = approvals.rows.get(0);
@@ -160,6 +165,9 @@ class McpWriteApprovalServiceTest {
         access.save(new McpEmployeeAccess(1L, 11L, 1L, "yudao-erp", "芋道 ERP", true, false));
         access.rows.remove(0);
         var direct = protocol.authenticate(KEY);
+        String description = protocol.visibleTools(direct).get(1).get("description").toString();
+        assertTrue(description.contains("可直接执行"));
+        assertFalse(description.contains("提交审批"));
         assertTrue(protocol.callTool(direct, "erpCustomerCreate", Map.of("name", "x")).result().success());
         assertTrue(approvals.rows.isEmpty());
         assertFalse(protocol.visibleTools(direct).stream()
@@ -285,9 +293,9 @@ class McpWriteApprovalServiceTest {
     void approversSeeArgumentsOthersDoNot() {
         submit("erpCustomerCreate", Map.of("name", "x"));
 
-        assertEquals(Map.of("name", "x"), service.list(null, "PENDING", null, 20, 0, true).items().get(0).arguments());
-        assertEquals(null, service.list(null, "PENDING", null, 20, 0, false).items().get(0).arguments());
-        assertEquals(1, service.list(null, null, null, 20, 0, false).pendingCount());
+        assertEquals(Map.of("name", "x"), service.list(null, "PENDING", null, 20, 0, code -> true).items().get(0).arguments());
+        assertEquals(null, service.list(null, "PENDING", null, 20, 0, code -> false).items().get(0).arguments());
+        assertEquals(1, service.list(null, null, null, 20, 0, code -> false).pendingCount());
     }
 
     private long submit(String tool, Map<String, Object> arguments) {
@@ -393,7 +401,7 @@ class McpWriteApprovalServiceTest {
         }
 
         @Override
-        public long countPending(LocalDateTime now) {
+        public long countPending(LocalDateTime now, List<String> projects) {
             return rows.stream().filter(r -> r.visibleState(now) == McpWriteApprovalStatus.PENDING).count();
         }
 

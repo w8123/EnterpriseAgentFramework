@@ -1,0 +1,17 @@
+--- a/packages/core/src/editor/docx-editor-story-navigation.ts
++++ b/packages/core/src/editor/docx-editor-story-navigation.ts
+@@ -129,4 +129,14 @@
+     surface.revealParagraph(hostParagraphId);
++    // ReachAI: a computed text range inside a box must activate that story.
++    // Explicit drawing targets retain the upstream drawing selection.
++    if (match.scope?.kind !== 'frame') {
++      if (!surface.setActiveScope(scope) || !isActiveStory(surface, scope)) return unselectable;
++      surface.setSelection({
++        anchor: { paragraphId: match.blockId, offset: match.start },
++        head: { paragraphId: match.blockId, offset: match.start + match.length },
++      });
++      return { ok: true, changed: false };
++    }
+     return surface.selectDrawing(drawingNodeId, hostParagraphId)
+       ? { ok: true, changed: false }
+       : unselectable;

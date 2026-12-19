@@ -108,9 +108,9 @@ public class RuntimeSdkAgentRegistrationService {
             releaseConfig.put("middleware", definition.middleware());
         }
         String config = serialize(releaseConfig);
-        configs.writeDraft(agent.getId(), new AgentConfigDraftRequest("AGENTSCOPE", definition.instructions(),
+        configs.writeDraft(agent.getId(), new AgentConfigDraftRequest(definition.instructions(),
                 definition.model(), null, null, null, null, null, null, null, "STANDARD", "ALLOW_LIST",
-                config, List.of(), definition.skills(), List.of()));
+                config, List.of(), definition.skills(), List.of(), null));
         return new Receipt(definition.code(), agent.getId(), definition.revision(), currentRevision == null ? "CREATED" : "UPDATED");
     }
 

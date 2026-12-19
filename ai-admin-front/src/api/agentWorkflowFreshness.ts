@@ -29,19 +29,19 @@ export function getAgentWorkflowFreshness(agentId: string, config?: AxiosRequest
 export function publishLatestAgentWorkflowVersions(
   agentId: string,
   expectedActiveConfigVersionId: number,
-  publishedBy = 'admin-ui',
+  workflowVersions: Record<string, number>,
   config?: AxiosRequestConfig,
 ) {
   return controlRequest.post<PublishLatestAgentWorkflowsResult>(
     `/api/agents/${encodeURIComponent(agentId)}/workflow-freshness/publish-latest`,
-    { expectedActiveConfigVersionId, publishedBy },
+    { expectedActiveConfigVersionId, workflowVersions },
     config,
   )
 }
 
 export function agentWorkflowFreshnessFailure(error: unknown, fallback = '更新失败，请刷新后重试') {
   const failure = error as { response?: { status?: number; data?: { message?: string } } } | null
-  if (failure?.response?.status === 409) return 'Agent 的线上配置刚被其他人更新，请刷新后再试'
+  if (failure?.response?.status === 409) return 'Agent 或 Workflow 版本已变化，请刷新后重新核对'
   if (failure?.response?.status === 403) return '没有发布该 Agent 的权限'
   return failure?.response?.data?.message || (error instanceof Error && error.message) || fallback
 }

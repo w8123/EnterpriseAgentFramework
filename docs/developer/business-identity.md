@@ -10,7 +10,7 @@
 
 ```text
 员工在业务页面打开助手
-   │  ① 身份解析：业务后端从登录态里取出「张三，租户 1，角色 sales」
+   │  ① 身份解析：业务后端从登录态里取出「张三，角色 sales」
    ▼
 ReachAI 签发短期令牌，AI 开始干活
    │  ② 身份桥：调用业务方法时，令牌里的张三被还原成业务系统的登录用户
@@ -41,7 +41,7 @@ public class MyEmbedPrincipalResolver implements ReachAiEmbedPrincipalResolver {
             return null;                                 // 未登录，Starter 返回 401
         }
         Map<String, Object> attributes = new HashMap<>();
-        attributes.put("tenantId", String.valueOf(user.getTenantId()));
+        attributes.put("tenantId", "default");
         return new ReachAiEmbedPrincipal(
             String.valueOf(user.getId()),    // 业务系统里的用户 ID
             String.valueOf(user.getId()),    // 全局用户 ID，没有统一身份时同上
@@ -51,6 +51,8 @@ public class MyEmbedPrincipalResolver implements ReachAiEmbedPrincipalResolver {
     }
 }
 ```
+
+当前 Embed 换令牌接口只接受平台租户 `default`，也可以省略 `attributes.tenantId`。传入项目编码或业务自己的租户编号会返回 403。业务系统有多个租户时，请使用跨租户唯一的外部用户标识，调用时在业务后端按可信映射恢复所属租户并检查数据权限。不能把所有业务用户直接映射到同一个业务租户。
 
 返回的角色编码会用在管理人员配置的 [调用权限](../manager/permissions.md) 里，比如「只有 sales 角色能让 AI 新建客户」。
 
@@ -67,11 +69,10 @@ public class MySecurityBridge implements ReachAiSecurityContextBridge {
     @Override
     public Object runWith(ReachAiInvocationContext context, Invocation invocation) throws Exception {
         String userId = context.getExternalUserId();
-        String tenantId = context.getTenantId();
-        if (userId == null || tenantId == null) {
+        if (userId == null || !"default".equals(context.getTenantId())) {
             throw new AccessDeniedException("需要有效的业务用户身份");
         }
-        User user = userService.getEnabledUser(tenantId, userId);
+        User user = userService.getEnabledUserByExternalId(userId);
         if (user == null) {
             throw new AccessDeniedException("当前身份无法映射到可用用户");
         }
@@ -104,9 +105,9 @@ public class MySecurityBridge implements ReachAiSecurityContextBridge {
 
 - Workflow Studio 里的「只读试运行」（用的是项目测试身份）；
 - Agent 调试页（用的是你的平台账号）；
-- 自动化任务，且最后保存它的人在这个业务系统里没有「运行时用户映射」（这时用的是自动化服务账号）。
+- 自动化允许回退到服务账号，且执行授权人在该系统没有有效的运行时用户映射。要求员工账号时会在调用前停止。
 
-这些地方调不通是**预期行为**，不是 bug。有映射的自动化会以保存人的员工身份调用，能正常拿到当前用户。这类方法要在业务页面的助手里、或员工自己的 AI 工具里，用真实员工账号验证。
+这些地方调不通是**预期行为**，不是 bug。有映射的自动化会以版本授权人的员工身份调用，能正常拿到当前用户。这类方法要在业务页面的助手里、或员工自己的 AI 工具里，用真实员工账号验证。
 
 ## 怎么验证
 

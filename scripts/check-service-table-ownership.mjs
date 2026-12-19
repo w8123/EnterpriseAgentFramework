@@ -8,7 +8,8 @@ const serviceRoots = [
   'reachai-runtime-service',
   'reachai-capability-service',
   'reachai-knowledge-service',
-  'reachai-model-service'
+  'reachai-model-service',
+  'reachai-document-service'
 ]
 const servicePackagePrefixes = {
   'reachai-control-service': ['com.enterprise.ai.control'],
@@ -33,6 +34,7 @@ const servicePackagePrefixes = {
     'com.enterprise.ai.service',
     'com.enterprise.ai.vector'
   ],
+  'reachai-document-service': ['com.enterprise.ai.document'],
   'reachai-model-service': ['com.enterprise.ai.model']
 }
 const sharedPackagePrefixes = [

@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class ApprovalResumeAgentIdentityTest {
     private final RuntimeAgentExecutionService service = new RuntimeAgentExecutionService(null,null,null,null,null,null);
-    private final RuntimeAgentExecutionView pinned = new RuntimeAgentExecutionView("id-1",7L,"mall","mall-agent","test",null,null,null,true,7L,null,null);
+    private final RuntimeAgentExecutionView pinned = new RuntimeAgentExecutionView("id-1",7L,"mall","mall-agent","test",null,null,null,true,7L,null,null, "STUDIO");
     private final WorkflowExecutionIdentity embed = WorkflowExecutionIdentity.fromEmbedSession("default",7L,"mall","user-1");
     private String resolve(Map<String,Object> saved, RuntimeAgentExecutionView agent, String id, WorkflowExecutionIdentity identity) throws Throwable {
         Method m = RuntimeAgentExecutionService.class.getDeclaredMethod("resumedAgentId",Map.class,RuntimeAgentExecutionView.class,String.class,WorkflowExecutionIdentity.class);

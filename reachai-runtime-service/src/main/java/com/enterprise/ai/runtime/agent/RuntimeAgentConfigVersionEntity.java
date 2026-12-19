@@ -17,8 +17,8 @@ public class RuntimeAgentConfigVersionEntity {
     private String agentId;
     private Integer versionNo;
     private String status;
-    private String runtimeType;
     private String systemPrompt;
+    @com.baomidou.mybatisplus.annotation.TableField(updateStrategy = com.baomidou.mybatisplus.annotation.FieldStrategy.ALWAYS)
     private String modelInstanceId;
     private Integer maxPlanSteps;
     private Integer maxWorkflowCalls;

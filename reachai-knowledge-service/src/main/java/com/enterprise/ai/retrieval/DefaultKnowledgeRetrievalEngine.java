@@ -73,9 +73,11 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                     .filter(kb -> kb != null && kb.getId() != null && allowedKbIds.contains(kb.getId()))
                     .toList();
         }
+        var authorized = checkedWorkflowBases(request, knowledgeBases);
         int topK = request.getTopK() != null ? request.getTopK()
                 : knowledgeBases.stream().map(KnowledgeBase::getTopK).filter(Objects::nonNull)
                         .max(Integer::compare).orElse(defaultTopK);
+        topK = Math.max(1, Math.min(topK, 100));
         String searchMode = normalizeSearchMode(request.getSearchMode(),
                 knowledgeBases.size() == 1 ? normalizeSearchMode(knowledgeBases.get(0).getSearchMode(), "hybrid") : "hybrid");
         List<String> effectiveQueries = resolveEffectiveQueries(request.getQuery(), request.getQueries());
@@ -83,6 +85,7 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
 
         List<RetrievalTestResponse.RetrievalItem> allItems = new ArrayList<>();
         List<RetrievalTestResponse.RetrievalItem> externalItems = new ArrayList<>();
+        Map<String, ChannelWeights> channelsByCode = new HashMap<>();
         Map<String, Double> rrfByKey = new LinkedHashMap<>();
         Map<String, Set<Integer>> queryHitsByKey = new LinkedHashMap<>();
         int externalCandidateCount = 0;
@@ -96,7 +99,10 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         for (KnowledgeBase kb : knowledgeBases) {
             float threshold = request.getScoreThreshold() != null ? request.getScoreThreshold()
                     : valueOrDefault(kb.getSimilarityThreshold(), defaultScoreThreshold);
-            int kbTopK = request.getTopK() != null ? request.getTopK() : (kb.getTopK() != null ? kb.getTopK() : topK);
+            int kbTopK = request.getTopK() == null && kb.getTopK() != null
+                    ? Math.max(1, Math.min(topK, kb.getTopK())) : topK;
+            // Vector entries can be stale, disabled or outside the requested file. Bound overfetch per channel.
+            int poolSize = Math.min(100, Math.max(24, kbTopK * 4));
 
             if (com.enterprise.ai.domain.KnowledgeBaseSettings.isExternal(kb)) {
                 try {
@@ -115,12 +121,14 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                 }
                 continue;
             }
+            ChannelWeights weights = ChannelWeights.resolve(searchMode, request, kb);
+            channelsByCode.put(kb.getCode(), weights);
             try {
                 for (int qIdx = 0; qIdx < effectiveQueries.size(); qIdx++) {
                     String currentQuery = effectiveQueries.get(qIdx);
                     double qWeight = qIdx == 0 ? 1.2 : 1.0;
-                    if (!"keyword".equals(searchMode)) {
-                        List<VectorSearchResult> results = vectorRecall(currentQuery, kb, kbTopK);
+                    if (weights.vector() > 0) {
+                        List<VectorSearchResult> results = vectorRecall(currentQuery, kb, poolSize);
                         if (results == null) {
                             results = List.of();
                         }
@@ -152,8 +160,8 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                             }
                         }
                     }
-                    if (!"vector".equals(searchMode)) {
-                        List<Chunk> keywordCandidates = keywordSearch(kb.getId(), currentQuery, kbTopK * 3);
+                    if (weights.keyword() > 0) {
+                        List<Chunk> keywordCandidates = keywordSearch(kb.getId(), currentQuery, poolSize);
                         if (keywordCandidates == null) {
                             keywordCandidates = List.of();
                         }
@@ -216,13 +224,9 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         boolean multiQueryRrfActive = effectiveQueries.size() > 1;
         for (RetrievalTestResponse.RetrievalItem item : allItems) {
             KnowledgeBase kb = kbMap.get(item.getKnowledgeBaseCode());
-            float vectorWeight = request.getVectorWeight() != null ? request.getVectorWeight()
-                    : (kb != null ? valueOrDefault(kb.getVectorWeight(), 0.7f) : 0.7f);
-            float keywordWeight = request.getKeywordWeight() != null ? request.getKeywordWeight()
-                    : (kb != null ? valueOrDefault(kb.getKeywordWeight(), 0.3f) : 0.3f);
             boolean useRerank = request.getRerankEnabled() != null ? request.getRerankEnabled()
                     : kb != null && Boolean.TRUE.equals(kb.getRerankEnabled());
-            scoreItem(searchMode, vectorWeight, keywordWeight, useRerank, item);
+            scoreItem(searchMode, channelsByCode.get(item.getKnowledgeBaseCode()), useRerank, item);
             if (multiQueryRrfActive && item.getScore() != null) {
                 String key = mergeKeyFor(item);
                 double rrf = rrfByKey.getOrDefault(key, 0.0);
@@ -259,15 +263,26 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
             expandParentContext(topItems, kbMap, contextWindowChunks);
         }
 
+        if (request.getWorkflowScope() != null && !authorized.equals(
+                checkedWorkflowBases(request, knowledgeBaseLookup.resolveActive(request.getKnowledgeBaseCodes())))) {
+            throw new IllegalArgumentException("知识库引用已变更，请检查工作流");
+        }
+        boolean logFailed = false;
         if (Boolean.TRUE.equals(request.getRecordHit()) && failedKnowledgeBaseCount == 0) {
-            if (topItems.isEmpty()) {
-                recordMisses(request, knowledgeBases, searchMode);
-            } else {
-                recordHits(request, kbMap, topItems, searchMode);
+            try {
+                if (topItems.isEmpty()) {
+                    recordMisses(request, knowledgeBases, searchMode);
+                } else {
+                    recordHits(request, kbMap, topItems, searchMode);
+                }
+            } catch (org.springframework.dao.DataAccessException e) {
+                logFailed = true;
+                log.warn("知识库命中统计未完整记录，原因 {}", e.getClass().getSimpleName());
             }
         }
         long costMs = System.currentTimeMillis() - start;
         Map<String, Object> diagnostics = new LinkedHashMap<>();
+        diagnostics.put("hitLoggingFailed", logFailed);
         diagnostics.put("knowledgeBaseCount", knowledgeBases.size());
         diagnostics.put("failedKnowledgeBaseCount", failedKnowledgeBaseCount);
         diagnostics.put("externalCandidateCount", externalCandidateCount);
@@ -297,6 +312,22 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                 .items(topItems)
                 .diagnostics(diagnostics)
                 .build();
+    }
+
+    static Map<String, Long> checkedWorkflowBases(RetrievalTestRequest request, List<KnowledgeBase> bases) {
+        var scope = request.getWorkflowScope();
+        if (scope == null) return Map.of();
+        var ids = new LinkedHashMap<String, Long>();
+        for (var base : bases) {
+            if (!scope.allows(base.getId(), base.getScope(), base.getWorkspaceId(), base.getProjectCode())) {
+                throw new IllegalArgumentException("工作流无权使用指定知识库或引用已变更");
+            }
+            ids.put(base.getCode(), base.getId());
+        }
+        if (ids.isEmpty() || !ids.keySet().equals(new LinkedHashSet<>(request.getKnowledgeBaseCodes()))) {
+            throw new IllegalArgumentException("知识库未启用或引用已变更");
+        }
+        return ids;
     }
 
     private void enrichRetrievalItems(List<RetrievalTestResponse.RetrievalItem> items) {
@@ -380,6 +411,7 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
                 .title(chunk.getTitle())
                 .elementType(chunk.getElementType())
                 .sectionPath(chunk.getSectionPath())
+                .sourceLocatorJson(chunk.getSourceLocatorJson())
                 .content(chunk.getContent())
                 .score(0f)
                 .hitCount(chunk.getHitCount() != null ? chunk.getHitCount() : 0)
@@ -411,16 +443,7 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         if (terms.isEmpty()) {
             return List.of();
         }
-        LambdaQueryWrapper<Chunk> query = new LambdaQueryWrapper<Chunk>()
-                .eq(Chunk::getKnowledgeBaseId, knowledgeBaseId)
-                .ne(Chunk::getEnabled, 0)
-                .and(wrapper -> {
-                    for (String term : terms) {
-                        wrapper.or().like(Chunk::getContent, term);
-                    }
-                })
-                .last("LIMIT " + Math.max(1, limit));
-        return chunkRepository.selectList(query);
+        return chunkRepository.keywordCandidates(knowledgeBaseId, terms, queryText.trim().toLowerCase(Locale.ROOT), limit);
     }
 
     private float keywordScore(String queryText, String content) {
@@ -433,15 +456,27 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         return Math.min(1f, (float) matches / (float) terms.size());
     }
 
-    private void scoreItem(String searchMode, float vectorWeight, float keywordWeight,
+    private record ChannelWeights(float vector, float keyword) {
+        static ChannelWeights resolve(String mode, RetrievalTestRequest request, KnowledgeBase kb) {
+            if ("vector".equals(mode)) return new ChannelWeights(1, 0);
+            if ("keyword".equals(mode)) return new ChannelWeights(0, 1);
+            Float vectorOverride = request.getVectorWeight();
+            Float keywordOverride = request.getKeywordWeight();
+            float vector = Objects.requireNonNullElse(vectorOverride != null ? vectorOverride : kb.getVectorWeight(), .7f);
+            float keyword = Objects.requireNonNullElse(keywordOverride != null ? keywordOverride : kb.getKeywordWeight(), .3f);
+            float sum = vector + keyword;
+            if (!Float.isFinite(sum) || sum <= 0 || vector < 0 || keyword < 0) {
+                throw new IllegalArgumentException("混合检索权重无效，请至少启用一路召回");
+            }
+            return new ChannelWeights(vector / sum, keyword / sum);
+        }
+    }
+
+    private void scoreItem(String searchMode, ChannelWeights weights,
                            boolean useRerank, RetrievalTestResponse.RetrievalItem item) {
         float vectorScore = item.getVectorScore() != null ? item.getVectorScore() : 0f;
         float keywordScore = item.getKeywordScore() != null ? item.getKeywordScore() : 0f;
-        float score = switch (searchMode) {
-            case "vector" -> vectorScore;
-            case "keyword" -> keywordScore;
-            default -> vectorScore * vectorWeight + keywordScore * keywordWeight;
-        };
+        float score = vectorScore * weights.vector() + keywordScore * weights.keyword();
         boolean rerankApplied = useRerank && item.getRerankScore() != null;
         if (rerankApplied) {
             score = score * 0.8f + item.getRerankScore() * 0.2f;
@@ -500,6 +535,11 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         return score == null ? "0.000" : String.format(Locale.ROOT, "%.3f", score);
     }
 
+    static String loggedQuery(String query) {
+        if (query == null || query.codePointCount(0, query.length()) <= 1024) return query;
+        return query.substring(0, query.offsetByCodePoints(0, 1023)) + "…";
+    }
+
     private void recordHits(RetrievalTestRequest request,
                             Map<String, KnowledgeBase> kbMap,
                             List<RetrievalTestResponse.RetrievalItem> items,
@@ -508,7 +548,7 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
             if (item.getExternalProvider() != null && item.getExternalKnowledgeBaseId() != null) {
                 KnowledgeHitLog hitLog = new KnowledgeHitLog();
                 hitLog.setKnowledgeBaseId(item.getExternalKnowledgeBaseId());
-                hitLog.setQueryText(request.getQuery());
+                hitLog.setQueryText(loggedQuery(request.getQuery()));
                 hitLog.setSearchMode("external");
                 hitLog.setScore(item.getScore());
                 hitLog.setSource(hitSource(request));
@@ -530,7 +570,7 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
             KnowledgeHitLog hitLog = new KnowledgeHitLog();
             hitLog.setKnowledgeBaseId(kb.getId());
             hitLog.setChunkId(item.getChunkDbId());
-            hitLog.setQueryText(request.getQuery());
+            hitLog.setQueryText(loggedQuery(request.getQuery()));
             hitLog.setSearchMode(searchMode);
             hitLog.setScore(item.getScore());
             hitLog.setSource(hitSource(request));
@@ -586,7 +626,7 @@ public class DefaultKnowledgeRetrievalEngine implements KnowledgeRetrievalEngine
         for (KnowledgeBase kb : knowledgeBases) {
             KnowledgeHitLog hitLog = new KnowledgeHitLog();
             hitLog.setKnowledgeBaseId(kb.getId());
-            hitLog.setQueryText(request.getQuery());
+            hitLog.setQueryText(loggedQuery(request.getQuery()));
             hitLog.setSearchMode(searchMode);
             hitLog.setScore(0f);
             hitLog.setSource(hitSource(request));

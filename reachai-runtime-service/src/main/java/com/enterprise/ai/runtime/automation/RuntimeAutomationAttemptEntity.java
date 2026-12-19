@@ -24,4 +24,6 @@ public class RuntimeAutomationAttemptEntity {
     private LocalDateTime startedAt;
     private LocalDateTime endedAt;
     private LocalDateTime createdAt;
+    private String identityMode;
+    private String identityReason;
 }

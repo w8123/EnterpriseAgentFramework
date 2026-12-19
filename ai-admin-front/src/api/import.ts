@@ -34,9 +34,16 @@ export function submitDocumentImportJob(params: {
   })
 }
 
+export function listDocumentImportJobs(code: string) {
+  return controlRequest.get<DocumentImportJob[]>('/api/knowledge/bases/' + encodeURIComponent(code) + '/import-jobs', {
+    errorFeedback: 'local',
+  })
+}
+
 export function getDocumentImportJob(jobId: string, includePreview = false) {
   return controlRequest.get<DocumentImportJob>(`/api/knowledge/import-jobs/${encodeURIComponent(jobId)}`, {
     params: { includePreview },
+    errorFeedback: 'local',
     timeout: 30000,
   })
 }

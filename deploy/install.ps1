@@ -192,7 +192,7 @@ function Install-ReachAI {
 
 function Service-Name([string]$Short) {
     if (-not $Short) { return @() }
-    if (@('model', 'knowledge', 'capability', 'runtime', 'control', 'web', 'sandbox') -contains $Short) { return @("reachai-$Short") }
+    if (@('model', 'knowledge', 'capability', 'runtime', 'document', 'control', 'web', 'sandbox') -contains $Short) { return @("reachai-$Short") }
     return @($Short)
 }
 
@@ -250,7 +250,9 @@ function Restore-ReachAI {
     New-Item -ItemType Directory -Force -Path $work | Out-Null
     try {
         Expand-Archive -LiteralPath $archivePath -DestinationPath $work -Force
-        Compose stop reachai-model reachai-knowledge reachai-capability reachai-runtime reachai-control reachai-web
+        $stopServices = @('reachai-model', 'reachai-knowledge', 'reachai-capability', 'reachai-runtime', 'reachai-control', 'reachai-web')
+        if ((Get-EnvValue 'COMPOSE_PROFILES') -match '(^|,)document(,|$)') { $stopServices += 'reachai-document' }
+        Compose stop @stopServices
         $dataDir = Join-Path $Dir 'data'
         New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
         $extractedSecrets = if (Test-Path -LiteralPath (Join-Path $work 'secrets.properties')) { Join-Path $work 'secrets.properties' }
@@ -353,7 +355,7 @@ function Uninstall-ReachAI {
         }
     }
     if ((Test-Path $EnvFile) -and (Test-Path (Join-Path $Dir 'docker-compose.yml'))) {
-        $env:COMPOSE_PROFILES = 'mysql,milvus,redis,sandbox'
+        $env:COMPOSE_PROFILES = 'mysql,milvus,redis,sandbox,document'
         Push-Location $Dir
         try { & docker compose --env-file reachai.env down --remove-orphans --volumes --timeout 30 *> $null } finally { Pop-Location; Remove-Item Env:COMPOSE_PROFILES }
     }

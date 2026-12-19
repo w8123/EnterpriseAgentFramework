@@ -40,9 +40,9 @@ class McpHubOpsPlatformAdapter implements McpPlatformOpsReadPort {
         return scope.run(actor, request -> ResponseEntity.ok(switch (read) {
             case MCP_OVERVIEW -> overview.overview(request, (Integer) query.get("days"));
             case MCP_USAGE -> usage.report(request, (Integer) query.get("days"), projectCode);
-            case MCP_USAGE_COST -> usage.cost(request, (Integer) query.get("days"), projectCode);
-            case MCP_USAGE_ROUTES -> usage.routes(request, (Integer) query.get("days"), projectCode);
-            case MCP_CALL_LOGS -> callLogs.list(request, (String) query.get("direction"), (Long) query.get("publicationId"), null,
+            case MCP_USAGE_COST -> usage.cost(request, (Integer) query.get("days"), projectCode, null);
+            case MCP_USAGE_ROUTES -> usage.routes(request, (Integer) query.get("days"), projectCode, null);
+            case MCP_CALL_LOGS -> callLogs.list(request, projectCode, (String) query.get("direction"), (Long) query.get("publicationId"), null,
                     (Long) query.get("connectionId"), null, (String) query.get("toolName"), (Boolean) query.get("success"),
                     (String) query.get("errorCategory"), (Integer) query.get("days"), limit, offset);
             case MCP_CALL_LOG -> callLogs.detail(request, Long.parseLong(id));

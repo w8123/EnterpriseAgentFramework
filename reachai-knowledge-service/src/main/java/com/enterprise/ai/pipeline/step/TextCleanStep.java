@@ -26,18 +26,15 @@ public class TextCleanStep implements PipelineStep {
     @Override
     public void process(PipelineContext context) {
         // OCR is part of the Docling provider. TextClean must never try to run a second OCR path.
-        String text = context.getRawText();
-        if (text == null) {
-            text = "";
-        }
-
-        text = INVISIBLE_CHARS.matcher(text).replaceAll("");
-        text = MULTI_SPACES.matcher(text).replaceAll(" ");
-        text = MULTI_NEWLINES.matcher(text).replaceAll("\n\n");
-        text = text.trim();
-
+        String text = clean(context.getRawText());
         context.setCleanedText(text);
         log.debug("TextCleanStep 完成: fileId={}, 清洗后文本长度={}", context.getFileId(), text.length());
+    }
+
+    static String clean(String raw) {
+        String text = INVISIBLE_CHARS.matcher(raw == null ? "" : raw).replaceAll("");
+        text = MULTI_SPACES.matcher(text).replaceAll(" ");
+        return MULTI_NEWLINES.matcher(text).replaceAll("\n\n").trim();
     }
 
     @Override

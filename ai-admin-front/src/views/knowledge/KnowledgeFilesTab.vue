@@ -1,5 +1,7 @@
 <template>
   <div class="knowledge-files-tab">
+    <KnowledgeImportHistory v-if="historyVisible" :kb-code="kbCode" :blocked="historyBlocked"
+      @close="historyVisible = false" @resume="resumeFromHistory" />
     <DocumentImportJobCard
       :job="job"
       :title="jobTitle"
@@ -15,14 +17,29 @@
     />
 
     <section v-if="job && (commitOutcomeUnknown || (job.status === 'PARSED' && !job.autoCommit))" class="import-review" aria-label="文档入库确认">
-      <h3>确认文件入库</h3>
+      <h3>{{ job.replaceFileId ? '核对重解析差异' : '确认文件入库' }}</h3>
       <p v-if="commitInProgress">正在等待文件入库完成，请勿重复提交。</p>
       <p v-else-if="commitOutcomeUnknown">入库结果尚未确认，请先检查任务状态。</p>
       <p v-else>解析已完成。确认后，这些内容将写入知识库并可供检索。</p>
       <template v-if="job.preview && !commitInProgress && !commitOutcomeUnknown">
+        <div v-if="job.replaceFileId" class="replacement">
+          <p v-if="diffBusy">正在读取已入库段落…</p>
+          <p v-else-if="!prior" role="alert">无法核实当前版本。<el-button link @click="loadPrior">重试读取</el-button></p>
+          <template v-else>
+            <strong>现有 {{ prior.length }} 段，新增 {{ diff.added.length }} 段，移除 {{ diff.removed.length }} 段，原有 {{ diff.disabled.length }} 段已停用</strong>
+            <p>按完整正文对比，切分变化也会算作增删。替换会清除原段落的人工修订和计数，产生新的文件 ID，所有新段落将启用。请检查引用旧文件的过滤条件。</p>
+            <details v-for="group in reviewGroups" :key="group.label">
+              <summary>{{ group.label }} · {{ group.rows.length }}</summary>
+              <ol class="import-preview"><li v-for="(item, i) in group.rows" :key="i"><p>{{ item.content }}</p></li></ol>
+            </details>
+            <el-checkbox v-model="acknowledged">已核对差异，允许替换并启用所有新段落</el-checkbox>
+          </template>
+        </div>
+        <p v-if="suspectCount" class="warning">有 {{ suspectCount }} 段包含汉字间空格。请核对断词，入库后可逐段修订。</p>
         <p>共 {{ job.preview.totalChunks }} 个段落<span v-if="job.preview.totalChunks > previewLimit">，当前展示前 {{ previewLimit }} 个</span>。</p>
         <ol class="import-preview">
           <li v-for="chunk in job.preview.chunks.slice(0, previewLimit)" :key="chunk.index">
+            <span v-if="hasGap(chunk.content, chunk.elementType)" class="warning">疑似断词　</span>
             <strong v-if="chunk.sectionPath">{{ chunk.sectionPath }}</strong>
             <p>{{ chunk.content }}</p>
           </li>
@@ -34,7 +51,7 @@
         <el-button v-if="!job.preview && !commitOutcomeUnknown" :loading="jobActionLoading" @click="loadPreview">重新读取预览</el-button>
         <el-button v-if="commitOutcomeUnknown" :loading="jobActionLoading" @click="checkCommitStatus">检查任务状态</el-button>
         <el-button v-if="canWriteKnowledge && job.status === 'PARSED'" type="primary" :loading="jobActionLoading"
-          :disabled="!job.preview || commitOutcomeUnknown" @click="handleCommitJob">确认入库</el-button>
+          :disabled="!job.preview || commitOutcomeUnknown || !reviewed" @click="handleCommitJob">{{ job.replaceFileId ? '确认替换' : '确认入库' }}</el-button>
       </div>
     </section>
 
@@ -43,17 +60,22 @@
       <el-button :loading="restoringJob" @click="restoreJob">重新恢复任务</el-button>
     </div>
 
+    <el-alert v-if="filesError" type="warning" title="文件列表未能更新" :closable="false">
+      <el-button link @click="fetchFiles">重试</el-button>
+    </el-alert>
     <LiquidGlassTable
-      :empty="fileList.length === 0"
+      :empty="!visibleFiles.length"
+      :total="filteredFiles.length" v-model:current-page="page" v-model:page-size="pageSize"
       :loading="filesLoading"
-      :show-pagination="false"
-      empty-description="还没有文件。上传 TXT、Markdown、Word、PDF 等文件后，平台会解析、切分并建立索引。"
+      :show-pagination="filteredFiles.length > 10"
+      :empty-description="filesError ? '文件情况暂不可用' : keyword ? '没有匹配的文件，请更换关键词。' : '上传 TXT、Markdown、Word 或 PDF 等资料，核对解析预览后确认入库。'"
     >
       <template #toolbar>
         <div class="toolbar">
-          <div class="toolbar-hint">
-            Markdown 和 Word 先按标题切成段落，单节超过 {{ kb?.chunkSize || 500 }} 字再按长度切；切分方式在「设置」里调整，改完后重新解析文件即可生效。
-          </div>
+          <el-input v-model="keyword" :prefix-icon="Search" clearable placeholder="按文件名查找" aria-label="查找文件" />
+          <div class="toolbar-hint">每段 {{ kb?.chunkSize || 500 }} 字 · 重叠 {{ kb?.chunkOverlap ?? 50 }} 字</div>
+          <LiquidGlassButton @click="historyVisible = true">导入历史</LiquidGlassButton>
+          <LiquidGlassButton v-if="fileList.length" @click="emit('verify')">验证检索</LiquidGlassButton>
           <el-upload
             v-if="canWriteKnowledge"
             :auto-upload="false"
@@ -66,24 +88,30 @@
           </el-upload>
         </div>
       </template>
-      <el-table :data="fileList" stripe empty-text=" ">
-        <el-table-column prop="fileName" label="文件名" min-width="220" show-overflow-tooltip />
+      <el-table :data="visibleFiles" row-key="fileId" stripe empty-text=" ">
+        <el-table-column prop="fileName" label="文件名" min-width="220" show-overflow-tooltip>
+          <template #default="{ row }">
+            <el-button link type="primary" @click="emit('inspect', row)">{{ row.fileName }}</el-button>
+          </template>
+        </el-table-column>
         <el-table-column label="解析器" width="130">
           <template #default="{ row }">
             <el-tag size="small" effect="plain">{{ documentProviderLabel(row.parseProvider) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="chunkCount" label="段落" width="90" align="center" />
+        <el-table-column label="启用 / 总段落" width="124" align="center">
+          <template #default="{ row }">{{ row.activeChunkCount ?? '—' }} / {{ row.chunkCount }}</template>
+        </el-table-column>
         <el-table-column label="状态" width="100" align="center">
           <template #default="{ row }">
-            <StatusTag :label="fileStatusText(row.status)" :tone="fileStatusTone(row.status)" />
+            <StatusTag :label="fileStatusText(row)" :tone="fileStatusTone(row)" />
           </template>
         </el-table-column>
         <el-table-column prop="createTime" label="上传时间" width="180" :formatter="formatTableDateTime" />
         <el-table-column label="操作" width="220" fixed="right">
           <template #default="{ row }">
             <el-button type="primary" link size="small" @click="router.push(`/knowledge/${kbCode}/file/${row.fileId}`)">
-              查看段落
+              文件详情
             </el-button>
             <el-button
               v-if="canWriteKnowledge"
@@ -91,12 +119,12 @@
               link
               size="small"
               :loading="reparsingId === row.fileId || isReparsingFile(row.fileId)"
-              :disabled="jobInProgress && !isReparsingFile(row.fileId)"
+              :disabled="jobInProgress || !!reparsingId || uploading || restoringJob || recoveryError"
               @click="handleReparse(row)"
             >
               重新解析
             </el-button>
-            <el-popconfirm v-if="canWriteKnowledge" title="确定删除该文件及其段落和向量？" @confirm="handleDelete(row)">
+            <el-popconfirm v-if="canWriteKnowledge && !isReparsingFile(row.fileId)" title="确定删除该文件及其段落和向量？" @confirm="handleDelete(row)">
               <template #reference><el-button type="danger" link size="small">删除</el-button></template>
             </el-popconfirm>
           </template>
@@ -112,12 +140,13 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import type { UploadFile } from 'element-plus'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Upload } from '@element-plus/icons-vue'
+import { Upload, Search } from '@element-plus/icons-vue'
 import { LiquidGlassButton, LiquidGlassTable } from '@/components/common/liquid-glass'
 import StatusTag from '@/components/common/StatusTag.vue'
+import KnowledgeImportHistory from './KnowledgeImportHistory.vue'
 import DocumentImportJobCard from '@/components/DocumentImportJobCard.vue'
 import type { StatusTone } from '@/components/common/glassWorkbench'
-import { deleteFile, getKbFiles, reparseFile } from '@/api/knowledge'
+import { deleteFile, getKbFiles, getFileChunks, reparseFile } from '@/api/knowledge'
 import {
   cancelDocumentImportJob,
   commitDocumentImportJob,
@@ -125,7 +154,8 @@ import {
   retryDocumentImportJob,
   submitDocumentImportJob,
 } from '@/api/import'
-import type { FileInfo, KnowledgeBase } from '@/types/knowledge'
+import { hasGap, compareImport, type EvidenceTarget } from './knowledgeQuality'
+import type { ChunkDetail, FileInfo, KnowledgeBase } from '@/types/knowledge'
 import type { DocumentImportJob } from '@/types/import'
 import { isSupportedFile } from '@/utils'
 import {
@@ -150,12 +180,22 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   changed: []
+  inspect: [target: EvidenceTarget]
+  verify: []
 }>()
 
 const router = useRouter()
 const acceptTypes = '.txt,.md,.markdown,.csv,.doc,.docx,.pdf,.pptx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp'
 
 const fileList = ref<FileInfo[]>([])
+const filesError = ref(false)
+const keyword = ref('')
+const page = ref(1)
+const pageSize = ref(10)
+const filteredFiles = computed(() => fileList.value.filter(row => row.fileName.toLowerCase().includes(keyword.value.trim().toLowerCase())))
+const visibleFiles = computed(() => filteredFiles.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
+watch([keyword, pageSize], () => { page.value = 1 })
+watch(filteredFiles, rows => { page.value = Math.min(page.value, Math.max(1, Math.ceil(rows.length / pageSize.value))) })
 const filesLoading = ref(false)
 const uploading = ref(false)
 const reparsingId = ref<string | null>(null)
@@ -173,24 +213,74 @@ let reviewGeneration = 0
 let disposed = false
 watch([() => props.active, platformSessionId], () => { reviewGeneration += 1 }, { flush: 'sync' })
 
+const prior = ref<ChunkDetail[] | null>(null)
+const acknowledged = ref(false)
+const diffBusy = ref(false)
+const diff = computed(() => compareImport(prior.value || [], job.value?.preview?.chunks || []))
+const reviewGroups = computed(() => [
+  { label: '可能恢复的停用内容', rows: diff.value.disabled },
+  { label: '将移除的正文', rows: diff.value.removed },
+  { label: '将增加的正文', rows: diff.value.added },
+].filter(group => group.rows.length))
+const suspectCount = computed(() => job.value?.preview?.chunks.filter(row => hasGap(row.content, row.elementType)).length || 0)
+const reviewed = computed(() => !job.value?.replaceFileId || (!!prior.value && acknowledged.value && !diffBusy.value))
+let diffGeneration = 0
+function revision(rows: ChunkDetail[]) {
+  return JSON.stringify(rows.map(row => [row.id, row.content, row.enabled, row.title, row.vectorId]))
+}
+async function loadPrior() {
+  const id = ++diffGeneration
+  const previous = job.value?.replaceFileId
+  prior.value = null
+  acknowledged.value = false
+  diffBusy.value = false
+  if (!previous || !job.value?.preview || job.value.status !== 'PARSED') return
+  diffBusy.value = true
+  try {
+    const { data } = await getFileChunks(previous)
+    if (id === diffGeneration && Array.isArray(data)) prior.value = data
+  } catch {
+    if (id === diffGeneration) prior.value = null
+  } finally {
+    if (id === diffGeneration) diffBusy.value = false
+  }
+}
+watch(() => [job.value?.jobId, job.value?.replaceFileId, job.value?.preview], loadPrior)
 const jobInProgress = computed(() => !!job.value && !isDocumentJobTerminal(job.value.status))
+const historyVisible = ref(false)
+const historyBlocked = computed(() => jobInProgress.value || restoringJob.value || commitOutcomeUnknown.value
+  || jobActionLoading.value || uploading.value || !!reparsingId.value)
 const jobTitle = computed(() => jobKind.value === 'reparse' ? '重新解析' : '上传文件')
 
-function fileStatusText(status: number) {
-  return ({ 0: '处理中', 1: '可检索', 2: '失败' } as Record<number, string>)[status] || '未知'
+function fileStatusText(file: FileInfo) {
+  if (file.status === 0) return '处理中'
+  if (file.status === 2) return '失败'
+  if (file.status !== 1) return '未知'
+  if (file.activeChunkCount == null) return '已入库'
+  if (!file.chunkCount) return '无段落'
+  return file.activeChunkCount === 0 ? '全部停用' : '可检索'
 }
 
-function fileStatusTone(status: number): StatusTone {
-  return ({ 0: 'warning', 1: 'success', 2: 'danger' } as Record<number, StatusTone>)[status] || 'info'
+function fileStatusTone(file: FileInfo): StatusTone {
+  if (file.status === 2) return 'danger'
+  if (file.status === 0 || file.activeChunkCount === 0) return 'warning'
+  return file.status === 1 && file.activeChunkCount ? 'success' : 'info'
 }
 
+let fileGeneration = 0
 async function fetchFiles() {
+  const id = ++fileGeneration
   filesLoading.value = true
   try {
     const { data } = await getKbFiles(props.kbCode)
-    fileList.value = Array.isArray(data) ? data : []
+    if (id !== fileGeneration || disposed) return
+    if (!Array.isArray(data)) throw new Error('文件列表无效')
+    fileList.value = data
+    filesError.value = false
+  } catch {
+    if (id === fileGeneration && !disposed) filesError.value = true
   } finally {
-    filesLoading.value = false
+    if (id === fileGeneration && !disposed) filesLoading.value = false
   }
 }
 
@@ -285,16 +375,27 @@ async function loadPreview() {
 
 async function handleCommitJob() {
   const current = job.value
-  if (!canWriteKnowledge.value || !current?.preview || current.knowledgeBaseCode !== props.kbCode || current.status !== 'PARSED' || commitOutcomeUnknown.value || jobActionLoading.value) return
+  if (!reviewed.value || !canWriteKnowledge.value || !current?.preview || current.knowledgeBaseCode !== props.kbCode || current.status !== 'PARSED' || commitOutcomeUnknown.value || jobActionLoading.value) return
   jobActionLoading.value = true
   jobClientError.value = ''
   const generation = reviewGeneration
   let commitSent = false
   try {
+    if (current.replaceFileId) {
+      const { data } = await getFileChunks(current.replaceFileId)
+      if (disposed || generation !== reviewGeneration || !props.active || current.jobId !== job.value?.jobId) return
+      if (!prior.value || revision(data) !== revision(prior.value)) {
+        prior.value = data
+        acknowledged.value = false
+        jobClientError.value = '原段落已发生变化，请重新核对差异。'
+        return
+      }
+    }
     const refreshed = await fetchJob(current.jobId, true)
     if (disposed || !props.active || generation !== reviewGeneration || !canWriteKnowledge.value
       || job.value?.jobId !== current.jobId || props.kbCode !== current.knowledgeBaseCode) return
     if (refreshed.status !== 'PARSED' || refreshed.fileId !== current.fileId
+      || refreshed.replaceFileId !== current.replaceFileId
       || refreshed.knowledgeBaseCode !== current.knowledgeBaseCode
       || JSON.stringify(refreshed.preview) !== JSON.stringify(current.preview)) {
       setJob(refreshed)
@@ -488,12 +589,19 @@ function clearStoredJob() {
   }
 }
 
-async function restoreJob() {
+async function resumeFromHistory(item: DocumentImportJob) {
+  if (item.knowledgeBaseCode !== props.kbCode || historyBlocked.value || !props.active) return
+  historyVisible.value = false
+  await restoreJob(item)
+}
+
+async function restoreJob(selected?: DocumentImportJob) {
   restoringJob.value = true
   recoveryError.value = false
   let stored = ''
   try {
-    stored = window.sessionStorage.getItem(storageKey()) || ''
+    stored = selected ? (selected.replaceFileId ? 'reparse:' : 'upload:') + selected.jobId
+      : window.sessionStorage.getItem(storageKey()) || ''
   } catch {
     restoringJob.value = false
     return
@@ -504,16 +612,17 @@ async function restoreJob() {
     return
   }
   try {
-    jobKind.value = kind === 'reparse' ? 'reparse' : 'upload'
-    commitOutcomeUnknown.value = commitState === 'unknown'
     const current = await fetchJob(jobId, false)
     if (disposed) return
-    if (current.knowledgeBaseCode !== props.kbCode) {
+    if (current.jobId !== jobId || current.knowledgeBaseCode !== props.kbCode) {
       clearStoredJob()
       jobClientError.value = '任务不属于当前知识库，请重新打开对应知识库。'
       return
     }
-    if (isDocumentJobTerminal(current.status)) commitOutcomeUnknown.value = false
+    jobKind.value = current.replaceFileId || kind === 'reparse' ? 'reparse' : 'upload'
+    jobClientError.value = ''
+    commitOutcomeUnknown.value = commitState === 'unknown' && !isDocumentJobTerminal(current.status)
+    reviewGeneration++
     setJob(current)
     if (commitOutcomeUnknown.value && current.status === 'PARSED') {
       jobClientError.value = '入库结果未确认，请检查任务状态，不要重复提交。'
@@ -535,7 +644,7 @@ function errorMessage(error: unknown, fallback: string): string {
 defineExpose({ fetchFiles })
 
 onMounted(fetchFiles)
-onMounted(restoreJob)
+onMounted(() => restoreJob())
 onBeforeUnmount(() => { disposed = true; reviewGeneration += 1; stopPolling() })
 </script>
 
@@ -565,7 +674,15 @@ onBeforeUnmount(() => { disposed = true; reviewGeneration += 1; stopPolling() })
   gap: 12px;
 }
 
+.toolbar :deep(.el-input) { max-width: 320px; }
+.toolbar { flex-wrap: wrap; }
+.warning, .replacement strong { color: var(--status-warning); }
+.replacement { padding-bottom: 12px; border-bottom: 1px solid var(--border-subtle); }
+.replacement details { padding-block: 6px; }
+.replacement summary { cursor: pointer; }
 .toolbar-hint {
+  flex: 1;
+  min-width: 155px;
   font-size: 12px;
   line-height: 1.6;
   color: var(--text-secondary);

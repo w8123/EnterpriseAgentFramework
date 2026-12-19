@@ -1,14 +1,24 @@
 # 管理端设计与组件
 
-管理端是工作台，优先信息密度、扫描效率与可重复操作。视觉用于表达当前任务、数据和操作层级，状态、身份与业务约束来自后端。
+工作台首先要让人看清自己正在操作哪个系统、哪个对象、操作会产生什么结果。先核对路由、`MainLayout.vue`、项目作用域和共享状态，再决定页面结构。
 
-## 页面结构
+## 按任务选择布局
 
-- 先核对路由、`MainLayout.vue`、共享导航与项目作用域，再调整页面；内容切换保持布局壳稳定。
-- `PageHeader` 统一标题、说明与主操作，不另建重复 hero、返回栏或范围卡片。
-- 列表使用连续工作面，搜索、筛选、视图切换、表格与分页形成一条任务路径。空、加载、失败、无权限和局部数据缺失分别表达。
-- 项目、账号、TAB 或路由变化使旧请求与确认失效；未保存输入、冲突和写操作保持明确保护。
-- 窄屏自然换行，宽表局部滚动；键盘、焦点、Escape、关闭回焦和可访问名称随改动一起验证。
+| 使用场景 | 默认结构 | 应保留的行为 |
+| --- | --- | --- |
+| 浏览、检索与批量处理 | `PageHeader` 放标题和主操作，筛选、表格和分页连续排列 | 刷新保留用户输入，批量操作显示作用范围，宽表在局部滚动 |
+| 查看或编辑对象 | 概要与当前操作靠近，复杂参数按需展开 | 区分已保存、未保存、存在冲突和已失去权限，离开时保护输入 |
+| Studio、画布及全屏编辑器 | 由路由布局和编辑器共同分配可用空间，工具围绕选中对象组织 | 保持选择、缩放、焦点和可用编辑区域，避免重复页头和嵌套滚动 |
+| 嵌入业务页面的对话 | 复用对话组件和宿主适配层 | 隔离宿主样式和会话，复用流式输出、审批与身份链路 |
+
+页面的具体列数、卡片数量与按钮文案由页面任务决定。新增布局先核对现有组件和布局检查器，确需独立布局时补充相应行为测试。
+
+## 状态与操作
+
+- 切换项目、账号、标签或路由时，丢弃旧请求结果并撤销过期确认。提交前核对目标对象，权限、版本和执行结果以服务端为准。
+- 区分加载中、空数据、局部缺失、无权限和请求失败。可以恢复的错误在操作附近给出下一步，短暂通知不能成为找回错误的唯一途径。
+- 操作中防止重复提交。审批通过、请求送达和业务完成分别显示。推荐操作可以填入草稿，执行仍遵循相应的确认和授权。
+- 键盘能到达全部操作，图标有可访问名称，焦点清晰可见。输入法组词时回车不提交。窄屏允许主操作换行，状态不能只靠颜色区分。
 
 ## 主题的唯一维护位置
 
@@ -19,59 +29,28 @@
 | 控件密度 | `src/styles/tokens/_density.scss` |
 | 页面间距与布局节奏 | `src/styles/tokens/_layout.scss` |
 | 材质与回退 | `src/styles/_glass.scss` |
-| Element Plus 映射与组件配方 | `_element-plus.scss`、`_components.scss`、`_overlays.scss` |
+| Element Plus 映射与组件配方 | `src/styles/` 下的 `_element-plus.scss`、`_components.scss`、`_overlays.scss` |
 | 折射层 | `src/components/common/LiquidGlassLayer.vue` |
 | 用户偏好 | `src/composables/useTheme.ts` |
 
-业务页面使用现有 token，不散落硬编码颜色，不单独判断减少透明度，也不复制模糊、高光、厚边、阴影或实色回退。新材质先扩展公共语义与组件；减少透明度、暗色、强制颜色和不支持滤镜的回退由公共层处理。
+业务页面使用现有 token，不散落硬编码颜色，不单独判断减少透明度，也不复制模糊、高光、厚边、阴影或实色回退。新材质先扩展公共语义与组件。减少透明度、暗色、强制颜色和不支持滤镜的回退由公共层处理。
 
-## 公共入口
+## 公共组件与宿主
 
-```ts
-import {
-  LiquidGlassPage, LiquidGlassFilterBar, LiquidGlassTable,
-  LiquidGlassButton, LiquidGlassInput, LiquidGlassSelect,
-  LiquidGlassTabs, LiquidGlassDropdown,
-} from '@/components/common/liquid-glass'
-```
+从 [liquid-glass 公共入口](src/components/common/liquid-glass/index.ts) 选取页面、筛选、表格、输入、操作和提示组件。属性、事件、插槽和原生引用查对应实现。业务页面负责数据、校验、权限和操作结果。
 
-| 组件 | 用途 |
+普通弹窗和抽屉使用 `AppDialog` / `AppDrawer`。保留挂载范围、焦点循环、Escape、取消和关闭回焦。非模态面板应允许继续操作画布。画布表达的节点能力受 [Workflow 执行与发布契约](../docs/workflow.md#graphspec-与发布)约束。
+
+管理端与 SDK 的对话样式共用 `src/conversation/styles/conversation-tokens.css`。SDK 从自身根节点读取主题，避免宿主 `html.dark` 和同名变量干扰。
+
+## 如何验证
+
+在 `ai-admin-front` 运行受影响的行为测试和 `npm run build`。下表中的脚本通过 `npm run <名称>` 执行。
+
+| 改动 | 对应检查 |
 | --- | --- |
-| LiquidGlassPage / PageHeaderTags | 页面布局与页头辅助信息 |
-| LiquidGlassFilterBar / Input / Select | 搜索、筛选、表单输入 |
-| LiquidGlassTable / Pagination | 表格、空态与分页；业务列由使用方提供 |
-| LiquidGlassButton / Dropdown | 主次操作、图标按钮和菜单 |
-| LiquidGlassNav / Tabs / ViewToggle | 工作区、标签和视图切换 |
-| LiquidGlassCard / EmptyState / Notice | 内容分区、状态与页面提示 |
+| 主题与组件 | `check:glass-theme`、`check:dark-theme-compatibility`、`check:glass-components` |
+| 弹层、布局和页头 | `check:overlay-migration`、`check:page-rhythm`、`check:page-header-family` |
+| 工作流编辑器 | `check:workflow-layout`、`check:studio-canvas` |
 
-属性、事件和插槽遵循包装组件与其原生 Element Plus 控件。业务页面继续提供 loading、disabled、权限和业务处理，不因换皮肤重写操作。`class/style` 的外壳应用、原生 ref 与扩展属性以 [公共导出](src/components/common/liquid-glass/index.ts)及组件定义为准。
-
-## 弹层与对话
-
-普通弹窗和抽屉使用 `AppDialog` / `AppDrawer`，保留挂载、宽度、事件、焦点循环和关闭语义。非模态 Studio 面板按原挂载方式处理，不为样式统一改变交互。材质覆盖只证明外观，不代表保存、发布或认证业务已验收。
-
-管理端与 SDK 共用的对话样式在 `src/conversation/styles/conversation-tokens.css`。SDK 只读取自身根节点主题，不被宿主的 `html.dark` 或同名变量污染；`eaf.*` 与 `Eaf*` 是兼容技术身份。
-
-### 个人工作台
-
-「我的首页」使用紧凑的公共 `PageHeader`，系统入口在上、对话在中、最近办事记录在下。系统卡片的「打开系统」与「AI 办事／连接 AI」分开表达，系统多时展示六个入口并提供可搜索的全部系统弹窗。欢迎态复用 `ConversationComposer`，开始办事后复用员工个人页 `EmployeeAssistant` 和 SDK 对话宿主；不另写流式消息、审批交互或鉴权逻辑。未连接时明确引导连接；推荐内容来自当前系统已发布的只读能力，点击只填入草稿。状态、连接隔离和使用边界见[产品说明](../docs/product.md)。
-
-| Capability | Canonical owner | Source of truth | Allowed variants | Verification |
-| --- | --- | --- | --- | --- |
-| Select/Listbox | `LiquidGlassSelect` / Element Plus | 公共组件与主题 token | authored | 组件行为测试、浏览器打开与键盘选择 |
-| Date | 原生日期输入或页面既有日期组件 | 当前页面契约与 locale | native / authored；工作台只格式化显示时间 | 对应页面行为测试 |
-| Form | 公共输入组件；对话使用 `ConversationComposer` | 页面校验与共享对话控制器 | 应用校验、IME 安全提交 | 行为测试 |
-| Scrollbar | 全局 `src/styles/index.scss` 与语义 token | 全局应用样式 | 全局基线、局部尺寸 | 主题检查与浏览器计算样式 |
-| Toast | Element Plus `ElMessage` | 应用入口与统一主题 | success / warning / info / error；可恢复错误在页内展示 | 相关页面行为测试 |
-
-## 业务能力与 Studio
-
-Java 方法和 HTTP API 目录均为平铺分页表，分类是可选元数据。关键词与下拉分开保存，刷新或分类变化不能丢失未提交输入。普通模式隐藏批量调整控件，进入“整理 → 调整分类”后就地维护成员；失权、未知分类与确认未分类分开处理。
-
-Studio 节点选中后在右侧直接编辑，保留一层配置/测试/调试记录；主配置优先，高级契约按需展开。名称、变量插入、提示词预览与当前节点操作贴近。运行语义与发布约束见 [Workflow](../docs/workflow.md)，不能靠画布表现新增节点能力。
-
-## 验证
-
-运行相关组件/行为测试和 `npm run build`，按改动检查 `check:glass-theme`、`check:dark-theme-compatibility`、`check:glass-components`、`check:overlay-migration`、`check:page-rhythm` 与 `check:page-header-family`。新断言不削弱既有契约。
-
-浏览器覆盖桌面/窄屏、亮暗与品牌、减少透明度、加载/空/失败、键盘、焦点和取消。夹具注明范围；发布使用的 SDK 另验证宿主隔离。新增第三方算法或素材同步 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md)。
+浏览器检查桌面和窄屏、亮暗主题、减少透明度、键盘、失败恢复和上下文切换。涉及 SDK 时用实际宿主验证隔离。新增第三方算法或素材同步 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md)。

@@ -28,8 +28,8 @@ public class MybatisAiAuditSource implements AiAuditSource {
     }
 
     @Override
-    public List<ToolCall> toolCalls(LocalDateTime since, String projectCode, int limit) {
-        return mapper.selectToolCalls(since, projectCode, limit).stream()
+    public List<ToolCall> toolCalls(LocalDateTime since, LocalDateTime until, String projectCode, int limit) {
+        return mapper.selectToolCalls(since, until, projectCode, limit).stream()
                 .map(row -> new ToolCall(row.getCreatedAt(), row.getProjectCode(), row.getToolName(),
                         Boolean.TRUE.equals(row.getSuccess()), row.getErrorCategory(), row.getRunId(), row.getAppId(),
                         row.getExternalUserId(), row.getUserName(),
@@ -38,8 +38,8 @@ public class MybatisAiAuditSource implements AiAuditSource {
     }
 
     @Override
-    public List<Approval> approvals(LocalDateTime since, String projectCode, int limit) {
-        return mapper.selectApprovals(since, projectCode, limit).stream()
+    public List<Approval> approvals(LocalDateTime since, LocalDateTime until, String projectCode, int limit) {
+        return mapper.selectApprovals(since, until, projectCode, limit).stream()
                 .map(row -> new Approval(row.getCreatedAt(), row.getProjectCode(), row.getSystemName(),
                         row.getToolName(), row.getToolDescription(), row.getState(), row.getDecidedBy(),
                         row.getDecidedAt(), row.getErrorCode(), row.getRunId(), row.getAppId(),
@@ -48,25 +48,26 @@ public class MybatisAiAuditSource implements AiAuditSource {
     }
 
     @Override
-    public List<Run> runs(String projectCode, int days, int limit) {
+    public List<Run> runs(String projectCode, int days, int limit, long asOf) {
         ResponseEntity<List<Map<String, Object>>> response = runtimeClient.runOpsAuditRuns(
-                usageSigner.headers("/internal/runtime/usage/audit-runs"), projectCode, days, limit);
+                usageSigner.headers("/internal/runtime/usage/audit-runs"), asOf, projectCode, days, limit);
         if (response == null || !response.getStatusCode().is2xxSuccessful()) {
             throw new IllegalStateException("runtime audit runs returned "
                     + (response == null ? "nothing" : response.getStatusCode()));
         }
         List<Map<String, Object>> body = response.getBody();
-        if (body == null) return List.of();
+        if (body == null) throw new IllegalStateException("empty audit response");
         return body.stream().map(row -> new Run(RuntimeEmbedUsageSource.time(row.get("startedAt")),
                 text(row.get("traceId")), text(row.get("entryType")), text(row.get("status")),
                 text(row.get("projectCode")), text(row.get("appId")), text(row.get("externalUserId")),
                 text(row.get("agentName")), text(row.get("workflowName")), text(row.get("errorCode")),
-                row.get("tokenCost") instanceof Number number ? number.longValue() : 0L)).toList();
+                row.get("tokenCost") instanceof Number number ? number.longValue() : 0L,
+                text(row.get("tenantId")), text(row.get("globalUserId")))).toList();
     }
 
     @Override
-    public List<Login> logins(LocalDateTime since, int limit) {
-        return mapper.selectLogins(since, LOGIN_EVENTS, limit).stream()
+    public List<Login> logins(LocalDateTime since, LocalDateTime until, int limit) {
+        return mapper.selectLogins(since, until, LOGIN_EVENTS, limit).stream()
                 .map(row -> new Login(row.getCreatedAt(), row.getEventType(), row.getUsername(), row.getDisplayName(),
                         row.getDetailsJson()))
                 .toList();

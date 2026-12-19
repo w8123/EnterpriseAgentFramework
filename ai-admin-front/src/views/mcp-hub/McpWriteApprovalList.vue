@@ -30,7 +30,7 @@ const routeKeyword = typeof route.query.keyword === 'string' ? route.query.keywo
 const routeState = typeof route.query.state === 'string' ? route.query.state.trim().toUpperCase() : ''
 const query = reactive({
   keyword: routeKeyword,
-  projectCode: '',
+  projectCode: typeof route.query.projectCode === 'string' ? route.query.projectCode.trim() : '',
   state: routeState === 'ALL' ? '' : routeState || 'PENDING',
   limit: 20,
   offset: 0,

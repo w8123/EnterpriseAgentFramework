@@ -99,7 +99,7 @@
             : isAccountChange ? '变更使用你的平台管理员权限，会改变别人能登录什么、能做什么。AI 不能借此修改你自己的账号、授权或你持有的角色；账号、授权或角色在审核前被改动时不会执行。'
             : isRunReplay ? '重放会用下面的输入再次执行这次运行的已发布 Agent 版本，并以你的身份运行；Agent 的工具可能产生真实的业务副作用。'
             : isAutomation ? (reviewed.arguments.operation === 'ARCHIVE' ? '归档使用你的平台权限，自动化将不再运行，且不能恢复。'
-              : '自动化会以创建者身份无人值守地按计划运行目标。执行时按审核时的修订提交，自动化在审核前被改动时不会执行。')
+              : '自动化启用后，按生效版本的授权和身份策略无人值守运行。执行时按审核时的修订提交，自动化在审核前被改动时不会执行。')
             : isMcpPublication ? (String(reviewed.arguments.operation).startsWith('CLIENT_') ? '修改使用你的平台权限，会改变这个外部客户端能否调用、能调用哪些工具。客户端在审核前被改动时不会执行。'
               : reviewed.arguments.operation === 'EMPLOYEE_ACCESS' ? '修改使用你的平台权限，会改变员工能否用自己的 AI 工具接入这个发布，以及写操作是否需要审批。'
               : '变更使用你的平台权限，会立即改变外部 AI 客户端能看到和调用的工具。发布条目、修订或检查结果在审核前变化时不会执行。')
@@ -279,10 +279,19 @@
           <template v-if="isAutomation">
             <dt>操作</dt><dd>{{ automationOperationLabel }}</dd>
             <dt>项目</dt><dd>{{ (automationAfter?.projectCode ?? automationBefore?.projectCode) ?? '平台级' }}</dd>
+            <template v-if="automationBefore">
+              <dt>当前授权人</dt><dd>{{ automationBefore.authorizedBy || '待核对' }}</dd>
+              <dt>当前修订</dt><dd>{{ automationBefore.revision }}</dd>
+              <template v-if="automationBefore.draftVersionId">
+                <dt>已有草稿</dt><dd>{{ automationBefore.draftName }} · #{{ automationBefore.draftVersionId }}</dd>
+              </template>
+            </template>
             <template v-if="automationAfter">
+              <dt>计划名称</dt><dd>{{ automationAfter.name }}</dd>
               <dt>运行目标</dt><dd>{{ modelShow(automationAfter.target) }}</dd>
               <dt>计划</dt><dd>{{ modelShow(automationAfter.schedule) }}</dd>
-              <dt v-if="automationAfter.activate !== undefined">保存后启用</dt><dd v-if="automationAfter.activate !== undefined">{{ automationAfter.activate ? '是' : '否' }}</dd>
+              <dt>生效方式</dt><dd>{{ automationAfter.activate ? '以本人身份授权并启用' : '仅保存草稿，保留当前调度' }}</dd>
+              <dt>账号要求</dt><dd>{{ automationRequiresEmployee ? '员工账号不可用时停止' : '可回退到服务账号' }}</dd>
             </template>
           </template>
           <template v-if="isMcpPublication">
@@ -387,7 +396,7 @@ import {
 } from '@/components/common/liquid-glass'
 import McpWriteApprovalList from '@/views/mcp-hub/McpWriteApprovalList.vue'
 import WorkflowApprovalList from './components/WorkflowApprovalList.vue'
-import { useWorkflowApprovalCount } from '@/composables/useWorkflowApprovalCount'
+import { refreshWorkflowApprovalCount, useWorkflowApprovalCount } from '@/composables/useWorkflowApprovalCount'
 import { useMobileShell } from '@/utils/mobileShell'
 
 const isMobile = useMobileShell()
@@ -594,6 +603,10 @@ const isAutomation = computed(() => reviewed.value?.action === 'AUTOMATION_CHANG
 const automationOperationLabel = computed(() => ({ CREATE: '新建', UPDATE: '修改', RESUME: '恢复', ARCHIVE: '归档' } as Record<string, string>)[String(reviewed.value?.arguments?.operation)] ?? '')
 const automationBefore = computed(() => isAutomation.value ? reviewed.value?.arguments?.before as Record<string, unknown> | null : null)
 const automationAfter = computed(() => isAutomation.value ? reviewed.value?.arguments?.after as Record<string, unknown> | null : null)
+const automationRequiresEmployee = computed(() => {
+  const policy = automationAfter.value?.executionPolicy as { requireEmployee?: boolean } | undefined
+  return policy?.requireEmployee ?? automationBefore.value?.requireEmployee ?? false
+})
 const isMcpPublication = computed(() => reviewed.value?.action === 'MCP_PUBLICATION_CHANGE')
 const mcpOperationLabel = computed(() => ({ PUBLISH: '发布', SUSPEND: '暂停', RESUME: '恢复', ARCHIVE: '归档', ROLLBACK: '回滚', EMPLOYEE_ACCESS: '员工接入修改', CLIENT_UPDATE: '客户端修改', CLIENT_REVOKE: '客户端吊销' } as Record<string, string>)[String(reviewed.value?.arguments?.operation)] ?? '')
 const mcpPublication = computed(() => isMcpPublication.value ? reviewed.value?.arguments?.publication as Record<string, unknown> | undefined : undefined)
@@ -1064,6 +1077,7 @@ async function decideApproval(approve: boolean) {
     if (generation !== reviewGeneration || owner !== ownerId.value) return
     reviewOpen.value = false
     ElMessage.success(approve ? '已批准，等待 AI 执行。' : '已拒绝该操作。')
+    void refreshWorkflowApprovalCount()
     await loadApprovals()
   } catch {
     if (generation === reviewGeneration && owner === ownerId.value) reviewError.value = '审核提交失败，请刷新后重新核对。'

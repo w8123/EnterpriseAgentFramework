@@ -9,10 +9,14 @@ package com.enterprise.ai.control.identity;
  */
 public final class PlatformPermissions {
 
+    public static final String AGENT_DELETE = "agent:delete";
+    public static final String WORKFLOW_DELETE = "workflow:delete";
+    public static final String WORKFLOW_ROLLBACK = "workflow:rollback";
     public static final String ALL = "*";
     /** Projects and their business capabilities (Java methods, HTTP APIs, change review). */
     public static final String PLATFORM_READ = "platform:read";
     public static final String PLATFORM_WRITE = "platform:write";
+    public static final String PROJECT_MEMBER_MANAGE = "project:member:manage";
     public static final String PLATFORM_ADMIN = "platform:admin";
     public static final String CAPABILITY_INVOKE = "capability:invoke";
 

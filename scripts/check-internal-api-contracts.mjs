@@ -15,7 +15,8 @@ const serviceRoots = [
   'reachai-runtime-service/src/main/java',
   'reachai-capability-service/src/main/java',
   'reachai-knowledge-service/src/main/java',
-  'reachai-model-service/src/main/java'
+  'reachai-model-service/src/main/java',
+  'reachai-document-service/src/main/java'
 ]
 
 const frontendRoots = [
@@ -96,6 +97,9 @@ function stripJavaComments(source) {
 }
 
 function ownerForInternalPath(internalPath) {
+  if (internalPath === '/internal/document' || internalPath.startsWith('/internal/document/')) {
+    return 'reachai-document-service'
+  }
   if (internalPath === '/internal/runtime' || internalPath.startsWith('/internal/runtime/')) {
     return 'reachai-runtime-service'
   }

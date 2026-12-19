@@ -306,7 +306,67 @@ export interface AiUsageApprovalCounts {
   expired: number
 }
 
+export interface AiUsageOutcomes {
+  completed: number
+  failed: number
+  timedOut: number
+  cancelled: number
+  suspended: number
+  running: number
+}
+
+export interface AiUsageDay {
+  day: string
+  people: number
+  runs: number
+  calls: number
+  chatFailures: number
+  callFailures: number
+}
+
+export interface AiUsageSystem extends Omit<AiUsageDay, 'day'> {
+  projectCode: string | null
+  name: string
+  assistantCalls: number
+  assistantFailed: number
+  approvals: AiUsageApprovalCounts
+}
+
+export type EvidenceKind = 'CHAT' | 'CALL' | 'ASSISTANT' | 'APPROVAL'
+export interface EvidenceSelection {
+  kind: EvidenceKind
+  title: string
+  failures?: boolean
+  tool?: string
+  projectCode?: string
+  unassigned?: boolean
+  connectionId?: number
+  businessUserId?: number
+  tenantId?: string
+  appId?: string
+  userId?: string
+  globalId?: string
+}
+
+export interface UsageEvidencePage {
+  rows: {
+    id?: number
+    at: string
+    projectCode?: string
+    account?: string
+    label?: string
+    status: string
+    errorCode?: string
+    traceId?: string
+  }[]
+  hasMore: boolean
+  offset: number
+}
+
 export interface AiUsageOperation {
+  assistantCalls: number
+  assistantFailed: number
+  approvals: AiUsageApprovalCounts
   projectCode: string
   systemName: string
   toolName: string
@@ -319,6 +379,11 @@ export interface AiUsageOperation {
 }
 
 export interface AiUsagePerson {
+  assistantCalls: number
+  assistantFailed: number
+  activeDays: number
+  outcomes: AiUsageOutcomes
+  chatAccounts: { tenantId: string; appId: string; externalUserId: string; globalUserId?: string; projectCode: string }[]
   key: string
   name: string
   businessUserId: number | null
@@ -358,6 +423,7 @@ export interface AiUsageSkill {
 
 /** 费用里的一行：一个人 / 系统 / 入口 / 模型 / 一天的合计。cost 为空表示用到的模型都还没填价格。 */
 export interface AiCostLine {
+  amounts?: Record<string, number>
   key: string
   name: string
   calls: number
@@ -370,6 +436,8 @@ export interface AiCostLine {
 }
 
 export interface AiCostReport {
+  unpricedTokens: number
+  systemCodes: string[]
   days: number
   projectCode: string | null
   currency: 'CNY' | 'USD' | 'MIXED'
@@ -385,6 +453,16 @@ export interface AiCostReport {
 }
 
 export interface AiUsageReport {
+  asOf: number
+  peopleTotal: number
+  operationsTotal: number
+  trend: AiUsageDay[]
+  systemUsage: AiUsageSystem[]
+  outcomes: AiUsageOutcomes
+  unlinkedAccounts: number
+  unattributedCalls: number
+  assistantCalls: number
+  assistantFailed: number
   days: number
   since: string
   projectCode: string | null

@@ -67,7 +67,7 @@ class RuntimeSessionMemoryServiceTest {
         var service = service(store, mapper);
         var firstAgent = agent("agent-a");
         var secondAgent = new RuntimeAgentView("agent-a", 8L, "other", "a", "a", null,
-                "PROJECT", null, true, null, null, null, null, "AGENTSCOPE", 0, null, null);
+                "PROJECT", null, true, null, null, null, null, "AGENTSCOPE", 0, null, null, null, null, null, null, null);
         var first = WorkflowExecutionIdentity.fromEmbedSession("tenant-a", 7L, "p", "1");
         var second = WorkflowExecutionIdentity.fromEmbedSession("tenant-a", 8L, "other", "1");
         var a = service.resolve(firstAgent, "session-1", first);
@@ -520,6 +520,6 @@ class RuntimeSessionMemoryServiceTest {
 
     private static RuntimeAgentView agent(String id) {
         return new RuntimeAgentView(id, 7L, "p", id, id, null, "PROJECT", null, true,
-                null, null, null, null, "AGENTSCOPE", 0, null, null);
+                null, null, null, null, "AGENTSCOPE", 0, null, null, null, null, null, null, null);
     }
 }

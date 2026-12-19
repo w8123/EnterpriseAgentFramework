@@ -61,6 +61,7 @@ public class OpenAiCompatibleRuntimeClient {
     /** finish_reason 之后等待流末 usage 块 / [DONE] 的上限，超时即关闭连接按正常结束处理。 */
     private static final Duration USAGE_TAIL_GRACE = Duration.ofMillis(1500);
     private static final int MODEL_LIST_MAX_BYTES = 4 * 1024 * 1024;
+    private static final int TONGYI_EMBEDDING_V4_BATCH_SIZE = 10;
 
     private final ObjectMapper objectMapper;
     private final DnsLookup dnsLookup;
@@ -411,6 +412,36 @@ public class OpenAiCompatibleRuntimeClient {
     }
 
     public EmbeddingResponse embed(ModelInstanceRuntime runtime, List<String> texts) {
+        if (!"tongyi".equalsIgnoreCase(runtime.getProvider())
+                || !"text-embedding-v4".equalsIgnoreCase(runtime.getModelName())
+                || texts == null || texts.size() <= TONGYI_EMBEDDING_V4_BATCH_SIZE) {
+            return embedBatch(runtime, texts);
+        }
+
+        // 百炼限制每次最多 10 条。逐批校验后按原文顺序合并，避免后续段落和向量错位。
+        List<List<Float>> vectors = new ArrayList<>(texts.size());
+        int dimension = 0;
+        for (int start = 0; start < texts.size(); start += TONGYI_EMBEDDING_V4_BATCH_SIZE) {
+            int end = Math.min(start + TONGYI_EMBEDDING_V4_BATCH_SIZE, texts.size());
+            EmbeddingResponse batch = embedBatch(runtime, texts.subList(start, end));
+            if (batch.getEmbeddings().size() != end - start) {
+                throw new BizException(502, "向量模型返回的向量数量与输入段落数不一致");
+            }
+            if (start == 0) {
+                dimension = batch.getDimension();
+            }
+            for (List<Float> vector : batch.getEmbeddings()) {
+                if (dimension == 0 || vector.size() != dimension) {
+                    throw new BizException(502, "向量模型返回的向量为空或维度不一致");
+                }
+                vectors.add(vector);
+            }
+        }
+        return EmbeddingResponse.builder().provider(runtime.getProvider()).model(runtime.getModelName())
+                .dimension(dimension).embeddings(vectors).build();
+    }
+
+    private EmbeddingResponse embedBatch(ModelInstanceRuntime runtime, List<String> texts) {
         ObjectNode body = buildEmbeddingBody(runtime, texts);
         HttpRequest httpRequest = requestBuilder(runtime, resolvePath(runtime, "embeddingPath", ModelApiUrl.DEFAULT_EMBEDDING_PATH))
                 .POST(HttpRequest.BodyPublishers.ofString(toJson(body), StandardCharsets.UTF_8))

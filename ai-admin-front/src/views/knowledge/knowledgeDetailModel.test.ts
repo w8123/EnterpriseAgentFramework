@@ -44,7 +44,7 @@ describe('knowledge detail model', () => {
     expect(scopeLabel('WORKSPACE', null)).toBe('工作区共享')
     expect(scopeLabel('PROJECT', 'orders')).toBe('项目 · orders')
     expect(scopeLabel('SHARED', null)).toBe('全局共享')
-    expect(knowledgeScopeHint('WORKSPACE', null)).toContain('查到的就是下面这些段落')
+    expect(knowledgeScopeHint('WORKSPACE', null)).toContain('工作流参数')
     expect(knowledgeScopeHint('PROJECT', 'orders')).toContain('orders')
   })
 })

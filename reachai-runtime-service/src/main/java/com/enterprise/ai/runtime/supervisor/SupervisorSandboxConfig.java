@@ -8,15 +8,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * Parsed top-level {@code sandbox} policy from Agent {@code configJson}.
- *
- * <p>When {@code present} is {@code false} (legacy Agent configuration without a {@code sandbox}
- * block), reviewed Skill script execution preserves existing behavior while dynamic Agent code
- * execution remains disabled.</p>
- */
+/** Only an explicit sandbox opt-in can authorize an Agent to execute code. */
 record SupervisorSandboxConfig(
-        boolean present,
         boolean enabled,
         String environmentId,
         boolean python,
@@ -31,23 +24,23 @@ record SupervisorSandboxConfig(
         environmentId = environmentId == null ? "" : environmentId.trim();
     }
 
-    static SupervisorSandboxConfig legacy() {
-        return new SupervisorSandboxConfig(false, true, "", false, false, true, true, true);
+    static SupervisorSandboxConfig disabled() {
+        return new SupervisorSandboxConfig(false, "", false, false, false, false, false);
     }
 
     static SupervisorSandboxConfig parse(ObjectMapper mapper, String configJson) {
         if (!StringUtils.hasText(configJson)) {
-            return legacy();
+            return disabled();
         }
         try {
             ObjectMapper effective = mapper == null ? FALLBACK_MAPPER : mapper;
             JsonNode root = effective.readTree(configJson);
             if (root == null || !root.isObject() || !root.has("sandbox") || root.get("sandbox").isNull()) {
-                return legacy();
+                return disabled();
             }
             JsonNode node = root.get("sandbox");
             if (!node.isObject()) {
-                return new SupervisorSandboxConfig(true, false, "", false, false, false, false, false);
+                return disabled();
             }
             boolean enabled = bool(node, "enabled", false);
             String envId = text(node, "environmentId");
@@ -57,7 +50,6 @@ record SupervisorSandboxConfig(
             boolean writeFiles = bool(node, "writeFiles", false);
             boolean reuseFiles = bool(node, "reuseFiles", false);
             return new SupervisorSandboxConfig(
-                    true,
                     enabled,
                     envId,
                     python,
@@ -66,16 +58,16 @@ record SupervisorSandboxConfig(
                     writeFiles,
                     reuseFiles);
         } catch (Exception malformed) {
-            return new SupervisorSandboxConfig(true, false, "", false, false, false, false, false);
+            return disabled();
         }
     }
 
     boolean allowsSkillExecution() {
-        return !present || enabled;
+        return enabled;
     }
 
     boolean allowsDynamicCode() {
-        return present && enabled && (python || javascript);
+        return enabled && (python || javascript);
     }
 
     boolean allowsCodeRuntime(String runtime) {
@@ -121,11 +113,6 @@ record SupervisorSandboxConfig(
         }
         if (child.isBoolean()) {
             return child.booleanValue();
-        }
-        if (child.isTextual()) {
-            String raw = child.asText("").trim();
-            if ("true".equalsIgnoreCase(raw)) return true;
-            if ("false".equalsIgnoreCase(raw)) return false;
         }
         return fallback;
     }

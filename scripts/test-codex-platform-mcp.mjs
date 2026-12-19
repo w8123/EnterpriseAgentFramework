@@ -104,147 +104,190 @@ try {
   if (catalogOverview.isError || !Array.isArray(catalogOverview.structuredContent?.modules)) {
     throw new Error('Codex reachai_catalog overview failed')
   }
-  // Verify gateway executors AND legacy direct-call backward compatibility.
-  const result = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_platform_profile', arguments: {},
+  // Discover task operations through the registered surface. No model or real business account is used.
+  const discover = async (query, expected) => {
+    const response = await call('mcpServer/tool/call', {
+      threadId, server, tool: 'reachai_catalog', arguments: { query },
+    })
+    const page = response.structuredContent
+    if (response.isError || page?.items?.[0]?.name !== expected || page.items.length > 5
+        || !page.items.every(item => item.inputSchema?.type === 'object' && item.executor)) {
+      throw new Error(`Codex did not discover a usable contract for ${query}`)
+    }
+    return page
+  }
+  const invoke = (page, name, args) => {
+    const operation = page.items.find(item => item.name === name)
+    if (!operation || operation.required.some(field => !(field in args))) {
+      throw new Error(`Missing operation or required arguments for ${name}`)
+    }
+    return call('mcpServer/tool/call', {
+      threadId, server, tool: operation.executor,
+      arguments: { tool: operation.name, arguments: args, ...(operation.approvalStage ? { stage: operation.approvalStage } : {}) },
+    })
+  }
+  const guide = await call('mcpServer/tool/call', {
+    threadId, server, tool: 'reachai_guide', arguments: { topic: 'agent-config', includeSchemas: false },
   })
-  if (result.isError || result.structuredContent?.username !== 'fixture-user') {
-    throw new Error('Codex legacy platform profile tool did not return the expected fixture identity')
+  if (guide.isError || !guide.structuredContent?.data?.markdown?.includes('reachai_agent_save_draft')) {
+    throw new Error('Codex platform guide failed')
+  }
+  const names = [
+    'reachai_knowledge_settings_context',
+    'reachai_knowledge_settings_preview',
+    'reachai_knowledge_settings_request_save',
+    'reachai_knowledge_bases_list',
+    'reachai_knowledge_file_chunks',
+    'reachai_skill_bindable_versions',
+    'reachai_skill_file_preview',
+    'reachai_business_method_invoke_read_only',
+    'reachai_workflow_trial_read_only',
+    'reachai_workflow_trial_status',
+    'reachai_agent_config_versions',
+    'reachai_agent_workflow_freshness',
+    'reachai_agent_copy_version_to_draft',
+    'reachai_platform_approvals_list',
+    'reachai_platform_approval_status',
+    'reachai_workflow_request_publish',
+  ]
+  const schemas = await call('mcpServer/tool/call', {
+    threadId, server, tool: 'reachai_tool_schema', arguments: { names },
+  })
+  const contracts = { items: schemas.structuredContent?.tools }
+  if (schemas.isError || contracts.items?.length !== names.length ||
+      !contracts.items.every(op => op.status === 'AVAILABLE' && op.executor && op.inputSchema)) {
+    throw new Error('Codex could not discover the operation contracts')
   }
   const models = await call('mcpServer/tool/call', {
     threadId, server, tool: 'reachai_read',
     arguments: { tool: 'reachai_models_list', arguments: { projectCode: 'orders', modelType: 'LLM' } },
   })
-  const settingsContext = await call('mcpServer/tool/call', { threadId, server, tool: 'reachai_knowledge_settings_context', arguments: { kbCode: 'fixture-kb' } })
+  const settingsContext = await invoke(contracts, 'reachai_knowledge_settings_context', { kbCode: 'fixture-kb' })
   if (settingsContext.isError || settingsContext.structuredContent?.data?.revision !== 'a'.repeat(64)) throw new Error('Codex fixture Knowledge settings context failed')
   const settingsArgs = { kbCode: 'fixture-kb', baseRevision: 'a'.repeat(64), changes: { topK: 9, splitType: 'PARAGRAPH' } }
-  const settingsPreview = await call('mcpServer/tool/call', { threadId, server, tool: 'reachai_knowledge_settings_preview', arguments: settingsArgs })
+  const settingsPreview = await invoke(contracts, 'reachai_knowledge_settings_preview', settingsArgs)
   if (settingsPreview.isError || settingsPreview.structuredContent?.data?.before?.topK !== 5
     || settingsPreview.structuredContent?.data?.after?.topK !== 9) throw new Error('Codex fixture Knowledge settings preview failed')
-  const settingsApproval = await call('mcpServer/tool/call', { threadId, server, tool: 'reachai_knowledge_settings_request_save',
-    arguments: { ...settingsArgs, invocationId: '00000000-0000-0000-0000-000000000005' } })
+  const settingsApproval = await invoke(contracts, 'reachai_knowledge_settings_request_save', { ...settingsArgs, invocationId: '00000000-0000-0000-0000-000000000005' })
   if (settingsApproval.isError || settingsApproval.structuredContent?.data?.status !== 'PENDING'
     || settingsApproval.structuredContent?.data?.id !== 'fixture-settings') throw new Error('Codex fixture Knowledge settings approval failed')
-  const knowledgeBases = await call('mcpServer/tool/call', { threadId, server, tool: 'reachai_knowledge_bases_list', arguments: {} })
+  const knowledgeBases = await invoke(contracts, 'reachai_knowledge_bases_list', {})
   if (knowledgeBases.isError || knowledgeBases.structuredContent?.data?.items?.[0]?.code !== 'fixture-kb') {
     throw new Error('Codex fixture Knowledge catalog call failed')
   }
-  const fileChunks = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_knowledge_file_chunks', arguments: { fileId: 'fixture-file' },
-  })
+  const fileChunks = await invoke(contracts, 'reachai_knowledge_file_chunks', { fileId: 'fixture-file' })
   if (fileChunks.isError || fileChunks.structuredContent?.data?.items?.[0]?.content !== 'Fixture paragraph') {
     throw new Error('Codex fixture Knowledge paragraph call failed')
   }
   if (models.isError || models.structuredContent?.data?.items?.[0]?.id !== 'fixture-model') {
     throw new Error('Codex fixture model catalog call failed')
   }
-  const bindable = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_skill_bindable_versions', arguments: { agentProjectCode: 'orders' },
-  })
+  const bindable = await invoke(contracts, 'reachai_skill_bindable_versions', { agentProjectCode: 'orders' })
   if (bindable.isError || bindable.structuredContent?.data?.items?.[0]?.versionId !== 2) {
     throw new Error('Codex fixture bindable Skill catalog call failed')
   }
-  const skillFile = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_skill_file_preview', arguments: { skillId: 1, versionId: 2, path: 'SKILL.md' },
-  })
+  const skillFile = await invoke(contracts, 'reachai_skill_file_preview', { skillId: 1, versionId: 2, path: 'SKILL.md' })
   if (skillFile.isError || skillFile.structuredContent?.data?.content !== '# Fixture package') {
     throw new Error('Codex fixture Skill file preview failed')
   }
-  const draft = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_workflow_create_draft', arguments: { name: 'Fixture', keySlug: 'fixture-draft' },
+  const workflowOps = await discover('新建工作流', 'reachai_workflow_create_draft')
+  const draft = await invoke(workflowOps, 'reachai_workflow_create_draft', {
+    name: 'Fixture', keySlug: 'fixture-draft', projectCode: 'orders',
   })
   if (draft.isError || draft.structuredContent?.data?.id !== 'fixture-draft') {
     throw new Error('Codex fixture draft tool call failed')
   }
-  const trial = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_business_method_invoke_read_only', arguments: {
-      qualifiedName: 'fixture.lookup', invocationId: '00000000-0000-0000-0000-000000000001',
-      expectedContractHash: 'a'.repeat(64), expectedExecutionRevision: 'b'.repeat(64), input: { id: 'fixture' },
-    },
+  const trial = await invoke(contracts, 'reachai_business_method_invoke_read_only', {
+    qualifiedName: 'fixture.lookup', invocationId: '00000000-0000-0000-0000-000000000001',
+    expectedContractHash: 'a'.repeat(64), expectedExecutionRevision: 'b'.repeat(64), input: { id: 'fixture' },
   })
   if (trial.isError || trial.structuredContent?.data?.status !== 'SUCCEEDED') {
     throw new Error('Codex fixture business trial tool call failed')
   }
   const workflowTrialId = '00000000-0000-0000-0000-000000000002'
-  const workflowTrial = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_workflow_trial_read_only', arguments: {
-      workflowId: 'fixture-draft', trialId: workflowTrialId, expectedRevision: 'a'.repeat(64), inputParams: {},
-    },
+  const workflowTrial = await invoke(contracts, 'reachai_workflow_trial_read_only', {
+    workflowId: 'fixture-draft', trialId: workflowTrialId, expectedRevision: 'a'.repeat(64), inputParams: {},
   })
   if (workflowTrial.isError || workflowTrial.structuredContent?.data?.success !== true) {
     throw new Error('Codex fixture Workflow trial call failed')
   }
-  const workflowStatus = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_workflow_trial_status', arguments: { workflowId: 'fixture-draft', trialId: workflowTrialId },
-  })
+  const workflowStatus = await invoke(contracts, 'reachai_workflow_trial_status', { workflowId: 'fixture-draft', trialId: workflowTrialId })
   if (workflowStatus.isError || workflowStatus.structuredContent?.data?.status !== 'SUCCEEDED') {
     throw new Error('Codex fixture Workflow trial status call failed')
   }
+  // Measure a fresh task including identity and discovery, apart from the other scenarios.
+  const beforeDraft = nextId
   const agentId = '1234567890abcdef1234567890abcdef'
-  const agent = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_agent_create', arguments: { agentId, name: 'Fixture Agent', keySlug: 'fixture-agent' },
+  const start = await call('mcpServer/tool/call', {
+    threadId, server, tool: 'reachai_context', arguments: { task: '新建智能体，只保存草稿，不发布' },
+  })
+  const agentOps = start.structuredContent?.task
+  if (start.isError || start.structuredContent.username !== 'fixture-user' || !agentOps?.guide?.includes('reachai_agents_list')
+      || agentOps.items.length !== 4 || agentOps.items.some(item => item.approvalStage)
+      || agentOps.items.find(item => item.name === 'reachai_agent_create')?.writeEffect !== 'IMMEDIATE'
+      || agentOps.items.find(item => item.name === 'reachai_agent_save_draft')?.writeEffect !== 'DRAFT') {
+    throw new Error('Incomplete task context or unexpected publication action')
+  }
+  const changes = agentOps.items.find(item => item.name === 'reachai_agent_save_draft')?.inputSchema?.properties.changes
+  if (changes?.properties?.systemPrompt?.type !== 'string' || changes.properties.tools?.type !== 'array'
+      || changes.additionalProperties !== false || !changes.description.includes('整组替换')) {
+    throw new Error('Codex did not receive editable Agent fields and replacement semantics')
+  }
+  const existingAgents = await invoke(agentOps, 'reachai_agents_list', { projectCode: 'orders' })
+  if (existingAgents.isError || !Array.isArray(existingAgents.structuredContent?.data)
+      || existingAgents.structuredContent.data.length) throw new Error('Codex fixture Agent duplicate check failed')
+  const agent = await invoke(agentOps, 'reachai_agent_create', {
+    agentId, name: 'Fixture Agent', keySlug: 'fixture-agent', projectCode: 'orders',
   })
   if (agent.isError || agent.structuredContent?.data?.id !== agentId) {
     throw new Error('Codex fixture Agent creation tool call failed')
   }
-  const versions = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_agent_config_versions', arguments: { agentId },
-  })
-  if (versions.isError || versions.structuredContent?.data?.[0]?.status !== 'DRAFT') {
-    throw new Error('Codex fixture Agent configuration read failed')
-  }
-  const freshness = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_agent_workflow_freshness', arguments: { agentId },
-  })
-  if (freshness.isError || freshness.structuredContent?.data?.staleCount !== 1) {
-    throw new Error('Codex fixture Agent Workflow freshness call failed')
-  }
-  const context = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_agent_draft_context', arguments: { agentId },
-  })
+  const context = await invoke(agentOps, 'reachai_agent_draft_context', { agentId })
   if (context.isError || context.structuredContent?.data?.revision !== 'c'.repeat(64)) {
     throw new Error('Codex fixture Agent draft context call failed')
   }
-  const saved = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_agent_save_draft', arguments: {
-      agentId, baseRevision: context.structuredContent.data.revision, changes: { systemPrompt: '协作配置' },
-    },
+  const saved = await invoke(agentOps, 'reachai_agent_save_draft', {
+    agentId, baseRevision: context.structuredContent.data.revision, changes: { systemPrompt: '协作配置' },
   })
   if (saved.isError || saved.structuredContent?.data?.base?.systemPrompt !== '协作配置') {
     throw new Error('Codex fixture Agent draft save call failed')
   }
-  const copied = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_agent_copy_version_to_draft', arguments: {
-      agentId, configVersionId: 4, baseRevision: saved.structuredContent.data.revision,
-    },
+  const results = [start, existingAgents, agent, context, saved].map(r => r.structuredContent)
+  const bytes = results.reduce((sum, value) => sum + Buffer.byteLength(JSON.stringify(value)), 0)
+  process.stdout.write(`Agent draft fixture: ${nextId - beforeDraft} calls, ${bytes} structured response bytes\n`)
+  const versions = await invoke(contracts, 'reachai_agent_config_versions', { agentId })
+  if (versions.isError || versions.structuredContent?.data?.[0]?.status !== 'DRAFT') {
+    throw new Error('Codex fixture Agent configuration read failed')
+  }
+  const freshness = await invoke(contracts, 'reachai_agent_workflow_freshness', { agentId })
+  if (freshness.isError || freshness.structuredContent?.data?.staleCount !== 1) {
+    throw new Error('Codex fixture Agent Workflow freshness call failed')
+  }
+  const copied = await invoke(contracts, 'reachai_agent_copy_version_to_draft', {
+    agentId, configVersionId: 4, baseRevision: saved.structuredContent.data.revision,
   })
   if (copied.isError || copied.structuredContent?.data?.base?.status !== 'DRAFT') {
     throw new Error('Codex fixture Agent version copy call failed')
   }
-  const publication = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_agent_request_publish', arguments: {
-      agentId, configVersionId: 4, baseRevision: copied.structuredContent.data.revision,
-      invocationId: '00000000-0000-0000-0000-000000000003',
-    },
+  const releaseOps = await discover('发布智能体', 'reachai_agent_request_publish')
+  const publication = await invoke(releaseOps, 'reachai_agent_request_publish', {
+    agentId, configVersionId: 4, baseRevision: copied.structuredContent.data.revision,
+    invocationId: '00000000-0000-0000-0000-000000000003',
   })
   if (publication.isError || publication.structuredContent?.data?.status !== 'PENDING') {
     throw new Error('Codex fixture Agent publication request failed')
   }
-  const recovered = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_platform_approvals_list', arguments: { invocationId: '00000000-0000-0000-0000-000000000003' },
-  })
+  const recovered = await invoke(contracts, 'reachai_platform_approvals_list', { invocationId: '00000000-0000-0000-0000-000000000003' })
   if (recovered.isError || recovered.structuredContent?.data?.[0]?.id !== publication.structuredContent.data.id) {
     throw new Error('Codex fixture approval recovery failed')
   }
-  const approval = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_platform_approval_status', arguments: { approvalId: publication.structuredContent.data.id },
-  })
-  if (approval.isError || approval.structuredContent?.data?.status !== 'PENDING') {
+  const approval = await invoke(contracts, 'reachai_platform_approval_status', { approvalId: publication.structuredContent.data.id })
+  if (approval.isError || approval.structuredContent?.data?.status !== 'PENDING' || approval.structuredContent.approvedTool) {
     throw new Error('Codex fixture Agent publication approval status failed')
   }
-  const workflowPublication = await call('mcpServer/tool/call', {
-    threadId, server, tool: 'reachai_workflow_request_publish', arguments: { workflowId: 'fixture-draft',
-      baseRevision: '2026-10-29T10:00:00', version: 'v1', invocationId: '00000000-0000-0000-0000-000000000004' },
+  const workflowPublication = await invoke(contracts, 'reachai_workflow_request_publish', {
+    workflowId: 'fixture-draft', baseRevision: '2026-10-29T10:00:00', version: 'v1',
+    invocationId: '00000000-0000-0000-0000-000000000004',
   })
   if (workflowPublication.isError || workflowPublication.structuredContent?.data?.status !== 'PENDING') {
     throw new Error('Codex fixture Workflow publication request failed')

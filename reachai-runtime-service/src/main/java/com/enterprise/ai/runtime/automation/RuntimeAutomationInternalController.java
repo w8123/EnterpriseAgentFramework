@@ -41,6 +41,38 @@ public class RuntimeAutomationInternalController {
         return service.list(tenantId, projectCode, status, keyword, limit, requireActor(request));
     }
 
+    @GetMapping("/internal/runtime/automations/page")
+    public RuntimeAutomationViews.Page<AutomationSummaryView> page(HttpServletRequest request,
+            @RequestParam(required = false) String projectCode, @RequestParam(required = false) String status,
+            @RequestParam(required = false) String keyword, @RequestParam(required = false) String targetType,
+            @RequestParam(required = false) String targetId, @RequestParam(defaultValue = "false") boolean attention,
+            @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int size) {
+        return service.page(projectCode, status, keyword, targetType, targetId, attention, page, size, requireActor(request));
+    }
+
+    @GetMapping("/internal/runtime/automations/{automationKey}/scope")
+    public Object scope(HttpServletRequest request, @PathVariable String automationKey) {
+        return service.scope(automationKey, requireActor(request));
+    }
+
+    @PostMapping("/internal/runtime/automations/preview")
+    public RuntimeAutomationViews.Preview preview(HttpServletRequest request, @RequestBody UpsertCommand command) {
+        return service.preview(command.projectCode(), command.projectId(), command.target(), command.schedule(), requireActor(request));
+    }
+
+    @GetMapping("/internal/runtime/automations/{automationKey}/occurrences/page")
+    public RuntimeAutomationViews.Page<OccurrenceView> historyPage(HttpServletRequest request,
+            @PathVariable String automationKey, @RequestParam(required = false) String status,
+            @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "20") int size) {
+        return service.historyPage(automationKey, status, page, size, requireActor(request));
+    }
+
+    @PostMapping("/internal/runtime/automations/{automationKey}/occurrences/{occurrenceId}:review")
+    public OccurrenceView review(HttpServletRequest request, @PathVariable String automationKey,
+            @PathVariable Long occurrenceId, @RequestBody RuntimeAutomationViews.ReviewCommand command) {
+        return service.review(automationKey, occurrenceId, command.note(), requireActor(request));
+    }
+
     @GetMapping("/internal/runtime/automations/readiness")
     public ReadinessView readiness(HttpServletRequest request) {
         requireActor(request);
@@ -94,8 +126,8 @@ public class RuntimeAutomationInternalController {
     @PostMapping("/internal/runtime/automations/{automationKey}:run")
     public ResponseEntity<OccurrenceView> runNow(
             HttpServletRequest request,
-            @PathVariable String automationKey) {
-        return ResponseEntity.accepted().body(service.runNow(automationKey, requireActor(request)));
+            @PathVariable String automationKey, @RequestBody RuntimeAutomationViews.RunCommand command) {
+        return ResponseEntity.accepted().body(service.runNow(automationKey, command, requireActor(request)));
     }
 
     @PostMapping("/internal/runtime/automations/{automationKey}:rotate-webhook-secret")

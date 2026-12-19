@@ -6,6 +6,8 @@ import type {
   ActivitySetting,
   AiCostReport,
   AiUsageReport,
+  EvidenceSelection,
+  UsageEvidencePage,
   McpWriteApproval,
   McpWriteApprovalPage,
   McpCallLogEntry,
@@ -174,11 +176,36 @@ export function revokeMcpEmployeeConnection(id: number) {
 // ===== AI 使用情况 =====
 
 /** 管理人员看员工的 AI 使用情况：按人、按 AI 工具、办了哪些事、写操作审批。 */
-export function getAiUsageReport(params?: { days?: number; projectCode?: string }, signal?: AbortSignal) {
-  return controlRequest.get<AiUsageReport>(`${ROOT}/usage`, { params, signal, errorFeedback: 'local' })
+export interface UsageQuery {
+  days: number
+  projectCode?: string
+  asOf?: number
+  view: string
+  keyword?: string
+  sort?: string
+  channel?: string
+  page?: number
+  size?: number
 }
 
-export function getAiCostReport(params?: { days?: number; projectCode?: string }, signal?: AbortSignal) {
+export function getUsageEvidence(
+  params: Omit<EvidenceSelection, 'title'> & { days: number; asOf: number; offset: number },
+  signal: AbortSignal,
+) {
+  return controlRequest.get<UsageEvidencePage>(`${ROOT}/usage/evidence`, { params, signal, errorFeedback: 'local' })
+}
+
+export function getAiUsageRange(params: { days: number; projectCode?: string }, signal: AbortSignal) {
+  return controlRequest.get<Pick<AiUsageReport, 'asOf' | 'systems'>>(`${ROOT}/usage/range`, {
+    params, signal, errorFeedback: 'local',
+  })
+}
+
+export function getAiUsageReport(params: UsageQuery, signal?: AbortSignal) {
+  return controlRequest.get<AiUsageReport>(`${ROOT}/usage/query`, { params, signal, errorFeedback: 'local' })
+}
+
+export function getAiCostReport(params?: { days?: number; projectCode?: string; asOf?: number }, signal?: AbortSignal) {
   return controlRequest.get<AiCostReport>(`${ROOT}/usage/cost`, { params, signal, errorFeedback: 'local' })
 }
 
@@ -191,13 +218,20 @@ export interface AiDecisionRouteRow {
   totalTokens: number
 }
 
-export function getAiDecisionRoutes(params: { days?: number; projectCode?: string }, signal?: AbortSignal) {
+export function getAiDecisionRoutes(params: { days?: number; projectCode?: string; asOf?: number }, signal?: AbortSignal) {
   return controlRequest.get<AiDecisionRouteRow[]>(`${ROOT}/usage/routes`, { params, signal, errorFeedback: 'local' })
 }
 
 /** 主动感知：员工在业务系统里的操作、搜索和失败。 */
 export function getActivityReport(params: { days?: number; projectCode?: string }, signal?: AbortSignal) {
   return controlRequest.get<ActivityReport>(`${ROOT}/usage/activity`, { params, signal, errorFeedback: 'local' })
+}
+
+export function getActivitySetting(projectCode: string) {
+  return controlRequest.get<ActivitySetting>(`${ROOT}/usage/activity/settings`, {
+    params: { projectCode },
+    errorFeedback: 'local',
+  })
 }
 
 export function updateActivitySetting(projectCode: string, data: Partial<ActivitySetting>) {
@@ -241,7 +275,7 @@ export function deleteActivityInsight(projectCode: string, id: number) {
 }
 
 /** 审计记录 CSV；文件名和行数在响应头里。 */
-export async function downloadAiAuditExport(params: { days?: number; projectCode?: string }) {
+export async function downloadAiAuditExport(params: { days?: number; projectCode?: string; asOf?: number }) {
   const response = await controlRequest.get(`${ROOT}/usage/audit-export`, {
     params,
     responseType: 'blob',
@@ -255,6 +289,7 @@ export async function downloadAiAuditExport(params: { days?: number; projectCode
     fileName: encoded ? decodeURIComponent(encoded) : 'ai-audit.csv',
     rows: Number(headers['x-audit-rows'] ?? 0),
     truncated: headers['x-audit-truncated'] === 'true',
+    notices: decodeURIComponent((headers['x-audit-notices'] || '').replace(/\+/g, ' ')),
   }
 }
 

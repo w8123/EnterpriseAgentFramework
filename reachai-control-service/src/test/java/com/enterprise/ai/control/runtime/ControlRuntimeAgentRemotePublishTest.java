@@ -32,7 +32,7 @@ class ControlRuntimeAgentRemotePublishTest {
 
         assertEquals(200, fixture.publish().getStatusCode().value());
         verifyNoInteractions(fixture.assembler);
-        verify(fixture.gateway).publish(eq("agent-1"), eq(7L), eq("orders"), eq(AgentDraftPublishTestAccess.REVISION), eq(31L), org.mockito.ArgumentMatchers.any());
+        verify(fixture.gateway).publishApproved(eq("agent-1"), eq(7L), eq("orders"), eq(AgentDraftPublishTestAccess.REVISION), eq(31L), eq(Map.of()), org.mockito.ArgumentMatchers.any());
     }
 
     @Test
@@ -76,7 +76,7 @@ class ControlRuntimeAgentRemotePublishTest {
 
         assertEquals(200, fixture.publish().getStatusCode().value());
         verify(fixture.assembler).assemble(fixture.request, fixture.config, "agent-1");
-        verify(fixture.gateway).publish(eq("agent-1"), eq(7L), eq("orders"), eq(AgentDraftPublishTestAccess.REVISION), eq(31L), org.mockito.ArgumentMatchers.any());
+        verify(fixture.gateway).publishApproved(eq("agent-1"), eq(7L), eq("orders"), eq(AgentDraftPublishTestAccess.REVISION), eq(31L), eq(Map.of()), org.mockito.ArgumentMatchers.any());
     }
 
     private static final class Fixture {
@@ -89,23 +89,20 @@ class ControlRuntimeAgentRemotePublishTest {
 
         Fixture(Object remoteAgents) {
             config.put("id", 31L);
+        config.put("agentId", "agent-1");
             config.put("status", "DRAFT");
             config.put("remoteAgents", remoteAgents);
             controller.setA2aRemoteBindingSnapshotAssembler(assembler);
             gateway = AgentDraftPublishTestAccess.configure(controller, runtime, "orders");
-            when(runtime.listAgentConfigVersions("agent-1"))
-                    .thenReturn(ResponseEntity.ok(List.of(config)));
-            when(runtime.publishAgentConfigVersion("agent-1", 31L, Map.of()))
-                    .thenReturn(ResponseEntity.ok(Map.of("id", 31L, "status", "ACTIVE")));
+            when(runtime.agentVersion("agent-1", 31L)).thenReturn(ResponseEntity.ok(config));
         }
 
         ResponseEntity<Object> publish() {
-            return controller.publishAgentDraftIfUnchanged(request, "agent-1", 31L, Map.of("baseRevision", AgentDraftPublishTestAccess.REVISION));
+            return controller.publishAgentDraftIfUnchanged(request, "agent-1", 31L, Map.of("baseRevision", AgentDraftPublishTestAccess.REVISION, "workflowVersions", Map.of()));
         }
 
         void verifyNotPublished() {
             org.mockito.Mockito.verifyNoInteractions(gateway);
-            verify(runtime, never()).publishAgentConfigVersion(eq("agent-1"), eq(31L), anyMap());
         }
     }
 }

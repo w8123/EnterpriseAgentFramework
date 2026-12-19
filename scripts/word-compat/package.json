@@ -1,0 +1,19 @@
+{
+  "name": "reachai-word-compat",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.3.0"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test *.test.mjs",
+    "probe": "node probe.mjs"
+  },
+  "dependencies": {
+    "@docx-editor.dev/core": "2.45.1",
+    "@docx-editor.dev/i18n": "2.45.1",
+    "esbuild": "0.25.12",
+    "playwright": "1.62.1"
+  }
+}

@@ -110,7 +110,11 @@ public class RuntimeAutomationUtcPersistenceTest {
             assertEquals(0, commands.claim(401L, "clock", "early", now.plusMinutes(2)));
             database.jdbc().update("UPDATE runtime_automation_occurrence SET status='RUNNING',leased_until=?,attempt_count=0,max_attempts=2 WHERE id=301", now.minusMinutes(1));
             database.jdbc().update("UPDATE runtime_automation_engine_command SET status='PROCESSING',leased_until=? WHERE id=401", now.minusMinutes(1));
-            assertEquals(301L, occurrences.findLeaseCandidateId(), "Expired UTC work must be reclaimable");
+            assertNull(occurrences.findLeaseCandidateId(), "An expired RUNNING lease must go through recovery");
+            assertEquals(true, occurrences.findRecoveryCandidateIds().contains(301L));
+            assertEquals(0, occurrences.claim(301L, "worker", "unsafe", now.plusMinutes(10)));
+            database.jdbc().update("UPDATE runtime_automation_occurrence SET status='LEASED' WHERE id=301");
+            assertEquals(301L, occurrences.findLeaseCandidateId());
             assertEquals(401L, commands.findCandidateId(), "Expired UTC commands must be reclaimable");
             assertEquals(1, occurrences.claim(301L, "worker", "reclaimed", now.plusMinutes(10)));
             assertEquals(1, commands.claim(401L, "clock", "reclaimed", now.plusMinutes(2)));

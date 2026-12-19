@@ -95,7 +95,8 @@ class InternalServiceAuthFilterTest {
                     InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "orders", "42"), platform, new MockFilterChain());
             assertEquals(401, platform.getStatus());
             var wrongDomain = new MockHttpServletResponse();
-            filter.doFilter(signedRequest(secret, "/internal/runtime/agent-config-drafts/" + action, body, "wrong-" + action, "POST",
+            String platformAction = action.equals("publish") ? "publish-approved" : action;
+            filter.doFilter(signedRequest(secret, "/internal/runtime/agent-config-drafts/" + platformAction, body, "wrong-" + action, "POST",
                     InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL, "orders", actor), wrongDomain, new MockFilterChain());
             assertEquals(401, wrongDomain.getStatus());
         }
@@ -115,7 +116,6 @@ class InternalServiceAuthFilterTest {
                 "/internal/runtime/agent-config-drafts/versions",
                 "/internal/runtime/agent-config-drafts/save",
                 "/internal/runtime/agent-config-drafts/copy",
-                "/internal/runtime/agent-config-drafts/publish",
                 "/internal/runtime/agent-config-drafts/publication-context",
                 "/internal/runtime/agent-config-drafts/publish-approved",
                 "/internal/runtime/workflow-releases/context",

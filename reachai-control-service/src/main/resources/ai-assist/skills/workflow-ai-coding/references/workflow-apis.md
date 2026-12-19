@@ -131,7 +131,7 @@ Use `PUT /api/workflows/{workflowId}/ai-coding/resource-bindings` only before th
 - `workflow`: metadata including `defaultModelInstanceId`, `updatedAt`
 - `graphSpec`, `canvas`
 - `validation`: current release validation errors/warnings
-- `nodeTypes`: supported node descriptors
+- `nodeTypes` lists type metadata. Check capability and channel restrictions as described in `graphspec.md`.
 - `availableModels`: ACTIVE LLM instances; this catalog does not prove provider credentials are currently valid
   - fields: `id`, `name`, `provider`, `modelName`, `modelType`, `status`
 - `availableTools`: project-scoped tools/capabilities

@@ -34,7 +34,7 @@ class KnowledgeRetrievalWiringTest {
         base.setVectorCollectionName("orders");
         base.setStatus(1);
         when(bases.selectList(any())).thenReturn(List.of(base));
-        when(chunks.selectList(any())).thenReturn(List.of(chunk(1L, "f1", "订单一"),
+        when(chunks.keywordCandidates(any(), any(), any(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of(chunk(1L, "f1", "订单一"),
                 chunk(2L, "f1", "订单二"), chunk(3L, "f2", "订单三")));
         new ApplicationContextRunner()
                 .withUserConfiguration(KnowledgeBaseLookup.class, DefaultKnowledgeRetrievalEngine.class,

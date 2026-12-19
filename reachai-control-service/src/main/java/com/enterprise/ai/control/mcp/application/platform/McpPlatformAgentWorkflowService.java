@@ -74,7 +74,7 @@ public class McpPlatformAgentWorkflowService {
         ResponseEntity<?> response;
         try {
             response = operation == Operation.PUBLISH_LATEST
-                    ? agents.publishLatest(actor.session(), agentId, activeConfigVersionId)
+                    ? agents.publishLatest(actor.session(), agentId, activeConfigVersionId, reviewedUpdates(frozen))
                     : agents.knowledgeQa(actor.session(), agentId, true, (String) frozen.get("knowledgeBaseCode"),
                             (String) frozen.get("knowledgeBaseName"), (String) frozen.get("modelInstanceId"));
         } catch (ResponseStatusException definite) {
@@ -91,6 +91,18 @@ public class McpPlatformAgentWorkflowService {
         if (response == null || !response.getStatusCode().is2xxSuccessful()) return unknown(actor, approvalId);
         approvals.finish(actor, approvalId, "SUCCEEDED", null);
         return response;
+    }
+
+    private static Map<String, Long> reviewedUpdates(Map<String, Object> frozen) {
+        Map<String, Long> pins = new LinkedHashMap<>();
+        if (frozen.get("workflows") instanceof java.util.Collection<?> tools) {
+            for (Object tool : tools) {
+                if (tool instanceof Map<?, ?> row && Boolean.TRUE.equals(row.get("stale"))
+                        && row.get("workflowId") instanceof String id
+                        && row.get("latestWorkflowVersionId") instanceof Number version) pins.put(id, version.longValue());
+            }
+        }
+        return pins;
     }
 
     private Map<String, Object> snapshot(ConnectionIdentity actor, Operation operation, String agentId, String knowledgeBaseCode,

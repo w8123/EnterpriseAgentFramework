@@ -130,7 +130,7 @@ export function deleteFile(fileId: string) {
 }
 
 export function reparseFile(fileId: string) {
-  return controlRequest.post<DocumentImportJob>(`/api/knowledge/import-files/${encodeURIComponent(fileId)}/reparse`)
+  return controlRequest.post<DocumentImportJob>(`/api/knowledge/import-files/${encodeURIComponent(fileId)}/reparse-preview`)
 }
 
 // ==================== 检索测试 ====================

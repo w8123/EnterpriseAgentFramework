@@ -137,7 +137,7 @@ class KnowledgeRetrievalCoreBehaviorTest {
                 .build(), Set.of(oldKb.getId()));
 
         assertTrue(response.getItems().isEmpty());
-        verify(chunkRepository, never()).selectList(any());
+        verify(chunkRepository, never()).keywordCandidates(any(), any(), anyString(), org.mockito.ArgumentMatchers.anyInt());
     }
 
     @Test
@@ -150,7 +150,7 @@ class KnowledgeRetrievalCoreBehaviorTest {
         when(vectorService.search(any())).thenReturn(List.of(result("v1", 0.7f, "f1", "same content")));
         Chunk chunk = chunk(21L, kb.getId(), "f1", "same content", "v1");
         when(chunkRepository.selectByKnowledgeBaseAndVectorIds(eq(kb.getId()), anyCollection())).thenReturn(List.of(chunk));
-        when(chunkRepository.selectList(any())).thenReturn(List.of(chunk));
+        when(chunkRepository.keywordCandidates(any(), any(), anyString(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of(chunk));
         when(fileInfoRepository.selectList(any())).thenReturn(List.of(file("f1", "a.md")));
 
         KnowledgeRetrievalCoreResponse response = core.retrieve(KnowledgeRetrievalCoreRequest.builder()
@@ -190,7 +190,7 @@ class KnowledgeRetrievalCoreBehaviorTest {
         when(vectorService.search(any())).thenReturn(List.of(result("v1", 0.52f, "f1", "质量问题由卖方承担")));
         Chunk chunk = chunk(31L, kb.getId(), "f1", "质量问题由卖方承担", "v1");
         when(chunkRepository.selectByKnowledgeBaseAndVectorIds(eq(kb.getId()), anyCollection())).thenReturn(List.of(chunk));
-        when(chunkRepository.selectList(any())).thenReturn(List.of());
+        when(chunkRepository.keywordCandidates(any(), any(), anyString(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of());
         when(fileInfoRepository.selectList(any())).thenReturn(List.of(file("f1", "policy.md")));
 
         KnowledgeRetrievalCoreResponse response = core.retrieve(KnowledgeRetrievalCoreRequest.builder()
@@ -226,7 +226,7 @@ class KnowledgeRetrievalCoreBehaviorTest {
             return List.of(result("v-ok", 0.95f, "f1", "ok-hit"));
         });
         stubChunkLookup(ok.getId(), "v-ok", "f1", "ok-hit", 31L);
-        when(chunkRepository.selectList(any())).thenReturn(List.of());
+        when(chunkRepository.keywordCandidates(any(), any(), anyString(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of());
         when(fileInfoRepository.selectList(any())).thenReturn(List.of(file("f1", "a.md")));
 
         assertThrows(com.enterprise.ai.common.exception.BizException.class, () -> core.retrieve(KnowledgeRetrievalCoreRequest.builder()
@@ -348,7 +348,7 @@ class KnowledgeRetrievalCoreBehaviorTest {
     }
 
     @Test
-    void vectorRequestCarriesTopKAndPostFiltersByThreshold() {
+    void vectorRequestUsesBoundedCandidatePoolAndPostFiltersByThreshold() {
         KnowledgeBase kb = kb("kb_filter");
         when(knowledgeBaseRepository.selectList(any())).thenReturn(List.of(kb));
         when(embeddingService.embed(anyString(), anyString())).thenReturn(List.of(0.1f));
@@ -376,7 +376,7 @@ class KnowledgeRetrievalCoreBehaviorTest {
         ArgumentCaptor<VectorSearchRequest> captor = ArgumentCaptor.forClass(VectorSearchRequest.class);
         verify(vectorService).search(captor.capture());
         VectorSearchRequest req = captor.getValue();
-        assertEquals(7, req.getTopK());
+        assertEquals(28, req.getTopK());
         assertNull(req.getFilterExpression());
         assertEquals(2, response.getItems().size());
         assertTrue(response.getItems().stream().noneMatch(item -> "below-threshold".equals(item.getContent())));

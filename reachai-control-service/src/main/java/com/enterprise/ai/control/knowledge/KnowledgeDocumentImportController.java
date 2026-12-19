@@ -105,6 +105,16 @@ public class KnowledgeDocumentImportController {
                 fields));
     }
 
+    @GetMapping("/bases/{knowledgeBaseCode}/import-jobs")
+    public ResponseEntity<byte[]> recent(HttpServletRequest request, @PathVariable String knowledgeBaseCode) {
+        PlatformAuthenticatedSession actor = requireSession(request);
+        String path = KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT + "/knowledge-bases/"
+                + encode(requiredIdentifier(knowledgeBaseCode, "knowledgeBaseCode", 64));
+        var scope = authorizeScope(actor, READ_PERMISSION, path + "/scope");
+        return respond(gateway.exchange("POST", path + "/recent-jobs", consoleTenantId, actorId(actor),
+                scopeAssertion(scope), MediaType.APPLICATION_JSON_VALUE));
+    }
+
     @GetMapping("/import-jobs/{jobId}")
     public ResponseEntity<byte[]> get(HttpServletRequest request,
                                       @PathVariable String jobId,
@@ -135,7 +145,7 @@ public class KnowledgeDocumentImportController {
         return mutateJob(request, jobId, "cancel", "KNOWLEDGE_DOCUMENT_IMPORT_CANCELLED");
     }
 
-    @PostMapping("/import-files/{fileId}/reparse")
+    @PostMapping({"/import-files/{fileId}/reparse", "/import-files/{fileId}/reparse-preview"})
     public ResponseEntity<byte[]> reparse(HttpServletRequest request, @PathVariable String fileId) {
         return platformReparse(requireSession(request), fileId);
     }
@@ -146,16 +156,12 @@ public class KnowledgeDocumentImportController {
         ResourceScope scope = authorizeScope(actor, WRITE_PERMISSION,
                 KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT
                         + "/files/" + encode(id) + "/scope");
-        Map<String, Object> assertion = new LinkedHashMap<>();
-        assertion.put("workspaceId", scope.workspaceId());
-        assertion.put("projectCode", scope.projectCode());
-        assertion.put("resourceScope", scope.scope());
-        byte[] body = jsonBody(assertion);
+        byte[] body = scopeAssertion(scope);
         audit(actor, "KNOWLEDGE_DOCUMENT_REPARSE_REQUESTED", id,
                 Map.of("resourceScope", scope.scope()));
         return respond(gateway.exchange("POST",
                 KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT
-                        + "/files/" + encode(id) + "/reparse",
+                        + "/files/" + encode(id) + "/reparse-preview",
                 consoleTenantId,
                 actorId(actor),
                 body,
@@ -231,6 +237,14 @@ public class KnowledgeDocumentImportController {
                        String target,
                        Map<String, ?> details) {
         auditService.record(actor, eventType, "KNOWLEDGE_DOCUMENT_IMPORT", sha256(target), details);
+    }
+
+    private byte[] scopeAssertion(ResourceScope scope) {
+        Map<String, Object> assertion = new LinkedHashMap<>();
+        assertion.put("workspaceId", scope.workspaceId());
+        assertion.put("projectCode", scope.projectCode());
+        assertion.put("resourceScope", scope.scope());
+        return jsonBody(assertion);
     }
 
     private byte[] jsonBody(Object body) {

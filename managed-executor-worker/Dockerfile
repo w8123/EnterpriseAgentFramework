@@ -15,10 +15,14 @@ LABEL org.opencontainers.image.title="ReachAI Managed Executor Worker" \
       ai.reach.executor.codex-version="${CODEX_VERSION}" \
       ai.reach.executor.opencode-version="${OPENCODE_VERSION}"
 
+WORKDIR /opt/reachai-runners
+COPY runners/package*.json ./
+ENV PATH="/opt/reachai-runners/node_modules/.bin:${PATH}"
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git \
     && rm -rf /var/lib/apt/lists/* \
-    && npm install --global --ignore-scripts "@openai/codex@${CODEX_VERSION}" "opencode-ai@${OPENCODE_VERSION}" \
+    && node -e "const d = require('./package.json').dependencies; if (d['@openai/codex'] !== process.env.CODEX_VERSION || d['opencode-ai'] !== process.env.OPENCODE_VERSION) throw Error('Update runners/package.json and package-lock.json to match the requested versions')" \
+    && npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
     && opencode run --help | grep -q -- '--format' \
     && npm cache clean --force \
     && groupadd --gid 65532 reachai \

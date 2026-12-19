@@ -104,6 +104,10 @@ class DocumentImportJobServiceImplTest {
 
     @Test
     void retryPreservesManualPreviewInsteadOfForcingAutoCommit() {
+        // This mock repository does not start a MyBatis session. Initialise the lambda mapping independently.
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+                new org.apache.ibatis.builder.MapperBuilderAssistant(
+                        new com.baomidou.mybatisplus.core.MybatisConfiguration(), "document-job"), DocumentImportJob.class);
         DocumentImportJob job = new DocumentImportJob();
         job.setJobId("dij_retry_preview");
         job.setFileId("file_retry_preview");

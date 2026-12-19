@@ -82,6 +82,11 @@ public class KnowledgeServiceImpl implements KnowledgeService {
 
     @Override
     public ChunkVO updateChunk(Long chunkId, ChunkUpdateRequest request) {
+        if (request == null) throw new IllegalArgumentException("缺少段落修改内容");
+        if (request.getContent() != null) {
+            if (request.getContent().isBlank()) throw new IllegalArgumentException("段落正文不能为空");
+            return indexWrites.editChunk(chunkId, request, chunkEditing);
+        }
         return chunkEditing.updateChunk(chunkId, request);
     }
 

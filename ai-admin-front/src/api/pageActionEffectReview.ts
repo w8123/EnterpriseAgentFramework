@@ -12,6 +12,7 @@ export interface PageActionApproval {
   active: boolean
 }
 export interface PageActionReviewPreview {
+  readReviewSupported?: boolean
   projectCode: string
   pageKey: string
   actionKey: string

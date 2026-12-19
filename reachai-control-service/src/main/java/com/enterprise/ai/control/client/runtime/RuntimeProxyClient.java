@@ -252,6 +252,7 @@ public interface RuntimeProxyClient {
     @RequestMapping(method = RequestMethod.GET, path = "/internal/runtime/usage/model-tokens")
     ResponseEntity<List<Map<String, Object>>> runOpsModelTokens(
             @RequestHeader Map<String, String> headers,
+            @RequestParam("asOf") long asOf,
             @RequestParam(value = "projectCode", required = false) String projectCode,
             @RequestParam("days") int days);
 
@@ -260,12 +261,13 @@ public interface RuntimeProxyClient {
     ResponseEntity<List<Map<String, Object>>> runOpsDecisionRoutes(
             @RequestHeader Map<String, String> headers,
             @RequestParam(value = "projectCode", required = false) String projectCode,
-            @RequestParam("days") int days);
+            @RequestParam("days") int days, @RequestParam("asOf") long asOf);
 
     /** 审计导出用的业务运行明细（不含对话内容）。 */
     @RequestMapping(method = RequestMethod.GET, path = "/internal/runtime/usage/audit-runs")
     ResponseEntity<List<Map<String, Object>>> runOpsAuditRuns(
             @RequestHeader Map<String, String> headers,
+            @RequestParam("asOf") long asOf,
             @RequestParam(value = "projectCode", required = false) String projectCode,
             @RequestParam("days") int days,
             @RequestParam("limit") int limit);
@@ -548,6 +550,13 @@ public interface RuntimeProxyClient {
     @RequestMapping(method = RequestMethod.GET, path = "/api/agents/{agentId}/config-versions")
     ResponseEntity<Object> listAgentConfigVersions(@PathVariable("agentId") String agentId);
 
+    @RequestMapping(method = RequestMethod.GET, path = "/api/agents/{agentId}/config-versions/history")
+    ResponseEntity<Object> agentHistory(@PathVariable("agentId") String agentId,
+            @RequestParam("page") int page, @RequestParam("size") int size);
+
+    @RequestMapping(method = RequestMethod.GET, path = "/api/agents/{agentId}/config-versions/{versionId}")
+    ResponseEntity<Object> agentVersion(@PathVariable("agentId") String agentId, @PathVariable("versionId") Long versionId);
+
     @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/agent-config-drafts/context", consumes = "application/json")
     ResponseEntity<Object> readAgentDraftContext(@RequestHeader Map<String, String> headers, @RequestBody byte[] exactBody);
 
@@ -563,29 +572,11 @@ public interface RuntimeProxyClient {
     @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/agent-config-drafts/copy", consumes = "application/json")
     ResponseEntity<Object> copyAgentDraftIfUnchanged(@RequestHeader Map<String, String> headers, @RequestBody byte[] exactBody);
 
-    @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/agent-config-drafts/publish", consumes = "application/json")
-    ResponseEntity<Object> publishAgentDraftIfUnchanged(@RequestHeader Map<String, String> headers, @RequestBody byte[] exactBody);
-
     @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/agent-config-drafts/publication-context", consumes = "application/json")
     ResponseEntity<Object> readAgentDraftPublicationContext(@RequestHeader Map<String, String> headers, @RequestBody byte[] exactBody);
 
     @RequestMapping(method = RequestMethod.POST, path = "/internal/runtime/agent-config-drafts/publish-approved", consumes = "application/json")
     ResponseEntity<Object> publishApprovedAgentDraft(@RequestHeader Map<String, String> headers, @RequestBody byte[] exactBody);
-
-    @RequestMapping(method = RequestMethod.PUT, path = "/api/agents/{agentId}/config-versions/draft")
-    ResponseEntity<Object> saveAgentConfigDraft(@PathVariable("agentId") String agentId,
-                                                @RequestBody Map<String, Object> body);
-
-    @RequestMapping(method = RequestMethod.POST,
-            path = "/api/agents/{agentId}/config-versions/{configVersionId}/publish")
-    ResponseEntity<Object> publishAgentConfigVersion(@PathVariable("agentId") String agentId,
-                                                     @PathVariable("configVersionId") Long configVersionId,
-                                                     @RequestBody Map<String, Object> body);
-
-    @RequestMapping(method = RequestMethod.POST,
-            path = "/api/agents/{agentId}/config-versions/{configVersionId}/copy-to-draft")
-    ResponseEntity<Object> copyAgentConfigVersionToDraft(@PathVariable("agentId") String agentId,
-                                                         @PathVariable("configVersionId") Long configVersionId);
 
     @RequestMapping(method = RequestMethod.GET, path = "/api/agents/{agentId}/workflow-freshness")
     ResponseEntity<Object> getAgentWorkflowFreshness(@PathVariable("agentId") String agentId);
@@ -691,4 +682,19 @@ public interface RuntimeProxyClient {
             consumes = "application/json")
     ResponseEntity<Object> recordSdkWorkflowEvent(@PathVariable("projectCode") String projectCode,
             @org.springframework.web.bind.annotation.RequestHeader Map<String, String> headers, @RequestBody byte[] body);
+
+    @RequestMapping(method = RequestMethod.GET, path = "/internal/runtime/usage/employee-days")
+    ResponseEntity<List<Map<String, Object>>> employeeDays(@RequestHeader Map<String, String> headers,
+            @RequestParam(value = "projectCode", required = false) String projectCode,
+            @RequestParam("days") int days, @RequestParam("asOf") long asOf);
+
+    @RequestMapping(method = RequestMethod.GET, path = "/internal/runtime/usage/employee-runs")
+    ResponseEntity<List<Map<String, Object>>> employeeRuns(@RequestHeader Map<String, String> headers,
+            @RequestParam(value = "projectCode", required = false) String projectCode,
+            @RequestParam("days") int days, @RequestParam("asOf") long asOf,
+            @RequestParam("failures") boolean failures, @RequestParam(value = "tenantId", required = false) String tenantId,
+            @RequestParam(value = "appId", required = false) String appId, @RequestParam(value = "userId", required = false) String userId,
+            @RequestParam(value = "globalId", required = false) String globalId,
+            @RequestParam("limit") int limit, @RequestParam("offset") int offset);
+
 }

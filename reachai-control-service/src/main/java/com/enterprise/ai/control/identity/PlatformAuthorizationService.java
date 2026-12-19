@@ -24,6 +24,9 @@ public class PlatformAuthorizationService {
     private final PlatformRolePermissionMapper rolePermissionMapper;
     private final PlatformPermissionMapper permissionMapper;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private ProjectAccessService projectAccess;
+
     public PlatformAuthenticatedSession authenticatedSession(
             PlatformUserEntity user,
             PlatformLoginSessionEntity loginSession) {
@@ -88,6 +91,7 @@ public class PlatformAuthorizationService {
         List<PlatformUserRoleEntity> userRoles = userRoleMapper.selectList(
                 new LambdaQueryWrapper<PlatformUserRoleEntity>()
                         .eq(PlatformUserRoleEntity::getUserId, userId));
+        if (projectAccess != null) userRoles = projectAccess.effective(userId, userRoles);
         if (userRoles.isEmpty()) {
             return List.of();
         }
@@ -113,12 +117,15 @@ public class PlatformAuthorizationService {
             if (!StringUtils.hasText(scopeType) || !StringUtils.hasText(scopeValue)) {
                 continue;
             }
+            if (ProjectAccessService.PROJECT_ONLY.contains(role.getRoleCode())
+                    && (!"PROJECT".equals(scopeType) || "*".equals(scopeValue) || !"SYSTEM".equals(role.getRoleKind()))) continue;
+            if ("PLATFORM_ADMIN".equals(role.getRoleCode()) && !"GLOBAL".equals(scopeType)) continue;
             result.add(new ResolvedRoleGrant(role, scopeType, scopeValue));
         }
-        return List.copyOf(result);
+        return result.stream().distinct().toList();
     }
 
-    private List<PlatformPermissionGrant> resolvePermissionGrants(List<ResolvedRoleGrant> grants) {
+    List<PlatformPermissionGrant> resolvePermissionGrants(List<ResolvedRoleGrant> grants) {
         if (grants.isEmpty()) {
             return List.of();
         }
@@ -156,7 +163,7 @@ public class PlatformAuthorizationService {
                 result.add(new PlatformPermissionGrant(permission, grant.scopeType(), grant.scopeValue()));
             }
         }
-        return List.copyOf(result);
+        return result.stream().distinct().toList();
     }
 
     private String normalizeScopeType(String value) {

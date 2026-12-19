@@ -1,4 +1,4 @@
-# ReachAI 镜像：从源码构建 5 个后端服务（server）和管理台前端（web）。
+# ReachAI 镜像：从源码构建后端服务（server，含 5 个核心服务与可选 document 服务）和管理台前端（web）。
 # 构建上下文是仓库根目录：
 #   docker build -f deploy/docker/Dockerfile --target server -t reachai-server .
 #   docker build -f deploy/docker/Dockerfile --target web    -t reachai-web .
@@ -26,8 +26,9 @@ WORKDIR /src
 COPY reachai-python/pyproject.toml reachai-python/pyproject.toml
 COPY reachai-python/src reachai-python/src
 COPY scripts/pack-python-sdk-artifacts.py scripts/pack-python-sdk-artifacts.py
-RUN python -m pip install 'setuptools==80.9.0' wheel \
- && python scripts/pack-python-sdk-artifacts.py
+COPY reachai-python/wheel-metadata reachai-python/wheel-metadata
+COPY reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/*.sha256 reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/
+RUN python scripts/pack-python-sdk-artifacts.py --assemble reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk
 
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node-sdk-package
 WORKDIR /src
@@ -55,6 +56,7 @@ COPY reachai-model-service reachai-model-service
 COPY reachai-knowledge-service reachai-knowledge-service
 COPY reachai-capability-service reachai-capability-service
 COPY reachai-runtime-service reachai-runtime-service
+COPY reachai-document-service reachai-document-service
 COPY reachai-control-service reachai-control-service
 COPY --from=dotnet-sdk-package /package/ReachAI.AspNetCore.1.0.0.nupkg reachai-control-service/src/main/resources/ai-assist/artifacts/dotnet-sdk/ReachAI.AspNetCore.1.0.0.nupkg
 COPY --from=python-sdk-package /src/reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/ reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/
@@ -74,9 +76,9 @@ RUN --mount=type=cache,target=/root/.m2 \
                   && sha256sum "$name.pom" | cut -d ' ' -f 1 > "$name.pom.sha256") || exit 1; \
     done
 RUN --mount=type=cache,target=/root/.m2 \
-    mvn -B -q package -DskipTests \
+    mvn -B -q package -DskipTests -Dreachai.python.prebuilt=true \
  && mkdir -p /out \
- && for s in model knowledge capability runtime control; do \
+ && for s in model knowledge capability runtime document control; do \
       cp reachai-$s-service/target/reachai-$s-service-1.0.0-SNAPSHOT.jar /out/reachai-$s-service.jar; \
     done
 
@@ -98,7 +100,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
 COPY --from=backend /out/ /app/
 COPY deploy/docker/start-service.sh /app/start-service.sh
-# 5 个服务共用 /app/data：首次启动生成的密钥 secrets.properties、知识库原件、Skill 产物都在这里
+# 各后端服务共用 /app/data：首次启动生成的密钥 secrets.properties、知识库原件、Skill 产物都在这里
 ENV REACHAI_HOME=/app/data REACHAI_VERSION=${REACHAI_VERSION}
 RUN chmod +x /app/start-service.sh && mkdir -p /app/data
 VOLUME ["/app/data"]
@@ -152,20 +154,20 @@ USER root
 COPY sandbox-worker/office-requirements.txt /tmp/office-requirements.txt
 RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk \
  && rm -rf /var/lib/apt/lists/* \
- && python3 -m pip install --no-cache-dir --only-binary=:all: -r /tmp/office-requirements.txt \
+ && python3 -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/office-requirements.txt \
  && python3 -c "import openpyxl, docx, pptx, matplotlib, pandas"
 ENV REACHAI_SANDBOX_PROFILE=office
 USER 65532:65532
 
 FROM sandbox-node AS sandbox-full-node-deps
 WORKDIR /opt/reachai-node
-RUN printf '{"name":"reachai-sandbox-node-deps","private":true}\n' > package.json \
- && npm install --omit=dev --no-audit --no-fund --no-package-lock \
-    'dayjs@^1.11.13' 'exceljs@^4.4.0' 'sharp@^0.33.5' 'lodash@^4.17.21' \
+COPY sandbox-worker/full-node/package.json sandbox-worker/full-node/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund \
  && npm cache clean --force
 
 FROM sandbox-office AS sandbox-full
 USER root
+COPY sandbox-worker/full-requirements.txt /tmp/full-requirements.txt
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui \
     ffmpeg chromium tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng \
@@ -175,8 +177,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && chromium --version >/dev/null \
  && tesseract --version >/dev/null \
  && dpkg-query -W fonts-noto-cjk >/dev/null \
- && python3 -m pip install --no-cache-dir --only-binary=:all: \
-    'pillow>=10.4.0,<13' 'pymupdf>=1.24.0,<2' 'numpy>=2.0.0,<3'
+ && python3 -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/full-requirements.txt
 COPY --from=sandbox-full-node-deps /opt/reachai-node/node_modules /opt/reachai-node/node_modules
 RUN chmod -R a+rX /opt/reachai-node \
  && ln -sfn /opt/reachai-node/node_modules /node_modules

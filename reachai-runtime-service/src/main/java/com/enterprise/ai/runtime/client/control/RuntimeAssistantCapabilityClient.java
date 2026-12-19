@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.client.control;
 
+import com.enterprise.ai.common.agent.AgentCapabilityScope;
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -17,14 +18,14 @@ import java.util.Map;
         configuration = RuntimeAgentSkillInternalAuthFeignConfig.class)
 public interface RuntimeAssistantCapabilityClient {
 
-    @PostMapping("/internal/control/assistant-capabilities/search")
+    @PostMapping("/internal/control/assistant-capabilities/scoped-search")
     SearchResult search(@RequestBody SearchRequest request);
 
-    @PostMapping("/internal/control/assistant-capabilities/call")
+    @PostMapping("/internal/control/assistant-capabilities/scoped-call")
     CallResult call(@RequestBody CallRequest request);
 
     /** Every read-only capability the account may call, for generating evaluation questions. */
-    @PostMapping("/internal/control/assistant-capabilities/read-catalog")
+    @PostMapping("/internal/control/assistant-capabilities/scoped-read-catalog")
     SearchResult readCatalog(@RequestBody SearchRequest request);
 
     /**
@@ -34,7 +35,11 @@ public interface RuntimeAssistantCapabilityClient {
     record Options(boolean hybrid, String embeddingModelInstanceId, String rerankModelInstanceId) {}
 
     record SearchRequest(String tenantId, String projectCode, String externalUserId, String query, Integer limit,
-                         Boolean readOnly, Options options) {
+                         Boolean readOnly, Options options, AgentCapabilityScope scope, boolean catalog) {
+        public SearchRequest(String tenantId, String projectCode, String externalUserId, String query, Integer limit,
+                             Boolean readOnly, Options options) {
+            this(tenantId, projectCode, externalUserId, query, limit, readOnly, options, null, false);
+        }
         public SearchRequest(String tenantId, String projectCode, String externalUserId, String query, Integer limit, Boolean readOnly) {
             this(tenantId, projectCode, externalUserId, query, limit, readOnly, null);
         }
@@ -44,7 +49,11 @@ public interface RuntimeAssistantCapabilityClient {
     }
 
     record CallRequest(String tenantId, String projectCode, String externalUserId, String toolName,
-                       Map<String, Object> arguments, Boolean readOnly) {
+                       Map<String, Object> arguments, Boolean readOnly, AgentCapabilityScope scope, String revision) {
+        public CallRequest(String tenantId, String projectCode, String externalUserId, String toolName,
+                           Map<String, Object> arguments, Boolean readOnly) {
+            this(tenantId, projectCode, externalUserId, toolName, arguments, readOnly, null, null);
+        }
         public CallRequest(String tenantId, String projectCode, String externalUserId, String toolName,
                            Map<String, Object> arguments) {
             this(tenantId, projectCode, externalUserId, toolName, arguments, null);

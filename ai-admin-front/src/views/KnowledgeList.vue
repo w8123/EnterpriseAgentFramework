@@ -6,7 +6,7 @@
       action-presentation="inline"
       domain="knowledge"
       title="知识库管理"
-      description="管理知识文件和检索配置，为 Agent 与 Workflow 提供参考资料。"
+      description="维护资料，验证检索结果，查看 Agent 和 Workflow 引用。"
     >
       <template #actions>
         <LiquidGlassViewToggle v-model="viewMode" source="wallpaper" />
@@ -16,8 +16,11 @@
     </PageHeader>
 
     <KnowledgeDependencyNotice />
+    <el-alert v-if="knowledgeStore.loadError" type="error" :closable="false" title="知识库列表未能加载">
+      <el-button link @click="knowledgeStore.fetchList()">重新加载</el-button>
+    </el-alert>
 
-    <LiquidGlassTable
+    <LiquidGlassTable v-if="!knowledgeStore.loadError"
       class="knowledge-list-surface workbench-list-surface"
       :body-layout="viewMode === 'card' ? 'cards' : 'table'"
       pagination-label="知识库分页"
@@ -133,15 +136,15 @@
             <span
               class="stat-chip stat-chip--agent"
               :class="{ 'is-connected': agentSummaryBadge(kb.code).connected }"
-              :title="usageSummary(usageFor(usages, kb.code))"
-              @click.stop="canAttachAgent && !agentSummaryBadge(kb.code).connected && openAttachDialog(kb)"
+              :title="usageTitle(kb.code)"
+              @click.stop="viewUsage(kb)"
             >
               <el-icon><Connection /></el-icon>
               <span>{{ agentSummaryBadge(kb.code).label }}</span>
             </span>
           </div>
 
-          <!-- 底部工具栏：时间 + 检索测试 + 更多操作 -->
+          <!-- 底部工具栏：时间 + 检索验证 + 更多操作 -->
           <div class="kb-liquid-card__footer" @click.stop>
             <span class="meta-time" :title="`创建时间：${kb.createTime || '-'}`">
               {{ formatRelativeTime(kb.updateTime || kb.createTime) }}
@@ -154,7 +157,7 @@
                 @click="router.push({ path: `/knowledge/${kb.code}`, query: { tab: 'retrieval' } })"
               >
                 <el-icon><Search /></el-icon>
-                <span>检索测试</span>
+                <span>检索验证</span>
               </button>
 
               <el-dropdown trigger="click" @command="handleDropdownCommand($event, kb)">
@@ -202,14 +205,12 @@
             <el-button type="primary" link @click="router.push(`/knowledge/${row.code}`)">
               {{ row.name }}
             </el-button>
+            <div class="code-line">
+              <el-button link size="small" title="复制编码" @click="copyKbCode(row.code, $event)">{{ row.code }}</el-button>
+            </div>
             <el-tag v-if="row.sourceType === 'EXTERNAL'" size="small" type="warning" effect="plain" class="kb-source-tag">
               外部 · {{ externalLabel(row) }}
             </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="code" label="编码" min-width="140">
-          <template #default="{ row }">
-            <el-tag effect="plain" size="small">{{ row.code }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="可见范围" min-width="140">
@@ -219,39 +220,25 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="文件 / 远端库" width="110" align="center">
+        <el-table-column label="资料" min-width="155">
           <template #default="{ row }">
-            <el-tag v-if="row.sourceType === 'EXTERNAL'" size="small" type="warning" effect="plain">
-              {{ row.external?.datasets?.length ?? 0 }} 远端库
-            </el-tag>
-            <el-tag v-else size="small" effect="plain">{{ row.fileCount ?? 0 }}</el-tag>
+            <span v-if="row.sourceType === 'EXTERNAL'">{{ row.external?.datasets?.length ?? 0 }} 个远端库</span>
+            <span v-else-if="row.fileCount">{{ row.fileCount }} 个文件 · {{ row.chunkCount || 0 }} 段</span>
+            <span v-else>尚未入库</span>
           </template>
         </el-table-column>
-        <el-table-column prop="chunkCount" label="段落" width="80" align="center">
+        <el-table-column label="引用关系" min-width="134">
           <template #default="{ row }">
-            <span v-if="row.sourceType === 'EXTERNAL'">—</span>
-            <el-tag v-else size="small" effect="plain">{{ row.chunkCount ?? 0 }}</el-tag>
+            <el-button link :title="usageTitle(row.code)" @click="viewUsage(row)">{{ agentSummaryBadge(row.code).label }}</el-button>
           </template>
         </el-table-column>
-        <el-table-column prop="description" label="描述" min-width="180" show-overflow-tooltip />
-        <el-table-column prop="createTime" label="创建时间" width="180" :formatter="formatTableDateTime" />
-        <el-table-column label="操作" width="160" fixed="right">
+        <el-table-column prop="description" label="用途" min-width="140" show-overflow-tooltip />
+        <el-table-column prop="updateTime" label="库更新于" width="174" :formatter="formatTableDateTime" />
+        <el-table-column label="操作" width="165" fixed="right">
           <template #default="{ row }">
-            <el-button type="primary" link size="small"
-              @click="router.push(`/knowledge/${row.code}`)">
-              详情
-            </el-button>
-            <el-popconfirm
-              v-if="canWriteKnowledge"
-              title="确定删除此知识库？所有关联数据将被清除。"
-              confirm-button-text="确定"
-              cancel-button-text="取消"
-              @confirm="handleDelete(row.code)"
-            >
-              <template #reference>
-                <el-button type="danger" link size="small">删除</el-button>
-              </template>
-            </el-popconfirm>
+            <el-button type="primary" link size="small" @click="openTab(row, 'retrieval')">验证</el-button>
+            <el-button link size="small" @click="openTab(row, 'settings')">设置</el-button>
+            <el-button v-if="canWriteKnowledge" type="danger" link size="small" @click="confirmDelete(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -273,9 +260,7 @@
     <GlassDialog
       v-model="dialogVisible"
       title="新建知识库"
-      eyebrow="知识资产"
-      description="创建可用于文件入库、向量检索与智能问答的知识空间。"
-      status="新建模式"
+      :description="isExternalForm ? '连接已有知识源，文件由远端维护。' : '创建后即可导入资料。向量模型与维度在创建后锁定。'"
       class="knowledge-editor-dialog"
       width="760px"
       destroy-on-close
@@ -294,7 +279,6 @@
         <section class="glass-dialog-section glass-surface-control">
           <GlassSectionHeader
             title="知识来源"
-            description="本地知识库把文件存进 ReachAI；外部知识库直接检索 RAGFlow、腾讯 ima、Dify 里已有的资料。"
           >
             <template #icon><el-icon><Connection /></el-icon></template>
           </GlassSectionHeader>
@@ -307,8 +291,6 @@
         <section class="glass-dialog-section glass-surface-control">
           <GlassSectionHeader
             title="基础信息"
-            description="定义知识库的名称、唯一编码、可见范围与用途说明。"
-            meta="4 项"
           >
             <template #icon><el-icon><EditPen /></el-icon></template>
           </GlassSectionHeader>
@@ -375,7 +357,7 @@
         <section v-else class="glass-dialog-section glass-surface-control">
           <GlassSectionHeader
             title="模型配置"
-            description="选择向量化与结果重排所使用的模型实例；回答生成模型在 Agent 或 Workflow 上配置。"
+            description="回答模型由 Agent 或 Workflow 指定。"
             meta="2 项"
           >
             <template #icon><el-icon><Coin /></el-icon></template>
@@ -445,7 +427,7 @@
       <template #footer>
         <LiquidGlassButton @click="dialogVisible = false">取消</LiquidGlassButton>
         <LiquidGlassButton type="primary" :loading="submitLoading" @click="handleSubmit">
-          创建
+          创建并打开
         </LiquidGlassButton>
       </template>
     </GlassDialog>
@@ -455,6 +437,7 @@
       v-model="attachDialogVisible"
       :kb-code="targetAttachKb?.code || ''"
       :kb-name="targetAttachKb?.name || ''"
+      :project-code="targetAttachKb?.scope === 'PROJECT' ? targetAttachKb.projectCode : null"
       @attached="handleAgentAttached"
     />
   </LiquidGlassPage>
@@ -474,7 +457,9 @@ import { useRouter } from 'vue-router'
 import { usePlatformCan } from '@/auth/usePlatformCan'
 import {
   hasPlatformGlobalPermissionGrant,
-  PLATFORM_PERMISSION_AGENT_WRITE,
+  PLATFORM_PERMISSION_AGENT_PUBLISH,
+  PLATFORM_PERMISSION_WORKFLOW_PUBLISH,
+  PLATFORM_PERMISSION_WORKFLOW_READ,
   PLATFORM_PERMISSION_KNOWLEDGE_WRITE,
   platformProjectPermissionScopes,
 } from '@/auth/platformAccess'
@@ -514,15 +499,29 @@ import { normalizeActiveModelInstances } from '@/utils/modelSelection'
 const router = useRouter()
 const { can } = usePlatformCan()
 const canWriteKnowledge = computed(() => can(PLATFORM_PERMISSION_KNOWLEDGE_WRITE))
-const canAttachAgent = computed(() => can(PLATFORM_PERMISSION_AGENT_WRITE))
+const canAttachAgent = computed(() => can(PLATFORM_PERMISSION_AGENT_PUBLISH) && can(PLATFORM_PERMISSION_WORKFLOW_PUBLISH))
 const knowledgeStore = useKnowledgeStore()
 const usages = ref<KnowledgeUsage[]>([])
 const attachDialogVisible = ref(false)
 const targetAttachKb = ref<KnowledgeBase | null>(null)
 
+const usageLoading = ref(false)
+let usageRequest = 0
+function usageTitle(code: string) {
+  return usages.value.some(row => row.knowledgeBaseCode === code)
+    ? usageSummary(usageFor(usages.value, code)) : usageLoading.value ? '核实中' : '引用未核实'
+}
+function openTab(kb: KnowledgeBase, tab: string) {
+  void router.push({ path: '/knowledge/' + encodeURIComponent(kb.code), query: { tab } })
+}
+function viewUsage(kb: KnowledgeBase) {
+  if (agentSummaryBadge(kb.code).label === '+ 接入 Agent' && canAttachAgent.value && kb.status === 1) openAttachDialog(kb)
+  else openTab(kb, 'hits')
+}
 function agentSummaryBadge(code: string): { connected: boolean; label: string } {
   const usage = usageFor(usages.value, code)
-  const count = usage.workflows?.length ?? 0
+  if (!usages.value.some(row => row.knowledgeBaseCode === code)) return { connected: false, label: usageTitle(code) }
+  const count = (usage.workflows?.length || 0) + (usage.hiddenWorkflowCount || 0)
   if (count > 0) {
     const agents = agentNames(usage.workflows)
     if (agents.length > 0) {
@@ -530,7 +529,7 @@ function agentSummaryBadge(code: string): { connected: boolean; label: string } 
     }
     return { connected: true, label: `${count} 个 Workflow` }
   }
-  return { connected: false, label: '+ 接入 Agent' }
+  return { connected: false, label: canAttachAgent.value ? '+ 接入 Agent' : '暂无引用' }
 }
 
 function openAttachDialog(kb: KnowledgeBase) {
@@ -541,7 +540,7 @@ function openAttachDialog(kb: KnowledgeBase) {
 async function handleAgentAttached() {
   attachDialogVisible.value = false
   if (targetAttachKb.value) {
-    await fetchUsages([targetAttachKb.value.code])
+    await fetchUsages(pagedKnowledgeList.value.map(kb => kb.code))
   }
 }
 
@@ -587,7 +586,7 @@ function handleDropdownCommand(command: string, kb: KnowledgeBase) {
 async function confirmDelete(kb: KnowledgeBase) {
   try {
     await ElMessageBox.confirm(
-      `确定删除知识库「${kb.name}」？所有关联文件、切片及向量数据将被清除，操作不可撤销。`,
+      `${usageTitle(kb.code)}。确定删除知识库「${kb.name}」？该库的本地资料将清除，引用工作流可能失效。此操作不可撤销。`,
       '删除确认',
       {
         confirmButtonText: '确定删除',
@@ -603,12 +602,18 @@ async function confirmDelete(kb: KnowledgeBase) {
 }
 
 async function fetchUsages(codes: string[]) {
-  if (codes.length === 0) return
+  const id = ++usageRequest
+  usages.value = []
+  usageLoading.value = false
+  if (!codes.length || !can(PLATFORM_PERMISSION_WORKFLOW_READ)) return
+  usageLoading.value = true
   try {
     const { data } = await getKnowledgeUsage(codes)
-    usages.value = Array.isArray(data) ? data : []
+    if (id === usageRequest && Array.isArray(data)) usages.value = data
   } catch {
-    usages.value = []
+    if (id === usageRequest) usages.value = []
+  } finally {
+    if (id === usageRequest) usageLoading.value = false
   }
 }
 const viewMode = ref<'table' | 'card'>('table')
@@ -847,7 +852,7 @@ function handleProjectSelectVisible(visible: boolean) {
 }
 
 async function handleSubmit() {
-  if (!formRef.value) return
+  if (!formRef.value || submitLoading.value) return
   const valid = await formRef.value.validate().catch(() => false)
   if (!valid) return
 
@@ -870,6 +875,8 @@ async function handleSubmit() {
   const scope = form.scope || 'WORKSPACE'
   const projectCode = scope === 'PROJECT' ? form.projectCode?.trim() || undefined : undefined
 
+  if (submitLoading.value) return
+  const createdCode = form.code.trim()
   submitLoading.value = true
   try {
     await createKnowledge(isExternalForm.value
@@ -890,7 +897,7 @@ async function handleSubmit() {
         })
     ElMessage.success('创建成功')
     dialogVisible.value = false
-    await knowledgeStore.fetchList()
+    await router.push({ path: '/knowledge/' + encodeURIComponent(createdCode), query: { tab: 'files' } })
   } finally {
     submitLoading.value = false
   }
@@ -919,8 +926,9 @@ watch(
 )
 
 watch(
-  () => knowledgeStore.knowledgeList.map((item) => item.code).join(','),
+  () => pagedKnowledgeList.value.map((item) => item.code).join(','),
   (codes) => { void fetchUsages(codes ? codes.split(',') : []) },
+  { immediate: true },
 )
 
 onMounted(() => {

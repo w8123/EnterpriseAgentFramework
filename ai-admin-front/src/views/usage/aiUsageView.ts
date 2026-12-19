@@ -1,4 +1,4 @@
-import type { AiUsageApprovalCounts, AiUsageChannel, AiUsagePerson } from '@/types/mcp'
+import type { AiUsageApprovalCounts, AiUsageChannel, AiUsageOutcomes } from '@/types/mcp'
 
 export const channelLabels: Record<AiUsageChannel, string> = {
   EMBED: '业务系统内对话',
@@ -32,40 +32,35 @@ export function formatCount(value: number | null | undefined): string {
 /** 成功率；没有样本时返回 null，页面显示「—」。 */
 export function successRate(total: number, failed: number): number | null {
   if (!total) return null
-  return Math.round(((total - failed) / total) * 100)
+  return Math.round(((total - failed) / total) * 1000) / 10
+}
+
+export function completionRate(outcomes: AiUsageOutcomes): string {
+  const other = outcomes.failed + outcomes.timedOut + outcomes.cancelled
+  return formatRate(outcomes.completed + other, other)
 }
 
 export function formatRate(total: number, failed: number): string {
   const rate = successRate(total, failed)
-  return rate == null ? '—' : `${rate}%`
+  if (rate == null) return '—'
+  if (rate === 100 && failed > 0) return '>99.9%'
+  if (rate === 0 && total > failed) return '<0.1%'
+  return `${rate}%`
 }
 
-/** 「通过 2 · 拒绝 1 · 待审批 1」，只列出不为 0 的项。 */
-export function approvalSummary(counts: AiUsageApprovalCounts | null | undefined): string {
-  if (!counts || !counts.submitted) return '没有写操作'
+/** 「执行成功 2 · 拒绝 1 · 处理中 1」，只列出不为 0 的项。 */
+export function approvalParts(counts: AiUsageApprovalCounts): string[] {
   const parts: string[] = []
-  if (counts.succeeded) parts.push(`通过 ${counts.succeeded}`)
+  if (counts.succeeded) parts.push(`执行成功 ${counts.succeeded}`)
   if (counts.rejected) parts.push(`拒绝 ${counts.rejected}`)
   if (counts.failed) parts.push(`执行失败 ${counts.failed}`)
-  if (counts.pending) parts.push(`待审批 ${counts.pending}`)
+  if (counts.pending) parts.push(`处理中 ${counts.pending}`)
   if (counts.expired) parts.push(`已过期 ${counts.expired}`)
-  return parts.join(' · ')
+  return parts
 }
 
-export function personActivity(person: AiUsagePerson): number {
-  return person.embedRuns + person.toolCalls
-}
-
-/** 按姓名、账号或业务系统筛人（页面内筛选，不再请求后端）。 */
-export function filterPeople(people: AiUsagePerson[], keyword: string, channel: string): AiUsagePerson[] {
-  const text = keyword.trim().toLowerCase()
-  return people.filter((person) => {
-    if (channel && !person.channels.includes(channel as AiUsageChannel)) return false
-    if (!text) return true
-    return [person.name, ...person.accounts, ...person.systems].some((value) =>
-      value?.toLowerCase().includes(text),
-    )
-  })
+export function approvalSummary(counts: AiUsageApprovalCounts | null | undefined): string {
+  return counts?.submitted ? approvalParts(counts).join(' · ') : '无审批记录'
 }
 
 export function formatDateTime(value?: string | null): string {
@@ -75,25 +70,13 @@ export function formatDateTime(value?: string | null): string {
 }
 
 export const peopleSortOptions = [
-  { value: 'activity', label: '使用次数最多' },
+  { value: 'days', label: '活跃天数最多' },
+  { value: 'embed', label: '对话轮数最多' },
+  { value: 'calls', label: '调用次数最多' },
   { value: 'recent', label: '最近使用优先' },
   { value: 'failed', label: '失败次数最多' },
-  { value: 'pending', label: '待审批最多' },
+  { value: 'pending', label: '处理中最多' },
 ] as const
-
-export function sortPeople(people: AiUsagePerson[], sort: string): AiUsagePerson[] {
-  const lastActive = (person: AiUsagePerson) => {
-    const timestamp = new Date(person.lastActiveAt ?? '').getTime()
-    return Number.isNaN(timestamp) ? 0 : timestamp
-  }
-  const score = (person: AiUsagePerson) => {
-    if (sort === 'recent') return lastActive(person)
-    if (sort === 'failed') return person.toolFailed + person.embedFailed
-    if (sort === 'pending') return person.approvals.pending
-    return personActivity(person)
-  }
-  return [...people].sort((a, b) => score(b) - score(a) || lastActive(b) - lastActive(a))
-}
 
 export const periodOptions = [
   { value: 7, label: '近 7 天' },
@@ -113,10 +96,10 @@ export const skillStatusLabels: Record<string, string> = {
 export type CostDimension = 'people' | 'systems' | 'channels' | 'models' | 'byDay'
 
 export const costDimensions: { value: CostDimension; label: string; column: string; hint: string }[] = [
-  { value: 'people', label: '按人员', column: '人员', hint: '没有对应员工的用量（自动化、搭建调试）单独列出；最多 50 行。' },
-  { value: 'systems', label: '按业务系统', column: '业务系统', hint: 'Studio 里用 AI 编辑工作流等不属于某个系统的用量单独列出。' },
+  { value: 'people', label: '按人员', column: '人员', hint: '自动化和搭建调试等未关联员工的用量单列。显示前 50 项。' },
+  { value: 'systems', label: '按业务系统', column: '业务系统', hint: '未归属业务系统的用量单列。显示前 50 项。' },
   { value: 'channels', label: '按入口', column: '入口', hint: '业务系统里的对话、员工 AI 工具调用的工作流、自动化任务，以及搭建调试。' },
-  { value: 'models', label: '按模型', column: '模型', hint: '每个模型的用量；没填价格的模型只显示 Token。' },
+  { value: 'models', label: '按模型', column: '模型', hint: '显示前 50 个模型。未定价的用量只计入 Token。' },
   { value: 'byDay', label: '按天', column: '日期', hint: '最近的日期在前。' },
 ]
 

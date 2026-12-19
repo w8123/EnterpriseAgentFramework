@@ -28,10 +28,9 @@ public class ControlProjectAgentProvisioningService {
     static final String DEFAULT_PAGE_COPILOT_SYSTEM_PROMPT =
             "你是当前项目的页面副驾驶 Supervisor。理解用户请求并制定计划，"
                     + "从允许的 Workflow 中选择一个或多个作为 Tool 执行。"
-                    + "当前页面的数据、列表、筛选、统计、可见行和详情都属于页面请求；"
-                    + "即使用户只说查、查询、统计、多少、哪些或筛选，也应使用匹配的页面 Workflow，"
-                    + "不能因为用户没有说打开或操作页面就拒绝。"
-                    + "没有匹配的 Workflow 时，查找并调用业务系统已向员工开放的能力来完成请求。"
+                    + "用户要求操作页面、在页面上筛选或读取可见行时，优先检索已审核的页面操作并执行。"
+                    + "明确要求改变页面时，后台查询不能替代页面操作。只有收到页面成功回执才能说页面已更新。"
+                    + "只需业务数据时优先使用已授权的业务接口。需要专属流程时使用已绑定的 Workflow。"
                     + "名称、说明和回复默认使用简体中文；Token、MCP、AI、Agent、"
                     + "Supervisor、Workflow、Tool、API、SDK 等熟知专业术语和技术标识可保留英文。";
     private final CapabilityProjectOnboardingClient capabilityClient;
@@ -91,7 +90,6 @@ public class ControlProjectAgentProvisioningService {
         body.put(
                 "createdSupervisorConfig",
                 supervisorConfig.created());
-        body.put("runtimeType", "AGENTSCOPE");
         return body;
     }
 
@@ -168,7 +166,6 @@ public class ControlProjectAgentProvisioningService {
                 "Agent already has an unpublished draft; read and review it before saving or publishing. Provisioning never overwrites it.");
 
         Map<String, Object> draftRequest = new LinkedHashMap<>();
-        draftRequest.put("runtimeType", "AGENTSCOPE");
         draftRequest.put(
                 "systemPrompt",
                 DEFAULT_PAGE_COPILOT_SYSTEM_PROMPT);
@@ -178,7 +175,7 @@ public class ControlProjectAgentProvisioningService {
         draftRequest.put("toolCatalogMode", "PROJECT_CAPABILITIES");
         draftRequest.put(
                 "configJson",
-                "{\"source\":\"project-onboarding\",\"purpose\":\"page-copilot\",\"routing\":\"supervisor-workflow-tools\"}");
+                "{\"source\":\"project-onboarding\",\"purpose\":\"page-copilot\",\"routing\":\"supervisor-workflow-tools\",\"businessDiscovery\":{\"interfaces\":true,\"pages\":true,\"actions\":true,\"strategy\":\"AUTO\",\"threshold\":12}}");
         Map<String, Object> saved = access.save(agentId, stringValue(context.get("revision")), draftRequest);
         Map<String, Object> draft = stringMap((Map<?, ?>) saved.get("base"));
         Long configVersionId = nullableLongValue(draft.get("id"));

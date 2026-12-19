@@ -6,7 +6,7 @@ import com.enterprise.ai.control.identity.PlatformPrincipal;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformEmbedPort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformProjectPagesPort;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformPublicationPort;
+import com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformSystemStatusPort;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -37,10 +37,10 @@ class McpPlatformIntegrationServiceTest {
     private final McpPlatformProjectPagesPort pages = mock(McpPlatformProjectPagesPort.class);
     private final McpPlatformEmbedPort embed = mock(McpPlatformEmbedPort.class);
     private final McpPlatformModelCatalogPort models = mock(McpPlatformModelCatalogPort.class);
-    private final McpPlatformPublicationPort publications = mock(McpPlatformPublicationPort.class);
+    private final McpPlatformOpsReadPort ops = mock(McpPlatformOpsReadPort.class);
     private final McpPlatformSystemStatusPort status = mock(McpPlatformSystemStatusPort.class);
     private final McpPlatformIntegrationService service =
-            new McpPlatformIntegrationService(pages, embed, models, publications, status, new ObjectMapper());
+            new McpPlatformIntegrationService(pages, embed, models, ops, status, new ObjectMapper());
     private final PlatformAuthenticatedSession actor = new PlatformAuthenticatedSession(new PlatformPrincipal(7L, "dev", "Dev"),
             "s", LocalDateTime.now().plusHours(1), List.of(), List.of("platform:read"), List.of());
     private final ConnectionIdentity identity = new ConnectionIdentity(3L, "CODEX", actor);
@@ -58,6 +58,8 @@ class McpPlatformIntegrationServiceTest {
             String markdown = (String) ((Map<?, ?>) response.getBody()).get("markdown");
             assertFalse(markdown.contains("{{"), topic + " still has a placeholder");
             assertTrue(markdown.contains("验证情况"), topic + " must state how it was verified");
+            assertTrue(markdown.contains("`tool`") && markdown.contains("`arguments`"), topic);
+            assertFalse(markdown.contains("`action` 参数"), topic);
             assertTrue(markdown.contains("https://reachai.example.com") || !topic.startsWith("embed"), topic);
         }
         assertEquals(400, service.guide("php", "orders").getStatusCode().value());
@@ -72,7 +74,7 @@ class McpPlatformIntegrationServiceTest {
         assertTrue(topics.containsKey("sdk-java"));
         assertFalse(catalog.containsKey("markdown"));
         assertEquals(400, service.guide("../../application", "orders").getStatusCode().value());
-        verifyNoInteractions(pages, embed, models, publications, status);
+        verifyNoInteractions(pages, embed, models, ops, status);
     }
 
     @Test
@@ -82,6 +84,8 @@ class McpPlatformIntegrationServiceTest {
         assertTrue(workflow.contains("reachai_workflow_trial_read_only"));
         assertTrue(workflow.contains("我同意后再 reachai_workflow_request_publish"));
         assertTrue(workflow.contains("不要换用 SQL"));
+        assertTrue(workflow.contains("entryNodeId") && workflow.contains("exitNodeIds"));
+        assertFalse(workflow.contains("`START`") || workflow.contains("`TOOL_CALL`") || workflow.contains("`LLM_CALL`"));
         assertFalse(workflow.contains("aiCodingKey"));
         String task = (String) ((Map<?, ?>) service.guide("ai-coding-task", null).getBody()).get("markdown");
         assertTrue(task.contains("requiredBeforeEditing=true"));
@@ -100,7 +104,10 @@ class McpPlatformIntegrationServiceTest {
                 .thenThrow(new ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN));
         doReturn(ResponseEntity.ok(Map.of("records", List.of()))).when(models)
                 .list(eq(actor), eq("orders"), eq("LLM"), any(), eq(false), anyInt(), anyInt());
-        doReturn(ResponseEntity.ok(List.of(Map.of("id", 1)))).when(publications).read(eq(actor), any(), any(), anyMap());
+        doReturn(ResponseEntity.ok(Map.of("projectCode", "orders", "found", true, "enabled", true,
+                "publicationState", "PUBLISHED", "toolCount", 4, "hiddenToolCount", 0)))
+                .when(ops).read(eq(actor), eq(McpPlatformOpsReadPort.Read.EMPLOYEE_ACCESS_BY_PROJECT),
+                        eq(null), eq(Map.of("projectCode", "orders")));
         doReturn(ResponseEntity.ok(Map.of("runtime", "UP", "model", "UP"))).when(status).read(eq(actor), any());
 
         Map<?, ?> body = (Map<?, ?>) service.doctor(identity, "orders").getBody();
@@ -111,11 +118,29 @@ class McpPlatformIntegrationServiceTest {
         assertEquals("PASS", byKey.get("SDK_INSTANCES"));
         assertEquals("PASS", byKey.get("PAGES"));
         assertEquals("WARN", byKey.get("EMBED_POLICY"));
-        assertEquals("FAIL", byKey.get("MODEL"));
+        assertEquals("WARN", byKey.get("MODEL"));
+        org.mockito.Mockito.verify(models, org.mockito.Mockito.never())
+                .list(eq(actor), eq(null), any(), any(), eq(false), anyInt(), anyInt());
         assertEquals("PASS", byKey.get("EMPLOYEE_MCP"));
         assertEquals("PASS", byKey.get("SERVICES"));
-        assertEquals("1 项有问题，1 项需要注意", body.get("summary"));
+        assertEquals("没有阻断问题，2 项需要注意", body.get("summary"));
         assertFalse(((List<?>) body.get("localChecks")).isEmpty());
+    }
+
+    @Test
+    void doctorDoesNotInferProjectAccessFromUnrelatedOrUnavailablePublications() {
+        for (var state : List.of(
+                Map.of("projectCode", "other", "found", true, "enabled", true, "publicationState", "PUBLISHED", "toolCount", 2),
+                Map.of("projectCode", "orders", "found", false),
+                Map.of("projectCode", "orders", "found", true, "enabled", false, "publicationState", "PUBLISHED", "toolCount", 2),
+                Map.of("projectCode", "orders", "found", true, "enabled", true, "publicationState", "SUSPENDED", "toolCount", 2),
+                Map.of("projectCode", "orders", "found", true, "enabled", true, "publicationState", "PUBLISHED", "toolCount", 2, "hiddenToolCount", 2))) {
+            doReturn(ResponseEntity.ok(state)).when(ops).read(eq(actor), any(), any(), anyMap());
+            Map<?, ?> body = (Map<?, ?>) service.doctor(identity, "orders").getBody();
+            var check = ((List<?>) body.get("checks")).stream().map(item -> (Map<?, ?>) item)
+                    .filter(item -> "EMPLOYEE_MCP".equals(item.get("key"))).findFirst().orElseThrow();
+            assertEquals("WARN", check.get("status"));
+        }
     }
 
     @Test
@@ -139,7 +164,7 @@ class McpPlatformIntegrationServiceTest {
                 .list(eq(globalActor), eq("orders"), eq("LLM"), any(), eq(false), anyInt(), anyInt());
         doReturn(ResponseEntity.ok(Map.of("items", List.of(Map.of("id", "m1", "status", "ACTIVE"))))).when(models)
                 .list(eq(globalActor), eq(null), eq("LLM"), any(), eq(false), anyInt(), anyInt());
-        doReturn(ResponseEntity.ok(List.of())).when(publications).read(eq(globalActor), any(), any(), anyMap());
+        doReturn(ResponseEntity.ok(List.of())).when(ops).read(eq(globalActor), any(), any(), anyMap());
         doReturn(ResponseEntity.ok(Map.of("runtime", "UP"))).when(status).read(eq(globalActor), any());
 
         Map<?, ?> body = (Map<?, ?>) service.doctor(globalIdentity, "orders").getBody();

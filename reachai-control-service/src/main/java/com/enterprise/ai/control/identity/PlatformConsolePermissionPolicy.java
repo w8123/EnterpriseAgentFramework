@@ -57,6 +57,8 @@ public final class PlatformConsolePermissionPolicy {
             // Platform administration.
             rule("/api/sandbox/options", List.of(PLATFORM_ADMIN, PLATFORM_READ, WORKFLOW_READ, AGENT_READ, SKILL_READ), List.of(PLATFORM_ADMIN)),
             rule("/api/sandbox/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),
+            rule("/api/platform/project-members/**", List.of(PROJECT_MEMBER_MANAGE), List.of(PROJECT_MEMBER_MANAGE)),
+            rule("/api/platform/personnel/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),
             rule("/api/platform/account-management/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),
             rule("/api/platform/auth-providers/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),
             rule("/api/platform/users/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),

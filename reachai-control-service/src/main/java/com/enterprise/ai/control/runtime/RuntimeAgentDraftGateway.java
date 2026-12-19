@@ -25,7 +25,6 @@ public class RuntimeAgentDraftGateway {
     private static final String VERSIONS = "/internal/runtime/agent-config-drafts/versions";
     private static final String SAVE = "/internal/runtime/agent-config-drafts/save";
     private static final String COPY = "/internal/runtime/agent-config-drafts/copy";
-    private static final String PUBLISH = "/internal/runtime/agent-config-drafts/publish";
     private static final String PUBLICATION_CONTEXT = "/internal/runtime/agent-config-drafts/publication-context";
     private static final String PUBLISH_APPROVED = "/internal/runtime/agent-config-drafts/publish-approved";
     private final RuntimeProxyClient runtime;
@@ -33,18 +32,18 @@ public class RuntimeAgentDraftGateway {
     private final ObjectMapper json;
 
     public ResponseEntity<Object> context(String agentId, Long projectId, String projectCode, PlatformAuthenticatedSession actor) {
-        byte[] body = command(agentId, projectId, projectCode, null, null, null);
+        byte[] body = command(agentId, projectId, projectCode, null, null, null, null);
         return call(() -> runtime.readAgentDraftContext(headers(CONTEXT, projectCode, actor, body), body));
     }
 
     public ResponseEntity<Object> versions(String agentId, Long projectId, String projectCode, PlatformAuthenticatedSession actor) {
-        byte[] body = command(agentId, projectId, projectCode, null, null, null);
+        byte[] body = command(agentId, projectId, projectCode, null, null, null, null);
         return call(() -> runtime.readAgentConfigVersionsForProject(headers(VERSIONS, projectCode, actor, body), body));
     }
 
     public SdkAgentDependencies sdkDependencies(
             String agentId, Long projectId, String projectCode, PlatformAuthenticatedSession actor) {
-        byte[] body = command(agentId, projectId, projectCode, null, null, null);
+        byte[] body = command(agentId, projectId, projectCode, null, null, null, null);
         try {
             return runtime.sdkDependencies(headers(SDK_DEPENDENCIES, projectCode, actor, body), body);
         } catch (FeignException failure) {
@@ -53,12 +52,19 @@ public class RuntimeAgentDraftGateway {
         }
     }
 
+    ResponseEntity<Object> saveEditor(String agentId, Long projectId, String projectCode, String revision,
+                                      Map<String, Object> changes, Map<String, Object> identity,
+                                      PlatformAuthenticatedSession actor) {
+        byte[] body = command(agentId, projectId, projectCode, revision, changes, null, identity);
+        return call(() -> runtime.saveAgentDraftIfUnchanged(headers(SAVE, projectCode, actor, body), body));
+    }
+
     public ResponseEntity<Object> save(String agentId, Long projectId, String projectCode, String revision,
                                        Map<String, Object> changes, PlatformAuthenticatedSession actor) {
         if (revision == null || !revision.matches("[a-f0-9]{64}") || changes == null || changes.isEmpty()) {
             throw new IllegalArgumentException("Agent draft revision and changes are required");
         }
-        byte[] body = command(agentId, projectId, projectCode, revision, changes, null);
+        byte[] body = command(agentId, projectId, projectCode, revision, changes, null, null);
         return call(() -> runtime.saveAgentDraftIfUnchanged(headers(SAVE, projectCode, actor, body), body));
     }
 
@@ -66,12 +72,6 @@ public class RuntimeAgentDraftGateway {
                                        Long versionId, PlatformAuthenticatedSession actor) {
         byte[] body = versionCommand(agentId, projectId, projectCode, revision, versionId);
         return call(() -> runtime.copyAgentDraftIfUnchanged(headers(COPY, projectCode, actor, body), body));
-    }
-
-    public ResponseEntity<Object> publish(String agentId, Long projectId, String projectCode, String revision,
-                                          Long versionId, PlatformAuthenticatedSession actor) {
-        byte[] body = versionCommand(agentId, projectId, projectCode, revision, versionId);
-        return call(() -> runtime.publishAgentDraftIfUnchanged(headers(PUBLISH, projectCode, actor, body), body));
     }
 
     public ResponseEntity<Object> publicationContext(String agentId, Long projectId, String projectCode, String revision,
@@ -97,11 +97,11 @@ public class RuntimeAgentDraftGateway {
         if (revision == null || !revision.matches("[a-f0-9]{64}") || versionId == null || versionId < 1) {
             throw new IllegalArgumentException("Agent draft revision and config version are required");
         }
-        return command(agentId, projectId, projectCode, revision, null, versionId);
+        return command(agentId, projectId, projectCode, revision, null, versionId, null);
     }
 
     private byte[] command(String agentId, Long projectId, String projectCode, String revision,
-                           Map<String, Object> changes, Long versionId) {
+                           Map<String, Object> changes, Long versionId, Map<String, Object> identity) {
         if (agentId == null || agentId.isBlank() || agentId.length() > 32 || agentId.chars().anyMatch(Character::isISOControl)) {
             throw new IllegalArgumentException("invalid Agent id");
         }
@@ -109,6 +109,7 @@ public class RuntimeAgentDraftGateway {
         body.put("agentId", agentId); body.put("projectId", projectId); body.put("projectCode", projectCode);
         if (revision != null) body.put("expectedRevision", revision);
         if (changes != null) body.put("changes", changes);
+        if (identity != null) body.put("identity", identity);
         if (versionId != null) body.put("configVersionId", versionId);
         try { return json.writeValueAsBytes(body); }
         catch (Exception invalid) { throw new IllegalArgumentException("Agent draft command cannot be serialized", invalid); }

@@ -44,6 +44,39 @@ public class ControlAutomationController {
         return gateway.get(INTERNAL_BASE, query, access.actorId(session));
     }
 
+    @GetMapping("/api/automations/page")
+    public ResponseEntity<Object> page(HttpServletRequest request, @RequestParam Map<String, String> params) {
+        var session = access.require(request, AutomationManagementAccess.READ);
+        access.requireProject(session, AutomationManagementAccess.READ, params.get("projectCode"));
+        return gateway.get(INTERNAL_BASE + "/page", params, access.actorId(session));
+    }
+
+    @PostMapping("/api/automations/preview")
+    public ResponseEntity<Object> preview(HttpServletRequest request, @RequestBody Map<String, Object> body) {
+        var session = access.require(request, AutomationManagementAccess.WRITE);
+        access.requireProject(session, AutomationManagementAccess.WRITE, text(body.get("projectCode")));
+        return gateway.post(INTERNAL_BASE + "/preview", body, access.actorId(session));
+    }
+
+    @GetMapping("/api/automations/{automationKey}/occurrences/page")
+    public ResponseEntity<Object> historyPage(HttpServletRequest request, @PathVariable String automationKey,
+                                              @RequestParam Map<String, String> params) {
+        var session = access.require(request, AutomationManagementAccess.READ);
+        var scope = scopedDetail(session, automationKey, AutomationManagementAccess.READ);
+        if (!scope.getStatusCode().is2xxSuccessful()) return scope;
+        return gateway.get(INTERNAL_BASE + "/" + segment(automationKey) + "/occurrences/page", params, access.actorId(session));
+    }
+
+    @PostMapping("/api/automations/{automationKey}/occurrences/{occurrenceId}:review")
+    public ResponseEntity<Object> review(HttpServletRequest request, @PathVariable String automationKey,
+                                         @PathVariable Long occurrenceId, @RequestBody Map<String, Object> body) {
+        var session = access.require(request, AutomationManagementAccess.OPERATE);
+        var scope = scopedDetail(session, automationKey, AutomationManagementAccess.OPERATE);
+        if (!scope.getStatusCode().is2xxSuccessful()) return scope;
+        return gateway.post(INTERNAL_BASE + "/" + segment(automationKey) + "/occurrences/" + occurrenceId
+                + ":review", body, access.actorId(session));
+    }
+
     @GetMapping("/api/automations/readiness")
     public ResponseEntity<Object> readiness(HttpServletRequest request) {
         PlatformAuthenticatedSession session = access.require(request, AutomationManagementAccess.READ);
@@ -62,7 +95,7 @@ public class ControlAutomationController {
     @GetMapping("/api/automations/{automationKey}")
     public ResponseEntity<Object> get(HttpServletRequest request, @PathVariable String automationKey) {
         PlatformAuthenticatedSession session = access.require(request, AutomationManagementAccess.READ);
-        return scopedDetail(session, automationKey, AutomationManagementAccess.READ);
+        return checked(session, automationKey, AutomationManagementAccess.READ, "");
     }
 
     @PutMapping("/api/automations/{automationKey}")
@@ -117,12 +150,16 @@ public class ControlAutomationController {
     }
 
     @PostMapping("/api/automations/{automationKey}:run")
-    public ResponseEntity<Object> runNow(HttpServletRequest request, @PathVariable String automationKey) {
+    public ResponseEntity<Object> runNow(HttpServletRequest request, @PathVariable String automationKey,
+                                          @RequestBody(required = false) Map<String, Object> body) {
         PlatformAuthenticatedSession session = access.require(request, AutomationManagementAccess.OPERATE);
         ResponseEntity<Object> current = scopedDetail(session, automationKey, AutomationManagementAccess.OPERATE);
         if (!current.getStatusCode().is2xxSuccessful()) return current;
-        return gateway.post(INTERNAL_BASE + "/" + segment(automationKey) + ":run",
-                null, access.actorId(session));
+        var command = new LinkedHashMap<String, Object>();
+        if (current.getBody() instanceof Map<?, ?> scope) command.put("expectedRevision", scope.get("revision"));
+        command.put("requestId", java.util.UUID.randomUUID().toString());
+        if (body != null) command.putAll(body);
+        return gateway.post(INTERNAL_BASE + "/" + segment(automationKey) + ":run", command, access.actorId(session));
     }
 
     @GetMapping("/api/automations/{automationKey}/occurrences")
@@ -177,8 +214,13 @@ public class ControlAutomationController {
     private ResponseEntity<Object> scopedDetail(PlatformAuthenticatedSession session,
                                                 String automationKey,
                                                 String permission) {
+        return checked(session, automationKey, permission, "/scope");
+    }
+
+    private ResponseEntity<Object> checked(PlatformAuthenticatedSession session, String automationKey,
+                                            String permission, String suffix) {
         ResponseEntity<Object> detail = gateway.get(
-                INTERNAL_BASE + "/" + segment(automationKey), Map.of(), access.actorId(session));
+                INTERNAL_BASE + "/" + segment(automationKey) + suffix, Map.of(), access.actorId(session));
         if (detail.getStatusCode().is2xxSuccessful()) {
             access.requireProject(session, permission, access.projectCode(detail.getBody()));
         }

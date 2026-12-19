@@ -434,12 +434,13 @@ class RegistryEnrollmentPersistenceTest {
 
     @Test void reissuePreservesProjectSettingsAndRevokesOnlyAfterExplicitRequest() {
         var first = enrollment.create(new RegistryEnrollmentService.EnrollmentProject(
-                " Orders ", "订单管理", "dev", "订单团队", "PROJECT", "http://orders.local", "/api", "php", true, null), 7L);
+                " Orders ", "订单管理", "dev", "订单团队", "PROJECT", "http://orders.local", "/api", "php", true, null, "  订单审核与退货  "), 7L);
         var pending = projects.selectOne(null);
         assertEquals("PENDING", pending.getSdkRegistrationStatus());
         assertEquals("订单管理", pending.getName());
         assertEquals("订单团队", pending.getOwner());
         assertEquals("php", pending.getSdkLanguage());
+        assertEquals("订单审核与退货", pending.getProjectBackground());
         assertThrows(RegistryEnrollmentService.EnrollmentConflictException.class, () ->
                 enrollment.create(new RegistryEnrollmentService.EnrollmentProject(
                         "orders", "重复项目", null, null, null, null, null, null, true, null), 7L));
@@ -456,6 +457,7 @@ class RegistryEnrollmentPersistenceTest {
         assertEquals(pending.getId(), registry.registerProject(request("orders",600),
                 replacement.enrollmentToken(), null).projectId());
         assertEquals("php", projects.selectById(pending.getId()).getSdkLanguage());
+        assertEquals("订单审核与退货", projects.selectById(pending.getId()).getProjectBackground());
     }
 
     @Test void aNewTokenCannotBeUsedForADeletedProjectId() {

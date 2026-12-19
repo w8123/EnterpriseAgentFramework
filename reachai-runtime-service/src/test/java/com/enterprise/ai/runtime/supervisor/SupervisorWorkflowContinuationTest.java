@@ -20,7 +20,7 @@ class SupervisorWorkflowContinuationTest {
         value.put("plannedWorkflowCursor", 1);
         value.put("completedWorkflowToolNames", List.of("first"));
         value.put("completedPlanPositions", List.of(0));
-        value.put("executionCallCounts", Map.of("workflow", 2, "a2a", 0, "managed", 0));
+        value.put("executionCallCounts", Map.of("workflow", 2, "a2a", 0, "managed", 0, "handoff", 0));
         var parsed = SupervisorWorkflowContinuation.parse(value, tools(), Set.of("first"));
         assertEquals(List.of(0), parsed.completedPlanPositions());
         assertEquals(1, parsed.plannedWorkflowCursor());
@@ -33,7 +33,7 @@ class SupervisorWorkflowContinuationTest {
         value.put("completedPlanPositions", List.of(0, 1));
         assertThrows(IllegalArgumentException.class, () -> SupervisorWorkflowContinuation.parse(value, tools(), Set.of("first")));
         value.put("completedPlanPositions", List.of(0));
-        value.put("executionCallCounts", Map.of("workflow", 1, "a2a", 0, "managed", 0));
+        value.put("executionCallCounts", Map.of("workflow", 1, "a2a", 0, "managed", 0, "handoff", 0));
         assertThrows(IllegalArgumentException.class, () -> SupervisorWorkflowContinuation.parse(value, tools(), Set.of("first")));
     }
     @Test void rejectsAnOldOrIncompleteCallBudgetSnapshot() {
@@ -41,7 +41,7 @@ class SupervisorWorkflowContinuationTest {
         assertThrows(IllegalArgumentException.class, () -> SupervisorWorkflowContinuation.parse(value,tools()));
         value.put("continuationSchemaVersion",3); value.remove("executionCallCounts");
         assertThrows(IllegalArgumentException.class, () -> SupervisorWorkflowContinuation.parse(value,tools()));
-        value.put("executionCallCounts",Map.of("workflow",0,"a2a",0,"managed",0));
+        value.put("executionCallCounts",Map.of("workflow",0,"a2a",0,"managed",0, "handoff", 0));
         assertThrows(IllegalArgumentException.class, () -> SupervisorWorkflowContinuation.parse(value,tools()));
     }
     @Test void acceptsExactIntegralRepresentations() {
@@ -67,7 +67,7 @@ class SupervisorWorkflowContinuationTest {
         value.put("waitingToolName", "second");
         assertThrows(IllegalArgumentException.class, () -> SupervisorWorkflowContinuation.parse(value, tools()));
         value.put("completedWorkflowToolNames", List.of("first"));
-        value.put("executionCallCounts",Map.of("workflow",2,"a2a",0,"managed",0));
+        value.put("executionCallCounts",Map.of("workflow",2,"a2a",0,"managed",0, "handoff", 0));
         assertEquals("second", SupervisorWorkflowContinuation.parse(value, tools()).waitingToolName());
         value.put("completedWorkflowToolNames", List.of("first", "second"));
         assertThrows(IllegalArgumentException.class, () -> SupervisorWorkflowContinuation.parse(value, tools()));
@@ -90,7 +90,7 @@ class SupervisorWorkflowContinuationTest {
 
     private Map<String, Object> continuation() {
         return new LinkedHashMap<>(Map.of("continuationSchemaVersion", 3, "plannedWorkflowCursor", 0,
-                "executionCallCounts",Map.of("workflow",1,"a2a",0,"managed",0),
+                "executionCallCounts",Map.of("workflow",1,"a2a",0,"managed",0, "handoff", 0),
                 "plannedWorkflowToolNames", List.of("first", "second"), "waitingToolName", "first",
                 "recordedPlan", Map.of("workflowToolNames", List.of("first", "second")), "completedWorkflowToolNames", List.of()));
     }

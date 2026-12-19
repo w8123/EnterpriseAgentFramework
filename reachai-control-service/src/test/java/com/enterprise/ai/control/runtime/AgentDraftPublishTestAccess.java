@@ -21,7 +21,7 @@ final class AgentDraftPublishTestAccess {
         var gateway = mock(RuntimeAgentDraftGateway.class);
         controller.setAgentDraftGateway(gateway);
         when(runtime.getAgent("agent-1")).thenReturn(ResponseEntity.ok(Map.of("id", "agent-1", "projectId", 7L, "projectCode", code)));
-        when(gateway.publish(eq("agent-1"), eq(7L), eq(code), eq(REVISION), eq(31L), eq(session)))
+        when(gateway.publishApproved(eq("agent-1"), eq(7L), eq(code), eq(REVISION), eq(31L), eq(Map.of()), eq(session)))
                 .thenReturn(ResponseEntity.ok(Map.of("agentId", "agent-1", "projectId", 7L, "projectCode", code,
                         "revision", "b".repeat(64), "base", Map.of("id", 31L, "status", "ACTIVE"))));
         return gateway;

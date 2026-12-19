@@ -1,3 +1,5 @@
+import { readConfigObject, withAgentPolicy } from './agentPolicy'
+import { confirmDraftPublication, confirmWorkflowUpdate, currentVersions } from './agentPublication'
 import { computed, inject, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue'
 import type { InjectionKey } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -26,13 +28,13 @@ import {
   copyAgentConfigToDraftIfUnchanged,
   getAgent,
   getAgentDraftEditContext,
-  listAgentConfigVersions,
+  type AgentDraftEditContext,
+  reviewAgentPublication,
   listAgents,
   listWorkflowVersions,
   publishAgentConfigIfUnchanged,
   saveAgentDraftIfUnchanged,
   searchWorkflows,
-  updateAgent,
 } from '@/api/workflow'
 import {
   createEmptyMiddlewareForm,
@@ -62,7 +64,7 @@ import type {
   A2aRemoteAgent,
   A2aRemoteAgentDetail,
 } from '@/types/a2aHub'
-import { newBusinessDiscovery, summarizeBusinessDiscovery } from './businessDiscovery'
+import { discoveryConfig, newBusinessDiscovery, summarizeBusinessDiscovery } from './businessDiscovery'
 import { getModelInstances } from '@/api/model'
 import { canLoadModelCatalog } from '@/auth/modelCatalogAccess'
 import type { ScanProject } from '@/types/scanProject'
@@ -206,7 +208,7 @@ export function useAgentEditor() {
   const skillPickerRows = ref<SkillPickerRow[]>([])
   const skillReplaceTargetIndex = ref<number | null>(null)
   const configVersions = ref<AgentConfigVersion[]>([])
-  const currentConfig = ref<AgentConfigVersion | null>(null)
+  const policyText = ref('{}')
   const draftRevision = ref<string | null>(null)
   const sourceDefinition = ref<Pick<Agent, 'sourceCode' | 'sourceRevision'> | null>(null)
   const codeDefined = computed(() => sourceDefinition.value !== null)
@@ -222,7 +224,6 @@ export function useAgentEditor() {
   let knowledgeOptionsReqSeq = 0
   let a2aDetailReqSeq = 0
   let skillPickerReqSeq = 0
-  let configVersionsReqSeq = 0
   const handoffDraft = reactive<{ agentCode: string; description: string }>({
     agentCode: '',
     description: '',
@@ -330,12 +331,6 @@ export function useAgentEditor() {
     personalMemoryWrite: 'OFF',
   }
   const memoryPolicy = reactive<AgentMemoryPolicy>({ ...DEFAULT_MEMORY_POLICY })
-  const memorySummaryLabel = computed(() => {
-    const personal = memoryPolicy.personalMemoryRead || memoryPolicy.personalMemoryWrite !== 'OFF'
-    if (personal) return '个人'
-    return memoryPolicy.sessionMemoryEnabled ? '会话' : '关'
-  })
-
   const DEFAULT_SANDBOX_CONFIG: AgentSandboxConfig = {
     enabled: false,
     environmentId: '',
@@ -574,27 +569,25 @@ export function useAgentEditor() {
   async function handlePublishLatestWorkflows() {
     const expected = workflowFreshness.value?.activeConfigVersionId
     if (codeDefined.value || !canPublishAgent.value || !expected || publishingLatestWorkflows.value) return
-    try {
-      await ElMessageBox.confirm(
-        `将基于线上配置 v${workflowFreshness.value?.activeConfigVersionNo ?? '-'} 生成新版本，把 ${staleWorkflowTools.value.length} 个 Workflow 更新到当前发布版本后立即发布。`
-          + '其他线上配置不变；未保存或未发布的草稿修改不会包含在内。',
-        '更新 Workflow 版本并发布',
-        { type: 'warning', confirmButtonText: '更新并发布', cancelButtonText: '取消' },
-      )
-    } catch {
-      return
-    }
+    const review = workflowFreshness.value
+    if (!review || hasChanges.value || publishing.value || saving.value) return
     publishingLatestWorkflows.value = true
     try {
-      const { data } = await publishLatestAgentWorkflowVersions(agentId, expected, 'admin-ui', { errorFeedback: 'local' })
-      const hadDraft = Boolean(draftConfig.value)
-      await refreshConfigVersions()
-      if (!hadDraft && data.published && !hasChanges.value) await loadAgentConfig()
+      const pins = await confirmWorkflowUpdate(review)
+      if (hasChanges.value || review !== workflowFreshness.value) return
+      const { data } = await publishLatestAgentWorkflowVersions(agentId, expected, pins, { errorFeedback: 'local' })
+      if (data.published) {
+        draftRevision.value = null
+        try { await loadAgentConfig() } catch {
+          ElMessage.warning('线上版本已更新，但草稿刷新失败，请重新加载后编辑。')
+          return
+        }
+      }
       ElMessage.success(data.published
         ? `已发布配置 v${data.config.versionNo}，开始使用最新 Workflow 版本`
         : '线上配置已在使用最新 Workflow 版本')
     } catch (error) {
-      ElMessage.error(agentWorkflowFreshnessFailure(error))
+      if (error !== 'cancel' && error !== 'close') ElMessage.error(agentWorkflowFreshnessFailure(error))
     } finally {
       publishingLatestWorkflows.value = false
       await refreshWorkflowFreshness()
@@ -622,13 +615,6 @@ export function useAgentEditor() {
 
   async function showVersionSection() {
     activeSection.value = 'versions'
-    await refreshConfigVersions()
-  }
-
-  function viewVersionInConfig(config: AgentConfigVersion) {
-    loadConfigToForm(config)
-    activeSection.value = 'config'
-    activeConfigSection.value = 'decision'
   }
 
   function riskLabel(value?: string | null) {
@@ -855,14 +841,6 @@ export function useAgentEditor() {
 
   function syncReadOnly(tool: AgentWorkflowToolConfig) {
     tool.readOnly = tool.riskLevel === 'READ'
-  }
-
-  function moveWorkflowTool(index: number, delta: number) {
-    const target = index + delta
-    if (target < 0 || target >= workflowTools.value.length) return
-    const next = [...workflowTools.value]
-    ;[next[index], next[target]] = [next[target], next[index]]
-    workflowTools.value = next.map((tool, priority) => ({ ...tool, priority }))
   }
 
   function removeWorkflowTool(index: number) {
@@ -1284,8 +1262,12 @@ export function useAgentEditor() {
   }
 
   function buildConfigDraft(): AgentConfigDraft {
-    validateJson(entryConfigText.value, '扩展配置')
-    const executor = JSON.parse(entryConfigText.value.trim() || '{}')?.managedExecutor
+    const root = withAgentPolicy(entryConfigText.value, policyText.value)
+    const business = discoveryConfig(entryConfigText.value)
+    if (!business) throw new Error('请检查扩展配置中的业务能力范围')
+    if (business.settings.scope && business.settings.scope.projectCode !== form.projectCode)
+      throw new Error('能力范围与当前项目不匹配，请在能力管理中重新选择')
+    const executor = root?.managedExecutor
     if (executor?.enabled === true && executor.executorProvider === '') {
       throw new Error('请在任务委派中选择托管执行器，或选择禁用委派')
     }
@@ -1312,9 +1294,8 @@ export function useAgentEditor() {
       throw new Error(`沙箱运行要求未满足：${sandboxEvaluation.value.title}（${sandboxEvaluation.value.detail}）`)
     }
     return {
-      runtimeType: 'AGENTSCOPE',
-      systemPrompt: supervisor.systemPrompt || null,
-      modelInstanceId: supervisor.modelInstanceId || null,
+      systemPrompt: supervisor.systemPrompt || '',
+      modelInstanceId: supervisor.modelInstanceId || '',
       maxPlanSteps: supervisor.maxPlanSteps,
       maxWorkflowCalls: supervisor.maxWorkflowCalls,
       maxReplans: supervisor.maxReplans,
@@ -1334,7 +1315,7 @@ export function useAgentEditor() {
         writeFiles: Boolean(sandboxConfig.enabled && sandboxConfig.writeFiles),
         reuseFiles: Boolean(sandboxConfig.enabled && sandboxConfig.reuseFiles),
       },
-      configJson: mergeAgentP1Config(entryConfigText.value, middlewareForm, handoffAgents.value).trim() || null,
+      configJson: mergeAgentP1Config(JSON.stringify(root), middlewareForm, handoffAgents.value).trim() || null,
       tools: workflowTools.value.map((tool, priority) => ({ ...tool, priority })),
       remoteAgents: remoteAgentBindings.value.map((binding, priority) => ({
         principalId: binding.principalId,
@@ -1363,11 +1344,15 @@ export function useAgentEditor() {
 
   async function handleProjectChange(projectId: number | null | undefined) {
     form.projectCode = projectCodeById(projectId)
+    const scope = discoveryConfig(entryConfigText.value)?.settings.scope
+    if (scope && scope.projectCode !== form.projectCode) {
+      ElMessage.warning('原项目的能力选择已保留。请切回原项目，或在能力管理中重新选择。')
+    }
   }
 
   const snapshot = computed(() => JSON.stringify([
     form, supervisor, workflowTools.value, skillBindings.value, remoteAgentBindings.value,
-    entryConfigText.value, middlewareForm, handoffAgents.value, memoryPolicy, sandboxConfig,
+    entryConfigText.value, policyText.value, middlewareForm, handoffAgents.value, memoryPolicy, sandboxConfig,
   ]))
   const baseline = ref<string>()
   const hasChanges = computed(() => baseline.value !== undefined && baseline.value !== snapshot.value)
@@ -1387,58 +1372,67 @@ export function useAgentEditor() {
     return false
   }
 
+  function applyContext(context: AgentDraftEditContext) {
+    if (!context.revision) throw new Error('草稿修订无效，请重新加载')
+    draftRevision.value = context.revision
+    configVersions.value = currentVersions(context.base, context.active)
+    if (context.identity) {
+      Object.assign(form, {
+        name: context.identity.name, keySlug: context.identity.keySlug,
+        enabled: context.identity.enabled, visibility: context.identity.visibility,
+        projectId: context.projectId, projectCode: context.projectCode,
+        description: context.identity.description || '',
+        allowedRoles: parseAllowedRoles(context.identity.allowedRolesJson),
+      })
+    }
+    if (context.base) loadConfigToForm(context.base)
+    markSaved()
+  }
+
   async function saveDraft(): Promise<boolean> {
-    if (saving.value || !requireIdentity('save')) return false
+    if (saving.value || publishing.value || publishingLatestWorkflows.value || !requireIdentity('save')) return false
     if (!canWriteAgent.value) {
       ElMessage.warning('当前账号没有该项目的 Agent 写权限')
       return false
     }
     saving.value = true
-    let identitySaved = false
     try {
       const payload = buildPayload()
       const changes = buildConfigDraft()
-      const submitted = snapshot.value
+      const identity = {
+        name: form.name.trim(), description: form.description || '', allowedRoles: [...(form.allowedRoles || [])],
+        projectId: payload.projectId ?? null, projectCode: payload.projectCode ?? null,
+      }
+      if (isNew && !createdAgentId.value) {
+        const { data } = await createAgent(payload)
+        createdAgentId.value = data.id
+      }
+      const id = createdAgentId.value || agentId
+      if (isNew && !draftRevision.value) {
+        const { data: context } = await getAgentDraftEditContext(id)
+        if (context.base) throw new Error('Agent 已创建且配置发生变化，请重新打开后合并修改。')
+        draftRevision.value = context.revision
+      }
+      if (!draftRevision.value) throw new Error('请重新加载最新草稿后再保存。')
+      const { data } = await saveAgentDraftIfUnchanged(id, draftRevision.value, changes, identity)
+      if (!data.base) throw new Error('配置保存结果无效，请重新打开 Agent 核对。')
+      applyContext(data)
       if (isNew) {
-        if (!createdAgentId.value) {
-          const { data } = await createAgent(payload)
-          createdAgentId.value = data.id
-        }
-        if (!draftRevision.value) {
-          const { data: context } = await getAgentDraftEditContext(createdAgentId.value)
-          if (context.base) throw new Error('Agent 已创建且配置发生变化，请从 Agent 列表重新打开后合并修改。')
-          draftRevision.value = context.revision
-        }
-        const { data } = await saveAgentDraftIfUnchanged(createdAgentId.value, draftRevision.value, changes)
-        if (!data.base) throw new Error('配置保存结果无效，请重新打开 Agent 核对。')
-        draftRevision.value = data.revision
-        currentConfig.value = data.base
-        markSaved(submitted)
         ElMessage.success('Agent 已创建，配置已保存为草稿')
         const section = activeConfigSection.value === 'decision' ? '' : `?section=${activeConfigSection.value}`
-        await router.replace(`/agent/${createdAgentId.value}/edit${section}`)
+        await router.replace(`/agent/${id}/edit${section}`)
       } else {
-        if (!draftRevision.value) throw new Error('尚未读取当前草稿，请重新加载后再保存。')
-        await updateAgent(agentId, payload)
-        identitySaved = true
-        const { data } = await saveAgentDraftIfUnchanged(agentId, draftRevision.value, changes)
-        if (!data.base) throw new Error('配置保存结果无效，请重新打开 Agent 核对。')
-        draftRevision.value = data.revision
-        currentConfig.value = data.base
-        try { await refreshConfigVersions() } catch { ElMessage.warning('草稿已保存，但版本列表刷新失败。') }
-        markSaved(submitted)
-        ElMessage.success(`配置草稿 v${data.base.versionNo} 已保存，线上版本未改变`)
+        ElMessage.success(`草稿 v${data.base.versionNo} 已保存，基本信息已生效，未发布配置。`)
       }
       return true
     } catch (error) {
-      const message = error instanceof Error ? error.message : ''
-      const response = (error as { response?: { status?: number; data?: { code?: string; message?: string; error?: string } } })?.response
-      const conflict = response?.data?.code === 'AGENT_DRAFT_CHANGED'
-      if (conflict) {
-        ElMessage.error({ message: `${identitySaved ? 'Agent 基本信息已保存；' : ''}草稿已被其他人或 AI 修改。当前输入尚未保存，请先复制需要保留的内容，再重新加载并合并。`,
+      const response = (error as { response?: { data?: { code?: string; message?: string } } })?.response
+      if (response?.data?.code === 'AGENT_DRAFT_CHANGED') {
+        ElMessage.error({ message: '基本信息、草稿或线上版本已变化。当前输入仍保留，请先复制需要保留的内容，再重新加载并合并。',
           duration: 0, showClose: true, grouping: true })
       } else {
-        ElMessage.error(`${isNew && createdAgentId.value ? `Agent 已创建（${createdAgentId.value}），` : ''}${response?.data?.message || response?.data?.error || message || '保存失败'}`)
+        const message = error instanceof Error ? error.message : '保存失败'
+        ElMessage.error(`${isNew && createdAgentId.value ? 'Agent 已创建，' : ''}${response?.data?.message || message}`)
       }
       return false
     } finally {
@@ -1447,51 +1441,35 @@ export function useAgentEditor() {
   }
 
   async function handlePublish() {
-    if (!canPublishAgent.value) return
-    if (isNew || publishing.value) return
-    if (!codeDefined.value && !requireIdentity('publish')) return
-    const reviewedDraft = draftConfig.value
-    let reviewedRevision = draftRevision.value
+    if (isNew || !canPublishAgent.value || publishing.value || publishingLatestWorkflows.value || saving.value) return
+    if (hasChanges.value) {
+      ElMessage.warning('请先保存草稿，核对版本后再发布。')
+      return
+    }
+    const draft = draftConfig.value
+    const revision = draftRevision.value
+    if (!revision || !draft) {
+      ElMessage.warning('没有已保存的待发布草稿。')
+      return
+    }
     publishing.value = true
     try {
-      await ElMessageBox.confirm(
-        isDevelopmentPolicy.value
-          ? '这个配置使用研发模式，运行时不检查租户和权限角色。发布后，当前草稿会成为该 Agent 的生效配置，上一版本会自动归档。确认发布吗？'
-          : '发布后，当前草稿会成为该 Agent 的生效配置，上一版本会自动归档。确认发布吗？',
-        '发布 Agent 配置',
-        { type: 'warning', confirmButtonText: '确认发布' },
-      )
-      if (!reviewedRevision) throw new Error('尚未读取当前草稿，请重新加载后再发布。')
-      let draft = reviewedDraft
-      if (!codeDefined.value) {
-        const changes = buildConfigDraft()
-        await updateAgent(agentId, buildPayload())
-        const { data: saved } = await saveAgentDraftIfUnchanged(agentId, reviewedRevision, changes)
-        draft = saved.base
-        draftRevision.value = saved.revision
-        reviewedRevision = saved.revision
-      }
-      if (!draft || !reviewedRevision) throw new Error('未找到待发布草稿，请重新加载后核对。')
-      const { data: published } = await publishAgentConfigIfUnchanged(agentId, draft.id, reviewedRevision)
-      if (!published.base || published.base.status !== 'ACTIVE') throw new Error('配置发布结果无效，请重新加载后核对。')
-      const active = published.base
-      currentConfig.value = active
-      draftRevision.value = null
-      try { await loadAgentConfig() } catch { ElMessage.warning('配置已发布，但编辑器刷新失败，请重新加载。') }
+      const { data: review } = await reviewAgentPublication(agentId, draft.id, revision)
+      if (review.revision !== revision || !review.workflowVersions) throw new Error('草稿已变化，请重新加载并核对。')
+      await confirmDraftPublication(draft, review.workflowVersions)
+      if (hasChanges.value || revision !== draftRevision.value) throw new Error('配置已变化，请重新核对。')
+      const { data } = await publishAgentConfigIfUnchanged(agentId, draft.id, revision, review.workflowVersions)
+      if (data.base?.status !== 'ACTIVE') throw new Error('配置发布结果无效，请重新加载后核对。')
+      applyContext(data)
       sdkReadinessRefresh.value++
       void refreshWorkflowFreshness()
       activeSection.value = codeDefined.value ? 'overview' : 'config'
-      ElMessage.success(`Agent 配置 v${active.versionNo} 已发布`)
+      ElMessage.success(`Agent 配置 v${data.base.versionNo} 已发布`)
     } catch (error) {
-      if (error !== 'cancel' && error !== 'close') {
-        const response = (error as { response?: { status?: number; data?: { code?: string } } })?.response
-        if (response?.data?.code === 'AGENT_DRAFT_CHANGED') {
-          ElMessage.error({ message: '草稿已被其他人或 AI 修改，发布已停止。请先复制需要保留的编辑内容，再重新加载并合并。',
-            duration: 0, showClose: true, grouping: true })
-        } else {
-          ElMessage.error(error instanceof Error ? error.message : '发布失败')
-        }
-      }
+      if (error === 'cancel' || error === 'close') return
+      if ((error as { response?: { status?: number } })?.response?.status === 409) {
+        ElMessage.error({ message: '草稿或 Workflow 版本已变化，发布已停止。请重新加载并核对。', duration: 0, showClose: true })
+      } else ElMessage.error(error instanceof Error ? error.message : '发布失败')
     } finally {
       publishing.value = false
     }
@@ -1532,16 +1510,7 @@ export function useAgentEditor() {
     void openKnowledgePicker()
   }
 
-  async function refreshConfigVersions() {
-    if (isNew) return
-    const seq = ++configVersionsReqSeq
-    const { data } = await listAgentConfigVersions(agentId)
-    if (seq !== configVersionsReqSeq) return
-    configVersions.value = Array.isArray(data) ? data : []
-  }
-
   function loadConfigToForm(config: AgentConfigVersion) {
-    currentConfig.value = config
     Object.assign(supervisor, {
       systemPrompt: config.systemPrompt || '',
       modelInstanceId: config.modelInstanceId || '',
@@ -1557,6 +1526,7 @@ export function useAgentEditor() {
     })
     Object.assign(memoryPolicy, { ...DEFAULT_MEMORY_POLICY, ...(config.memory || {}) })
     entryConfigText.value = config.configJson || '{}'
+    policyText.value = JSON.stringify(readConfigObject(entryConfigText.value, '扩展配置').policy ?? {}, null, 2)
     const parsedP1 = parseAgentP1Config(entryConfigText.value)
     Object.assign(middlewareForm, parsedP1.middleware)
     handoffAgents.value = parsedP1.handoffAgents
@@ -1575,34 +1545,11 @@ export function useAgentEditor() {
       enabled: binding.enabled !== false,
       priority,
     }))
-    const hasLegacyReviewedSkill = skillBindings.value.some(
-      binding => binding.scriptPolicy === 'SANDBOX_REVIEWED',
-    )
-    if (config.sandbox) {
-      Object.assign(sandboxConfig, {
-        enabled: Boolean(config.sandbox.enabled),
-        environmentId: String(config.sandbox.environmentId ?? '').trim(),
-        python: Boolean(config.sandbox.python),
-        javascript: Boolean(config.sandbox.javascript),
-        readFiles: Boolean(config.sandbox.readFiles),
-        writeFiles: Boolean(config.sandbox.writeFiles),
-        reuseFiles: Boolean(config.sandbox.reuseFiles),
-      })
-    } else {
-      Object.assign(sandboxConfig, {
-        enabled: hasLegacyReviewedSkill,
-        environmentId: '',
-        python: false,
-        javascript: false,
-        readFiles: hasLegacyReviewedSkill,
-        writeFiles: hasLegacyReviewedSkill,
-        reuseFiles: hasLegacyReviewedSkill,
-      })
-    }
+    Object.assign(sandboxConfig, DEFAULT_SANDBOX_CONFIG, config.sandbox || {})
   }
 
   async function handleCopyVersion(config: AgentConfigVersion) {
-    if (!canWriteAgent.value) return
+    if (!canWriteAgent.value || publishing.value || saving.value || publishingLatestWorkflows.value) return
     try {
       await ElMessageBox.confirm(
         `将 v${config.versionNo} 复制为新的可编辑草稿；现有草稿和未保存的配置会被替换。确认继续？`,
@@ -1612,10 +1559,7 @@ export function useAgentEditor() {
       if (!draftRevision.value) throw new Error('尚未读取当前草稿，请重新加载后再复制。')
       const { data } = await copyAgentConfigToDraftIfUnchanged(agentId, config.id, draftRevision.value)
       if (!data.base) throw new Error('草稿复制结果无效，请重新加载后核对。')
-      draftRevision.value = data.revision
-      loadConfigToForm(data.base)
-      markSaved()
-      try { await refreshConfigVersions() } catch { ElMessage.warning('草稿已复制，但版本列表刷新失败。') }
+      applyContext(data)
       activeSection.value = 'config'
       activeConfigSection.value = 'decision'
       ElMessage.success(`已从 v${config.versionNo} 创建草稿 v${data.base.versionNo}`)
@@ -1630,25 +1574,6 @@ export function useAgentEditor() {
         }
       }
     }
-  }
-
-  function versionStatusType(status?: string) {
-    if (status === 'ACTIVE') return 'success'
-    if (status === 'DRAFT') return 'warning'
-    return 'info'
-  }
-
-  function configVersionStatusLabel(status?: string) {
-    if (status === 'ACTIVE') return '生效中'
-    if (status === 'DRAFT') return '草稿'
-    if (status === 'ARCHIVED') return '已归档'
-    return status || '未配置'
-  }
-
-  function formatDateTime(value?: string | null) {
-    if (!value) return '-'
-    const parsed = Date.parse(value)
-    return Number.isFinite(parsed) ? new Date(parsed).toLocaleString() : value
   }
 
   async function loadAgent() {
@@ -1670,14 +1595,9 @@ export function useAgentEditor() {
 
   async function loadAgentConfig() {
     if (isNew) return
-    await refreshConfigVersions()
-    void refreshWorkflowFreshness()
     const { data: context } = await getAgentDraftEditContext(agentId)
-    draftRevision.value = context.revision
-    const config = context.base
-      || configVersions.value[0]
-    if (config) loadConfigToForm(config)
-    markSaved()
+    applyContext(context)
+    void refreshWorkflowFreshness()
   }
 
   async function loadScanProjects() {
@@ -1737,7 +1657,6 @@ export function useAgentEditor() {
     knowledgeOptionsReqSeq++
     a2aDetailReqSeq++
     skillPickerReqSeq++
-    configVersionsReqSeq++
     if (workflowPickerSearchTimer) clearTimeout(workflowPickerSearchTimer)
   })
 
@@ -1779,10 +1698,8 @@ export function useAgentEditor() {
     workflowPickerRows,
     workflowPickerTotal,
     workflowPickerLoading,
-    projectStore,
     agentId,
     isNew,
-    initialSection,
     activeSection,
     activeConfigSection,
     formRef,
@@ -1804,7 +1721,6 @@ export function useAgentEditor() {
     a2aBindingLoading,
     trustedRemoteAgents,
     localAgentPrincipals,
-    selectedRemoteAgentDetail,
     a2aBindingForm,
     a2aPrincipalSelection,
     a2aRemoteAgentSelection,
@@ -1818,12 +1734,10 @@ export function useAgentEditor() {
     skillPickerLoading,
     skillPickerRows,
     skillReplaceTargetIndex,
-    configVersions,
-    currentConfig,
+    policyText,
     entryConfigText,
     supervisor,
     memoryPolicy,
-    memorySummaryLabel,
     sandboxConfig,
     sandboxOptions,
     sandboxOptionsLoading,
@@ -1878,33 +1792,21 @@ export function useAgentEditor() {
     projectSummaryLabel,
     showConfigSection,
     showVersionSection,
-    viewVersionInConfig,
     riskLabel,
     riskToneClass,
     workflowSummary,
     projectOptionLabel,
     projectCodeById,
-    parseAllowedRoles,
-    entryToForm,
-    buildPayload,
-    workflowToolName,
     workflowById,
     openWorkflowPicker,
     scheduleWorkflowPickerSearch,
     toggleWorkflowPickerRow,
     applyWorkflowPickerSelection,
     workflowInitial,
-    workflowKindKey,
     workflowAvatarClass,
     workflowKindTagType,
-    cachePublishedWorkflows,
     loadWorkflowPickerPage,
-    defaultWorkflowTool,
-    syncWorkflowSelection,
     syncReadOnly,
-    moveWorkflowTool,
-    removeWorkflowTool,
-    safeA2aToolName,
     openA2aTrustWorkspace,
     openA2aRemoteAgentCatalog,
     openA2aBindingDialog,
@@ -1929,7 +1831,6 @@ export function useAgentEditor() {
     moveSkillBinding,
     removeSkillBinding,
     skillSourceLabel,
-    validateJson,
     buildConfigDraft,
     handleProjectChange,
     hasChanges,
@@ -1938,18 +1839,11 @@ export function useAgentEditor() {
     saveDraft,
     handlePublish,
     openDebug,
-    refreshConfigVersions,
-    loadConfigToForm,
     handleCopyVersion,
-    versionStatusType,
-    configVersionStatusLabel,
-    formatDateTime,
     loadAgent,
     loadAgentConfig,
-    loadScanProjects,
     loadModelInstances,
     handleModelSelectVisible,
-    DEFAULT_A2A_TIMEOUT_MS,
     formatWorkflowVersionLabel,
     formatWorkflowKindLabel,
   }

@@ -269,7 +269,7 @@ class RuntimeAgentExecutionContextPersistenceTest {
     }
 
     @Test
-    void snapshotFixtureDoesNotHideAMissingOwnerTransaction() {
+    void missingOwnerTransactionCannotSubstituteAnUnreviewedNewerVersion() {
         reads.after("runtime_agent", () -> independentlyCommit(
                 "UPDATE runtime_agent_config_version SET status='ARCHIVED' WHERE id=11",
                 "UPDATE runtime_agent_config_version SET status='ACTIVE' WHERE id=12",
@@ -277,7 +277,7 @@ class RuntimeAgentExecutionContextPersistenceTest {
         RuntimeAgentExecutionContext mixed = unscopedResolver.resolve("agent-1").orElseThrow();
         assertTrue(reads.fired);
         assertEquals(11L, mixed.agent().activeConfigVersionId());
-        assertEquals(12L, mixed.config().getId());
+        assertNull(mixed.config(), "An archived pointer cannot silently select a different active version");
     }
 
     private void assertOriginalValues(RuntimeAgentExecutionContext context) {

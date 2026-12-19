@@ -47,6 +47,14 @@
         {{ locale === 'en-US' ? 'Memories' : '我的记忆' }}
       </button>
     </div>
+    <EmbedPageSharing
+      v-if="pageAwareness"
+      v-show="authState.status === 'ready' && !memoryOpen && !aiToolOpen"
+      ref="pageSharing"
+      :locale="locale"
+      :active="authState.status === 'ready'"
+      :disabled="clearBlocked"
+    />
     <div v-if="clearConfirm" class="eaf-chat-auth" role="group"
       :aria-label="locale === 'en-US' ? 'Confirm context clear' : '确认清除上下文'">
       <span>{{ locale === 'en-US' ? 'Clear the current conversation context? Saved memories and audit records remain.' : '清除当前对话上下文？已保存的记忆和审计记录会保留。' }}</span>
@@ -115,6 +123,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref } from 'vue'
+import EmbedPageSharing from './EmbedPageSharing.vue'
 import {
   ConversationView,
   createConversationController,
@@ -165,6 +174,7 @@ const props = withDefaults(defineProps<{
   bridge: EafPageBridge
   page?: EafPageDescriptor
   context?: Record<string, unknown>
+  pageAwareness?: boolean
   placeholder?: string
   locale?: string
   preferStream?: boolean
@@ -195,6 +205,8 @@ const props = withDefaults(defineProps<{
 })
 
 const snapshot = ref<ConversationSnapshot>(createEmptySnapshot())
+const pageSharing = ref<InstanceType<typeof EmbedPageSharing> | null>(null)
+let interactiveSend = false
 const memoryOpen = ref(false)
 const aiToolOpen = ref(false)
 let aiToolTrigger: HTMLElement | null = null
@@ -527,7 +539,10 @@ function retryAuthentication(): Promise<string> {
 function updateSessionId(nextSessionId: string | null | undefined) {
   const next = String(nextSessionId || '')
   const changed = next !== sessionId
-  if (changed && sessionId) resetOfficeFiles()
+  if (changed && sessionId) {
+    resetOfficeFiles()
+    pageSharing.value?.reset()
+  }
   sessionId = next
   officeSession.value = next
   hasSession.value = Boolean(next)
@@ -541,6 +556,8 @@ const transport = createEmbedTransport({
   getOfficeFileIds: () => officeSelection.value,
   setSessionId: updateSessionId,
   getContext: () => context,
+  getPageObservation: () => pageSharing.value?.take(interactiveSend,
+    Boolean(activePage?.pageKey && activeBridge.route === location.pathname && !location.hash)),
   createSessionPayload: () => ({
     ...buildEafChatSessionPayload(activeBridge, activePage),
   } as Record<string, unknown>),
@@ -712,7 +729,7 @@ function buildMessageResponse(state: ConversationSnapshot): EmbedChatHostMessage
   }
 }
 
-async function sendMessage(message: string, requestExecutor = false): Promise<EmbedChatHostMessageResponse> {
+async function sendMessage(message: string, requestExecutor = false, interactive = false): Promise<EmbedChatHostMessageResponse> {
   if (disposed) {
     throw new DOMException('The operation was aborted.', 'AbortError')
   }
@@ -723,6 +740,7 @@ async function sendMessage(message: string, requestExecutor = false): Promise<Em
   }
   sending.value = true
   try {
+    interactiveSend = interactive
     lastSubmittedMessage = text
     await resolveToken('send')
     if (disposed) throw new DOMException('The operation was aborted.', 'AbortError')
@@ -735,6 +753,7 @@ async function sendMessage(message: string, requestExecutor = false): Promise<Em
       })
     })
   } finally {
+    interactiveSend = false
     sending.value = false
     officeRefresh.value++
   }
@@ -750,6 +769,7 @@ async function clearContext() {
     await controller.clearSession()
     resetOfficeFiles()
     lastSubmittedMessage = ''
+    pageSharing.value?.reset()
     clearConfirm.value = false
     props.onEvent?.({ type: 'context.cleared', data: {}, sessionId: sessionId || undefined })
   } finally {
@@ -950,6 +970,7 @@ async function rebindPage(
     if (disposed) throw new DOMException('The operation was aborted.', 'AbortError')
     activeBridge = bridge
     activePage = page
+    pageSharing.value?.reset()
     currentRoute.value = buildEafChatSessionPayload(bridge, page).route
     switched = true
     const token = await refreshToken('page-navigation')
@@ -1044,7 +1065,7 @@ function resolveEmbedStatusHint(message: ConversationMessage) {
 function onSend(text: string) {
   const requested = props.showDelegationRequest === true && requestDelegation.value
   requestDelegation.value = false
-  void sendMessage(text, requested).catch(reportError)
+  void sendMessage(text, requested, true).catch(reportError)
 }
 
 function onShortcutPick(prompt: string) {

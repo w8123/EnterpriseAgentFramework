@@ -12,11 +12,7 @@ const scenario: AiPromptScenario = {
   variables: [],
   template: `${PLATFORM_PREAMBLE}
 
-请先读取 reachai_guide（topic="platform-basics"）提供的通用规则，再按当前账号可用工具完成本次任务。
-
-可用工具：
-- 模型与模板查看：reachai_models_list、reachai_model_get、reachai_model_templates_list、reachai_model_catalog_status
-- 连通性测试与变更申请（变更仅提交申请，由我在「待办与审核」批准）：reachai_model_test、reachai_model_request_change
+请先读取 reachai_guide（topic="model-manage"），按指南核对目标、权限与实际影响。
 
 任务：查看或配置模型资源
 我的需求：<请在这里补充真实需求>`,

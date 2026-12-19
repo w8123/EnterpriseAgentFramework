@@ -126,7 +126,7 @@ class RuntimeAgentControllerTest {
                 "AGENTSCOPE",
                 2,
                 null,
-                null);
+                null, null, null, null, null, null);
     }
 
     private RuntimeAgentIdentityRequest request(String id) {

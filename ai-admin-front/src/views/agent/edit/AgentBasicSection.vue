@@ -45,7 +45,8 @@
           />
         </el-form-item>
       </div>
-      <el-switch v-model="draft.enabled" active-text="启用 Agent" aria-label="启用 Agent" />
+      <el-switch v-if="isNew && slugEditable" v-model="draft.enabled" active-text="启用 Agent" aria-label="启用 Agent" />
+      <p v-else>名称、描述、项目和角色随保存立即生效。启停请在 Agent 列表操作。</p>
     </el-form>
     <template #footer>
       <el-button @click="basicDialog = null">取消</el-button>

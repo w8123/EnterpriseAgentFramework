@@ -19,7 +19,7 @@ class KnowledgeSettingsGatewayTest {
     private final KnowledgeBizIndexGateway owner = mock(KnowledgeBizIndexGateway.class);
     private final McpPlatformModelCatalogPort models = mock(McpPlatformModelCatalogPort.class);
     private final PlatformAuthAuditService audit = mock(PlatformAuthAuditService.class);
-    private final KnowledgeSettingsGateway settings = new KnowledgeSettingsGateway(owner, models, audit, json);
+    private final KnowledgeSettingsGateway settings = new KnowledgeSettingsGateway(owner, models, audit, json, org.mockito.Mockito.mock(KnowledgeReferenceGuard.class));
     private final String revision = "a".repeat(64);
 
     @Test void readsAndWritesNeedTheActualOwnerProjectAndAnUnchangedRevision() throws Exception {

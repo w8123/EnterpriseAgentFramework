@@ -1,5 +1,8 @@
 package com.enterprise.ai.control.mcp.application.employee;
 
+import com.enterprise.ai.common.agent.AgentCapabilityScope;
+import com.enterprise.ai.common.agent.AgentCapabilityLoading;
+import com.enterprise.ai.control.mcp.application.port.AgentCapabilityModulePort;
 import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.EmployeeAuditRequest;
 import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.EmployeeCallResult;
 import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService.EmployeeSession;
@@ -38,12 +41,19 @@ public class AssistantCapabilityService {
     private final McpEmployeeProtocolService employees;
     private final ObjectMapper objectMapper;
     private final BusinessHybridSearch ranking;
+    private final AgentCapabilityModulePort modules;
 
     @Autowired
-    public AssistantCapabilityService(McpEmployeeProtocolService employees, ObjectMapper mapper, BusinessHybridSearch ranking) {
+    public AssistantCapabilityService(McpEmployeeProtocolService employees, ObjectMapper mapper, BusinessHybridSearch ranking,
+                                      AgentCapabilityModulePort modules) {
         this.employees = employees;
         this.objectMapper = mapper;
         this.ranking = ranking;
+        this.modules = modules;
+    }
+
+    AssistantCapabilityService(McpEmployeeProtocolService employees, ObjectMapper mapper, BusinessHybridSearch ranking) {
+        this(employees, mapper, ranking, (id, code, catalog, rules) -> AgentCapabilityModulePort.Index.empty());
     }
 
     AssistantCapabilityService(McpEmployeeProtocolService employees, ObjectMapper mapper) {
@@ -56,14 +66,67 @@ public class AssistantCapabilityService {
     }
 
     public SearchResult search(Caller caller, String query, Integer limit, BusinessHybridSearch.Options options) {
+        return search(caller, query, limit, options, false);
+    }
+
+    private AgentCapabilityModulePort.Index groups(Caller caller, EmployeeSession session) {
+        if (caller.scope() == null || !caller.scope().usesModules()) return AgentCapabilityModulePort.Index.empty();
+        return modules.index(session.systems().get(0).access().projectId(), caller.projectCode(), false, caller.scope().modules().keySet());
+    }
+
+    private boolean permitted(Caller caller, EmployeeSession session, AgentCapabilityModulePort.Index index, String name) {
+        var target = session.exposed().get(name);
+        if (target == null) return false;
+        var tool = target.tool();
+        return caller.scope() == null || caller.scope().permits(caller.projectCode(), tool.sourceKind().name() + ":" + tool.sourceRef(),
+                "READ".equalsIgnoreCase(tool.riskLevel()), "CAPABILITY".equals(tool.sourceKind().name())
+                        ? index.groupsFor(tool.sourceRef()).keySet() : Set.of());
+    }
+
+    /** A binding is valid only for this exact publication revision. */
+    private static Map<String, Object> describe(EmployeeSession session, Map<String, Object> tool) {
+        var row = view(tool);
+        var exposed = session.exposed().get(String.valueOf(tool.get("name")));
+        row.put("sourceKind", exposed.tool().sourceKind().name());
+        row.put("sourceRef", exposed.tool().sourceRef());
+        row.put("revision", String.valueOf(exposed.system().revision().id()));
+        return row;
+    }
+
+    public Map<String, Integer> previewBytes(EmployeeSession session) {
+        Map<String, Integer> result = new LinkedHashMap<>();
+        for (var tool : employees.assistantTools(session)) {
+            String name = String.valueOf(tool.get("name"));
+            if (!EmployeeMemoryTools.handles(name)) result.put(name, AgentCapabilityLoading.bytes(objectMapper, describe(session, tool)));
+        }
+        return result;
+    }
+
+    public SearchResult search(Caller caller, String query, Integer limit, BusinessHybridSearch.Options options, boolean catalog) {
         Optional<EmployeeSession> session = session(caller);
         if (session.isEmpty()) {
             return new SearchResult(false, UNAVAILABLE_MESSAGE, 0, List.of());
         }
+        var index = groups(caller, session.get());
         List<Map<String, Object>> visible = employees.assistantTools(session.get()).stream()
+                .filter(tool -> permitted(caller, session.get(), index, String.valueOf(tool.get("name"))))
                 .filter(tool -> !EmployeeMemoryTools.handles(String.valueOf(tool.get("name"))))
                 .filter(tool -> !caller.readOnly() || readOnly(tool))
                 .toList();
+        if (catalog) {
+            int maximum = Math.min(AgentCapabilityLoading.MAX_ITEMS, limit == null ? 0 : limit);
+            List<Map<String, Object>> rows = new java.util.ArrayList<>();
+            int bytes = 0;
+            if (visible.size() <= maximum) {
+                for (var item : visible) {
+                    var row = describe(session.get(), item);
+                    bytes += AgentCapabilityLoading.bytes(objectMapper, row);
+                    if (bytes > AgentCapabilityLoading.MAX_BYTES) return new SearchResult(true, null, visible.size(), List.of());
+                    rows.add(row);
+                }
+            }
+            return new SearchResult(true, null, visible.size(), rows);
+        }
         int size = Math.max(1, Math.min(MAX_LIMIT, limit == null ? DEFAULT_LIMIT : limit));
         var documents = visible.stream().map(tool -> new BusinessHybridSearch.Document(
                 String.valueOf(tool.get("name")), String.valueOf(tool.getOrDefault("description", "")),
@@ -71,17 +134,7 @@ public class AssistantCapabilityService {
                     && "CAPABILITY".equals(meta.get("reachai/sourceKind")),
                 session.get().exposed().get(String.valueOf(tool.get("name"))).tool().sourceRef())).toList();
         List<Map<String, Object>> matches = ranking.rank(caller.tenantId(), caller.projectCode(), "INTERFACE",
-                query, documents, size, options).stream().map(index -> {
-            var tool = visible.get(index);
-            Map<String, Object> view = view(tool);
-            // Where the capability comes from, so repeated reasoning to it can later become a fixed flow.
-            var exposed = session.get().exposed().get(String.valueOf(tool.get("name")));
-            if (exposed != null) {
-                view.put("sourceKind", exposed.tool().sourceKind().name());
-                view.put("sourceRef", exposed.tool().sourceRef());
-            }
-            return view;
-        }).toList();
+                query, documents, size, options).stream().map(i -> describe(session.get(), visible.get(i))).toList();
         String message = matches.isEmpty()
                 ? "没有找到匹配的能力。换一个业务词再查一次（例如 客户、订单、库存）；仍然没有就告诉用户这个系统目前没有开放这项能力。"
                 : null;
@@ -100,7 +153,9 @@ public class AssistantCapabilityService {
                     : employees.assistantSessionProblem(caller.tenantId(), caller.projectCode(), caller.externalUserId());
             return new SearchResult(false, problem == null ? UNAVAILABLE_MESSAGE : problem, 0, List.of());
         }
+        var index = groups(caller, session.get());
         List<Map<String, Object>> readable = employees.assistantTools(session.get()).stream()
+                .filter(tool -> permitted(caller, session.get(), index, String.valueOf(tool.get("name"))))
                 .filter(tool -> !EmployeeMemoryTools.handles(String.valueOf(tool.get("name"))))
                 .filter(AssistantCapabilityService::readOnly)
                 // ReachAI's own helpers (approval status and the like) are not the business system's.
@@ -120,6 +175,10 @@ public class AssistantCapabilityService {
         String name = toolName == null ? "" : toolName.trim();
         if (name.isEmpty() || EmployeeMemoryTools.handles(name) || !session.get().exposed().containsKey(name)) {
             return CallResult.refused("MCP_TOOL_NOT_VISIBLE", "没有这个能力：" + name);
+        }
+        if (caller.revision() != null && !caller.revision().equals(String.valueOf(session.get().exposed().get(name).system().revision().id()))
+                || !permitted(caller, session.get(), groups(caller, session.get()), name)) {
+            return CallResult.refused("MCP_TOOL_NOT_VISIBLE", "能力已变更或不在当前 Agent 范围内");
         }
         if (caller.readOnly() && employees.visibleTools(session.get()).stream()
                 .noneMatch(tool -> name.equals(String.valueOf(tool.get("name"))) && readOnly(tool))) {
@@ -248,7 +307,11 @@ public class AssistantCapabilityService {
     }
 
     /** Who the assistant acts for; every field comes from the verified chat session, never from the model. */
-    public record Caller(String tenantId, String projectCode, String externalUserId, boolean readOnly) {
+    public record Caller(String tenantId, String projectCode, String externalUserId, boolean readOnly,
+                         AgentCapabilityScope scope, String revision) {
+        public Caller(String tenantId, String projectCode, String externalUserId, boolean readOnly) {
+            this(tenantId, projectCode, externalUserId, readOnly, null, null);
+        }
         public Caller(String tenantId, String projectCode, String externalUserId) {
             this(tenantId, projectCode, externalUserId, false);
         }

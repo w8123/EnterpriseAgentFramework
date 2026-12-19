@@ -15,7 +15,6 @@ import io.agentscope.core.message.ToolResultBlock;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
-import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -132,9 +131,8 @@ final class SupervisorWorkflowToolRunner {
         if (reservationError != null) {
             return Mono.just(ToolResultBlock.error(reservationError));
         }
-        int callNo = state.workflowCallCount.incrementAndGet();
-        if (callNo + state.a2aCallCount.get() + state.managedExecutorCallCount.get() > state.request.config().getMaxWorkflowCalls()) {
-            state.workflowCallCount.decrementAndGet();
+        int callNo = state.beginPlannedCall(state.workflowCallCount);
+        if (callNo == 0) {
             state.releasePlannedWorkflow(toolName);
             return Mono.just(ToolResultBlock.error("Supervisor planned tool call limit exceeded"));
         }
@@ -146,7 +144,7 @@ final class SupervisorWorkflowToolRunner {
         Lock lock = Boolean.TRUE.equals(tool.getReadOnly())
                 ? state.workflowExecutionLock.readLock()
                 : state.workflowExecutionLock.writeLock();
-        return scope.execute(lock, Duration.ofMillis(state.request.config().getWorkflowTimeoutMs()),
+        return scope.execute(lock, state.deadline.cap(state.request.config().getWorkflowTimeoutMs()),
                 () -> runWorkflow(state, callNo, tool, target, safeArgs, scope, acceptedDraftPin), ex -> {
                     if (isCancellation(ex) || state.request.cancellation().isCancelled()) {
                         return Mono.error(toCancellationSignal(ex));
@@ -180,12 +178,8 @@ final class SupervisorWorkflowToolRunner {
             workflowInput.remove(com.enterprise.ai.runtime.execution.context.TrustedPageDraftExecution.CHECKPOINT_KEY);
             if (acceptedDraftPin != null) workflowInput.keySet().removeIf(key -> key.startsWith("params."));
             workflowInput.putAll(safeArgs);
-            // Contract for Supervisor -> Workflow calls:
-            // - userInput/message: immutable natural-language state.request for USER_INPUT/LLM nodes;
-            // - params: structured tool arguments;
-            // - input: legacy compatibility (structured when params are present, otherwise text).
-            // This keeps old GraphSpecs using input.orderNo working while preventing an empty
-            // object from masking the user's actual message.
+            // Natural language and structured arguments have distinct GraphSpec fields.
+            workflowInput.remove("input");
             String userInput = firstText(
                     naturalLanguageText(state.request.input().get("userInput")),
                     naturalLanguageText(state.request.input().get("message")),
@@ -193,11 +187,6 @@ final class SupervisorWorkflowToolRunner {
             if (StringUtils.hasText(userInput)) {
                 workflowInput.put("userInput", userInput);
                 workflowInput.put("message", userInput);
-            }
-            if (!safeArgs.isEmpty()) {
-                workflowInput.put("input", safeArgs);
-            } else if (StringUtils.hasText(userInput)) {
-                workflowInput.put("input", userInput);
             }
             // Re-assert trusted session fields; model args must never control credential/ACL identity.
             if (identity.projectId() != null) {
@@ -220,7 +209,8 @@ final class SupervisorWorkflowToolRunner {
             workflowInput.put("params", safeArgs);
             workflowInput.put("supervisorTraceId", state.trace.traceId());
             workflowInput.put("agentConfigVersionId", state.request.config().getId());
-            workflowInput.put("pageBridgeTimeoutMs", state.request.config().getPageBridgeTimeoutMs());
+            workflowInput.put("pageBridgeTimeoutMs", Math.toIntExact(Math.max(1L,
+                    state.deadline.cap(state.request.config().getPageBridgeTimeoutMs()).toMillis())));
             RuntimePublishedWorkflowSnapshot published = RuntimePublishedWorkflowSnapshot.read(target.version());
             workflowInput = published.executionInput(workflowInput);
             workflowInput.remove(com.enterprise.ai.runtime.execution.context.TrustedSupervisorTrace.CONTEXT_KEY);
@@ -383,8 +373,7 @@ final class SupervisorWorkflowToolRunner {
         continuation.put("originalInput", continuitySafeInput(state.request.input()));
         continuation.put("runId", firstText(text(workflowInput.get("runId")), state.trace.traceId()));
         continuation.put("traceId", state.trace.traceId());
-        continuation.put("executionCallCounts", new SupervisorExecutionCallCounts(
-                state.workflowCallCount.get(), state.a2aCallCount.get(), state.managedExecutorCallCount.get()).snapshot());
+        continuation.put("executionCallCounts", state.callCounts().snapshot());
         SupervisorExecutionPlanState.Snapshot planSnapshot = state.executionPlan.snapshot();
         Set<String> repeatable = state.adapter.repeatableToolNames(state.targets);
         boolean positional = new LinkedHashSet<>(planSnapshot.plannedToolNames()).size()

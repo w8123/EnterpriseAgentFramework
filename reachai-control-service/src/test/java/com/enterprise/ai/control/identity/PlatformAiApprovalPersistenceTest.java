@@ -122,6 +122,20 @@ class PlatformAiApprovalPersistenceTest {
 
     @AfterEach void close() { if (session != null) session.close(); }
 
+    @Test void badgeIncludesOnlyTheOwnersUnexpiredUndecidedRequests() {
+        var connection = identity(19L, 42L);
+        var request = service.prepare(connection, PlatformAiApprovalService.REGISTRY_ENROLLMENT,
+                "REGISTRY_ENROLLMENT:demo", Map.of("projectCode", "demo", "invocationId", UUID.randomUUID().toString()));
+        var expired = service.prepare(connection, PlatformAiApprovalService.REGISTRY_ENROLLMENT,
+                "REGISTRY_ENROLLMENT:other", Map.of("projectCode", "other", "invocationId", UUID.randomUUID().toString()));
+        jdbc.update("UPDATE control_platform_ai_approval SET expires_at=? WHERE id=?", LocalDateTime.now().minusHours(1), expired.id());
+        assertThrows(ResponseStatusException.class, () -> service.pendingCount(null));
+        assertEquals(0L, service.pendingCount(actor(43L)));
+        assertEquals(1L, service.pendingCount(actor(42L)));
+        service.decide(actor(42L), request.id(), request.requestDigest(), true);
+        assertEquals(0L, service.pendingCount(actor(42L)));
+    }
+
     @Test void workflowPublicationRequiresReviewAndConsumesOnlyOneApproval() {
         var identity = identity(19L, 42L);
         var port = mock(com.enterprise.ai.control.mcp.application.port.McpPlatformWorkflowReleasePort.class);
@@ -358,7 +372,8 @@ class PlatformAiApprovalPersistenceTest {
         var args = Map.<String, Object>of("qualifiedName", "orders.create",
                 "invocationId", "00000000-0000-0000-0000-000000000008", "expectedContractHash", "a".repeat(64),
                 "expectedExecutionRevision", "b".repeat(64), "input", Map.of("item", "private-order"));
-        var result = protocol.callTool(identity, "reachai_business_method_request_write", args);
+        var result = protocol.callTool(identity, "reachai_approval", Map.of(
+                "stage", "REQUEST", "tool", "reachai_business_method_request_write", "arguments", args));
         assertTrue(result.success());
         var prepared = (PlatformAiApprovalService.ApprovalView) result.output().get("data");
         var mvc = MockMvcBuilders.standaloneSetup(new PlatformAiApprovalController(service,
@@ -375,12 +390,15 @@ class PlatformAiApprovalPersistenceTest {
                         .requestAttr(sessionAttribute, actor(42L)).contentType(MediaType.APPLICATION_JSON)
                         .content(new ObjectMapper().writeValueAsString(Map.of("expectedDigest", prepared.requestDigest()))))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("APPROVED"));
-        assertFalse(protocol.callTool(identity(20L, 42L), "reachai_business_method_execute_approved",
-                Map.of("approvalId", prepared.id())).success());
-        assertTrue(protocol.callTool(identity, "reachai_business_method_execute_approved",
-                Map.of("approvalId", prepared.id())).success());
-        assertFalse(protocol.callTool(identity, "reachai_business_method_execute_approved",
-                Map.of("approvalId", prepared.id())).success());
+        assertFalse(protocol.callTool(identity(20L, 42L), "reachai_approval", Map.of(
+                "stage", "EXECUTE", "tool", "reachai_business_method_execute_approved",
+                "arguments", Map.of("approvalId", prepared.id()))).success());
+        assertTrue(protocol.callTool(identity, "reachai_approval", Map.of(
+                "stage", "EXECUTE", "tool", "reachai_business_method_execute_approved",
+                "arguments", Map.of("approvalId", prepared.id()))).success());
+        assertFalse(protocol.callTool(identity, "reachai_approval", Map.of(
+                "stage", "EXECUTE", "tool", "reachai_business_method_execute_approved",
+                "arguments", Map.of("approvalId", prepared.id()))).success());
         verify(invocations, times(1)).invokeApproved(eq(identity.session()), eq("orders.create"),
                 eq(Map.of("invocationId", args.get("invocationId"), "expectedContractHash", args.get("expectedContractHash"),
                         "expectedExecutionRevision", args.get("expectedExecutionRevision"), "input", args.get("input"))));
@@ -432,7 +450,8 @@ class PlatformAiApprovalPersistenceTest {
                 "expectedCredentialRevision", "c".repeat(64), "connectionRevision", 3L,
                 "pathParams", Map.of("id", "12"), "queryParams", Map.of("source", "fixture"),
                 "body", Map.of("item", "private-order"));
-        var requested = protocol.callTool(identity, "reachai_http_api_request_write", args);
+        var requested = protocol.callTool(identity, "reachai_approval", Map.of(
+                "stage", "REQUEST", "tool", "reachai_http_api_request_write", "arguments", args));
         assertTrue(requested.success());
         var prepared = (PlatformAiApprovalService.ApprovalView) requested.output().get("data");
         var review = service.review(actor(42L), prepared.id());
@@ -441,9 +460,15 @@ class PlatformAiApprovalPersistenceTest {
         assertEquals(args.get("queryParams"), frozen.get("queryParams"));
         assertEquals(args.get("body"), frozen.get("body"));
         service.decide(actor(42L), prepared.id(), review.requestDigest(), true);
-        assertFalse(protocol.callTool(identity, "reachai_business_method_execute_approved", Map.of("approvalId", prepared.id())).success());
-        assertTrue(protocol.callTool(identity, "reachai_http_api_execute_approved", Map.of("approvalId", prepared.id())).success());
-        assertFalse(protocol.callTool(identity, "reachai_http_api_execute_approved", Map.of("approvalId", prepared.id())).success());
+        assertFalse(protocol.callTool(identity, "reachai_approval", Map.of(
+                "stage", "EXECUTE", "tool", "reachai_business_method_execute_approved",
+                "arguments", Map.of("approvalId", prepared.id()))).success());
+        assertTrue(protocol.callTool(identity, "reachai_approval", Map.of(
+                "stage", "EXECUTE", "tool", "reachai_http_api_execute_approved",
+                "arguments", Map.of("approvalId", prepared.id()))).success());
+        assertFalse(protocol.callTool(identity, "reachai_approval", Map.of(
+                "stage", "EXECUTE", "tool", "reachai_http_api_execute_approved",
+                "arguments", Map.of("approvalId", prepared.id()))).success());
         var expected = new java.util.LinkedHashMap<>(args); expected.remove("apiId");
         @SuppressWarnings("unchecked") var sent = org.mockito.ArgumentCaptor.forClass(Map.class);
         verify(invocations, times(1)).invokeHttpApproved(eq(identity.session()), eq(9L), sent.capture());

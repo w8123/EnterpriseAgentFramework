@@ -39,9 +39,9 @@ final class McpPlatformCapabilityTools {
                     PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("业务系统编号")), List.of("projectId"), false),
             new Tool("reachai_business_system_sdk_sync_scan", "让业务系统里的 SDK 重新上报接口，与页面上的「同步 SDK」相同。结果未知时重新读取业务系统，不直接再次触发。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("业务系统编号")), List.of("projectId"), false),
-            new Tool("reachai_http_apis_upload", "把你在业务系统代码里找到的 HTTP 接口上传到 ReachAI 项目（一次最多 200 个）。"
-                    + "先用 reachai_projects_list 找到项目编号；只传结构，不要传域名、Token、密码或示例值。"
-                    + "同一方法加路径再次上传会覆盖，不会重复。上传后是「待接纳」，人在业务能力页面接纳后才能调用。返回每一项的成功或失败原因。",
+            new Tool("reachai_http_apis_upload", "把从接口文档、脱敏样本或源码整理的 HTTP 接口上传到 ReachAI 项目（一次最多 200 个）。"
+                    + "用项目编码或编号指定目标。只传结构，不要传域名、Token、密码或示例值。"
+                    + "同一方法加路径再次上传会覆盖，请先查重。上传后须另行接纳，不能直接调用。返回各项结果。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("projectId", integer("业务系统编号"),
                     "apis", Map.of("type", "array", "minItems", 1, "maxItems", 200, "description", "要上传的接口",
                             "items", Map.of("type", "object", "additionalProperties", false, "required", List.of("httpMethod", "path"),
@@ -97,10 +97,10 @@ final class McpPlatformCapabilityTools {
             new Tool("reachai_api_market_integration_get", "读取一个 API 市场接入的详情。",
                     PlatformPermissions.PLATFORM_READ, Map.of("integrationId", integer("接入编号")), List.of("integrationId")),
             new Tool("reachai_api_market_select", "为项目选择接入 API 市场中的一个外部 API（固定版本和操作），记为配置中；要真正可用还需在 Workflow 运行时配置并验证凭据。结果未知时先查看项目的接入，不要直接重试。",
-                    PlatformPermissions.PLATFORM_WRITE, Map.of("entryKey", text("目录标识"), "projectId", integer("项目编号"), "projectCode", text("项目编码"),
+                    PlatformPermissions.PLATFORM_WRITE, Map.of("entryKey", text("目录标识"), "projectId", integer("可省略，平台按可见项目编码补齐"), "projectCode", text("项目编码"),
                     "versionId", integer("版本编号"), "operationIds", Map.of("type", "array", "items", Map.of("type", "string"), "maxItems", 100, "description", "要接入的操作"),
                     "environment", Map.of("type", "string", "enum", List.of("DEVELOPMENT", "TEST", "STAGING", "PRODUCTION"), "description", "环境"),
-                    "note", text("说明")), List.of("entryKey", "projectId", "projectCode"), false),
+                    "note", text("说明")), List.of("entryKey", "projectCode"), false),
             new Tool("reachai_api_market_integration_disable", "把一个 API 市场接入标记为故障（BROKEN）或停用（DISABLED）；重新启用要重新选择。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("integrationId", integer("接入编号"),
                     "status", Map.of("type", "string", "enum", List.of("BROKEN", "DISABLED"), "description", "新状态"), "note", text("说明")),
@@ -142,11 +142,7 @@ final class McpPlatformCapabilityTools {
             new Tool("reachai_business_method_invocation_context", "读取业务方法的试调用参数、当前契约、连接修订和副作用。试调用使用项目测试身份，不冒充业务用户。",
                     PlatformPermissions.CAPABILITY_INVOKE, Map.of("qualifiedName", text("业务方法完整标识")), List.of("qualifiedName")),
             new Tool("reachai_business_method_invoke_read_only", "以项目测试身份试调用声明为 READ、READ_ONLY 或 NONE 的业务方法。先读取调用上下文并固定契约与连接修订；结果未知时只用同一 invocationId 查询，不要重新提交。",
-                    PlatformPermissions.CAPABILITY_INVOKE, Map.of(
-                    "qualifiedName", text("业务方法完整标识"), "invocationId", text("本次调用的 UUID"),
-                    "expectedContractHash", text("上下文中的 currentContractHash"),
-                    "expectedExecutionRevision", text("上下文中的 executionRevision"),
-                    "input", Map.of("type", "object", "description", "按上下文参数契约提供的输入")),
+                    PlatformPermissions.CAPABILITY_INVOKE, businessInvocationProperties(),
                     List.of("qualifiedName", "invocationId", "expectedContractHash", "expectedExecutionRevision", "input"), false),
             new Tool("reachai_business_method_invocation_get", "按 invocationId 查询已有试调用结果；查询不会重新执行。",
                     PlatformPermissions.CAPABILITY_INVOKE, Map.of("invocationId", text("原调用 UUID")), List.of("invocationId")),
@@ -241,8 +237,9 @@ final class McpPlatformCapabilityTools {
                     String.valueOf(requiredLong(arguments, "integrationId")), Map.of());
             case "reachai_api_market_select" -> {
                 Map<String, Object> body = new LinkedHashMap<>();
-                body.put("projectId", requiredLong(arguments, "projectId"));
-                body.put("projectCode", requiredText(arguments, "projectCode"));
+                String code = requiredText(arguments, "projectCode");
+                body.put("projectId", projectIdForCode(ctx, actor, arguments, code));
+                body.put("projectCode", code);
                 Long versionId = optionalLong(arguments, "versionId");
                 if (versionId != null) body.put("versionId", versionId);
                 if (arguments.containsKey("operationIds")) body.put("operationIds", stringList(arguments, "operationIds", 100));

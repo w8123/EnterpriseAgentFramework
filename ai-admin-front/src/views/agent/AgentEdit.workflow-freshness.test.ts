@@ -18,15 +18,8 @@ describe('AgentEdit Workflow version freshness', () => {
   it('offers the one-click update only to publishers and guards it with the seen ACTIVE config', () => {
     expect(template).toMatch(/v-if="canPublishAgent && !codeDefined"[\s\S]*?@click="handlePublishLatestWorkflows"[\s\S]*?更新并发布/)
     expect(template).toContain('在业务代码中提高 Agent 修订号')
-    expect(script).toContain('const expected = workflowFreshness.value?.activeConfigVersionId')
-    expect(script).toContain("publishLatestAgentWorkflowVersions(agentId, expected, 'admin-ui', { errorFeedback: 'local' })")
-    expect(script).toContain('ElMessageBox.confirm(')
-    expect(script).toContain('未保存或未发布的草稿修改不会包含在内')
-  })
-
-  it('reloads freshness after loading and after any publish', () => {
-    expect(script).toMatch(/async function loadAgentConfig\(\) \{[\s\S]*?void refreshWorkflowFreshness\(\)/)
-    expect(script).toMatch(/let reviewedRevision = draftRevision\.value[\s\S]*?await ElMessageBox\.confirm\(/)
-    expect(script).toMatch(/publishAgentConfigIfUnchanged\(agentId, draft\.id, reviewedRevision\)[\s\S]*?void refreshWorkflowFreshness\(\)/)
+    expect(script).toContain('await confirmWorkflowUpdate(review)')
+    expect(script).toContain('publishLatestAgentWorkflowVersions(agentId, expected, pins,')
+    expect(script).toContain('try { await loadAgentConfig() }')
   })
 })

@@ -64,7 +64,7 @@ reachai upgrade v0.2.0     # 升到指定版本
 REACHAI_AUTOMATION_ENABLED=true
 ```
 
-`reachai restart` 后，自动化中心顶部显示「执行引擎 就绪」即可。用法见 [让 AI 按计划自动办事](../manager/automations.md)。
+执行 `reachai restart` 后，确认自动化中心顶部显示「调度已开启」。再检查具体计划的同步状态、下一次触发时间和到期后的运行记录。调度开启只表示服务可用。待核对的运行请先查业务回执，避免重复发起。用法见 [让 AI 按计划自动办事](../manager/automations.md)。
 
 ### 开启知识库向量检索（Milvus）
 

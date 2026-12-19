@@ -18,7 +18,8 @@ class SupervisorPersonalMemoryInstructionTest {
     @Test
     void enabledWritePointsUserToMemoryPanel() {
         String instruction = AgentScopeSupervisorRuntimeAdapter.personalMemoryInstruction(
-                new RuntimeAgentMemoryPolicy(true, 40, true, RuntimeAgentMemoryPolicy.WRITE_EXPLICIT_AND_CANDIDATE));
+                new RuntimeAgentMemoryPolicy(true, 40, true, RuntimeAgentMemoryPolicy.WRITE_EXPLICIT));
         assertTrue(instruction.contains("我的记忆"));
+        assertTrue(instruction.contains("do not claim it was saved"));
     }
 }

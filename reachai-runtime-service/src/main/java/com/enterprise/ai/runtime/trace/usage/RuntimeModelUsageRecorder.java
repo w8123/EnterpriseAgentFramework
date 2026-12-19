@@ -49,28 +49,28 @@ public class RuntimeModelUsageRecorder {
         }
     }
 
-    public List<RuntimeModelUsageRow> usage(String projectCode, int days) {
-        int safeDays = days <= 0 ? 30 : Math.min(days, 90);
+    public List<RuntimeModelUsageRow> usage(String projectCode, int days, Long asOf) {
+        UsageWindow window = UsageWindow.of(days, asOf);
         String project = StringUtils.hasText(projectCode) ? projectCode.trim() : null;
-        List<RuntimeModelUsageRow> rows = mapper.selectUsage(LocalDateTime.now().minusDays(safeDays), project);
+        List<RuntimeModelUsageRow> rows = mapper.selectUsage(window.since(), window.until(), project);
         return rows == null ? List.of() : rows;
     }
 
     /** Runs of the in-system assistant by how they were answered (reasoning, fixed flow, plain chat). */
-    public List<java.util.Map<String, Object>> decisionRoutes(String projectCode, int days) {
-        int safeDays = days <= 0 ? 30 : Math.min(days, 90);
+    public List<java.util.Map<String, Object>> decisionRoutes(String projectCode, int days, Long asOf) {
+        UsageWindow window = UsageWindow.of(days, asOf);
         String project = StringUtils.hasText(projectCode) ? projectCode.trim() : null;
         List<java.util.Map<String, Object>> rows =
-                mapper.selectDecisionRoutes(LocalDateTime.now().minusDays(safeDays), project);
+                mapper.selectDecisionRoutes(window.since(), window.until(), project);
         return rows == null ? List.of() : rows;
     }
 
-    /** Business runs for the audit export, newest first, at most {@code limit} (capped at 50 000). */
-    public List<RuntimeAuditRunRow> auditRuns(String projectCode, int days, int limit) {
-        int safeDays = days <= 0 ? 30 : Math.min(days, 90);
-        int safeLimit = limit <= 0 ? 10_000 : Math.min(limit, 50_000);
+    /** Business runs for the audit export, newest first, at most {@code limit} (one extra sentinel row beyond 50 000). */
+    public List<RuntimeAuditRunRow> auditRuns(String projectCode, int days, int limit, Long asOf) {
+        UsageWindow window = UsageWindow.of(days, asOf);
+        int safeLimit = limit <= 0 ? 10_000 : Math.min(limit, 50_001);
         String project = StringUtils.hasText(projectCode) ? projectCode.trim() : null;
-        List<RuntimeAuditRunRow> rows = mapper.selectAuditRuns(LocalDateTime.now().minusDays(safeDays), project, safeLimit);
+        List<RuntimeAuditRunRow> rows = mapper.selectAuditRuns(window.since(), window.until(), project, safeLimit);
         return rows == null ? List.of() : rows;
     }
 

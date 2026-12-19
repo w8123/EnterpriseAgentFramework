@@ -46,7 +46,7 @@ class RuntimeAgentWorkflowFreshnessControllerTest {
 
     @Test
     void publishLatestForwardsExpectedActiveConfigAndMapsConflictTo409() throws Exception {
-        when(configs.publishLatestWorkflowVersions("agent-1", 5L, "admin-ui"))
+        when(configs.publishLatestWorkflowVersions("agent-1", 5L, null, "admin-ui"))
                 .thenThrow(new RuntimeAgentConfigConflictException("changed"));
 
         mvc.perform(post("/api/agents/agent-1/workflow-freshness/publish-latest")
@@ -55,14 +55,14 @@ class RuntimeAgentWorkflowFreshnessControllerTest {
                         .content("{\"expectedActiveConfigVersionId\":5,\"publishedBy\":\"admin-ui\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(RuntimeAgentConfigConflictException.CODE));
-        verify(configs).publishLatestWorkflowVersions("agent-1", 5L, "admin-ui");
+        verify(configs).publishLatestWorkflowVersions("agent-1", 5L, null, "admin-ui");
     }
 
     @Test
     void invalidRequestsAndRiskDowngradesAreBadRequests() throws Exception {
-        when(configs.publishLatestWorkflowVersions("agent-1", null, null))
+        when(configs.publishLatestWorkflowVersions("agent-1", null, null, null))
                 .thenThrow(new IllegalArgumentException("expectedActiveConfigVersionId is required"));
-        when(configs.publishLatestWorkflowVersions("agent-2", 1L, null))
+        when(configs.publishLatestWorkflowVersions("agent-2", 1L, null, null))
                 .thenThrow(new RuntimeAgentConfigService.HttpApiRiskDowngradeException());
 
         mvc.perform(post("/api/agents/agent-1/workflow-freshness/publish-latest").accept(MediaType.APPLICATION_JSON))

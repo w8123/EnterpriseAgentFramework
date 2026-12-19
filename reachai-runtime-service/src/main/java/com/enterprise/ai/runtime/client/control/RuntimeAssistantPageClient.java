@@ -10,9 +10,9 @@ import java.util.List;
         url = "${services.control-service.url:http://localhost:18603}",
         configuration = RuntimeAgentSkillInternalAuthFeignConfig.class)
 public interface RuntimeAssistantPageClient {
-    @PostMapping("/internal/control/assistant-pages/search")
+    @PostMapping("/internal/control/assistant-pages/scoped-search")
     List<Candidate> search(@RequestBody Search request);
 
-    @PostMapping("/internal/control/assistant-pages/call")
+    @PostMapping("/internal/control/assistant-pages/scoped-call")
     Result call(@RequestBody Call request);
 }

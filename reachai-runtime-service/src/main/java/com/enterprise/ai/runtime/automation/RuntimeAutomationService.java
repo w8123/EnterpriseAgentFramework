@@ -54,6 +54,8 @@ public class RuntimeAutomationService {
     private final RuntimeAutomationJsonSupport json;
     private final ObjectProvider<RuntimeAutomationEnginePort> engineProvider;
 
+    @Autowired(required = false)
+    private RuntimeAutomationRunAs runAs;
     private RuntimeWorkflowCredentialCipher credentialCipher;
     private Clock clock = Clock.systemUTC();
 
@@ -81,22 +83,58 @@ public class RuntimeAutomationService {
                     HttpStatus.FORBIDDEN, "AUTOMATION_TENANT_FORBIDDEN",
                     "Automation tenant scope does not match the attested platform identity");
         }
-        var query = Wrappers.<RuntimeAutomationEntity>lambdaQuery()
-                .eq(RuntimeAutomationEntity::getTenantId, verifiedActor.tenantId())
-                .eq(StringUtils.hasText(projectCode), RuntimeAutomationEntity::getProjectCode, trim(projectCode))
-                .eq(StringUtils.hasText(status), RuntimeAutomationEntity::getStatus,
-                        RuntimeAutomationTypes.upper(status))
-                .and(StringUtils.hasText(keyword), nested -> nested
-                        .like(RuntimeAutomationEntity::getName, trim(keyword))
-                        .or().like(RuntimeAutomationEntity::getAutomationKey, trim(keyword)))
-                .orderByDesc(RuntimeAutomationEntity::getUpdatedAt)
-                .last("LIMIT " + Math.max(1, Math.min(500, limit)));
-        List<RuntimeAutomationEntity> automations = automationMapper.selectList(query);
+        var filter = new RuntimeAutomationMapper.Filter(verifiedActor.tenantId(), trim(projectCode),
+                StringUtils.hasText(status) ? RuntimeAutomationTypes.upper(status) : null,
+                trim(keyword), null, null, null, false);
+        var automations = automationMapper.page(filter, Math.max(1, Math.min(500, limit)), 0);
         Map<Long, RuntimeAutomationVersionEntity> versions = versionsById(automations.stream()
                 .map(RuntimeAutomationEntity::getCurrentVersionId).filter(Objects::nonNull).toList());
         return automations.stream().map(item -> summary(item, versions.get(item.getCurrentVersionId()))).toList();
     }
 
+    public RuntimeAutomationViews.Page<AutomationSummaryView> page(String project, String status, String keyword,
+            String targetType, String targetId, boolean attention, int page, int size, Actor actor) {
+        var filter = new RuntimeAutomationMapper.Filter(requireActor(actor).tenantId(), trim(project),
+                trim(status), trim(keyword), null, trim(targetType), trim(targetId), attention);
+        int limit = Math.max(1, Math.min(100, size));
+        int current = Math.max(1, page);
+        var rows = automationMapper.page(filter, limit, (current - 1L) * limit);
+        var versions = versionsById(rows.stream().map(RuntimeAutomationEntity::getCurrentVersionId)
+                .filter(Objects::nonNull).toList());
+        return new RuntimeAutomationViews.Page<>(rows.stream()
+                .map(item -> summary(item, versions.get(item.getCurrentVersionId()))).toList(),
+                automationMapper.countPage(filter), current, limit);
+    }
+
+    public Map<String, Object> scope(String key, Actor actor) {
+        var row = required(key, requireActor(actor));
+        return Map.of("projectCode", defaultText(row.getProjectCode(), ""), "revision", row.getRevision());
+    }
+
+    public RuntimeAutomationViews.Preview preview(String projectCode, Long projectId,
+            RuntimeAutomationViews.TargetCommand target, RuntimeAutomationViews.ScheduleCommand schedule, Actor actor) {
+        var verified = requireActor(actor);
+        var snapshot = targetValidator.validate(target, projectId, projectCode);
+        var times = schedule == null ? List.<String>of()
+                : scheduleCalculator.preview(scheduleCalculator.normalize(schedule), clock.instant());
+        var decision = checkIdentity(verified, snapshot);
+        return new RuntimeAutomationViews.Preview(times, readiness().enabled(), verified.userId(),
+                decision == null ? "UNKNOWN" : decision.reason(), snapshot.metadata());
+    }
+
+    private RuntimeAutomationRunAs.Decision checkIdentity(Actor actor, RuntimeAutomationTargetValidator.TargetSnapshot target) {
+        var plan = new RuntimeAutomationEntity();
+        plan.setTenantId(actor.tenantId());
+        plan.setProjectId(target.projectId());
+        plan.setProjectCode(target.projectCode());
+        var version = new RuntimeAutomationVersionEntity();
+        version.setRunAsUserId(actor.userId());
+        version.setCreatedBy(actor.userId());
+        version.setPrincipalId("automation:preview");
+        return runAs == null ? null : runAs.decide(plan, version);
+    }
+
+    @Transactional(readOnly = true)
     public AutomationDetailView get(String automationKey, Actor actor) {
         return getWithIssuedSecret(automationKey, actor, null);
     }
@@ -111,12 +149,23 @@ public class RuntimeAutomationService {
         RuntimeAutomationVersionEntity current = versions.stream()
                 .filter(item -> Objects.equals(item.getId(), automation.getCurrentVersionId()))
                 .findFirst().orElse(null);
+        var projected = automationMapper.page(new RuntimeAutomationMapper.Filter(verifiedActor.tenantId(),
+                null, null, null, automationKey, null, null, false), 1, 0);
+        // Never return a newer edit token alongside an older version's form values.
+        var view = projected.isEmpty() ? automation : projected.get(0);
+        if (!Objects.equals(view.getRevision(), automation.getRevision())
+                || !Objects.equals(view.getCurrentVersionId(), automation.getCurrentVersionId())
+                || !Objects.equals(view.getDraftVersionId(), automation.getDraftVersionId())) {
+            throw revisionConflict();
+        }
         return new AutomationDetailView(
-                summary(automation, current),
+                summary(view, current),
                 current == null ? null : versionView(automation, current),
                 versions.stream().map(v -> versionView(automation, v)).toList(),
                 occurrences(automationKey, null, 20, verifiedActor),
-                issuedWebhookSecret);
+                issuedWebhookSecret, automation.getDraftName(), automation.getDraftDescription(),
+                versions.stream().filter(v -> v.getId().equals(automation.getDraftVersionId()))
+                        .map(v -> versionView(automation, v)).findFirst().orElse(null));
     }
 
     @Transactional
@@ -156,7 +205,7 @@ public class RuntimeAutomationService {
     @Transactional
     public AutomationDetailView update(String automationKey, UpsertCommand command, Actor actor) {
         Actor verifiedActor = requireActor(actor);
-        RuntimeAutomationEntity current = required(automationKey, verifiedActor);
+        RuntimeAutomationEntity current = locked(automationKey, verifiedActor);
         requireExpectedRevision(command == null ? null : command.expectedRevision(), current);
         if (!RuntimeAutomationTypes.MUTABLE_STATES.contains(current.getStatus())) {
             throw RuntimeAutomationException.conflict(
@@ -164,6 +213,13 @@ public class RuntimeAutomationService {
         }
         RuntimeAutomationVersionEntity previousVersion = current.getCurrentVersionId() == null
                 ? null : versionMapper.selectById(current.getCurrentVersionId());
+        if (!Objects.equals(current.getDraftVersionId(), command.draftVersionId())) throw revisionConflict();
+        if (Boolean.TRUE.equals(command.activate()) && previousVersion != null
+                && !Objects.equals(RuntimeAutomationRunAs.authorizedBy(previousVersion), verifiedActor.userId())
+                && !Boolean.TRUE.equals(command.reauthorize())) {
+            throw RuntimeAutomationException.conflict("AUTOMATION_REAUTHORIZE_REQUIRED",
+                    "当前版本由其他人授权，请明确确认以本人身份重新授权");
+        }
         NormalizedDefinition definition = normalize(command, current, previousVersion, verifiedActor);
         Integer latestVersion = Optional.ofNullable(versionMapper.selectOne(
                         Wrappers.<RuntimeAutomationVersionEntity>lambdaQuery()
@@ -173,8 +229,13 @@ public class RuntimeAutomationService {
         RuntimeAutomationVersionEntity version = newVersion(
                 current, latestVersion + 1, definition, verifiedActor, now());
         versionMapper.insert(version);
-        String nextStatus = definition.activate() ? "ACTIVE"
-                : ("DRAFT".equals(current.getStatus()) ? "DRAFT" : "PAUSED");
+        if (!definition.activate() && !"DRAFT".equals(current.getStatus())) {
+            if (automationMapper.saveDraft(current.getId(), current.getRevision(), version.getId(),
+                    definition.name(), definition.description(), verifiedActor.userId()) != 1) throw revisionConflict();
+            event(current.getId(), null, "AUTOMATION_DRAFT_SAVED", verifiedActor, Map.of("versionId", version.getId()));
+            return get(automationKey, verifiedActor);
+        }
+        String nextStatus = definition.activate() ? "ACTIVE" : "DRAFT";
         LocalDateTime nextFireAt = "ACTIVE".equals(nextStatus)
                 ? RuntimeAutomationScheduleCalculator.utc(scheduleCalculator.next(version, clock.instant())) : null;
         if (automationMapper.updateVersion(
@@ -183,6 +244,8 @@ public class RuntimeAutomationService {
                 nextStatus, nextFireAt, verifiedActor.userId()) != 1) {
             throw revisionConflict();
         }
+        if (current.getDraftVersionId() != null
+                && automationMapper.clearDraft(current.getId(), current.getDraftVersionId()) != 1) throw revisionConflict();
         RuntimeAutomationEntity updated = automationMapper.selectById(current.getId());
         boolean scheduleEngineActive = "ACTIVE".equals(nextStatus) && !"WEBHOOK".equals(version.getTriggerType());
         command(updated, version, scheduleEngineActive ? "UPSERT" : "CANCEL");
@@ -196,7 +259,7 @@ public class RuntimeAutomationService {
     @Transactional
     public AutomationDetailView rotateWebhookSecret(String automationKey, Long expectedRevision, Actor actor) {
         Actor verifiedActor = requireActor(actor);
-        RuntimeAutomationEntity current = required(automationKey, verifiedActor);
+        RuntimeAutomationEntity current = locked(automationKey, verifiedActor);
         requireExpectedRevision(expectedRevision, current);
         if (!RuntimeAutomationTypes.MUTABLE_STATES.contains(current.getStatus())) {
             throw RuntimeAutomationException.conflict(
@@ -242,6 +305,8 @@ public class RuntimeAutomationService {
         rotated.setInitialBackoffSeconds(previous.getInitialBackoffSeconds());
         rotated.setMaxBackoffSeconds(previous.getMaxBackoffSeconds());
         rotated.setInputJson(previous.getInputJson());
+        rotated.setRunAsUserId(RuntimeAutomationRunAs.authorizedBy(previous));
+        rotated.setRequireEmployee(previous.getRequireEmployee());
         rotated.setPrincipalType(previous.getPrincipalType());
         rotated.setPrincipalId(previous.getPrincipalId());
         rotated.setPrincipalSnapshotJson(previous.getPrincipalSnapshotJson());
@@ -260,6 +325,7 @@ public class RuntimeAutomationService {
                 current.getStatus(), null, verifiedActor.userId()) != 1) {
             throw revisionConflict();
         }
+        command(current, rotated, "CANCEL");
         event(current.getId(), null, "AUTOMATION_WEBHOOK_SECRET_ROTATED", verifiedActor,
                 Map.of("versionId", rotated.getId(), "secretHint", rotated.getWebhookSecretHint()));
         return getWithIssuedSecret(automationKey, verifiedActor, newSecret);
@@ -274,7 +340,7 @@ public class RuntimeAutomationService {
         RuntimeAutomationEntity automation = automationMapper.selectOne(
                 Wrappers.<RuntimeAutomationEntity>lambdaQuery()
                         .eq(RuntimeAutomationEntity::getAutomationKey, key)
-                        .last("LIMIT 1"));
+                        .last("LIMIT 1 FOR UPDATE"));
         RuntimeAutomationVersionEntity version = (automation == null || automation.getCurrentVersionId() == null)
                 ? null : versionMapper.selectById(automation.getCurrentVersionId());
         if (automation == null || version == null || !"WEBHOOK".equals(version.getTriggerType())) {
@@ -290,6 +356,7 @@ public class RuntimeAutomationService {
                     "AUTOMATION_NOT_ACTIVE",
                     "Webhook automation is not active (current status: " + automation.getStatus() + ")");
         }
+        requireEngine();
         validateStoredTarget(automation, version);
 
         String deliveryId = RuntimeAutomationWebhookSupport.normalizeDeliveryId(safeReq.deliveryId());
@@ -313,6 +380,7 @@ public class RuntimeAutomationService {
         Map<String, Object> mappedInput = RuntimeAutomationWebhookSupport.buildMappedInput(
                 baseInput, safeReq.rawBody(), safeReq.headers(), mapping, deliveryId, clock.instant(), json.mapper());
 
+        validateRequiredInputs(json.readMap(version.getTargetSnapshotJson()), mappedInput, Map.of());
         RuntimeAutomationOccurrenceEntity occurrence;
         try {
             occurrence = insertOccurrence(
@@ -348,11 +416,7 @@ public class RuntimeAutomationService {
 
     @Transactional
     public AutomationDetailView resume(String automationKey, Long expectedRevision, Actor actor) {
-        Actor verifiedActor = requireActor(actor);
-        RuntimeAutomationEntity automation = required(automationKey, verifiedActor);
-        RuntimeAutomationVersionEntity version = requiredCurrentVersion(automation);
-        validateStoredTarget(automation, version);
-        return transition(automationKey, expectedRevision, "ACTIVE", verifiedActor);
+        return transition(automationKey, expectedRevision, "ACTIVE", actor);
     }
 
     @Transactional
@@ -364,14 +428,32 @@ public class RuntimeAutomationService {
     public OccurrenceView runNow(String automationKey, Actor actor) {
         Actor verifiedActor = requireActor(actor);
         RuntimeAutomationEntity automation = required(automationKey, verifiedActor);
-        if ("ARCHIVED".equals(automation.getStatus())) {
-            throw RuntimeAutomationException.conflict(
-                    "AUTOMATION_ARCHIVED", "Archived Automation cannot be run");
+        return runNow(automationKey, new RuntimeAutomationViews.RunCommand(automation.getRevision(), UUID.randomUUID().toString()), actor);
+    }
+
+    @Transactional
+    public OccurrenceView runNow(String automationKey, RuntimeAutomationViews.RunCommand command, Actor actor) {
+        var verifiedActor = requireActor(actor);
+        var automation = locked(automationKey, verifiedActor);
+        requireEngine();
+        requireExpectedRevision(command.expectedRevision(), automation);
+        if (!"ACTIVE".equals(automation.getStatus()) && !"COMPLETED".equals(automation.getStatus())) {
+            throw RuntimeAutomationException.conflict("AUTOMATION_NOT_ACTIVE", "请先启用计划");
         }
+        String requestId = requireText(command.requestId(), "requestId", 64);
+        if (!requestId.matches("[A-Za-z0-9_-]{8,64}")) {
+            throw RuntimeAutomationException.badRequest("AUTOMATION_REQUEST_INVALID", "无效的操作标识");
+        }
+        String key = "manual:" + automation.getId() + ":" + requestId;
+        var existing = occurrenceMapper.selectOne(Wrappers.<RuntimeAutomationOccurrenceEntity>lambdaQuery()
+                .eq(RuntimeAutomationOccurrenceEntity::getOccurrenceKey, key));
+        if (existing != null) return occurrenceView(automation, existing, attempts(existing.getId()));
         RuntimeAutomationVersionEntity version = requiredCurrentVersion(automation);
-        validateStoredTarget(automation, version);
-        RuntimeAutomationOccurrenceEntity occurrence = insertManualOccurrence(
-                automation, version, "MANUAL", "manual:" + UUID.randomUUID());
+        validateStoredExecution(automation, version);
+        if ("WEBHOOK".equals(version.getTriggerType())) throw RuntimeAutomationException.conflict(
+                "AUTOMATION_EVENT_REQUIRED", "Webhook 计划需要真实事件输入");
+        RuntimeAutomationOccurrenceEntity occurrence = insertOccurrence(
+                automation, version, "MANUAL", key, version.getInputJson());
         event(automation.getId(), occurrence.getId(), "AUTOMATION_RUN_REQUESTED", verifiedActor, Map.of());
         return occurrenceView(automation, occurrence, List.of());
     }
@@ -379,23 +461,37 @@ public class RuntimeAutomationService {
     @Transactional
     public OccurrenceView retry(String automationKey, Long occurrenceId, Actor actor) {
         Actor verifiedActor = requireActor(actor);
-        RuntimeAutomationEntity automation = required(automationKey, verifiedActor);
+        requireEngine();
+        RuntimeAutomationEntity automation = locked(automationKey, verifiedActor);
         RuntimeAutomationOccurrenceEntity original = occurrenceMapper.selectById(occurrenceId);
         if (original == null || !automation.getId().equals(original.getAutomationId())) {
             throw new RuntimeAutomationException(
                     HttpStatus.NOT_FOUND, "AUTOMATION_OCCURRENCE_NOT_FOUND", "Automation occurrence not found");
         }
-        if (!RuntimeAutomationTypes.TERMINAL_OCCURRENCE_STATES.contains(original.getStatus())) {
-            throw RuntimeAutomationException.conflict(
-                    "AUTOMATION_OCCURRENCE_NOT_TERMINAL", "Only a terminal occurrence can be retried");
-        }
+        if (!RuntimeAutomationReplayPolicy.candidate(automation, original)) throw RuntimeAutomationException.conflict(
+                "AUTOMATION_RETRY_UNSAFE", "仅可重试已确认未调用目标的失败实例，请核对状态和交付记录");
         RuntimeAutomationVersionEntity version = versionMapper.selectById(original.getAutomationVersionId());
-        if (version == null) {
-            throw RuntimeAutomationException.conflict(
-                    "AUTOMATION_VERSION_MISSING", "Pinned Automation version is missing");
+        if (version == null || !automation.getId().equals(version.getAutomationId())
+                || !StringUtils.hasText(original.getInputSnapshotJson())) {
+            throw RuntimeAutomationException.conflict("AUTOMATION_SNAPSHOT_MISSING", "无法恢复原始输入或版本");
         }
-        RuntimeAutomationOccurrenceEntity retry = insertManualOccurrence(
-                automation, version, "RETRY", "retry:" + original.getId() + ":" + UUID.randomUUID());
+        var current = requiredCurrentVersion(automation);
+        if (!RuntimeAutomationReplayPolicy.sameAuthorization(current, version)) {
+            throw RuntimeAutomationException.conflict("AUTOMATION_RETRY_AUTHORIZATION_CHANGED",
+                    "执行授权已变更，无法按旧身份重试");
+        }
+        validateStoredExecution(automation, version);
+        Map<String, Object> snapshot = json.readMap(original.getInputSnapshotJson());
+        if (snapshot == null || ("WEBHOOK".equals(version.getTriggerType())
+                && !(snapshot.get("_webhook") instanceof Map<?, ?>))) {
+            throw RuntimeAutomationException.conflict("AUTOMATION_SNAPSHOT_MISSING", "原事件不可恢复");
+        }
+        if (occurrenceMapper.update(null, Wrappers.<RuntimeAutomationOccurrenceEntity>lambdaUpdate()
+                .eq(RuntimeAutomationOccurrenceEntity::getId, occurrenceId)
+                .eq(RuntimeAutomationOccurrenceEntity::getReplaySafe, true)
+                .set(RuntimeAutomationOccurrenceEntity::getReplaySafe, false)) != 1) throw revisionConflict();
+        RuntimeAutomationOccurrenceEntity retry = insertOccurrence(automation, version, "RETRY",
+                "retry:" + original.getId(), original.getInputSnapshotJson(), original.getScheduledAt());
         event(automation.getId(), retry.getId(), "AUTOMATION_RETRY_REQUESTED", verifiedActor,
                 Map.of("originalOccurrenceId", original.getId()));
         return occurrenceView(automation, retry, List.of());
@@ -427,19 +523,34 @@ public class RuntimeAutomationService {
                                             int limit,
                                             Actor actor) {
         Actor verifiedActor = requireActor(actor);
-        RuntimeAutomationEntity automation = required(automationKey, verifiedActor);
-        List<RuntimeAutomationOccurrenceEntity> values = occurrenceMapper.selectList(
-                Wrappers.<RuntimeAutomationOccurrenceEntity>lambdaQuery()
-                        .eq(RuntimeAutomationOccurrenceEntity::getAutomationId, automation.getId())
-                        .eq(StringUtils.hasText(status), RuntimeAutomationOccurrenceEntity::getStatus,
-                                RuntimeAutomationTypes.upper(status))
-                        .orderByDesc(RuntimeAutomationOccurrenceEntity::getScheduledAt)
-                        .orderByDesc(RuntimeAutomationOccurrenceEntity::getId)
-                        .last("LIMIT " + Math.max(1, Math.min(500, limit))));
+        return historyPage(automationKey, status, 1, limit, verifiedActor).items();
+    }
+
+    public RuntimeAutomationViews.Page<OccurrenceView> historyPage(String automationKey, String status, int page,
+                                                                  int size, Actor actor) {
+        RuntimeAutomationEntity automation = required(automationKey, requireActor(actor));
+        int limit = Math.min(500, Math.max(1, size));
+        int current = Math.max(1, page);
+        var filter = Wrappers.<RuntimeAutomationOccurrenceEntity>lambdaQuery()
+                .eq(RuntimeAutomationOccurrenceEntity::getAutomationId, automation.getId())
+                .eq(StringUtils.hasText(status), RuntimeAutomationOccurrenceEntity::getStatus, RuntimeAutomationTypes.upper(status));
+        long total = occurrenceMapper.selectCount(filter);
+        List<RuntimeAutomationOccurrenceEntity> values = occurrenceMapper.selectList(filter
+                .orderByDesc(RuntimeAutomationOccurrenceEntity::getId)
+                .last("LIMIT " + limit + " OFFSET " + ((current - 1L) * limit)));
         Map<Long, List<RuntimeAutomationAttemptEntity>> attempts = attemptsByOccurrence(
                 values.stream().map(RuntimeAutomationOccurrenceEntity::getId).toList());
-        return values.stream().map(item -> occurrenceView(
-                automation, item, attempts.getOrDefault(item.getId(), List.of()))).toList();
+        var replayVersions = values.stream().filter(item -> RuntimeAutomationReplayPolicy.candidate(automation, item))
+                .map(RuntimeAutomationOccurrenceEntity::getAutomationVersionId).collect(Collectors.toSet());
+        if (!replayVersions.isEmpty()) replayVersions.add(automation.getCurrentVersionId());
+        var versions = versionsById(replayVersions);
+        return new RuntimeAutomationViews.Page<>(values.stream().map(item -> occurrenceView(
+                automation, item, attempts.getOrDefault(item.getId(), List.of()), versions)).toList(), total, current, limit);
+    }
+
+    private void requireEngine() {
+        if (!readiness().enabled()) throw RuntimeAutomationException.conflict(
+                "AUTOMATION_ENGINE_DISABLED", "调度服务未开启，只能保存草稿");
     }
 
     public ReadinessView readiness() {
@@ -447,7 +558,7 @@ public class RuntimeAutomationService {
         return new ReadinessView(
                 enabled && engine != null,
                 engine == null ? "db-scheduler" : engine.engineName(),
-                "16.11.0",
+                com.github.kagkarlsson.scheduler.Scheduler.class.getPackage().getImplementationVersion(),
                 "db-scheduler materializes idempotent occurrences only",
                 "Runtime leased worker executes exact published targets",
                 "UTC in runtime_scheduler_task and Automation timestamps",
@@ -459,13 +570,21 @@ public class RuntimeAutomationService {
                                             String nextStatus,
                                             Actor actor) {
         Actor verifiedActor = requireActor(actor);
-        RuntimeAutomationEntity current = required(automationKey, verifiedActor);
+        RuntimeAutomationEntity current = locked(automationKey, verifiedActor);
         if ("ARCHIVED".equals(current.getStatus())) {
             throw RuntimeAutomationException.conflict(
                     "AUTOMATION_ARCHIVED", "Archived Automation is immutable");
         }
         requireExpectedRevision(expectedRevision, current);
+        if ("ACTIVE".equals(nextStatus)) {
+            requireEngine();
+            if (!"PAUSED".equals(current.getStatus())) throw RuntimeAutomationException.conflict(
+                    "AUTOMATION_RESUME_INVALID", "只能恢复已暂停的计划，草稿请通过编辑启用");
+        } else if ("PAUSED".equals(nextStatus) && !"ACTIVE".equals(current.getStatus())) {
+            throw RuntimeAutomationException.conflict("AUTOMATION_PAUSE_INVALID", "只能暂停已启用的计划");
+        }
         RuntimeAutomationVersionEntity version = requiredCurrentVersion(current);
+        if ("ACTIVE".equals(nextStatus)) validateStoredExecution(current, version);
         LocalDateTime nextFire = "ACTIVE".equals(nextStatus)
                 ? RuntimeAutomationScheduleCalculator.utc(scheduleCalculator.next(version, clock.instant())) : null;
         if ("ACTIVE".equals(nextStatus) && !"WEBHOOK".equals(version.getTriggerType()) && nextFire == null) {
@@ -507,10 +626,28 @@ public class RuntimeAutomationService {
         RuntimeAutomationScheduleCalculator.NormalizedSchedule schedule = scheduleCalculator.normalize(command.schedule());
         NormalizedExecutionPolicy policy = normalizePolicy(command.executionPolicy());
         Map<String, Object> input = json.normalizeInput(command.input());
+        if (existing != null && (!Objects.equals(existing.getProjectCode(), target.projectCode())
+                || !Objects.equals(existing.getProjectId(), target.projectId()))) {
+            throw RuntimeAutomationException.conflict("AUTOMATION_PROJECT_CHANGED", "已有计划不能切换所属项目");
+        }
         boolean activate = Boolean.TRUE.equals(command.activate());
+        if (activate) {
+            requireEngine();
+            if (!"WEBHOOK".equals(schedule.type()) && scheduleCalculator.preview(schedule, clock.instant()).isEmpty()) {
+                throw RuntimeAutomationException.badRequest("AUTOMATION_SCHEDULE_EXHAUSTED", "计划没有未来的触发时间");
+            }
+        }
         NormalizedWebhook webhook = "WEBHOOK".equals(schedule.type())
                 ? normalizeWebhook(command.webhook(), previousVersion)
                 : null;
+        boolean requireEmployee = Boolean.TRUE.equals(target.metadata().get("fileOutput"))
+                || (command.executionPolicy() != null && command.executionPolicy().requireEmployee() != null
+                ? command.executionPolicy().requireEmployee()
+                : previousVersion != null && Boolean.TRUE.equals(previousVersion.getRequireEmployee()));
+        if (activate) {
+            if (requireEmployee) requireEmployeeIdentity(checkIdentity(actor, target));
+            validateRequiredInputs(target.metadata(), input, webhook == null ? Map.of() : webhook.payloadMapping());
+        }
         return new NormalizedDefinition(
                 name,
                 json.limit(trim(command.description()), 1000),
@@ -519,8 +656,20 @@ public class RuntimeAutomationService {
                 schedule,
                 policy,
                 input,
-                activate,
-                webhook);
+                activate, webhook, requireEmployee);
+    }
+
+    private static void validateRequiredInputs(Map<String, Object> target, Map<String, Object> input,
+                                               Map<String, String> mapping) {
+        if (!(target.get("requiredFields") instanceof List<?> required)) return;
+        for (Object field : required) {
+            if (mapping.containsKey(field)) continue;
+            Object value = input.get(field);
+            if (value == null && input.get("params") instanceof Map<?, ?> params) value = params.get(field);
+            if (value == null || value instanceof String text && text.isBlank()) {
+                throw RuntimeAutomationException.badRequest("AUTOMATION_INPUT_REQUIRED", "缺少必填参数 " + field);
+            }
+        }
     }
 
     private NormalizedWebhook normalizeWebhook(WebhookConfigCommand command,
@@ -631,6 +780,9 @@ public class RuntimeAutomationService {
         principal.put("tenantId", definition.tenantId());
         principal.put("projectId", definition.target().projectId());
         principal.put("projectCode", definition.target().projectCode());
+        version.setRunAsUserId(actor.userId());
+        version.setRequireEmployee(definition.requireEmployee());
+        principal.put("requireEmployee", definition.requireEmployee());
         principal.put("authorizedBy", actor.userId());
         principal.put("authorizationSource", "CONTROL_PLATFORM_SESSION");
         principal.put("userTrusted", false);
@@ -652,27 +804,39 @@ public class RuntimeAutomationService {
         return version;
     }
 
-    private RuntimeAutomationOccurrenceEntity insertManualOccurrence(
-            RuntimeAutomationEntity automation,
-            RuntimeAutomationVersionEntity version,
-            String source,
-            String key) {
-        return insertOccurrence(automation, version, source, key, version.getInputJson());
+    @Transactional
+    public OccurrenceView review(String key, Long id, String note, Actor actor) {
+        var automation = locked(key, requireActor(actor));
+        String evidence = requireText(note, "note", 500);
+        if ("ARCHIVED".equals(automation.getStatus()) || occurrenceMapper.update(null,
+                Wrappers.<RuntimeAutomationOccurrenceEntity>lambdaUpdate()
+                        .eq(RuntimeAutomationOccurrenceEntity::getAutomationId, automation.getId())
+                        .eq(RuntimeAutomationOccurrenceEntity::getId, id)
+                        .eq(RuntimeAutomationOccurrenceEntity::getStatus, "REVIEW")
+                        .set(RuntimeAutomationOccurrenceEntity::getReviewedBy, actor.userId())
+                        .set(RuntimeAutomationOccurrenceEntity::getReviewNote, evidence)
+                        .set(RuntimeAutomationOccurrenceEntity::getStatus, "REVIEWED")) != 1) {
+            throw RuntimeAutomationException.conflict("AUTOMATION_REVIEW_INVALID", "该记录无法核对或已处理");
+        }
+        event(automation.getId(), id, "AUTOMATION_REVIEWED", actor, Map.of());
+        return occurrenceView(automation, occurrenceMapper.selectById(id), attempts(id));
     }
 
-    private RuntimeAutomationOccurrenceEntity insertOccurrence(
-            RuntimeAutomationEntity automation,
-            RuntimeAutomationVersionEntity version,
-            String source,
-            String key,
-            String inputSnapshotJson) {
+    private RuntimeAutomationOccurrenceEntity insertOccurrence(RuntimeAutomationEntity automation,
+            RuntimeAutomationVersionEntity version, String source, String key, String inputSnapshotJson) {
+        return insertOccurrence(automation, version, source, key, inputSnapshotJson, now());
+    }
+
+    private RuntimeAutomationOccurrenceEntity insertOccurrence(RuntimeAutomationEntity automation,
+            RuntimeAutomationVersionEntity version, String source, String key, String inputSnapshotJson,
+            LocalDateTime scheduledAt) {
         RuntimeAutomationOccurrenceEntity occurrence = new RuntimeAutomationOccurrenceEntity();
         LocalDateTime now = now();
         occurrence.setOccurrenceKey(key);
         occurrence.setAutomationId(automation.getId());
         occurrence.setAutomationVersionId(version.getId());
         occurrence.setSourceType(source);
-        occurrence.setScheduledAt(now);
+        occurrence.setScheduledAt(scheduledAt);
         occurrence.setAvailableAt(now);
         occurrence.setStatus("PENDING");
         occurrence.setPriority(100);
@@ -686,20 +850,43 @@ public class RuntimeAutomationService {
         return occurrence;
     }
 
-    private void validateStoredTarget(RuntimeAutomationEntity automation,
-                                      RuntimeAutomationVersionEntity version) {
-        targetValidator.validate(new RuntimeAutomationViews.TargetCommand(
+    private void validateStoredExecution(RuntimeAutomationEntity automation, RuntimeAutomationVersionEntity version) {
+        var target = validateStoredTarget(automation, version);
+        // Restoring a plan or replaying an input never transfers authority to the operator.
+        if (Boolean.TRUE.equals(version.getRequireEmployee()) || Boolean.TRUE.equals(target.metadata().get("fileOutput"))) {
+            requireEmployeeIdentity(runAs == null ? null : runAs.decide(automation, version));
+        }
+    }
+
+    private void requireEmployeeIdentity(RuntimeAutomationRunAs.Decision decision) {
+        if (decision == null || !RuntimeAutomationRunAs.EMPLOYEE.equals(decision.mode())) {
+            throw RuntimeAutomationException.conflict("AUTOMATION_EMPLOYEE_REQUIRED",
+                    "无法核实执行授权人的员工账号，请检查该项目的运行时用户映射和账号状态。");
+        }
+    }
+
+    private RuntimeAutomationTargetValidator.TargetSnapshot validateStoredTarget(
+            RuntimeAutomationEntity automation, RuntimeAutomationVersionEntity version) {
+        return targetValidator.validate(new RuntimeAutomationViews.TargetCommand(
                         version.getTargetType(), version.getTargetId(), version.getTargetVersionId()),
                 automation.getProjectId(), automation.getProjectCode());
     }
 
-    private RuntimeAutomationEntity required(String automationKey, Actor actor) {
+    private RuntimeAutomationEntity locked(String key, Actor actor) {
+        return required(key, actor, true);
+    }
+
+    private RuntimeAutomationEntity required(String key, Actor actor) {
+        return required(key, actor, false);
+    }
+
+    private RuntimeAutomationEntity required(String automationKey, Actor actor, boolean lock) {
         if (!StringUtils.hasText(automationKey)) throw RuntimeAutomationException.notFound("Automation not found");
         RuntimeAutomationEntity value = automationMapper.selectOne(
                 Wrappers.<RuntimeAutomationEntity>lambdaQuery()
                         .eq(RuntimeAutomationEntity::getAutomationKey, automationKey.trim())
                         .eq(RuntimeAutomationEntity::getTenantId, actor.tenantId())
-                        .last("LIMIT 1"));
+                        .last(lock ? "LIMIT 1 FOR UPDATE" : "LIMIT 1"));
         if (value == null) throw RuntimeAutomationException.notFound("Automation not found: " + automationKey);
         return value;
     }
@@ -756,6 +943,8 @@ public class RuntimeAutomationService {
 
     private AutomationSummaryView summary(RuntimeAutomationEntity automation,
                                            RuntimeAutomationVersionEntity version) {
+        Map<String, Object> target = version == null ? Map.of() : json.readMap(version.getTargetSnapshotJson());
+        Object release = target.getOrDefault("versionNo", target.get("version"));
         return new AutomationSummaryView(
                 automation.getAutomationKey(), automation.getName(), automation.getDescription(),
                 automation.getTenantId(), automation.getProjectId(), automation.getProjectCode(),
@@ -768,7 +957,13 @@ public class RuntimeAutomationService {
                 version == null ? null : version.getTimeZone(),
                 RuntimeAutomationScheduleCalculator.instantText(automation.getNextFireAt()),
                 RuntimeAutomationScheduleCalculator.instantText(automation.getLastFireAt()),
-                RuntimeAutomationScheduleCalculator.instantText(automation.getUpdatedAt()));
+                RuntimeAutomationScheduleCalculator.instantText(automation.getUpdatedAt()),
+                Objects.toString(target.get("name"), null), Objects.toString(release, null),
+                version == null ? null : RuntimeAutomationRunAs.authorizedBy(version),
+                version != null && Boolean.TRUE.equals(version.getRequireEmployee()),
+                automation.getDraftVersionId(), automation.getLastStatus(),
+                RuntimeAutomationScheduleCalculator.instantText(automation.getLastRunAt()), automation.getSyncStatus(),
+                automation.getPendingCount(), automation.getRunningCount(), automation.getReviewCount(), automation.isNeedsAttention());
     }
 
     private AutomationVersionView versionView(RuntimeAutomationEntity automation,
@@ -794,12 +989,22 @@ public class RuntimeAutomationService {
                 number(value.getMaxBackoffSeconds(), 300), json.readMap(value.getInputJson()),
                 value.getPrincipalType(), value.getPrincipalId(), value.getFingerprintSha256(),
                 value.getCreatedBy(), RuntimeAutomationScheduleCalculator.instantText(value.getCreatedAt()),
-                webhookView);
+                webhookView, RuntimeAutomationRunAs.authorizedBy(value), Boolean.TRUE.equals(value.getRequireEmployee()));
     }
 
     private OccurrenceView occurrenceView(RuntimeAutomationEntity automation,
                                           RuntimeAutomationOccurrenceEntity occurrence,
                                           List<RuntimeAutomationAttemptEntity> attempts) {
+        return occurrenceView(automation, occurrence, attempts, Map.of());
+    }
+
+    private OccurrenceView occurrenceView(RuntimeAutomationEntity automation,
+                                          RuntimeAutomationOccurrenceEntity occurrence,
+                                          List<RuntimeAutomationAttemptEntity> attempts,
+                                          Map<Long, RuntimeAutomationVersionEntity> versions) {
+        boolean retryAllowed = RuntimeAutomationReplayPolicy.candidate(automation, occurrence)
+                && !versions.isEmpty() && RuntimeAutomationReplayPolicy.sameAuthorization(
+                versions.get(automation.getCurrentVersionId()), versions.get(occurrence.getAutomationVersionId()));
         return new OccurrenceView(
                 occurrence.getId(), occurrence.getOccurrenceKey(), automation.getAutomationKey(),
                 occurrence.getAutomationVersionId(), occurrence.getSourceType(),
@@ -812,7 +1017,8 @@ public class RuntimeAutomationService {
                 RuntimeAutomationScheduleCalculator.instantText(occurrence.getCompletedAt()),
                 RuntimeAutomationScheduleCalculator.instantText(occurrence.getCreatedAt()),
                 attempts.stream().sorted(Comparator.comparing(RuntimeAutomationAttemptEntity::getAttemptNo))
-                        .map(this::attemptView).toList());
+                        .map(this::attemptView).toList(), retryAllowed,
+                occurrence.getReviewedBy(), occurrence.getReviewNote());
     }
 
     private AttemptView attemptView(RuntimeAutomationAttemptEntity value) {
@@ -820,7 +1026,7 @@ public class RuntimeAutomationService {
                 value.getId(), number(value.getAttemptNo(), 0), value.getStatus(), value.getWorkerId(),
                 value.getTraceId(), value.getResultSummary(), value.getErrorCode(), value.getErrorMessage(),
                 RuntimeAutomationScheduleCalculator.instantText(value.getStartedAt()),
-                RuntimeAutomationScheduleCalculator.instantText(value.getEndedAt()));
+                RuntimeAutomationScheduleCalculator.instantText(value.getEndedAt()), value.getIdentityMode(), value.getIdentityReason());
     }
 
     private Map<Long, RuntimeAutomationVersionEntity> versionsById(Collection<Long> ids) {
@@ -930,7 +1136,7 @@ public class RuntimeAutomationService {
             NormalizedExecutionPolicy policy,
             Map<String, Object> input,
             boolean activate,
-            NormalizedWebhook webhook) {
+            NormalizedWebhook webhook, boolean requireEmployee) {
     }
 
     private record NormalizedWebhook(

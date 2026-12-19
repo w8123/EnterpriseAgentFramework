@@ -348,26 +348,27 @@ class SupervisorSandboxExecutionTest {
                 Map.of("sessionId", "chat-disabled", "officeEpoch", 1L, "officeFileIds", List.of()),
                 caller, "team-assistant", "run-disabled"));
 
-        // 2. Legacy config without sandbox field: preserves reviewed Skill execution, forbids dynamic programs
-        SupervisorSandboxConfig legacyCfg = SupervisorSandboxConfig.parse(objectMapper, "{}");
-        assertFalse(legacyCfg.present());
-        assertTrue(legacyCfg.allowsSkillExecution());
-        assertFalse(legacyCfg.allowsDynamicCode());
-
-        SupervisorSkillScriptToolbox.Session legacySession = toolbox.open(
-                preparedSkills, legacyCfg, "agent/team-assistant", false, caller, noopHost());
-        assertNotNull(legacySession);
+        // Missing and non-boolean settings cannot grant execution.
+        for (String json : List.of("{}", "{\"sandbox\":{\"enabled\":\"true\"}}")) {
+            var missing = SupervisorSandboxConfig.parse(objectMapper, json);
+            assertFalse(missing.allowsSkillExecution());
+            assertNull(toolbox.open(preparedSkills, missing, "agent/team-assistant", false, caller, noopHost()));
+        }
+        var reviewedCfg = SupervisorSandboxConfig.parse(objectMapper, "{\"sandbox\":{\"enabled\":true}}");
+        SupervisorSkillScriptToolbox.Session reviewedSession = toolbox.open(
+                preparedSkills, reviewedCfg, "agent/team-assistant", false, caller, noopHost());
+        assertNotNull(reviewedSession);
         assertEquals(List.of(SupervisorSkillScriptToolbox.TOOL_NAME),
-                legacySession.tools().stream().map(AgentTool::getName).toList());
-        assertFalse(legacySession.hasCodeTool());
+                reviewedSession.tools().stream().map(AgentTool::getName).toList());
+        assertFalse(reviewedSession.hasCodeTool());
 
-        ToolResultBlock deniedDynamic = legacySession.invokeCode(Map.of(
+        ToolResultBlock deniedDynamic = reviewedSession.invokeCode(Map.of(
                 "language", "python",
                 "code", "print(1)"));
         assertEquals(ToolResultState.ERROR, deniedDynamic.getState());
         assertEquals(0, defaultCodeExecCount.get());
 
-        ToolResultBlock okReviewedSkill = legacySession.invoke(Map.of(
+        ToolResultBlock okReviewedSkill = reviewedSession.invoke(Map.of(
                 "skill", "company/sales-skill",
                 "scriptPath", "scripts/analyze.py"));
         assertTrue(SupervisorPromptSupport.isSuccessfulToolResult(okReviewedSkill));
@@ -666,7 +667,7 @@ class SupervisorSandboxExecutionTest {
         return new RuntimeAgentView(
                 "agent-1", 7L, "qmssmp", "team-assistant", "班组助手", "企业数据分析助手",
                 "PROJECT", null, true,
-                7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 0, null, null);
+                7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 0, null, null, null, null, null, null, null);
     }
 
     private RuntimeAgentConfigSnapshot configWithJson(String configJson) {
@@ -674,7 +675,6 @@ class SupervisorSandboxExecutionTest {
                 .id(7L)
                 .agentId("agent-1")
                 .versionNo(1)
-                .runtimeType("AGENTSCOPE")
                 .systemPrompt("你是企业办公与数据分析助手")
                 .modelInstanceId("model-1")
                 .maxPlanSteps(6)

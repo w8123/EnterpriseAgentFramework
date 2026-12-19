@@ -375,12 +375,12 @@ class RuntimeWorkflowWaitingPersistenceTest {
         var policy = new SupervisorToolPolicyService(mock(RuntimeGuardDecisionWriter.class),
                 mock(SupervisorApprovalInteractionService.class), json);
         var adapter = new AgentScopeSupervisorRuntimeAdapter(model, null, null, query, executor, waits,
-                RuntimeSessionMemoryService.transientOnly(), policy, trace, json);
+                RuntimeSessionMemoryService.transientOnly(), policy, trace, json, null, null);
         adapter.setBusinessMethodRiskGuard(mock(com.enterprise.ai.runtime.supervisor.SupervisorBusinessMethodRiskGuard.class));
         var agent = new RuntimeAgentView("agent-a", 7L, "orders", "orders-agent", "申请助手", null,
-                "PROJECT", null, true, 11L, 11L, 1, "ACTIVE", "AGENTSCOPE", 2, null, null);
+                "PROJECT", null, true, 11L, 11L, 1, "ACTIVE", "AGENTSCOPE", 2, null, null, null, null, null, null, null);
         var config = RuntimeAgentConfigSnapshot.builder().id(11L).agentId("agent-a").versionNo(1)
-                .runtimeType("AGENTSCOPE").systemPrompt("处理申请").modelInstanceId("model-a")
+                .systemPrompt("处理申请").modelInstanceId("model-a")
                 .maxPlanSteps(6).maxWorkflowCalls(4).maxReplans(1).totalTimeoutMs(10_000).workflowTimeoutMs(5_000)
                 .parallelReadOnly(false).policyProfile("DEV_ALLOW_ALL").toolCatalogMode("ALLOW_LIST")
                 .configJson("{}").build();

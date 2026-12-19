@@ -77,7 +77,7 @@ public final class RuntimeAgentWorkflowFreshnessViews {
             List<WorkflowAgentReferenceView> agents) {
     }
 
-    public record PublishLatestWorkflowsRequest(Long expectedActiveConfigVersionId, String publishedBy) {
+    public record PublishLatestWorkflowsRequest(Long expectedActiveConfigVersionId, java.util.Map<String, Long> workflowVersions, String publishedBy) {
     }
 
     /**

@@ -129,12 +129,26 @@ public class RuntimeAgentConfigService {
 
     public List<AgentConfigVersionView> list(String agentId) {
         requireAgent(agentId);
-        return configMapper.selectList(Wrappers.<RuntimeAgentConfigVersionEntity>lambdaQuery()
-                        .eq(RuntimeAgentConfigVersionEntity::getAgentId, agentId)
-                        .orderByDesc(RuntimeAgentConfigVersionEntity::getVersionNo))
-                .stream()
-                .map(this::toView)
-                .toList();
+        return versions().load(agentId, "");
+    }
+
+    public record VersionPage(List<AgentConfigVersionView> items, long total) {}
+
+    public VersionPage history(String agentId, int page, int size) {
+        requireAgent(agentId);
+        if (page < 1 || size < 1 || size > 50) throw new IllegalArgumentException("Invalid history page");
+        var total = configMapper.selectCount(Wrappers.<RuntimeAgentConfigVersionEntity>lambdaQuery()
+                .eq(RuntimeAgentConfigVersionEntity::getAgentId, agentId));
+        return new VersionPage(versions().load(agentId, "LIMIT " + size + " OFFSET " + (page - 1L) * size), total);
+    }
+
+    public AgentConfigVersionView detail(String agentId, Long versionId) {
+        return toView(requireVersion(agentId, versionId));
+    }
+
+    private RuntimeAgentVersionReader versions() {
+        return new RuntimeAgentVersionReader(configMapper, toolMapper, skillBindingMapper,
+                remoteAgentBindingMapper, workflowCatalog, objectMapper);
     }
 
     public Optional<RuntimeAgentConfigVersionEntity> find(Long configVersionId) {
@@ -151,11 +165,7 @@ public class RuntimeAgentConfigService {
                 return Optional.of(active);
             }
         }
-        return Optional.ofNullable(configMapper.selectOne(Wrappers.<RuntimeAgentConfigVersionEntity>lambdaQuery()
-                .eq(RuntimeAgentConfigVersionEntity::getAgentId, agentId)
-                .eq(RuntimeAgentConfigVersionEntity::getStatus, "ACTIVE")
-                .orderByDesc(RuntimeAgentConfigVersionEntity::getVersionNo)
-                .last("LIMIT 1")));
+        return Optional.empty();
     }
 
     /** Immutable active configuration for callers outside the Agent persistence owner. */
@@ -195,7 +205,11 @@ public class RuntimeAgentConfigService {
         }
         AgentDraftEditView before = draftEditView(agent);
         if (!before.revision().equals(command.expectedRevision())) throw new RuntimeAgentDraftConflictException();
-        saveDraft(agent.getId(), command.changes());
+        agent.requireStudioWrite();
+        if (command.identity() != null) {
+            RuntimeAgentIdentityEditor.apply(agentMapper, skillBindingMapper, objectMapper, agent, command.identity());
+        }
+        writeDraft(agent.getId(), command.changes());
         return draftEditView(requireAgent(agent.getId()));
     }
 
@@ -248,7 +262,7 @@ public class RuntimeAgentConfigService {
             throw new IllegalArgumentException("Agent config version is required");
         }
         return requireExpectedProject(new AgentDraftEditCommand(command.agentId(), command.projectId(),
-                command.projectCode(), command.expectedRevision(), null), true);
+                command.projectCode(), command.expectedRevision(), null, null), true);
     }
 
     private AgentDraftEditView requireMatchingRevision(RuntimeAgentEntity agent, String revision) {
@@ -293,7 +307,7 @@ public class RuntimeAgentConfigService {
         }
         return new AgentDraftEditView(agent.getId(), agent.getProjectId(), agent.getProjectCode(),
                 draftRevision.of(material), base == null ? null : toView(base),
-                resolveActive(agent.getId()).map(this::toView).orElse(null));
+                resolveActive(agent.getId()).map(this::toView).orElse(null), publicationIdentity(agent));
     }
 
     @Transactional
@@ -324,6 +338,8 @@ public class RuntimeAgentConfigService {
         }
         apply(body, draft);
         applyDefaults(draft);
+        RuntimeAgentConfigValidator.validateDraftBusinessProject(objectMapper, draft.getConfigJson(),
+                () -> requireAgent(agentId).getProjectCode());
         draft.setUpdatedAt(LocalDateTime.now());
         if (creating) {
             configMapper.insert(draft);
@@ -351,9 +367,9 @@ public class RuntimeAgentConfigService {
                                                      String modelInstanceId,
                                                      String configJson) {
         return saveDraft(agentId, new AgentConfigDraftRequest(
-                "AGENTSCOPE", systemPrompt, modelInstanceId, 6, 4, 2,
+                systemPrompt, modelInstanceId, 6, 4, 2,
                 DEFAULT_TOTAL_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, DEFAULT_PAGE_BRIDGE_TIMEOUT_MS,
-                true, "STANDARD", "ALLOW_LIST", configJson, List.of()));
+                true, "STANDARD", "ALLOW_LIST", configJson, List.of(), null, null, null));
     }
 
     @Transactional
@@ -438,7 +454,7 @@ public class RuntimeAgentConfigService {
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public PublishLatestWorkflowsResult publishLatestWorkflowVersions(
-            String agentId, Long expectedActiveConfigVersionId, String publishedBy) {
+            String agentId, Long expectedActiveConfigVersionId, Map<String, Long> expectedUpdates, String publishedBy) {
         RuntimeAgentEntity agent = requireLockedAgent(agentId);
         agent.requireStudioWrite();
         if (expectedActiveConfigVersionId == null) {
@@ -460,6 +476,11 @@ public class RuntimeAgentConfigService {
             if (RuntimeAgentWorkflowFreshnessViews.isStale(tool.getWorkflowVersionId(), latest)) {
                 staleTargets.put(tool.getWorkflowId(), latest);
             }
+        }
+        var actual = new LinkedHashMap<String, Long>();
+        staleTargets.forEach((key, entry) -> actual.put(key, entry.version().id()));
+        if (!actual.equals(expectedUpdates)) {
+            throw new RuntimeAgentConfigConflictException("Workflow 发布版本已变化，请重新核对更新清单");
         }
         if (staleTargets.isEmpty()) {
             return new PublishLatestWorkflowsResult(false, toView(active), List.of());
@@ -519,6 +540,7 @@ public class RuntimeAgentConfigService {
             throw new IllegalArgumentException("only DRAFT Agent config can be published");
         }
         RuntimeAgentConfigValidator.validatePublishable(objectMapper, target);
+        RuntimeAgentConfigValidator.validateBusinessProject(objectMapper, target.getConfigJson(), agent.getProjectCode());
         new RuntimePromptReferences(promptCatalog).agent(agent.getProjectId(), target.getSystemPrompt());
         if ("SDK".equals(agent.getDefinitionAuthority())) {
             replaceTools(agent.getId(), target, sdkWorkflowTools(agent, target));
@@ -587,7 +609,6 @@ public class RuntimeAgentConfigService {
                 .map(RuntimeAgentConfigViewMapper::toRequest)
                 .toList();
         return saveDraft(agentId, new AgentConfigDraftRequest(
-                source.getRuntimeType(),
                 source.getSystemPrompt(),
                 source.getModelInstanceId(),
                 source.getMaxPlanSteps(),
@@ -656,6 +677,10 @@ public class RuntimeAgentConfigService {
 
     public List<SkillBindingView> listSkills(String agentId, Long configVersionId) {
         requireVersion(agentId, configVersionId);
+        return skillViews(agentId, configVersionId);
+    }
+
+    private List<SkillBindingView> skillViews(String agentId, Long configVersionId) {
         return skillBindingMapper.selectList(Wrappers.<RuntimeAgentSkillBindingEntity>lambdaQuery()
                         .eq(RuntimeAgentSkillBindingEntity::getAgentId, agentId)
                         .eq(RuntimeAgentSkillBindingEntity::getAgentConfigVersionId, configVersionId)
@@ -668,6 +693,10 @@ public class RuntimeAgentConfigService {
 
     public List<RemoteAgentBindingView> listRemoteAgentBindings(String agentId, Long configVersionId) {
         requireVersion(agentId, configVersionId);
+        return remoteViews(agentId, configVersionId);
+    }
+
+    private List<RemoteAgentBindingView> remoteViews(String agentId, Long configVersionId) {
         return remoteAgentBindingMapper.selectList(Wrappers.<RuntimeAgentRemoteBindingEntity>lambdaQuery()
                         .eq(RuntimeAgentRemoteBindingEntity::getAgentId, agentId)
                         .eq(RuntimeAgentRemoteBindingEntity::getAgentConfigVersionId, configVersionId)
@@ -738,8 +767,8 @@ public class RuntimeAgentConfigService {
             tools.add(requestedTool);
         }
         return saveDraft(agentId, new AgentConfigDraftRequest(
-                null, null, null, null, null, null, null, null, null,
-                null, null, null, null, List.copyOf(tools)));
+                null, null, null, null, null, null, null, null,
+                null, null, null, null, List.copyOf(tools), null, null, null));
     }
 
     /** Replaces one explicitly identified Workflow tool while preserving every other entry in the current catalog. */
@@ -800,8 +829,8 @@ public class RuntimeAgentConfigService {
                     "replacement Workflow is already attached to the Agent tool catalog: " + newWorkflowId);
         }
         return saveDraft(agentId, new AgentConfigDraftRequest(
-                null, null, null, null, null, null, null, null, null,
-                null, null, null, null, List.copyOf(tools)));
+                null, null, null, null, null, null, null, null,
+                null, null, null, null, List.copyOf(tools), null, null, null));
     }
 
     @Transactional
@@ -901,9 +930,8 @@ public class RuntimeAgentConfigService {
     private AgentConfigVersionView toView(RuntimeAgentConfigVersionEntity entity) {
         return RuntimeAgentConfigViewMapper.toView(
                 entity,
-                listTools(entity.getAgentId(), entity.getId()),
-                listSkills(entity.getAgentId(), entity.getId()),
-                listRemoteAgentBindings(entity.getAgentId(), entity.getId()));
+                RuntimeAgentConfigViewMapper.toToolViews(workflowCatalog, snapshotTools(entity.getAgentId(), entity.getId())),
+                skillViews(entity.getAgentId(), entity.getId()), remoteViews(entity.getAgentId(), entity.getId()));
     }
 
     private RuntimeAgentEntity requireAgent(String agentId) {

@@ -41,6 +41,8 @@ describe('useSdkAccessWizardSnippets', () => {
     expect(snippet).toContain("credentials: 'include'")
     expect(snippet).toContain('const pageBridge = createEafPageBridge({ route })')
     expect(snippet).toContain('pageKey: tokenContext.pageKey')
+    expect(snippet).toContain('pageAwareness: true')
+    expect(snippet).not.toContain('<current-page-')
     expect(snippet).toContain('pageInstanceId: tokenContext.pageInstanceId')
     expect(snippet).toContain('route: tokenContext.route')
     expect(snippet).toContain('origin: tokenContext.origin')

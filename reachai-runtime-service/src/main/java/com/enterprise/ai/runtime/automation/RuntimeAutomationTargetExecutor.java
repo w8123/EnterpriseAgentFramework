@@ -26,7 +26,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import java.time.LocalDateTime;
 import java.time.Instant;
-import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -63,6 +63,13 @@ final class RuntimeAutomationTargetExecutor {
         log.info("[Automation] {} occurrence {} runs as {} ({})", automation.getAutomationKey(),
                 occurrence == null ? null : occurrence.getId(), decision.mode(), decision.reason());
         WorkflowExecutionIdentity identity = decision.identity();
+        if (!RuntimeAutomationRunAs.EMPLOYEE.equals(decision.mode())
+                && (Boolean.TRUE.equals(version.getRequireEmployee())
+                || Boolean.TRUE.equals(json.readMap(version.getTargetSnapshotJson()).get("fileOutput")))) {
+            return ExecutionOutcome.beforeDispatch(traceId, "AUTOMATION_EMPLOYEE_REQUIRED",
+                    "员工身份校验未通过，请检查授权人的账号映射。未调用目标。",
+                    "AUTOMATION_RUN_AS_UNAVAILABLE".equals(decision.reason())).withRunAs(decision);
+        }
         ExecutionOutcome outcome = "AGENT".equals(version.getTargetType())
                 ? executeAgent(version, traceId, input, identity)
                 : executeWorkflow(version, traceId, input, identity);
@@ -77,7 +84,7 @@ final class RuntimeAutomationTargetExecutor {
         try {
             target = agentTargets.resolve(version.getTargetId(), version.getTargetVersionId());
         } catch (RuntimeAgentPublishedConfigQuery.LookupFailure unavailable) {
-            return ExecutionOutcome.failure(traceId, "AUTOMATION_TARGET_VERSION_UNAVAILABLE",
+            return ExecutionOutcome.beforeDispatch(traceId, "AUTOMATION_TARGET_VERSION_UNAVAILABLE",
                     "Pinned Agent version is unavailable", false);
         }
         RuntimeAgentExecutionCancellation cancellation = new RuntimeAgentExecutionCancellation();
@@ -117,14 +124,14 @@ final class RuntimeAutomationTargetExecutor {
             if (success) return new ExecutionOutcome(true, false, traceId, code, answer, metadata, false);
             return new ExecutionOutcome(false, false, traceId,
                     firstText(code, "AUTOMATION_AGENT_EXECUTION_FAILED"),
-                    firstText(answer, "Agent execution failed"), metadata, retryable(code));
+                    firstText(answer, "Agent execution failed"), metadata, false);
         } catch (RuntimeAgentExecutionCancellation.CancellationSignal cancelled) {
             return ExecutionOutcome.failure(traceId,
                     timedOut.get() ? "AUTOMATION_EXECUTION_TIMED_OUT" : "AUTOMATION_EXECUTION_CANCELLED",
                     timedOut.get() ? "Automation execution timed out" : "Automation execution was cancelled",
-                    !timedOut.get());
+                    false);
         } catch (Exception failure) {
-            return ExecutionOutcome.failure(traceId, "AUTOMATION_AGENT_EXECUTION_FAILED", safe(failure), true);
+            return ExecutionOutcome.failure(traceId, "AUTOMATION_AGENT_EXECUTION_FAILED", safe(failure), false);
         } finally {
             timeout.cancel(false);
         }
@@ -138,7 +145,7 @@ final class RuntimeAutomationTargetExecutor {
         try {
             target = workflowTargets.resolveOne(version.getTargetId(), version.getTargetVersionId());
         } catch (RuntimeWorkflowExecutionQuery.LookupFailure unavailable) {
-            return ExecutionOutcome.failure(traceId, "AUTOMATION_TARGET_VERSION_UNAVAILABLE",
+            return ExecutionOutcome.beforeDispatch(traceId, "AUTOMATION_TARGET_VERSION_UNAVAILABLE",
                     "Pinned Workflow version is unavailable", false);
         }
         RuntimeWorkflowExecutionView workflow = target.workflow();
@@ -147,7 +154,7 @@ final class RuntimeAutomationTargetExecutor {
         try {
             snapshot = RuntimePublishedWorkflowSnapshot.read(published);
         } catch (IllegalArgumentException invalid) {
-            return ExecutionOutcome.failure(traceId, "AUTOMATION_WORKFLOW_SNAPSHOT_INVALID",
+            return ExecutionOutcome.beforeDispatch(traceId, "AUTOMATION_WORKFLOW_SNAPSHOT_INVALID",
                     invalid.getMessage(), false);
         }
         RuntimeGraphSpecExecutionCancellation cancellation = RuntimeGraphSpecExecutionCancellation.none();
@@ -192,14 +199,14 @@ final class RuntimeAutomationTargetExecutor {
             return new ExecutionOutcome(false, false, traceId,
                     firstText(result.code(), "AUTOMATION_WORKFLOW_EXECUTION_FAILED"),
                     firstText(result.answer(), "Workflow execution failed"), result.metadata(),
-                    retryable(result.code()));
+                    false);
         } catch (Exception failure) {
             RuntimeGraphSpecExecutionResult result = new RuntimeGraphSpecExecutionResult(
                     false,
                     timedOut.get() ? "AUTOMATION_EXECUTION_TIMED_OUT" : "AUTOMATION_WORKFLOW_EXECUTION_FAILED",
                     safe(failure), null, null, List.of(), Map.of());
             finishWorkflowTrace(trace, result);
-            return ExecutionOutcome.failure(traceId, result.code(), result.answer(), !timedOut.get());
+            return ExecutionOutcome.failure(traceId, result.code(), result.answer(), false);
         } finally {
             timeout.cancel(false);
         }
@@ -214,7 +221,8 @@ final class RuntimeAutomationTargetExecutor {
                 StringUtils.hasText(workflow.getExecutionEngine())
                         ? workflow.getExecutionEngine() : WorkflowSemanticValues.ENGINE_GRAPH_SPEC);
         String spanId = "span_" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
-        LocalDateTime now = LocalDateTime.now(java.time.Clock.systemUTC());
+        // RunOps stores local wall times for runs, spans and tool evidence. Only scheduler tables use UTC.
+        LocalDateTime now = LocalDateTime.now();
         var root = rootSpans.start(RuntimeTraceRootService.Start.builder()
                 .traceId(traceId).spanId(spanId).spanType("WORKFLOW").runtimeType(executionEngine)
                 .agentId(workflow.getId()).agentName(workflow.getName()).nodeId(workflow.getId())
@@ -236,7 +244,7 @@ final class RuntimeAutomationTargetExecutor {
     }
 
     private void finishWorkflowTrace(WorkflowTrace trace, RuntimeGraphSpecExecutionResult result) {
-        LocalDateTime ended = LocalDateTime.now(java.time.Clock.systemUTC());
+        LocalDateTime ended = LocalDateTime.now();
         boolean waiting = result.isWaitingUser();
         String status = waiting ? "WAITING_USER" : (result.success() ? "SUCCESS" : "ERROR");
         if (!rootSpans.finish(new RuntimeTraceRootService.Handle(
@@ -297,21 +305,14 @@ final class RuntimeAutomationTargetExecutor {
     }
 
     private LocalDateTime nodeTime(Object value, LocalDateTime fallback) {
-        return value instanceof Number n ? LocalDateTime.ofInstant(Instant.ofEpochMilli(n.longValue()), ZoneOffset.UTC) : fallback;
+        return value instanceof Number n
+                ? LocalDateTime.ofInstant(Instant.ofEpochMilli(n.longValue()), ZoneId.systemDefault()) : fallback;
     }
 
     private ScheduledFuture<?> scheduleTimeout(RuntimeAutomationVersionEntity version, Runnable cancellation) {
         int seconds = version.getTimeoutSeconds() == null ? 900 : version.getTimeoutSeconds();
         return runtimeAutomationTimeoutScheduler.schedule(cancellation,
                 Math.max(10, Math.min(86_400, seconds)), TimeUnit.SECONDS);
-    }
-
-    private boolean retryable(String code) {
-        String value = RuntimeAutomationTypes.upper(code);
-        if (value == null) return true;
-        return !(value.contains("INVALID") || value.contains("FORBIDDEN")
-                || value.contains("NOT_FOUND") || value.contains("VERSION_UNAVAILABLE")
-                || value.contains("INTERACTION_REQUIRED") || value.contains("GUARD_DENIED"));
     }
 
     private boolean containsWaiting(String value) {
@@ -354,7 +355,19 @@ final class RuntimeAutomationTargetExecutor {
             String code,
             String message,
             Map<String, Object> metadata,
-            boolean retryable) {
+            boolean retryable,
+            boolean beforeDispatch) {
+
+        ExecutionOutcome(boolean success, boolean interactionRequired, String traceId, String code,
+                         String message, Map<String, Object> metadata, boolean retryable) {
+            this(success, interactionRequired, traceId, code, message, metadata, retryable, false);
+        }
+
+        // Only trusted control flow before entering a target can authorize replay. A target's
+        // metadata, exception text, timeout or final node cannot attest to all earlier writes.
+        static ExecutionOutcome beforeDispatch(String traceId, String code, String message, boolean retryable) {
+            return new ExecutionOutcome(false, false, traceId, code, message, Map.of(), retryable, true);
+        }
 
         static ExecutionOutcome failure(String traceId, String code, String message, boolean retryable) {
             return new ExecutionOutcome(false, false, traceId, code, message, Map.of(), retryable);
@@ -366,14 +379,14 @@ final class RuntimeAutomationTargetExecutor {
          */
         ExecutionOutcome withRunAs(RuntimeAutomationRunAs.Decision decision) {
             Map<String, Object> merged = new LinkedHashMap<>(metadata == null ? Map.of() : metadata);
-            merged.put("automationRunAs", decision.mode());
+            merged.put("automationRunAs", beforeDispatch ? "BLOCKED" : decision.mode());
             merged.put("automationRunAsReason", decision.reason());
             String text = message;
             if (!success && RuntimeAutomationRunAs.SERVICE_ACCOUNT.equals(decision.mode()) && identityRefused()) {
                 text = RuntimeAutomationRunAs.serviceAccountHint(decision.reason())
                         + (StringUtils.hasText(message) ? "（原始错误：" + message + "）" : "");
             }
-            return new ExecutionOutcome(success, interactionRequired, traceId, code, text, merged, retryable);
+            return new ExecutionOutcome(success, interactionRequired, traceId, code, text, merged, retryable, beforeDispatch);
         }
 
         private boolean identityRefused() {

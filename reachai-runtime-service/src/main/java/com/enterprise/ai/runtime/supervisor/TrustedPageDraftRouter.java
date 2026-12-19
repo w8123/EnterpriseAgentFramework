@@ -38,7 +38,7 @@ final class TrustedPageDraftRouter {
             if (!env.path("reachaiTrustedPageDraft").isBoolean() || !env.path("reachaiTrustedPageDraft").booleanValue())
                 return new Assessment(true, Optional.empty());
         } catch (Exception invalidGraph) {
-            // A malformed published graph cannot safely be classified as an ordinary legacy workflow.
+            // A malformed published graph cannot safely be classified as an regular workflow.
             return new Assessment(true, Optional.empty());
         }
         if (control == null || identity == null || identity.source() != WorkflowExecutionIdentity.Source.EMBED_SESSION

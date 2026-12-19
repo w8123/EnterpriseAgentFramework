@@ -41,10 +41,13 @@ public class BusinessUserDirectoryController {
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) String status) {
         requestAuthorization.requireGlobalPermission(httpRequest, PlatformPermissions.BUSINESS_USER_READ);
+        if (StringUtils.hasText(tenantId) && !"default".equals(tenantId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅支持当前企业目录");
+        }
         int page = Math.max(current, 1);
         int pageSize = Math.min(Math.max(size, 1), 200);
         LambdaQueryWrapper<BusinessUserEntity> base = new LambdaQueryWrapper<BusinessUserEntity>()
-                .eq(BusinessUserEntity::getTenantId, StringUtils.hasText(tenantId) ? tenantId.trim() : "default")
+                .eq(BusinessUserEntity::getTenantId, "default")
                 .eq(StringUtils.hasText(status), BusinessUserEntity::getStatus, trim(status))
                 .and(StringUtils.hasText(keyword), wrapper -> wrapper
                         .like(BusinessUserEntity::getGlobalUserId, trim(keyword))
@@ -77,7 +80,7 @@ public class BusinessUserDirectoryController {
         PlatformAuthenticatedSession actor = requestAuthorization.requireGlobalPermission(
                 httpRequest, PlatformPermissions.BUSINESS_USER_MANAGE);
         BusinessUserEntity entity = businessUserMapper.selectById(id);
-        if (entity == null) {
+        if (entity == null || !"default".equals(entity.getTenantId())) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
         }
         if (StringUtils.hasText(request.globalUserId())) {
@@ -148,7 +151,7 @@ public class BusinessUserDirectoryController {
         PlatformAuthenticatedSession actor = requestAuthorization.requireGlobalPermission(
                 httpRequest, PlatformPermissions.BUSINESS_USER_MANAGE);
         BusinessUserEntity businessUser = businessUserMapper.selectById(id);
-        if (businessUser == null) {
+        if (businessUser == null || !"default".equals(businessUser.getTenantId())) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
         }
         if (request == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "identity is required");

@@ -375,14 +375,19 @@ const previewRows = ref<McpResolvePreviewRow[] | null>(null)
 const previewLoading = ref(false)
 
 async function runResolvePreview() {
+  const source = detail.value
+  const id = publicationId.value
+  previewRows.value = null
   previewLoading.value = true
   try {
-    const { data } = await resolveMcpPublicationPreview(publicationId.value)
-    previewRows.value = data ?? []
+    const { data } = await resolveMcpPublicationPreview(id)
+    if (id === publicationId.value && source === detail.value) previewRows.value = data ?? []
   } finally {
     previewLoading.value = false
   }
 }
+
+watch([publicationId, detail], () => { previewRows.value = null })
 
 const precheckReport = ref<McpPrecheckReport | null>(null)
 const precheckLoading = ref(false)
@@ -545,9 +550,13 @@ async function revokeClient(client: McpClientView) {
   await reload()
 }
 
-function copyText(text: string) {
-  navigator.clipboard.writeText(text)
-  ElMessage.success('已复制')
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('已复制')
+  } catch {
+    ElMessage.warning('无法写入剪贴板，请选中内容手动复制')
+  }
 }
 
 // ── Tab 4：接入指引 ──
@@ -770,6 +779,7 @@ onMounted(reload)
 
             <div v-if="previewRows" class="preview-block">
               <h3>解析预览（tools/list 投影）</h3>
+              <p class="tab-hint">员工 MCP 按调用权限标识校验。预览基于当前配置，授权前请核对项目和已发布版本。</p>
               <LiquidGlassTable source="backdrop" presentation="collection" :show-pagination="false" class="detail-table">
                 <el-table :data="previewRows" size="small" stripe>
                   <el-table-column label="解析" width="90">
@@ -788,6 +798,15 @@ onMounted(reload)
                         </div>
                       </template>
                       <span v-else class="problem-text">{{ row.problem || '解析失败' }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="调用权限标识" min-width="225">
+                    <template #default="{ row }">
+                      <div v-if="row.resolvable && row.tool?.sourceRef" class="cell-stack">
+                        <code>{{ row.tool.sourceRef }}</code>
+                        <el-button link size="small" :icon="DocumentCopy" @click="copyText(row.tool.sourceRef)">复制权限标识</el-button>
+                      </div>
+                      <span v-else>无法解析</span>
                     </template>
                   </el-table-column>
                   <el-table-column label="风险级" width="100">

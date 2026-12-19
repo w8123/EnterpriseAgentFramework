@@ -33,7 +33,7 @@ class AssistantPageControllerTest {
     private final PlatformPageBridgeCommandService bridge = mock(PlatformPageBridgeCommandService.class);
     private final BusinessHybridSearch ranking = new BusinessHybridSearch(null, "", "");
     private final AssistantPageController controller = new AssistantPageController(auth, json, sessions, employees,
-            acl, catalog, reviews, approvals, ranking, bridge);
+            acl, catalog, new AssistantPageDirectory(acl, catalog, reviews, json), approvals, ranking, bridge);
     private final Caller caller = new Caller("t", "erp", "user", "bot", "s", List.of("sales"), Map.of());
     private final Search search = new Search(caller, "库存", null, false, 8, true, null, null);
     private final PlatformEmbedSessionEntity session = new PlatformEmbedSessionEntity();
@@ -70,6 +70,17 @@ class AssistantPageControllerTest {
         when(catalog.findPageForAction(2L)).thenReturn(Optional.of(page));
         when(reviews.discoveryReviews("erp")).thenReturn(Map.of(2L, row));
         when(approvals.resolveApproved("erp", "stock", "lookup")).thenReturn(Optional.of(approved));
+    }
+
+    @Test void pageNavigationAndActionHaveIndependentScopeEvenWhenUsingSameReview() {
+        var scope = new com.enterprise.ai.common.agent.AgentCapabilityScope("erp", "CUSTOM", "ALL",
+                Map.of(), java.util.Set.of("PAGE:stock"), java.util.Set.of());
+        var restricted = new Caller("t", "erp", "user", "bot", "s", List.of("sales"), Map.of(), scope);
+        var found = controller.search(new Search(restricted, null, null, true, 12, false, null, null, true));
+        assertEquals(1, found.size());
+        assertTrue(controller.search(new Search(restricted, "库存", null, false, 8, false, null, null)).isEmpty());
+        assertFalse(controller.call(new Call(restricted, found.get(0).pin(), false, Map.of(), "t")).success());
+        verifyNoInteractions(bridge);
     }
 
     @AfterEach void close() { ranking.close(); }

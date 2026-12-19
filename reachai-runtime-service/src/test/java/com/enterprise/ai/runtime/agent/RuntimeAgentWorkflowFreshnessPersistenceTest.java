@@ -71,9 +71,9 @@ class RuntimeAgentWorkflowFreshnessPersistenceTest {
                 INSERT INTO runtime_agent (id, key_slug, name, project_id, project_code, enabled)
                 VALUES ('agent-1', 'orders-agent', '订单助手', 7, 'orders', true)
                 """);
-        var draft = configs.saveDraft("agent-1", new AgentConfigDraftRequest("AGENTSCOPE", "approved prompt", "model-1",
+        var draft = configs.saveDraft("agent-1", new AgentConfigDraftRequest("approved prompt", "model-1",
                 6, 4, 2, 300_000, 180_000, 30_000, true, "DEV_ALLOW_ALL", "ALLOW_LIST", null,
-                List.of(tool("workflow_one", true), tool("workflow_two", true), tool("workflow_off", false))));
+                List.of(tool("workflow_one", true), tool("workflow_two", true), tool("workflow_off", false)), null, null, null));
         initialActiveId = configs.publish("agent-1", draft.id(), "reviewer").id();
     }
 
@@ -127,13 +127,13 @@ class RuntimeAgentWorkflowFreshnessPersistenceTest {
 
     @Test
     void publishLatestMovesOnlyStaleToolsAndPreservesTheDraft() {
-        var draft = configs.saveDraft("agent-1", new AgentConfigDraftRequest(null, "unreviewed prompt", null,
-                null, null, null, null, null, null, null, null, null, null, null));
+        var draft = configs.saveDraft("agent-1", new AgentConfigDraftRequest("unreviewed prompt", null,
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null));
         var draftBefore = database.jdbc().queryForMap("SELECT * FROM runtime_agent_config_version WHERE id = ?", draft.id());
         currentVersions.put("workflow_one", 200L);
         currentVersions.put("workflow_off", 300L);
 
-        var result = configs.publishLatestWorkflowVersions("agent-1", initialActiveId, "admin-ui");
+        var result = configs.publishLatestWorkflowVersions("agent-1", initialActiveId, Map.of("workflow_one", 200L), "admin-ui");
 
         Long activeId = agents.selectById("agent-1").getActiveConfigVersionId();
         Map<String, Long> pins = new HashMap<>();
@@ -161,17 +161,26 @@ class RuntimeAgentWorkflowFreshnessPersistenceTest {
         int before = countConfigs();
 
         assertThrows(RuntimeAgentConfigConflictException.class,
-                () -> configs.publishLatestWorkflowVersions("agent-1", initialActiveId + 99, "admin-ui"));
+                () -> configs.publishLatestWorkflowVersions("agent-1", initialActiveId + 99, Map.of("workflow_one", 200L), "admin-ui"));
         assertThrows(IllegalArgumentException.class,
-                () -> configs.publishLatestWorkflowVersions("agent-1", null, "admin-ui"));
+                () -> configs.publishLatestWorkflowVersions("agent-1", null, Map.of("workflow_one", 200L), "admin-ui"));
         assertEquals(before, countConfigs());
         assertEquals(initialActiveId, agents.selectById("agent-1").getActiveConfigVersionId());
     }
 
     @Test
+    void rejectsWorkflowDriftBetweenReviewAndPublish() {
+        currentVersions.put("workflow_one", 300L);
+        assertThrows(RuntimeAgentConfigConflictException.class, () -> configs.publishLatestWorkflowVersions(
+                "agent-1", initialActiveId, Map.of("workflow_one", 200L), "platform-user:7"));
+        assertEquals(initialActiveId, agents.selectById("agent-1").getActiveConfigVersionId());
+        assertEquals(1, configs.list("agent-1").size());
+    }
+
+    @Test
     void publishLatestIsANoOpWhenNothingIsStale() {
         int before = countConfigs();
-        var result = configs.publishLatestWorkflowVersions("agent-1", initialActiveId, "admin-ui");
+        var result = configs.publishLatestWorkflowVersions("agent-1", initialActiveId, Map.of(), "admin-ui");
         assertAll(
                 () -> assertFalse(result.published()),
                 () -> assertEquals(initialActiveId, result.config().id()),
@@ -186,7 +195,7 @@ class RuntimeAgentWorkflowFreshnessPersistenceTest {
         int before = countConfigs();
 
         assertThrows(RuntimeAgentConfigService.HttpApiRiskDowngradeException.class,
-                () -> configs.publishLatestWorkflowVersions("agent-1", initialActiveId, "admin-ui"));
+                () -> configs.publishLatestWorkflowVersions("agent-1", initialActiveId, Map.of("workflow_one", 200L), "admin-ui"));
         assertEquals(before, countConfigs());
         assertEquals(initialActiveId, agents.selectById("agent-1").getActiveConfigVersionId());
         assertEquals("ACTIVE", versions.selectById(initialActiveId).getStatus());
@@ -198,7 +207,7 @@ class RuntimeAgentWorkflowFreshnessPersistenceTest {
         businessRiskFloors.put(200L, "WRITE");
         int before = countConfigs();
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> configs.publishLatestWorkflowVersions("agent-1", initialActiveId, "admin-ui"));
+                () -> configs.publishLatestWorkflowVersions("agent-1", initialActiveId, Map.of("workflow_one", 200L), "admin-ui"));
         assertTrue(error.getMessage().contains("BUSINESS_METHOD_WORKFLOW_RISK_DOWNGRADE"));
         assertEquals(before, countConfigs());
         assertEquals(initialActiveId, agents.selectById("agent-1").getActiveConfigVersionId());

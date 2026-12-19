@@ -1,9 +1,9 @@
 ﻿# ReachAI 本地开发一条命令启动（Windows PowerShell 5.1 / PowerShell 7）。
 #
-#   .\dev.ps1 up [-Build] [-NoFront]   启动 MySQL（Docker）、5 个服务和管理端
+#   .\dev.ps1 up [-Build] [-NoFront]   启动 MySQL（Docker）、核心服务、已启用的文档服务和管理端
 #   .\dev.ps1 down [-All]              停止服务；-All 连 Docker 里的 MySQL 一起停
 #   .\dev.ps1 status                   查看各服务状态
-#   .\dev.ps1 logs <model|knowledge|capability|runtime|control|sandbox|front>
+#   .\dev.ps1 logs <model|knowledge|capability|document|runtime|control|sandbox|front>
 #
 # 第一次运行会从 reachai.env.example 生成 reachai.env，并随机生成数据库密码。
 # 空库自动建表、密钥自动生成，都由服务启动时自己完成，这个脚本只负责按顺序拉起进程。
@@ -23,7 +23,7 @@ $State = Join-Path $Root '.reachai'
 $Logs = Join-Path $State 'logs'
 $Pids = Join-Path $State 'run'
 $Services = @('model', 'knowledge', 'capability', 'runtime', 'control')
-$Ports = @{ model = 18601; knowledge = 18602; control = 18603; runtime = 18604; capability = 18605; sandbox = 18608; front = 5200 }
+$Ports = @{ model = 18601; knowledge = 18602; control = 18603; runtime = 18604; capability = 18605; document = 18609; sandbox = 18608; front = 5200 }
 
 function Uses-LocalSidecarSandbox($Values) {
     $backend = if ($Values['REACHAI_SKILL_SANDBOX_BACKEND']) { $Values['REACHAI_SKILL_SANDBOX_BACKEND'].Trim().ToLower() } else { '' }
@@ -269,10 +269,24 @@ function Start-Front {
     Say "  管理端已就绪（端口 $($Ports['front'])）"
 }
 
+function Select-LocalServices($Values) {
+    $script:Services = @('model', 'knowledge', 'capability')
+    if ($Values['REACHAI_DOCUMENT_ENABLED'] -eq 'true') {
+        $url = if ($Values['REACHAI_DOCUMENT_SERVICE_URL']) { [uri]$Values['REACHAI_DOCUMENT_SERVICE_URL'] } else { [uri]'http://localhost:18609' }
+        if ($url.IsLoopback) {
+            if ($Values['REACHAI_DOCUMENT_PORT']) { $Ports['document'] = [int]$Values['REACHAI_DOCUMENT_PORT'] }
+            if ($url.Port -ne $Ports['document']) { Fail '请将 REACHAI_DOCUMENT_SERVICE_URL 与 REACHAI_DOCUMENT_PORT 配置为相同的本机端口' }
+            $script:Services += 'document'
+        }
+    }
+    $script:Services += @('runtime', 'control')
+}
+
 function Up {
     if (-not (Get-Command java -ErrorAction SilentlyContinue)) { Fail '没有找到 Java。请安装 JDK 17' }
     New-Item -ItemType Directory -Force $Logs, $Pids | Out-Null
     $values = Ensure-Config
+    Select-LocalServices $values
     Ensure-Mysql $values
     Ensure-Build
     Say '启动服务...'
@@ -286,7 +300,7 @@ function Up {
 }
 
 function Down {
-    foreach ($service in @('front', 'sandbox') + $Services) {
+    foreach ($service in @('front', 'sandbox', 'document') + $Services) {
         if (Running $service) {
             Stop-Process -Id ([int](Get-Content (Pid-File $service))) -Force -ErrorAction SilentlyContinue
             Say "已停止 $service"
@@ -298,6 +312,7 @@ function Down {
 
 function Status {
     $cfgValues = if (Test-Path $Config) { Read-Config } else { @{} }
+    Select-LocalServices $cfgValues
     $extra = if (Uses-LocalSidecarSandbox $cfgValues) { $Ports['sandbox'] = (Local-SandboxPort $cfgValues); @('sandbox', 'front') } else { @('front') }
     foreach ($service in $Services + $extra) {
         $state = '未运行'

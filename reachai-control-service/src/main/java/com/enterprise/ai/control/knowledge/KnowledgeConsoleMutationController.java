@@ -57,6 +57,7 @@ public class KnowledgeConsoleMutationController
     private final PlatformAuthAuditService auditService;
     private final ObjectMapper objectMapper;
     private final String consoleTenantId;
+    private final KnowledgeReferenceGuard references;
 
     @Autowired
     public KnowledgeConsoleMutationController(
@@ -64,8 +65,10 @@ public class KnowledgeConsoleMutationController
             McpPlatformKnowledgeCatalogPort catalog,
             PlatformAuthAuditService auditService,
             ObjectMapper objectMapper,
+            KnowledgeReferenceGuard references,
             @Value("${reachai.knowledge.console-ingress.tenant-id:default}") String consoleTenantId) {
         this.gateway = gateway;
+        this.references = references;
         this.catalog = catalog;
         this.auditService = auditService;
         this.objectMapper = objectMapper;
@@ -90,6 +93,7 @@ public class KnowledgeConsoleMutationController
         String code = identifier(kbCode, "kbCode");
         HttpStatus denied = scopeDenied(catalog.baseForWrite(session, code));
         if (denied != null) return ResponseEntity.status(denied).build();
+        references.beforeDelete(code);
         audit(session, "KNOWLEDGE_BASE_DELETE_REQUESTED", code, Map.of("kbCode", code));
         return respond(gateway.exchange("DELETE",
                 KnowledgeBizIndexGateway.CONSOLE_INTERNAL_ROOT + "/bases/" + encode(code),

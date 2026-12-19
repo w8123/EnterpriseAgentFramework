@@ -33,9 +33,69 @@ class CapabilityScanProjectCatalogControllerTest {
         var request = mapper.readValue("{\"name\":\"Orders\",\"baseUrl\":\"https://api.example.com\",\"businessPageUrl\":\"https://erp.example.com/\"}",
                 CapabilityScanProjectCatalogController.ScanProjectUpsertRequest.class);
         assertEquals("https://erp.example.com/", request.toServiceRequest().businessPageUrl());
+        assertNull(request.toServiceRequest().projectBackground());
         var legacy = mapper.readValue("{\"name\":\"Orders\",\"baseUrl\":\"https://api.example.com\"}",
                 CapabilityScanProjectCatalogController.ScanProjectUpsertRequest.class);
         assertNull(legacy.toServiceRequest().businessPageUrl());
+        assertNull(legacy.toServiceRequest().projectBackground());
+    }
+
+    @Test
+    void readsOptionalProjectBackgroundFromJsonAndPreservesBlankClearIntent() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var withBackground = mapper.readValue(
+                "{\"name\":\"Orders\",\"baseUrl\":\"https://api.example.com\",\"projectBackground\":\"# 订单中心\\n负责销售与履约\"}",
+                CapabilityScanProjectCatalogController.ScanProjectUpsertRequest.class);
+        assertEquals("# 订单中心\n负责销售与履约", withBackground.toServiceRequest().projectBackground());
+
+        var explicitClear = mapper.readValue(
+                "{\"name\":\"Orders\",\"baseUrl\":\"https://api.example.com\",\"projectBackground\":\"\"}",
+                CapabilityScanProjectCatalogController.ScanProjectUpsertRequest.class);
+        assertEquals("", explicitClear.toServiceRequest().projectBackground());
+
+        var tenArg = new CapabilityScanProjectCatalogController.ScanProjectUpsertRequest(
+                "Orders", "orders", "SCAN", "dev", null, "PRIVATE", "https://api.example.com", "", null, null);
+        assertNull(tenArg.toServiceRequest().businessPageUrl());
+        assertNull(tenArg.toServiceRequest().projectBackground());
+
+        var elevenArg = new CapabilityScanProjectCatalogController.ScanProjectUpsertRequest(
+                "Orders", "orders", "SCAN", "dev", null, "PRIVATE", "https://api.example.com", "", null, null,
+                "https://erp.example.com/");
+        assertEquals("https://erp.example.com/", elevenArg.toServiceRequest().businessPageUrl());
+        assertNull(elevenArg.toServiceRequest().projectBackground());
+    }
+
+    @Test
+    void exposesProjectBackgroundOnlyOnDetailResponsesAndKeepsDescriptionUnchanged() {
+        CapabilityScanProjectCatalogService service = mock(CapabilityScanProjectCatalogService.class);
+        CapabilityScanProjectCatalogController controller = new CapabilityScanProjectCatalogController(service);
+        ScanProjectEntity project = project();
+        project.setEnvironment("prod");
+        project.setProjectBackground("# 订单系统\n核心交易与库存协同");
+
+        when(service.list(null, null, null, null)).thenReturn(List.of(project));
+        when(service.get(7L)).thenReturn(project);
+        when(service.hasActiveRegistryCredential("orders")).thenReturn(true);
+
+        CapabilityScanProjectCatalogController.ScanProjectDTO listed =
+                controller.list(null, null, null, null).getBody().get(0);
+        assertNull(listed.projectBackground(), "bulk list DTO must not leak projectBackground");
+        assertEquals("prod environment", listed.description());
+
+        CapabilityScanProjectCatalogController.ScanProjectDTO detail = controller.get(7L).getBody();
+        assertEquals("# 订单系统\n核心交易与库存协同", detail.projectBackground());
+        assertEquals("prod environment", detail.description());
+
+        var upsert = new CapabilityScanProjectCatalogController.ScanProjectUpsertRequest(
+                "Orders", "orders", "SCAN", "prod", null, "PRIVATE",
+                "https://api.example.com", "", null, null, null, "# 订单系统\n核心交易与库存协同");
+        when(service.create(upsert.toServiceRequest())).thenReturn(project);
+        when(service.update(7L, upsert.toServiceRequest())).thenReturn(project);
+
+        assertEquals("# 订单系统\n核心交易与库存协同", controller.create(upsert).getBody().projectBackground());
+        assertEquals("prod environment", controller.create(upsert).getBody().description());
+        assertEquals("# 订单系统\n核心交易与库存协同", controller.update(7L, upsert).getBody().projectBackground());
+        assertEquals("prod environment", controller.update(7L, upsert).getBody().description());
     }
 
     @Test

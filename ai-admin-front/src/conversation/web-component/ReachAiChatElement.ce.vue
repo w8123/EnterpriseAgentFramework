@@ -6,6 +6,7 @@
     :bridge="bridge"
     :page="page"
     :context="context"
+    :page-awareness="pageAwareness"
     :placeholder="placeholder"
     :on-unauthorized="onUnauthorized"
   />
@@ -23,6 +24,7 @@ const props = withDefaults(defineProps<{
   pageKey?: string
   route?: string
   placeholder?: string
+  pageAwareness?: boolean
 }>(), {
   apiBase: '/api/embed',
   token: '',

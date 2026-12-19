@@ -98,7 +98,7 @@ describe('AI 工具接入 (console)', () => {
     expect(wrapper!.text()).toContain('有效期 180 天')
     button('生成接入配置').click()
     await flushPromises()
-    expect(mocks.create).toHaveBeenCalledWith({ label: '我的 WorkBuddy', toolKind: 'OTHER', ttlDays: 180 })
+    expect(mocks.create).toHaveBeenCalledWith({ label: '我的 WorkBuddy', toolKind: 'WORKBUDDY', ttlDays: 180 })
   })
   it('updates workspace copy and only suggests capabilities returned for the account', async () => {
     owner.value = { userId: 7, username: 'admin', roles: ['PLATFORM_ADMIN'], permissions: ['*'] }
@@ -146,8 +146,9 @@ describe('AI 工具接入 (console)', () => {
 
   it.each([['WORKBUDDY', 'WorkBuddy'], ['TRAE', 'TRAE'], ['DOUBAO', '豆包'], ['OPENCLAW', 'OpenClaw'], ['HERMES', 'Hermes Agent'], ['OTHER', '企业自建智能体']])(
     'keeps %s in the setup guide while using the compatible connection kind', async (clientId, clientLabel) => {
+    const toolKind = clientId === 'WORKBUDDY' ? 'WORKBUDDY' : 'OTHER'
     mocks.create.mockResolvedValue({ data: {
-      connection: { ...connection, toolKind: 'OTHER', label: `我的 ${clientLabel}` }, token: 'rpi_one_time_secret',
+      connection: { ...connection, toolKind, label: `我的 ${clientLabel}` }, token: 'rpi_one_time_secret',
     } })
     await mountPage()
     ;(document.querySelector(`[data-tool-kind="${clientId}"] input`) as HTMLInputElement).click()
@@ -157,7 +158,7 @@ describe('AI 工具接入 (console)', () => {
     button('生成接入配置').click()
     await flushPromises()
 
-    expect(mocks.create).toHaveBeenCalledWith({ label: `我的 ${clientLabel}`, toolKind: 'OTHER', ttlDays: 180 })
+    expect(mocks.create).toHaveBeenCalledWith({ label: `我的 ${clientLabel}`, toolKind, ttlDays: 180 })
     const prompt = document.querySelector('[data-testid="install-prompt"]')?.textContent ?? ''
     expect(prompt).toContain(clientLabel)
     expect(prompt).toContain('Streamable HTTP')
@@ -216,8 +217,10 @@ describe('AI 工具接入 (console)', () => {
     expect(prompt).toContain('bearer_token_env_var = "REACHAI_PLATFORM_AI_TOKEN_19"')
     expect(prompt).toContain('ReachAI 平台')
     expect(prompt).toContain('需要审核的操作先提交审核')
-    expect(prompt).toContain('reachai_integration_guide')
-    expect(prompt).toContain('先省略 topic 读取目录')
+    expect(prompt).toContain('reachai_guide')
+    expect(prompt).toContain('tools/list 中的 8 个网关名')
+    expect(prompt).toContain('操作名填 tool')
+    expect(prompt).not.toContain('reachai_integration_guide')
     expect(prompt).toContain('简短确认是否要在 ReachAI 平台中处理')
     expect(prompt).not.toContain('写操作会先提交审核')
     expect(JSON.stringify(localStorage)).not.toContain('rpi_one_time_secret')

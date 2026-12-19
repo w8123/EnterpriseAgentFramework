@@ -228,6 +228,41 @@ class KnowledgeIndexWriteLifecycleTest {
         assertFalse(context.isImportPublished());
     }
 
+    @Test
+    void modelFailureNeverPublishesHalfAnEditAndSameTextCanRetry() {
+        seedChunk();
+        var patch = new com.enterprise.ai.domain.dto.ChunkUpdateRequest();
+        patch.setExpectedVectorId("old_vector");
+        patch.setContent("北门候车");
+        patch.setTitle("变更通知");
+        when(embedding.embed("model", "北门候车")).thenThrow(new IllegalStateException("offline"))
+                .thenReturn(List.of(1f, 0f));
+        assertThrows(IllegalStateException.class, () -> service.updateChunk(11L, patch));
+        assertEquals("old_vector", vectorId());
+        assertEquals("原始正文", db.jdbc().queryForObject("SELECT content FROM knowledge_chunk", String.class));
+        afterUpsert = () -> assertEquals("原始正文", db.jdbc().queryForObject("SELECT content FROM knowledge_chunk", String.class));
+        var saved = service.updateChunk(11L, patch);
+        assertEquals("北门候车", saved.getContent());
+        assertEquals("变更通知", saved.getTitle());
+        assertEquals(vectorId(), saved.getVectorId());
+        assertNotEquals("old_vector", vectorId());
+        assertThrows(IllegalStateException.class, () -> service.updateChunk(11L, patch));
+        verify(embedding, times(2)).embed("model", "北门候车");
+    }
+
+    @Test
+    void concurrentDisableSupersedesPendingEdit() {
+        seedChunk();
+        var patch = new com.enterprise.ai.domain.dto.ChunkUpdateRequest();
+        patch.setContent("北门候车");
+        patch.setEnabled(1);
+        afterUpsert = () -> service.toggleChunk(11L, 0);
+        assertThrows(IllegalStateException.class, () -> service.updateChunk(11L, patch));
+        assertEquals(0, db.jdbc().queryForObject("SELECT enabled FROM knowledge_chunk", Integer.class));
+        assertEquals("old_vector", vectorId());
+        assertEquals("原始正文", db.jdbc().queryForObject("SELECT content FROM knowledge_chunk", String.class));
+    }
+
     private String vectorId() {return db.jdbc().queryForObject("SELECT vector_id FROM knowledge_chunk",String.class);}
 
     @ParameterizedTest

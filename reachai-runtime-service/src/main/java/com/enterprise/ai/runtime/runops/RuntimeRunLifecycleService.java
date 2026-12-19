@@ -27,6 +27,14 @@ public class RuntimeRunLifecycleService implements RuntimeAgentRunLifecyclePort 
     private final RuntimeRunMapper runMapper;
     private final ObjectMapper objectMapper;
 
+    public boolean completedAutomation(String traceId) {
+        return StringUtils.hasText(traceId) && runMapper.exists(Wrappers.<RuntimeRunEntity>lambdaQuery()
+                .eq(RuntimeRunEntity::getTraceId, traceId)
+                .eq(RuntimeRunEntity::getEntryType, "AUTOMATION")
+                .eq(RuntimeRunEntity::getStatus, RuntimeRunStatus.COMPLETED.name())
+                .isNotNull(RuntimeRunEntity::getEndedAt));
+    }
+
     /** Lease recovery closes only the abandoned Automation run, never a completed business result. */
     public int failAbandonedAutomation(String traceId, String code, String message, LocalDateTime endedAt) {
         if (!StringUtils.hasText(traceId)) return 0;

@@ -85,3 +85,26 @@ test('维护文档不得绑定个人机器路径', () => {
   assert.equal(result.status, 1)
   assert.match(result.output, /维护文档不得包含个人机器用户目录/)
 })
+test('新增服务在架构说明中登记，根规则无需复制模块清单', () => {
+  function serviceFixture(root, description) {
+    write(root, 'pom.xml', '<project><modules><module>sample-service</module></modules></project>')
+    write(root, 'sample-service/README.md', '# 示例服务\n')
+    write(root, 'docs/README.md', '# 文档\n[架构](architecture.md) [契约](current.md)\n')
+    write(root, 'docs/architecture.md', '# 架构\n' + description + '\n')
+    write(root, 'AGENTS.md', '参见[架构](docs/architecture.md)\n')
+  }
+  const missing = runFixture(root => serviceFixture(root, 'legacy-sample-service 与 sample-service-v2'))
+  assert.equal(missing.status, 1)
+  assert.match(missing.output, /架构说明缺少 Maven 服务模块 sample-service/)
+  const covered = runFixture(root => serviceFixture(root, 'sample-service 处理示例。'))
+  assert.equal(covered.status, 0, covered.output)
+})
+test('检查沙箱说明与示例 Skill，允许开源库没有官网', () => {
+  const result = runFixture(root => {
+    write(root, 'sandbox-worker/README.md', '# Sandbox\n[失效](missing.md)\n')
+    write(root, 'examples/skills/sample/SKILL.md', '# 示例\n[失效](missing.md)\n')
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.output, /sandbox-worker\/README.md.*本地链接不存在/)
+  assert.match(result.output, /examples\/skills\/sample\/SKILL.md.*本地链接不存在/)
+})

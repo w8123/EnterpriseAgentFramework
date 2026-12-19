@@ -35,13 +35,16 @@ public class McpWriteApprovalService {
         this.objectMapper = objectMapper;
     }
 
-    public Page list(String projectCode, String state, String keyword, int limit, int offset,
-                     boolean includeArguments) {
+    public Page list(java.util.List<String> projects, String state, String keyword, int limit, int offset,
+                     java.util.function.Predicate<String> seesArguments) {
         LocalDateTime now = LocalDateTime.now();
-        repository.expireLapsed(now);
-        var page = repository.search(new SearchQuery(projectCode, state, keyword, limit, offset), now);
-        return new Page(page.items().stream().map(item -> view(item, now, includeArguments)).toList(),
-                page.total(), repository.countPending(now), limit, offset);
+        var page = repository.search(new SearchQuery(projects, state, keyword, limit, offset), now);
+        return new Page(page.items().stream().map(item -> view(item, now, seesArguments.test(item.projectCode()))).toList(),
+                page.total(), repository.countPending(now, projects), limit, offset);
+    }
+
+    public String projectCode(long id) {
+        return require(id).projectCode();
     }
 
     public ApprovalView get(long id, boolean includeArguments) {

@@ -46,7 +46,7 @@ const query = reactive({
   toolName: '',
   success: '' as '' | 'true' | 'false',
   errorCategory: '',
-  days: 7,
+  days: ['7', '14', '30'].includes(String(route?.query?.days)) ? Number(route.query.days) : 7,
   limit: 50,
   offset: 0,
 })

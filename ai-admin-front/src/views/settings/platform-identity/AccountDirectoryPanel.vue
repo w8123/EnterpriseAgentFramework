@@ -8,12 +8,12 @@
       :total="filteredAccounts.length"
       :page-sizes="[20, 50, 100]"
       :show-pagination="filteredAccounts.length > 20"
-      pagination-label="平台账号分页"
+      pagination-label="人员分页"
     >
       <template #toolbar>
         <div class="panel-toolbar">
           <div class="panel-toolbar__filters">
-            <LiquidGlassInput v-model="keyword" clearable :prefix-icon="Search" placeholder="搜索用户名、姓名、邮箱、手机号或企微/飞书 ID" aria-label="搜索平台账号" />
+            <LiquidGlassInput v-model="keyword" clearable :prefix-icon="Search" placeholder="搜索姓名、工号、账号或业务身份" aria-label="搜索人员" />
             <LiquidGlassSelect v-model="statusFilter" class="compact-filter" dropdown-title="账号状态" aria-label="账号状态">
               <el-option label="全部状态" value="ALL" />
               <el-option label="启用" value="ACTIVE" />
@@ -25,19 +25,19 @@
               <el-option label="外部身份" value="EXTERNAL" />
             </LiquidGlassSelect>
           </div>
-          <LiquidGlassButton type="primary" :icon="Plus" @click="openCreate">新建账号</LiquidGlassButton>
+
         </div>
       </template>
       <el-table :data="pagedAccounts" row-key="id">
-        <el-table-column label="账号" min-width="205">
+        <el-table-column label="人员 / 工号" min-width="165">
           <template #default="{ row }">
-            <div class="identity-cell">
+            <button class="identity-cell" @click="emit('inspect', row)">
               <span class="identity-avatar">{{ initials(row) }}</span>
               <div>
                 <strong>{{ row.displayName || row.username }}</strong>
-                <span>{{ row.username }}</span>
+                <span>{{ directoryIndexValue.profiles.get(row.id)?.employeeNo || row.username }}</span>
               </div>
-            </div>
+            </button>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="88">
@@ -47,24 +47,24 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="身份来源" min-width="140">
+        <el-table-column label="组织 / 岗位" min-width="164" show-overflow-tooltip>
+          <template #default="{ row }">
+            <div v-for="job in directoryIndexValue.people.get(row.id)?.appointments" :key="job.orgId + ':' + job.positionId">
+              {{ directoryIndexValue.byId.get(job.orgId)?.name }}<span class="muted">{{ job.positionId ? ' · ' + directoryIndexValue.byId.get(job.positionId)?.name : '' }}</span>
+            </div>
+            <span v-if="!directoryIndexValue.people.get(row.id)?.appointments.length" class="muted">未分配</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="来源 / 业务身份" min-width="140" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="source-label">
               <el-icon><Key v-if="row.sourceProvider === 'LOCAL'" /><Connection v-else /></el-icon>
-              {{ row.sourceProvider === 'LOCAL' ? '本地密码' : ssoSourceLabel(row) }}
+              {{ sourceName(row) }}
+              <el-tag v-if="directoryIndexValue.identities.has(row.id)" size="small" effect="plain">{{ directoryIndexValue.identities.get(row.id)?.length }} 个</el-tag>
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="企微 / 飞书" min-width="175">
-          <template #default="{ row }">
-            <div v-if="row.wecomUserId || row.feishuUserId" class="tag-list">
-              <el-tag v-if="row.wecomUserId" size="small" effect="plain">企微: {{ row.wecomUserId }}</el-tag>
-              <el-tag v-if="row.feishuUserId" size="small" effect="plain" type="success">飞书: {{ row.feishuUserId }}</el-tag>
-            </div>
-            <span v-else class="muted">未绑定</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="角色与范围" min-width="280">
+        <el-table-column label="直接授权" min-width="165">
           <template #default="{ row }">
             <div v-if="grantSummaries(row).length" class="tag-list">
               <el-tag
@@ -76,22 +76,24 @@
                 {{ grant.roleName || grant.roleCode }} · {{ grant.scopeType === 'GLOBAL' ? '全局' : grant.scopeSummary }}
               </el-tag>
             </div>
-            <span v-else class="muted">未授权</span>
+            <span v-else class="muted">无直接授权</span>
           </template>
         </el-table-column>
-        <el-table-column label="活跃会话" width="92" align="center">
+        <el-table-column v-if="audit" label="活跃会话" width="92" align="center">
           <template #default="{ row }">
             <span class="session-count" :class="{ active: row.activeSessionCount > 0 }">
               {{ row.activeSessionCount || 0 }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="最近登录" width="165">
+        <el-table-column v-if="audit" label="最近登录" width="165">
           <template #default="{ row }">{{ formatTime(row.lastLoginAt, '从未登录') }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="104" fixed="right" align="right">
+        <el-table-column label="操作" width="148" fixed="right" align="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openGrants(row)">授权</el-button>
+            <el-button link type="primary" @click="emit('inspect', row)">详情</el-button>
+            <el-button v-if="!audit" link type="primary" @click="openGrants(row)">授权</el-button>
+            <el-button v-else link type="danger" @click="revokeSessions(row)">撤销</el-button>
             <el-dropdown trigger="click" @command="handleAccountCommand($event, row)">
               <el-button link :icon="MoreFilled" aria-label="更多账号操作" />
               <template #dropdown>
@@ -105,24 +107,24 @@
                   <el-dropdown-item
                     command="revoke"
                     :icon="SwitchButton"
-                    :disabled="row.activeSessionCount === 0"
+                    :disabled="row.activeSessionCount === 0 && !directory.connected.includes(row.id)"
                     divided
-                  >撤销全部会话</el-dropdown-item>
+                  >撤销会话与 AI 连接</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
           </template>
         </el-table-column>
         <template #empty>
-          <el-empty description="没有符合条件的平台账号" />
+          <el-empty description="未找到匹配的人员" />
         </template>
       </el-table>
     </LiquidGlassTable>
 
     <AppDialog
       v-model="accountDialogOpen"
-      :title="accountDialogMode === 'create' ? '新建平台账号' : '编辑账号资料'"
-      :description="accountDialogMode === 'create' ? '创建用于管理端和设计工作台的人员账号；初始权限遵循最小授权原则。' : '用户名和身份来源不可修改；停用账号会立即撤销其全部登录会话。'"
+      :title="accountDialogMode === 'create' ? '新建人员' : '编辑人员资料'"
+      :description="accountDialogMode === 'create' ? '新建后即有个人空间，项目和工作台按角色开放。' : '用户名和身份来源不可修改；停用后撤销其平台会话和 AI 连接。'"
       width="720px"
       destroy-on-close
     >
@@ -264,7 +266,6 @@ import {
   Edit,
   Key,
   MoreFilled,
-  Plus,
   Search,
   SwitchButton,
 } from '@element-plus/icons-vue'
@@ -290,15 +291,25 @@ import {
   groupGrantsForDisplay,
   type PlatformGrantEditorRow,
 } from '@/utils/platformUserGrants'
+import { directoryIndex, type Directory } from '../personnel/directory'
 import PlatformGrantEditor from './PlatformGrantEditor.vue'
 
 const props = defineProps<{
   accounts: PlatformAccountUserView[]
   roles: PlatformRoleManagementView[]
   loading: boolean
+  directory: Directory
+  audit?: boolean
 }>()
 
-const emit = defineEmits<{ changed: [] }>()
+const emit = defineEmits<{ changed: []; inspect: [PlatformAccountUserView] }>()
+const directoryIndexValue = computed(() => directoryIndex(props.directory))
+function sourceName(row: PlatformAccountUserView) {
+  const labels: Record<string, string> = { IAM: 'IAM 同步', SDK: '业务系统', EXCEL: 'Excel 导入', LOCAL: '本地', MANUAL: '手动建档' }
+  const source = directoryIndexValue.value.profiles.get(row.id)?.origin ?? row.sourceProvider
+  return labels[source] || ssoSourceLabel(row)
+}
+defineExpose({ openCreate })
 const projectStore = useProjectStore()
 const keyword = ref('')
 const statusFilter = ref('ALL')
@@ -310,6 +321,7 @@ const accountDialogOpen = ref(false)
 const accountDialogMode = ref<'create' | 'edit'>('create')
 const editingAccountId = ref<number | null>(null)
 const accountGrants = ref<PlatformGrantEditorRow[]>([])
+const grantRevision = ref('')
 const grantDialogOpen = ref(false)
 const grantAccount = ref<PlatformAccountUserView | null>(null)
 const editingGrants = ref<PlatformGrantEditorRow[]>([])
@@ -374,7 +386,9 @@ const filteredAccounts = computed(() => {
     if (sourceFilter.value === 'LOCAL' && account.sourceProvider !== 'LOCAL') return false
     if (sourceFilter.value === 'EXTERNAL' && account.sourceProvider === 'LOCAL') return false
     if (!term) return true
-    return [account.username, account.displayName, account.email, account.mobile, account.wecomUserId, account.feishuUserId]
+    return [account.username, account.displayName, account.email, account.mobile, account.wecomUserId, account.feishuUserId,
+      directoryIndexValue.value.profiles.get(account.id)?.employeeNo,
+      ...(directoryIndexValue.value.identities.get(account.id) ?? []).flatMap(i => [i.projectCode, i.externalUserId])]
       .some((value) => value?.toLowerCase().includes(term))
   })
 })
@@ -384,7 +398,7 @@ const pagedAccounts = computed(() => {
   return filteredAccounts.value.slice(offset, offset + pageSize.value)
 })
 
-watch([keyword, statusFilter, sourceFilter], () => { currentPage.value = 1 })
+watch([keyword, statusFilter, sourceFilter, () => props.accounts], () => { currentPage.value = 1 })
 
 function resetAccountForm() {
   Object.assign(accountForm, {
@@ -419,6 +433,7 @@ function openEdit(account: PlatformAccountUserView) {
 
 function openGrants(account: PlatformAccountUserView) {
   grantAccount.value = account
+  grantRevision.value = props.directory.revision
   editingGrants.value = grantsToEditorRows(account.grants || [], projectStore.projects)
   grantDialogOpen.value = true
 }
@@ -479,7 +494,7 @@ async function submitAccount() {
         wecomUserId: accountForm.wecomUserId.trim() || undefined,
         feishuUserId: accountForm.feishuUserId.trim() || undefined,
       })
-      ElMessage.success('平台账号已创建')
+      ElMessage.success('人员已创建')
     } else if (editingAccountId.value != null) {
       await updatePlatformAccount(editingAccountId.value, {
         displayName: accountForm.displayName,
@@ -505,6 +520,7 @@ async function saveGrants() {
     await savePlatformUserRoleGrants(
       grantAccount.value.id,
       editorRowsToCommands(editingGrants.value, projectStore.projects),
+      grantRevision.value,
     )
     ElMessage.success('角色授权已更新')
     grantDialogOpen.value = false
@@ -520,7 +536,7 @@ async function submitPasswordReset() {
   saving.value = true
   try {
     const { data } = await resetPlatformAccountPassword(passwordAccount.value.id, newPassword.value)
-    ElMessage.success(`密码已重置，已撤销 ${data.revokedSessions} 个会话`)
+    ElMessage.success(`密码已重置，已撤销 ${data.revokedSessions} 个会话，并断开平台 AI 连接`)
     passwordDialogOpen.value = false
     emit('changed')
   } finally {
@@ -531,7 +547,7 @@ async function submitPasswordReset() {
 async function revokeSessions(account: PlatformAccountUserView) {
   try {
     await ElMessageBox.confirm(
-      `将立即撤销 ${account.displayName || account.username} 的 ${account.activeSessionCount} 个登录会话，是否继续？`,
+      `将立即撤销 ${account.displayName || account.username} 的 ${account.activeSessionCount} 个平台登录会话，并断开其所有平台 AI 连接。是否继续？`,
       '撤销登录会话',
       { type: 'warning', confirmButtonText: '确认撤销' },
     )
@@ -539,7 +555,7 @@ async function revokeSessions(account: PlatformAccountUserView) {
     return
   }
   const { data } = await revokePlatformAccountSessions(account.id)
-  ElMessage.success(`已撤销 ${data.revokedSessions} 个会话`)
+  ElMessage.success(`已撤销 ${data.revokedSessions} 个会话，并断开平台 AI 连接`)
   emit('changed')
 }
 
@@ -598,6 +614,7 @@ function formatTime(value?: string, fallback = '-') {
 }
 
 .identity-cell {
+  background:none; border:none; padding:0; font:inherit; color:inherit; text-align:left; cursor:pointer; max-width:100%;
   display: flex;
   align-items: center;
   gap: 11px;

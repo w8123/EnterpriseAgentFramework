@@ -11,7 +11,12 @@
             </LiquidGlassSelect>
             <LiquidGlassSelect v-model="targetFilter" dropdown-title="对象类型" aria-label="对象类型">
               <el-option label="全部对象" value="ALL" />
-              <el-option label="平台账号" value="PLATFORM_USER" />
+              <el-option label="人员" value="PLATFORM_USER" />
+              <el-option label="项目" value="PROJECT" />
+              <el-option label="目录同步" value="DIRECTORY" />
+              <el-option label="组织" value="ORG" />
+              <el-option label="岗位" value="POSITION" />
+              <el-option label="团队" value="TEAM" />
               <el-option label="平台角色" value="PLATFORM_ROLE" />
               <el-option label="认证源" value="AUTH_PROVIDER" />
             </LiquidGlassSelect>
@@ -113,12 +118,13 @@ function detailEntries(event: PlatformAuthAuditEventView) {
 }
 
 const TARGET_LABELS: Record<string, string> = {
-  PLATFORM_USER: '平台账号',
+  PLATFORM_USER: '人员', PROJECT: '项目', DIRECTORY: '目录同步', ORG: '组织', POSITION: '岗位', TEAM: '团队',
   PLATFORM_ROLE: '平台角色',
   AUTH_PROVIDER: '认证源',
 }
 
 const DETAIL_LABELS: Record<string, string> = {
+  before: '变更前', after: '变更后', reason: '变更原因', userId: '人员 ID', rows: '同步行数', changed: '变更人数',
   username: '用户名',
   roleCode: '角色编码',
   sourceProvider: '身份来源',

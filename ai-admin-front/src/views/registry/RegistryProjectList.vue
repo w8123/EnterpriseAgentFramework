@@ -236,6 +236,14 @@
                     <el-option v-for="option in sdkAccessLanguageOptions" :key="option.value" v-bind="option" />
                   </LiquidGlassSelect>
                 </el-form-item>
+                <div class="app-overlay-form-grid__full project-access-background-item">
+                  <ProjectBackgroundField
+                    v-model="sdkForm.projectBackground"
+                    :disabled="saving"
+                    :min-rows="3"
+                    :max-rows="8"
+                  />
+                </div>
               </div>
               <LiquidGlassNotice
                 title="创建后可在列表中继续接入"
@@ -291,6 +299,14 @@
                   </div>
                   <div class="form-hint">Java / Spring 项目推荐改用 SDK 接入；没有 SDK 的系统上传 Swagger / OpenAPI 导出的文档即可。</div>
                 </el-form-item>
+                <div class="app-overlay-form-grid__full project-access-background-item">
+                  <ProjectBackgroundField
+                    v-model="scanForm.projectBackground"
+                    :disabled="saving"
+                    :min-rows="3"
+                    :max-rows="8"
+                  />
+                </div>
               </div>
             </el-form>
           </el-tab-pane>
@@ -473,6 +489,8 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import AiHandoffPanel from '@/components/ai-access/AiHandoffPanel.vue'
 import { projectCapabilityWorkspaceLocation } from '@/views/capability/businessCapabilityRoutes'
 import SdkArtifactInstall from '@/views/registry/components/SdkArtifactInstall.vue'
+import ProjectBackgroundField from '@/views/registry/components/ProjectBackgroundField.vue'
+import { resolveProjectBackgroundForCreate } from '@/views/registry/projectBackground'
 import { sdkGuideUrls } from '@/views/registry/sdkAccessWizardViewModel'
 import { sdkAccessLanguageOptions, type SdkAccessLanguage } from '@/views/registry/composables/useSdkAccessWizardUiState'
 import { useSdkAccessWizardActions } from '@/views/registry/composables/useSdkAccessWizardActions'
@@ -616,7 +634,7 @@ function updateProjectTableMaxHeight() {
   projectTableMaxHeight.value = Math.max(260, Math.floor(h))
 }
 
-const sdkForm = reactive<RegistryProjectRegisterRequest & { sdkLanguage: SdkAccessLanguage }>({
+const sdkForm = reactive<RegistryProjectRegisterRequest & { sdkLanguage: SdkAccessLanguage; projectBackground: string }>({
   projectCode: '',
   name: '',
   environment: 'dev',
@@ -624,6 +642,7 @@ const sdkForm = reactive<RegistryProjectRegisterRequest & { sdkLanguage: SdkAcce
   visibility: 'PRIVATE',
   baseUrl: '',
   contextPath: '',
+  projectBackground: '',
   sdkLanguage: 'java',
 })
 
@@ -782,6 +801,7 @@ function createEmptyScanForm(): ScanProjectUpsertRequest {
     contextPath: '',
     specFile: '',
     specContent: '',
+    projectBackground: '',
   }
 }
 
@@ -793,6 +813,7 @@ function resetSdkForm() {
   sdkForm.visibility = 'PRIVATE'
   sdkForm.baseUrl = ''
   sdkForm.contextPath = ''
+  sdkForm.projectBackground = ''
   sdkForm.sdkLanguage = 'java'
 }
 
@@ -807,6 +828,7 @@ function applyScanForm(project: ScanProjectUpsertRequest) {
   scanForm.contextPath = project.contextPath || ''
   scanForm.specFile = project.specFile || ''
   scanForm.specContent = project.specContent || ''
+  scanForm.projectBackground = project.projectBackground ?? ''
 }
 
 function buildProjectListQuery(): ScanProjectListQuery {
@@ -873,6 +895,11 @@ async function saveSdkProject() {
     ElMessage.warning('请填写项目名称、项目编码和业务系统后端地址')
     return
   }
+  const backgroundResult = resolveProjectBackgroundForCreate(sdkForm.projectBackground)
+  if (!backgroundResult.ok) {
+    ElMessage.warning(backgroundResult.error)
+    return
+  }
   const project = {
     projectCode: sdkForm.projectCode.trim(),
     name: sdkForm.name.trim(),
@@ -886,7 +913,10 @@ async function saveSdkProject() {
   enrollmentError.value = ''
   saving.value = true
   try {
-    const { data } = await issueRegistryEnrollment({ ...project, createOnly: true })
+    const { data } = await issueRegistryEnrollment({
+      ...project, createOnly: true,
+      ...(backgroundResult.value !== undefined ? { projectBackground: backgroundResult.value } : {}),
+    })
     enrollmentProject.value = { ...project, projectCode: data.projectCode }
     enrollmentLanguage.value = project.sdkLanguage
     issuedEnrollment.value = data
@@ -989,14 +1019,22 @@ async function handleOpenApiFileChange(event: Event) {
 }
 
 async function saveScanProject() {
+  if (saving.value) return
   if (!scanForm.name.trim() || !scanForm.baseUrl.trim() || !scanForm.specContent) {
     ElMessage.warning('请填写项目名称、业务系统后端地址，并上传 OpenAPI 文档')
     return
   }
+  const backgroundResult = resolveProjectBackgroundForCreate(scanForm.projectBackground)
+  if (!backgroundResult.ok) {
+    ElMessage.warning(backgroundResult.error)
+    return
+  }
   saving.value = true
   try {
-    const payload = {
-      ...scanForm,
+    const { projectBackground: _rawBackground, ...restScanForm } = scanForm
+    const payload: ScanProjectUpsertRequest = {
+      ...restScanForm,
+      ...(backgroundResult.value !== undefined ? { projectBackground: backgroundResult.value } : {}),
       projectKind: 'SCAN' as const,
       specFile: scanForm.specFile || null,
       specContent: scanForm.specContent,
@@ -1439,6 +1477,10 @@ function goDetail(project: ScanProject) {
 }
 
 .project-access-form :deep(.el-form-item) {
+  margin-bottom: 18px;
+}
+
+.project-access-background-item {
   margin-bottom: 18px;
 }
 

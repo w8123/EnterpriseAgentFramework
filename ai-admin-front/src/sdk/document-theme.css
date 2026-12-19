@@ -1,0 +1,50 @@
+.reachai-documents-host {
+  --text-primary: #1c2646;
+  --text-secondary: #546184;
+  --text-muted: #657193;
+  --text-disabled: #939cb7;
+  --text-inverse: #fff;
+  --brand-primary: #5a54f7;
+  --brand-primary-rgb: 90 84 247;
+  --brand-on-surface: #504ae3;
+  --border-divider: #dbe2f3;
+  --border-subtle: #dbe2f0;
+  --border-readable: #cdd5ee;
+  --border-focus: #6a64fc;
+  --focus-ring: 0 0 0 3px #5b54fa20;
+  --font-family-sans: 'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-family-mono: Consolas, monospace;
+  --radius-lg: 12px;
+  --radius-md: 9px;
+  --radius-sm: 6px;
+  --radius-pill: 100px;
+  --motion-duration-fast: 140ms;
+  --shadow-panel: 0 6px 24px #35407510;
+  --surface-hover: #eeefff;
+  --surface-glass-canvas: #f1f3fa;
+  --surface-reading-current: #edefff;
+  --surface-reading-header: #f5f7fd;
+  --surface-reading-stripe: #f6f8fc;
+  --surface-solid-control: #fff;
+  --surface-solid-disabled: #edf0f9;
+  --surface-solid-opaque: #fff;
+  --status-success: #00886d;
+  --status-success-soft: #daf7ed;
+  --status-warning: #ac6511;
+  --status-warning-soft: #fff1d9;
+  --status-danger: #d93650;
+  --status-danger-soft: #ffeaee;
+  --status-info: #4c56ca;
+  --status-info-soft: #ecedff;
+  --status-neutral-soft: #f4f6fc;
+}
+.reachai-documents-host *,
+.reachai-documents-host *::before,
+.reachai-documents-host *::after {
+  box-sizing: border-box;
+}
+.reachai-documents-host button,
+.reachai-documents-host input,
+.reachai-documents-host select {
+  font-family: inherit;
+}

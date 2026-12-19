@@ -2,12 +2,13 @@ package com.enterprise.ai.control.platform;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.common.page.AssistantPageContract.*;
+import com.enterprise.ai.common.agent.AgentCapabilityLoading;
+import static com.enterprise.ai.control.platform.AssistantPageDirectory.inScope;
 import com.enterprise.ai.common.page.TrustedPageDraftInputContract;
 import com.enterprise.ai.control.governance.ControlToolAclDecisionService;
 import com.enterprise.ai.control.internalauth.ControlInternalServiceAuthVerifier;
 import com.enterprise.ai.control.mcp.application.employee.BusinessHybridSearch;
 import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService;
-import com.enterprise.ai.control.pageworkbench.application.PageActionEffectReviewStore;
 import com.enterprise.ai.control.pageworkbench.application.PageCatalogApplicationService;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.ActionView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageView;
@@ -25,8 +26,8 @@ import java.time.LocalDateTime;
 import java.util.*;
 
 @RestController
-@RequestMapping("/internal/control/assistant-pages")
 @RequiredArgsConstructor
+@RequestMapping("/internal/control/assistant-pages")
 public class AssistantPageController {
     private final ControlInternalServiceAuthVerifier auth;
     private final ObjectMapper mapper;
@@ -34,12 +35,12 @@ public class AssistantPageController {
     private final McpEmployeeProtocolService employees;
     private final ControlToolAclDecisionService acl;
     private final PageCatalogApplicationService catalog;
-    private final PageActionEffectReviewStore reviews;
+    private final AssistantPageDirectory directory;
     private final PageActionEffectReviewService approvals;
     private final BusinessHybridSearch ranking;
     private final PlatformPageBridgeCommandService bridge;
 
-    @PostMapping("/search")
+    @PostMapping({"/search", "/scoped-search"})
     public List<Candidate> search(HttpServletRequest request, @RequestBody byte[] body) throws IOException {
         auth.requireRuntime(request, body);
         return search(mapper.readValue(body, Search.class));
@@ -48,57 +49,44 @@ public class AssistantPageController {
     List<Candidate> search(Search search) {
         Caller caller = search.caller();
         var access = requireSession(caller);
-        if (!StringUtils.hasText(search.query())) return List.of();
-        var current = reviews.discoveryReviews(caller.projectCode());
-        if (current.isEmpty()) return List.of();
+        if (!search.catalog() && !StringUtils.hasText(search.query())) return List.of();
         List<BusinessHybridSearch.Document> docs = new ArrayList<>();
         List<Pin> pins = new ArrayList<>();
         List<String> names = new ArrayList<>();
-        var pages = catalog.listPages(caller.projectCode(), false);
-        var permissions = pages.stream().filter(page -> page.actions() != null)
-                .flatMap(page -> page.actions().stream()).filter(a -> current.containsKey(a.id()))
-                .map(ActionView::permissionKey).filter(StringUtils::hasText).map(String::trim).distinct()
-                .map(key -> new ControlToolAclDecisionService.Target("TOOL", key)).toList();
-        var decisions = acl.decideAll(access.roles(), access.projectId(), caller.projectCode(), permissions);
-        var policies = catalog.findSubmitPoliciesByActionId(caller.projectCode());
-        for (var page : pages) {
-            if (page.actions() == null || (StringUtils.hasText(search.pageKey())
-                    && !search.pageKey().equals(page.pageKey()))) continue;
+        Map<String, List<AssistantPageDirectory.Row>> byPage = new LinkedHashMap<>();
+        for (var row : directory.inventory(caller, access.projectId(), access.roles())) {
+            if (!row.visible() || StringUtils.hasText(search.pageKey()) && !search.pageKey().equals(row.page().pageKey())
+                    || !inScope(caller, row.page(), row.action(), row.review().getEffect(), search.pagesOnly())) continue;
+            byPage.computeIfAbsent(row.page().pageKey(), ignored -> new ArrayList<>()).add(row);
+        }
+        for (var rows : byPage.values()) {
+            var page = rows.get(0).page();
             String pageInfo = Objects.toString(page.moduleName(), "") + " " + Objects.toString(page.description(), "");
             StringJoiner aliases = new StringJoiner(" ");
-            Pin anchor = null;
-            for (var action : page.actions()) {
-                var row = current.get(action.id());
-                if (row == null || !allowed(caller, page, action, row.getEffect())
-                        || !access.permits(page, action, decisions, policies)
-                        || !Objects.equals(page.projectId(), row.getProjectId())
-                        || !Objects.equals(page.id(), row.getPageId())
-                        || !Objects.equals(page.pageKey(), row.getPageKey())
-                        || !Objects.equals(action.actionKey(), row.getActionKey())
-                        || !Objects.equals(caller.projectCode(), row.getProjectCode())
-                        || !StringUtils.hasText(row.getCatalogHash())
-                        || !row.getCatalogHash().equals(PageActionContractFingerprint.of(action, page, mapper))) continue;
-                var pin = new Pin(page.pageKey(), action.actionKey(), row.getId(), row.getRevision(), row.getCatalogHash());
+            for (var entry : rows) {
+                var row = entry.review();
+                var action = entry.action();
                 if (search.pagesOnly()) {
-                    if (anchor == null) anchor = pin;
                     aliases.add(row.getTargetAlias()).add(action.title());
                 } else {
-                    pins.add(pin);
+                    pins.add(entry.pin());
                     names.add(page.name());
                     docs.add(new BusinessHybridSearch.Document(action.actionKey(), action.title(),
                             page.name() + " " + page.pageKey() + " " + row.getTargetAlias() + " "
                                     + Objects.toString(action.description(), "") + " " + row.getFieldLabelsJson() + " " + pageInfo));
                 }
             }
-            if (anchor != null) {
-                pins.add(anchor);
+            if (search.pagesOnly()) {
+                pins.add(rows.get(0).pin());
                 names.add(page.name());
                 docs.add(new BusinessHybridSearch.Document(page.pageKey(), page.name(), pageInfo + " " + aliases));
             }
         }
         var options = new BusinessHybridSearch.Options(search.hybrid(), search.embeddingModelInstanceId(),
                 search.rerankModelInstanceId());
-        var hits = ranking.rank(caller.tenantId(), caller.projectCode(), search.pagesOnly() ? "PAGE" : "ACTION",
+        var hits = search.catalog() ? java.util.stream.IntStream.range(0, Math.min(pins.size(),
+                Math.min(AgentCapabilityLoading.MAX_ITEMS, Math.max(0, search.limit())) + 1)).boxed().toList()
+                : ranking.rank(caller.tenantId(), caller.projectCode(), search.pagesOnly() ? "PAGE" : "ACTION",
                 search.query(), docs, Math.min(8, Math.max(1, search.limit())), options);
         List<Candidate> result = new ArrayList<>();
         for (int i : hits) {
@@ -109,7 +97,7 @@ public class AssistantPageController {
         return result;
     }
 
-    @PostMapping("/call")
+    @PostMapping({"/call", "/scoped-call"})
     public Result call(HttpServletRequest request, @RequestBody byte[] body) throws IOException {
         auth.requireRuntime(request, body);
         return call(mapper.readValue(body, Call.class));
@@ -124,7 +112,8 @@ public class AssistantPageController {
         if (approval == null) return new Result(false, "PAGE_APPROVAL_CHANGED", null);
         var action = catalog.findAction(caller.projectCode(), pin.pageKey(), pin.actionKey()).orElse(null);
         var page = action == null ? null : catalog.findPageForAction(action.id()).orElse(null);
-        if (!allowed(caller, page, action, approval.effect())
+        if (!AssistantPageDirectory.allowed(caller, page, action, approval.effect())
+                || !inScope(caller, page, action, approval.effect(), call.navigationOnly())
                 || !pin.catalogHash().equals(PageActionContractFingerprint.of(action, page, mapper)))
             return new Result(false, "PAGE_ACTION_FORBIDDEN", null);
         var permissions = StringUtils.hasText(action.permissionKey())
@@ -182,24 +171,6 @@ public class AssistantPageController {
         return new Access(session, system.access().projectId(), system.account().roles());
     }
 
-    static boolean allowed(Caller caller, PageView page, ActionView action, String effect) {
-        if (page == null || action == null || !"ACTIVE".equals(page.lifecycleStatus()) || !"ACTIVE".equals(action.status())
-                || !caller.projectCode().equals(page.projectCode()) || !caller.projectCode().equals(action.projectCode())
-                || !Objects.equals(page.projectId(), action.projectId()) || !Objects.equals(page.pageKey(), action.pageKey())
-                || !Objects.equals(page.id(), action.pageId()) || PageActionRiskFloor.requiresConfirmation(action) == null
-                || "IRREVERSIBLE".equalsIgnoreCase(action.riskLevel().trim())
-                || (action.allowedAgentIds() != null && !action.allowedAgentIds().isEmpty()
-                    && !action.allowedAgentIds().contains(caller.agentId()))) return false;
-        if (StringUtils.hasText(action.permissionKey())) {
-            if (caller.permissionRoles() == null) return false;
-            var roles = caller.permissionRoles().get(action.permissionKey().trim());
-            if (roles != null && (caller.roles() == null || roles.stream().noneMatch(caller.roles()::contains))) return false;
-        }
-        return "PAGE_READ".equals(effect) ? PageActionEffectReviewService.readable(action, page)
-                : "PAGE_LOCAL_DRAFT".equals(effect) && TrustedPageDraftInputContract.staticRoute(page.routePattern())
-                    && TrustedPageDraftInputContract.validSchema(action.inputSchema());
-    }
-
     static boolean validArgs(JsonNode schema, Map<String, Object> args, boolean draft) {
         if (schema == null || (draft && args.isEmpty()) || args.size() < schema.path("minProperties").asInt(0)
                 || args.size() > schema.path("maxProperties").asInt(100)) return false;
@@ -216,7 +187,7 @@ public class AssistantPageController {
                 case "boolean" -> value instanceof Boolean;
                 default -> false;
             };
-            if (!valid) return false;
+            if (!valid || (!draft && !com.enterprise.ai.common.page.ReviewedPageReadInput.permits(field, value))) return false;
         }
         return true;
     }

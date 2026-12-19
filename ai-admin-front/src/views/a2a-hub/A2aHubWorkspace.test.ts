@@ -24,7 +24,7 @@ vi.mock('@/api/a2aHub', () => ({
   rediscoverA2aRemoteAgent: vi.fn(), rejectA2aRemoteAgentRevision: vi.fn(),
   cancelA2aTask: vi.fn(), getA2aArtifactPayload: vi.fn(), getA2aMessagePayload: vi.fn(), getA2aTask: mocks.taskDetail,
 }))
-vi.mock('@/api/workflow', () => ({ listAgents: mocks.agents, listAgentConfigVersions: vi.fn() }))
+vi.mock('@/api/workflow', () => ({ listAgents: mocks.agents, getAgentConfigVersion: vi.fn() }))
 vi.mock('@/auth/usePlatformCan', () => ({
   usePlatformCan: () => ({ can: (permission: string) => mocks.permissions.includes('*') || mocks.permissions.includes(permission) }),
 }))

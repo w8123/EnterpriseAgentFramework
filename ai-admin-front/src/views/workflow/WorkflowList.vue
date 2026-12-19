@@ -163,9 +163,11 @@
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="176" fixed="right">
+          <el-table-column label="操作" width="238" fixed="right">
             <template #default="{ row }">
               <div class="row-actions" @click.stop>
+                <AutomationLinks type="WORKFLOW" :target-id="row.id" :project-code="row.projectCode"
+                  :version-id="row.status === 'ACTIVE' ? row.activeVersion?.id : null" />
                 <el-button
                   v-if="canWriteWorkflow(row)"
                   link
@@ -263,6 +265,7 @@
 </template>
 
 <script setup lang="ts">
+import AutomationLinks from '@/views/automation/AutomationLinks.vue'
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -290,6 +293,7 @@ import {
   hasPlatformGlobalPermissionGrant,
   hasPlatformResourcePermission,
   PLATFORM_PERMISSION_WORKFLOW_PUBLISH,
+  PLATFORM_PERMISSION_WORKFLOW_DELETE,
   PLATFORM_PERMISSION_WORKFLOW_WRITE,
 } from '@/auth/platformAccess'
 import WorkflowCreateDialog from '@/views/workflow/components/WorkflowCreateDialog.vue'
@@ -366,7 +370,7 @@ function canWriteWorkflow(row: WorkflowWorkingCopy) {
 }
 
 function canDeleteWorkflow(row: WorkflowWorkingCopy) {
-  return row.deletable === true && canWriteWorkflow(row)
+  return row.deletable === true && canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_DELETE, row.projectCode)
 }
 
 function canPublishWorkflow(row: WorkflowWorkingCopy) {

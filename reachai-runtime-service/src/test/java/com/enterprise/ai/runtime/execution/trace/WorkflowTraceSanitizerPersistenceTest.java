@@ -274,7 +274,7 @@ class WorkflowTraceSanitizerPersistenceTest {
     private static RuntimeAgentView agent() {
         return new RuntimeAgentView(
                 "agent-1", 1L, "demo", "agent", "Agent", null, "PROJECT", null, true,
-                10L, 10L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null);
+                10L, 10L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null, null, null, null, null, null);
     }
 
     private static RuntimeAgentConfigSnapshot config() {

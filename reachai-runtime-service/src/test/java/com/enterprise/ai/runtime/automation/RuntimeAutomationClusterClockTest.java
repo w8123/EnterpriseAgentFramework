@@ -46,7 +46,7 @@ class RuntimeAutomationClusterClockTest {
         version.setMaxAttempts(1);
         version.setInputJson("{}");
         version.setPrincipalSnapshotJson("{}");
-        when(automationMapper.selectById(1L)).thenReturn(automation);
+        when(automationMapper.lockForMaterialization(1L)).thenReturn(automation);
         when(versionMapper.selectById(2L)).thenReturn(version);
         AtomicInteger materialized = new AtomicInteger();
         CountDownLatch firstOccurrence = new CountDownLatch(1);

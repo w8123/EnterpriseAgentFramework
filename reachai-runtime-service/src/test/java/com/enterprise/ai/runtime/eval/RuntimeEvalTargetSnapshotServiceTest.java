@@ -38,7 +38,7 @@ class RuntimeEvalTargetSnapshotServiceTest {
                     .snapshotJson("{\"id\":\"w1\",\"defaultModelInstanceId\":\"published-" + tool.getWorkflowVersionId() + "\"}").build();
             return new com.enterprise.ai.runtime.agent.RuntimeResolvedWorkflowTarget(tool, workflow, version);
         }).toList();
-        var resolved = new RuntimeAgentExecutionContext(empty.agent(), empty.config(), List.of(first, second), List.of(), targets, empty.timings());
+        var resolved = new RuntimeAgentExecutionContext(empty.agent(), empty.config(), List.of(first, second), List.of(), List.of(), targets, empty.timings());
         when(resolver.resolveForEvaluation("agent-1", 12L)).thenReturn(Optional.of(resolved));
         doAnswer(call -> { ((RuntimeEvalTargetSnapshotEntity) call.getArgument(0)).setId(100L); return 1; }).when(mapper).insert(any());
         var captured = service.captureAgent("agent-1", 12L, "tenant-a", "tester");
@@ -107,19 +107,18 @@ class RuntimeEvalTargetSnapshotServiceTest {
     private RuntimeAgentExecutionContext context(String configJson) {
         RuntimeAgentExecutionView agent = new RuntimeAgentExecutionView(
                 "agent-1", 7L, "orders", "orders-agent", "Orders Agent", "query orders",
-                "PROJECT", "[\"orders:user\"]", true, 11L, null, null);
+                "PROJECT", "[\"orders:user\"]", true, 11L, null, null, "STUDIO");
         RuntimeAgentConfigSnapshot config = RuntimeAgentConfigSnapshot.builder()
                 .id(12L)
                 .agentId("agent-1")
                 .versionNo(2)
                 .status("DRAFT")
-                .runtimeType("AGENTSCOPE")
                 .policyProfile("STANDARD")
                 .toolCatalogMode("ALLOW_LIST")
                 .configJson(configJson)
                 .build();
         return new RuntimeAgentExecutionContext(
                 agent, config, List.of(), List.of(), List.of(), List.of(),
-                new RuntimeAgentExecutionContext.ResolveTimings(0, 0, 0, 0, 0));
+                new RuntimeAgentExecutionContext.ResolveTimings(0, 0, 0, 0L, 0L, 0, 0));
     }
 }

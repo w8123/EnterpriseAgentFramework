@@ -17,6 +17,14 @@ class SupervisorExecutionPlanStateTest {
     private final SupervisorExecutionPlanState state = new SupervisorExecutionPlanState(Set.of("a", "b", "c"), 1, 3, 3);
 
     @Test
+    void registrationMayOnlyNarrowThePlanAllowlist() {
+        state.restrictToRegistered(Set.of("b", "workspace_read_document"));
+        assertNotNull(state.record(plan("a"), 0).error());
+        assertNotNull(state.record(plan("workspace_read_document"), 0).error());
+        assertNull(state.record(plan("b"), 0).error());
+    }
+
+    @Test
     void repeatedReadUsesDistinctOrderedPositionsAndWriteRemainsSingleUse() {
         var plan = new SupervisorExecutionPlanState(Set.of("read", "write"), Set.of("read"), 1, 4, 4);
         assertNotNull(plan.record(plan("write", "write"), 0).error());
@@ -41,7 +49,7 @@ class SupervisorExecutionPlanStateTest {
         var before = new SupervisorExecutionPlanState(Set.of("read", "write"), Set.of("read"), 1, 4, 4);
         assertNull(before.record(plan("read", "read", "write"), 0).error());
         assertNull(before.reserve("read")); before.complete("read"); before.release("read");
-        var checkpoint = before.approvalInput(Map.of(), Map.of("workflow", 1, "a2a", 0, "managed", 0));
+        var checkpoint = before.approvalInput(Map.of(), Map.of("workflow", 1, "a2a", 0, "managed", 0, "handoff", 0));
         var restored = new SupervisorExecutionPlanState(Set.of("read", "write"), Set.of("read"), 1, 4, 4);
         restored.restore(checkpoint);
         assertEquals(1, restored.snapshot().cursor());
@@ -89,7 +97,7 @@ class SupervisorExecutionPlanStateTest {
         state.complete("b");
         state.release("b");
         var input = state.approvalInput(Map.of("message", "original", "__supervisorContinuation", "forged"),
-                Map.of("workflow", 2, "a2a", 0, "managed", 0));
+                Map.of("workflow", 2, "a2a", 0, "managed", 0, "handoff", 0));
         var restored = new SupervisorExecutionPlanState(Set.of("a", "b", "c"), 1, 3, 3);
         restored.restore(input);
         assertEquals(state.snapshot(), restored.snapshot());

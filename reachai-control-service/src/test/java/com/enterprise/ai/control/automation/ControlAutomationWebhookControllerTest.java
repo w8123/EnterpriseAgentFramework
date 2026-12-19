@@ -45,7 +45,8 @@ class ControlAutomationWebhookControllerTest {
                 eq("/internal/runtime/automations/" + VALID_KEY + ":webhook"),
                 any(),
                 eq(VALID_KEY)))
-                .thenReturn(ResponseEntity.accepted().body(Map.of("id", 42L, "sourceType", "WEBHOOK", "status", "PENDING")));
+                .thenReturn(ResponseEntity.accepted().body(Map.of("id", 42L, "sourceType", "WEBHOOK",
+                        "status", "REVIEWED", "reviewNote", "private note", "traceId", "internal", "attempts", java.util.List.of())));
 
         MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/v1/webhooks/automations/" + VALID_KEY);
         req.addHeader(HttpHeaders.AUTHORIZATION, "Bearer whsec_demo");
@@ -56,6 +57,7 @@ class ControlAutomationWebhookControllerTest {
 
         ResponseEntity<Object> res = controller.receive(req, VALID_KEY);
         assertEquals(HttpStatus.ACCEPTED, res.getStatusCode());
+        assertEquals(Map.of("id", 42L, "sourceType", "WEBHOOK", "status", "REVIEWED"), res.getBody());
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> payloadCaptor = ArgumentCaptor.forClass(Map.class);

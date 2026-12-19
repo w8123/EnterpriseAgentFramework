@@ -28,18 +28,18 @@ public class RuntimeModelUsageController {
     public ResponseEntity<List<RuntimeModelUsageRow>> modelTokens(
             HttpServletRequest request,
             @RequestParam(required = false) String projectCode,
-            @RequestParam(defaultValue = "30") int days) {
+            @RequestParam(defaultValue = "30") int days, @RequestParam(required = false) Long asOf) {
         if (!fromControl(request)) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
-        return ResponseEntity.ok(recorder.usage(projectCode, days));
+        return ResponseEntity.ok(recorder.usage(projectCode, days, asOf));
     }
 
     @GetMapping("/internal/runtime/usage/decision-routes")
     public ResponseEntity<List<java.util.Map<String, Object>>> decisionRoutes(
             HttpServletRequest request,
             @RequestParam(required = false) String projectCode,
-            @RequestParam(defaultValue = "30") int days) {
+            @RequestParam(defaultValue = "30") int days, @RequestParam(required = false) Long asOf) {
         if (!fromControl(request)) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
-        return ResponseEntity.ok(recorder.decisionRoutes(projectCode, days));
+        return ResponseEntity.ok(recorder.decisionRoutes(projectCode, days, asOf));
     }
 
     @GetMapping("/internal/runtime/usage/audit-runs")
@@ -47,9 +47,9 @@ public class RuntimeModelUsageController {
             HttpServletRequest request,
             @RequestParam(required = false) String projectCode,
             @RequestParam(defaultValue = "30") int days,
-            @RequestParam(defaultValue = "10000") int limit) {
+            @RequestParam(defaultValue = "10000") int limit, @RequestParam(required = false) Long asOf) {
         if (!fromControl(request)) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
-        return ResponseEntity.ok(recorder.auditRuns(projectCode, days, limit));
+        return ResponseEntity.ok(recorder.auditRuns(projectCode, days, limit, asOf));
     }
 
     private static boolean fromControl(HttpServletRequest request) {

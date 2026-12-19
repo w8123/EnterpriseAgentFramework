@@ -37,6 +37,7 @@ final class SupervisorRunState {
 
     final AgentScopeSupervisorRuntimeAdapter adapter;
     final SupervisorRequest request;
+    final SupervisorDeadline deadline;
     final TraceHandle trace;
     final SupervisorExecutionPlanState executionPlan;
     final AgentScopeAnswerPhase answerPhase = new AgentScopeAnswerPhase();
@@ -67,6 +68,8 @@ final class SupervisorRunState {
     final List<SupervisorAgentHandoffService.HandoffTarget> handoffTargets;
     /** Null unless this configuration and this verified employee may use the project's capabilities. */
     final SupervisorProjectCapabilityToolbox.Session capabilities;
+    /** Null unless the turn carries an explicit, contract-valid workspace input. */
+    final SupervisorWorkspaceToolbox.Session workspace;
     /** Populated when active Skills include SANDBOX_REVIEWED scripts and a Skill sandbox backend is enabled. */
     volatile SupervisorSkillScriptToolbox.Session skillScripts;
     volatile String pendingInteractionId;
@@ -101,7 +104,8 @@ final class SupervisorRunState {
     volatile boolean agentStateContainsTurn;
 
     SupervisorRunState(AgentScopeSupervisorRuntimeAdapter adapter, SupervisorRequest request, TraceHandle trace, List<RuntimeResolvedWorkflowTarget> resolvedTargets,
-                     SupervisorExecutionCallCounts continuationCounts) {
+                     SupervisorExecutionCallCounts continuationCounts, SupervisorDeadline deadline) {
+        this.deadline = deadline;
         this.adapter = adapter;
         this.request = request;
         this.phases = new SupervisorExecutionPhases(request.eventSink());
@@ -137,6 +141,9 @@ final class SupervisorRunState {
         } else {
             this.capabilities = null;
         }
+        this.workspace = adapter.workspaceToolbox == null
+                ? null
+                : adapter.workspaceToolbox.open(request.input(), workspaceHost());
         this.memoryKey = request.evalContext().isEvaluation()
                 ? adapter.sessionMemoryService.resolveTransient(
                         request.agent(), text(request.input().get("sessionId")), trustedIdentity)
@@ -148,8 +155,7 @@ final class SupervisorRunState {
         this.turnId = firstText(text(request.input().get("__memoryTurnId")),
                 text(request.input().get("interactionId")), UUID.randomUUID().toString());
         this.userMessage = firstText(naturalLanguageText(request.input().get("userInput")),
-                naturalLanguageText(request.input().get("message")),
-                naturalLanguageText(request.input().get("input")), "");
+                naturalLanguageText(request.input().get("message")), "");
         if (capabilities != null && !capabilities.evaluationReadOnly()) {
             String agent = java.util.Objects.equals(request.agent().keySlug(), request.input().get("agentId"))
                     ? request.agent().keySlug() : request.agent().id();
@@ -165,9 +171,7 @@ final class SupervisorRunState {
         seedContinuation(request.input());
         // Only the owner-validated continuation path supplies these counts, never request input.
         if (continuationCounts != null) {
-            workflowCallCount.set(continuationCounts.workflow());
-            a2aCallCount.set(continuationCounts.a2a());
-            managedExecutorCallCount.set(continuationCounts.managed());
+            restoreCounts(continuationCounts);
         }
         // 每个 RunState 只注册一次：请求取消时扇出到所有活动 Workflow
         request.cancellation().onCancel(() -> {
@@ -188,13 +192,13 @@ final class SupervisorRunState {
     boolean hasUnexecutedPageRequest() {
         return !confirmationPending() && workflowCallCount.get() == 0 && a2aCallCount.get() == 0
                 && managedExecutorCallCount.get() == 0 && (capabilities == null || !capabilities.pageExecuted())
-                && isConcretePageRequest(userMessage);
+                && !workspaceUsed() && isConcretePageRequest(userMessage);
     }
 
     boolean hasUnexecutedEmbedMutation() {
         WorkflowExecutionIdentity identity = resolveTrustedIdentity(request);
         return !confirmationPending() && workflowCallCount.get() == 0 && a2aCallCount.get() == 0
-                && managedExecutorCallCount.get() == 0 && !capabilitiesUsed() && identity != null
+                && managedExecutorCallCount.get() == 0 && !capabilitiesUsed() && !workspaceUsed() && identity != null
                 && identity.source() == WorkflowExecutionIdentity.Source.EMBED_SESSION && identity.canResolveUserAcl()
                 && isConcreteEmbedMutation(userMessage);
     }
@@ -210,25 +214,31 @@ final class SupervisorRunState {
         if (request.approvalGrant() != null
                 && input.get("__supervisorContinuation") instanceof Map<?, ?> continuation
                 && continuation.get("executionCallCounts") instanceof Map<?, ?> counts) {
-            workflowCallCount.set(savedCallCount(counts.get("workflow")));
-            a2aCallCount.set(savedCallCount(counts.get("a2a")));
-            managedExecutorCallCount.set(savedCallCount(counts.get("managed")));
+            restoreCounts(SupervisorExecutionCallCounts.parse(counts));
         }
     }
 
-    int savedCallCount(Object value) {
-        if (!(value instanceof Number number)) throw new IllegalArgumentException("Saved execution call count is required");
-        int count = new java.math.BigDecimal(number.toString()).intValueExact();
-        if (count < 0 || count > request.config().getMaxWorkflowCalls()) {
-            throw new IllegalArgumentException("Saved execution call count is out of range");
-        }
-        return count;
+    private void restoreCounts(SupervisorExecutionCallCounts counts) {
+        counts.validateBudget(request.config().getMaxWorkflowCalls());
+        workflowCallCount.set(counts.workflow());
+        a2aCallCount.set(counts.a2a());
+        managedExecutorCallCount.set(counts.managed());
+        handoffCallCount.set(counts.handoff());
+    }
+
+    synchronized SupervisorExecutionCallCounts callCounts() {
+        return new SupervisorExecutionCallCounts(workflowCallCount.get(), a2aCallCount.get(),
+                managedExecutorCallCount.get(), handoffCallCount.get());
+    }
+
+    synchronized int beginPlannedCall(AtomicInteger counter) {
+        deadline.remaining();
+        if (callCounts().total() >= request.config().getMaxWorkflowCalls()) return 0;
+        return counter.incrementAndGet();
     }
 
     Map<String, Object> approvalInput() {
-        return executionPlan.approvalInput(request.input(), Map.of(
-                "workflow", workflowCallCount.get(), "a2a", a2aCallCount.get(),
-                "managed", managedExecutorCallCount.get()));
+        return executionPlan.approvalInput(request.input(), callCounts().snapshot());
     }
 
     String invocationMessage() {
@@ -263,6 +273,34 @@ final class SupervisorRunState {
 
     int sandboxTotalCallCount() {
         return skillScripts == null ? 0 : skillScripts.totalCallCount();
+    }
+
+    boolean workspaceUsed() {
+        return workspace != null && workspace.used();
+    }
+
+    int workspaceCallCount() {
+        return workspace == null ? 0 : workspace.callCount();
+    }
+
+    SupervisorWorkspaceToolbox.Host workspaceHost() {
+        return new SupervisorWorkspaceToolbox.Host() {
+            @Override public String blockedReason() {
+                if (unconfirmedOutcomeCode != null) {
+                    return "An operation outcome is unconfirmed; do not execute more tools in this run";
+                }
+                return confirmationPending()
+                        ? "An execution tool is waiting for user confirmation; do not call another tool" : null;
+            }
+
+            @Override public void throwIfCancelled() {
+                request.cancellation().throwIfCancelled();
+            }
+
+            @Override public void phase(String stepId, String toolName, String state, String title, String detail) {
+                phases.emit(stepId, "workspace_tool", state, "workspace_toolbox", title, detail);
+            }
+        };
     }
 
     SupervisorSkillScriptToolbox.Host skillScriptHost() {
@@ -389,7 +427,7 @@ final class SupervisorRunState {
         String candidate = knowledgeNoEvidenceCandidate != null ? knowledgeNoEvidenceCandidate : directFlowCandidate;
         return candidate != null && workflowCallCount.get() == 1
                 && a2aCallCount.get() == 0 && managedExecutorCallCount.get() == 0
-                && !capabilitiesUsed() && !skillScriptsUsed()
+                && !capabilitiesUsed() && !skillScriptsUsed() && !workspaceUsed()
                 && plan.planCount() == 1 && plan.plannedToolNames().size() == 1 && plan.cursor() == 1
                 && !confirmationPending() && displayUiRequest == null && request.approvalGrant() == null
                 ? candidate : null;
@@ -399,7 +437,7 @@ final class SupervisorRunState {
         var plan = executionPlan.snapshot();
         return !confirmationPending() && displayUiRequest == null && unconfirmedOutcomeCode == null
                 && request.approvalGrant() == null && workflowCallCount.get() == 1
-                && !capabilitiesUsed() && !skillScriptsUsed()
+                && !capabilitiesUsed() && !skillScriptsUsed() && !workspaceUsed()
                 && managedExecutorCallCount.get() == 0 && a2aCallCount.get() == 0
                 && plan.planCount() == 1 && plan.plannedToolNames().size() == 1;
     }
@@ -420,14 +458,18 @@ final class SupervisorRunState {
         boolean empty = Boolean.TRUE.equals(pageAction.get("empty"))
                 || Boolean.TRUE.equals(lastWorkflowResultSummary.get("empty"))
                 || "0".equals(total);
+        String pageHint = null;
         if (empty) {
-            return "The verified page query completed with no matching records. State this explicitly and do not claim records are displayed.";
-        }
-        if (StringUtils.hasText(total)) {
-            return "The verified page query completed with total=" + total
+            pageHint = "The verified page query completed with no matching records. State this explicitly and do not claim records are displayed.";
+        } else if (StringUtils.hasText(total)) {
+            pageHint = "The verified page query completed with total=" + total
                     + ". State this count accurately and do not invent rows.";
         }
-        return null;
+        if (workspace == null) {
+            return pageHint;
+        }
+        String wsHint = workspace.resultHint();
+        return pageHint == null ? wsHint : pageHint + " " + wsHint;
     }
 
     boolean confirmationPending() {
@@ -459,7 +501,7 @@ final class SupervisorRunState {
 
     ToolResultBlock recordPlan(Map<String, Object> plan) {
         SupervisorExecutionPlanState.PlanDecision decision = executionPlan.record(plan,
-                workflowCallCount.get() + a2aCallCount.get() + managedExecutorCallCount.get());
+                callCounts().total());
         if (decision.error() != null) return ToolResultBlock.error(decision.error());
         int planNo = decision.planNo();
         Map<String, Object> normalized = decision.plan();

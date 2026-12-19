@@ -96,11 +96,12 @@ class ControlAgentWorkflowFreshnessRoutesTest {
         when(runtime.publishLatestAgentWorkflowVersions(anyString(), any()))
                 .thenReturn(ResponseEntity.ok(Map.of("published", true)));
         controller.publishLatestAgentWorkflowVersions(new MockHttpServletRequest(), "agent-1",
-                Map.of("expectedActiveConfigVersionId", "5", "publishedBy", " admin-ui ", "extra", "ignored"));
+                Map.of("expectedActiveConfigVersionId", "5", "workflowVersions", Map.of("wf", 8L), "publishedBy", " admin-ui ", "extra", "ignored"));
 
         Map<String, Object> expected = new HashMap<>();
         expected.put("expectedActiveConfigVersionId", 5L);
-        expected.put("publishedBy", "admin-ui");
+        expected.put("publishedBy", "platform-user:7");
+        expected.put("workflowVersions", Map.of("wf", 8L));
         verify(runtime).publishLatestAgentWorkflowVersions("agent-1", expected);
     }
 

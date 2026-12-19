@@ -107,6 +107,7 @@ import com.enterprise.ai.control.identity.PlatformBearerAuthService;
 import com.enterprise.ai.control.identity.PlatformConsoleAuthAvailability;
 import com.enterprise.ai.control.identity.PlatformConsoleAuthInterceptor;
 import com.enterprise.ai.control.identity.PlatformConsoleRoutePolicy;
+import com.enterprise.ai.control.identity.PlatformAccountRoleController;
 import com.enterprise.ai.control.identity.PlatformIdentityController;
 import com.enterprise.ai.control.identity.PlatformLoginSessionEntity;
 import com.enterprise.ai.control.identity.PlatformLoginSessionMapper;
@@ -3581,7 +3582,8 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                         case "listAgentConfigVersions" -> runtimeProxyResponse("/api/agents/" + arguments[0] + "/config-versions");
                         case "readAgentDraftContext" -> runtimeProxyResponse("POST", "/internal/runtime/agent-config-drafts/context", (byte[]) arguments[1], (Map<String, String>) arguments[0]);
                         case "saveAgentDraftIfUnchanged" -> runtimeProxyResponse("POST", "/internal/runtime/agent-config-drafts/save", (byte[]) arguments[1], (Map<String, String>) arguments[0]);
-                        case "publishAgentDraftIfUnchanged" -> runtimeProxyResponse("POST", "/internal/runtime/agent-config-drafts/publish", (byte[]) arguments[1], (Map<String, String>) arguments[0]);
+                        case "readAgentDraftPublicationContext" -> runtimeProxyResponse("POST", "/internal/runtime/agent-config-drafts/publication-context", (byte[]) arguments[1], (Map<String, String>) arguments[0]);
+                        case "publishApprovedAgentDraft" -> runtimeProxyResponse("POST", "/internal/runtime/agent-config-drafts/publish-approved", (byte[]) arguments[1], (Map<String, String>) arguments[0]);
                         case "getWorkflow" -> runtimeProxyResponse("/api/workflows/" + arguments[0]);
                         case "listWorkflows" -> runtimeProxyResponse("GET", queryPath("/api/workflows", queryParameters(
                                 "projectId", arguments[0], "projectCode", arguments[1], "workflowKind", arguments[2],
@@ -3771,12 +3773,8 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
             throw new AssertionError(description + " must be an object: " + value);
         }
 
-        private Map<String, Object> sourceToolDefinition(String qualifiedName) throws Exception {
-            HttpResponse<byte[]> response = HttpClient.newHttpClient().send(
-                    HttpRequest.newBuilder(URI.create(capabilityBridge.baseUrl() + "/internal/capability/tools/" + qualifiedName))
-                            .timeout(Duration.ofSeconds(10)).header("Accept", "application/json").GET().build(), HttpResponse.BodyHandlers.ofByteArray());
-            assertEquals(200, response.statusCode());
-            return json.readValue(response.body(), new TypeReference<>() { });
+        private Map<String, Object> sourceToolDefinition(String qualifiedName) {
+            return new LoopbackRuntimeCapabilityTransport(capabilityBridge.baseUrl(), json).getToolDefinition(qualifiedName);
         }
 
         private HttpResponse<byte[]> runtimeRequest(String method, String path, byte[] body,
@@ -4057,7 +4055,8 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
                     new PlatformAuthAuditService(session.getMapper(PlatformAuthAuditEventMapper.class), json),
                     tokenCodec,
                     sessionCookies,
-                    new PlatformPasswordConfiguration().platformPasswordEncoder());
+                    new PlatformPasswordConfiguration().platformPasswordEncoder(),
+                    org.mockito.Mockito.mock(PlatformAccountRoleController.class));
             CapabilityCatalogConsoleController controller = new CapabilityCatalogConsoleController(
                     reviewGateway, requestAuthorization);
             CapabilityChangeImpactService impact = new CapabilityChangeImpactService(runtimeProxy(),
@@ -4548,10 +4547,13 @@ class BusinessMethodWorkflowMcpE2eIntegrationTest {
         @Override
         public Map<String, Object> getToolDefinition(String qualifiedName) {
             try {
+                // The loopback transport does not run the production Feign read interceptor.
+                String path = "/internal/capability/tools/" + qualifiedName;
+                HttpRequest.Builder lookup = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                        .timeout(Duration.ofSeconds(10)).header("Accept", "application/json").GET();
+                new RuntimeCapabilityInternalAuthSigner(INTERNAL_SECRET).signServiceGet(path).forEach(lookup::header);
                 HttpResponse<byte[]> response = HttpClient.newHttpClient().send(
-                        HttpRequest.newBuilder(URI.create(baseUrl + "/internal/capability/tools/" + qualifiedName))
-                                .timeout(Duration.ofSeconds(10)).header("Accept", "application/json").GET().build(),
-                        HttpResponse.BodyHandlers.ofByteArray());
+                        lookup.build(), HttpResponse.BodyHandlers.ofByteArray());
                 if (response.statusCode() < 200 || response.statusCode() >= 300) {
                     var request = feign.Request.create(feign.Request.HttpMethod.GET,
                             baseUrl + "/internal/capability/tools/" + qualifiedName, Map.of(), null,

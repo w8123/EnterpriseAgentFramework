@@ -86,7 +86,7 @@ export const COMPONENT_CATALOG = Object.freeze([
     name: 'Pillow',
     kind: 'python',
     description: 'Python 图像处理、裁剪缩放与格式转换',
-    pipRequirement: 'pillow>=10.4.0,<13',
+    pipRequirement: 'pillow>=13,<14',
     pythonImports: Object.freeze(['PIL', 'PIL.Image']),
     pythonDistNames: Object.freeze(['Pillow', 'pillow']),
     inOfficeBaseline: false,
@@ -133,7 +133,7 @@ export const COMPONENT_CATALOG = Object.freeze([
     name: 'sharp',
     kind: 'node',
     description: '基于 libvips 的高性能图像缩放与转换',
-    npmSpec: 'sharp@^0.33.5',
+    npmSpec: 'sharp@^0.35.5',
     nodeModule: 'sharp',
   }),
   Object.freeze({

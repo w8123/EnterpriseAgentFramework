@@ -205,7 +205,8 @@ public class SupervisorAgentHandoffService {
         Map<String, Object> args = rawArgs == null ? Map.of() : new LinkedHashMap<>(rawArgs);
         return Mono.fromCallable(() -> runHandoffSync(state, target, args))
                 .subscribeOn(Schedulers.boundedElastic())
-                .doFinally(sig -> state.releasePlannedWorkflow(target.toolName()));
+                .transform(action -> SupervisorWorkflowExecutionScope.releaseBeforeResult(action,
+                        () -> state.releasePlannedWorkflow(target.toolName())));
     }
 
     private ToolResultBlock runHandoffSync(SupervisorRunState state,
@@ -257,6 +258,11 @@ public class SupervisorAgentHandoffService {
                     "AGENT_HANDOFF_BUDGET_EXCEEDED: max total handoffs per turn is " + MAX_TOTAL_HANDOFFS_PER_TURN);
         }
 
+        if (state.beginPlannedCall(state.handoffCallCount) == 0) {
+            turnHandoffCounter.decrementAndGet();
+            state.executionPlan.fail(target.toolName());
+            return ToolResultBlock.error("Supervisor planned tool call limit exceeded");
+        }
         int depth = chain.size();
         Map<String, Object> handoffEvent = new LinkedHashMap<>();
         handoffEvent.put("fromAgentId", callerAgent.id());
@@ -275,7 +281,7 @@ public class SupervisorAgentHandoffService {
         Map<String, Object> childInput = new LinkedHashMap<>(callerReq.input() == null ? Map.of() : callerReq.input());
         childInput.put("message", specialistPrompt);
         childInput.put("userInput", specialistPrompt);
-        childInput.put("input", specialistPrompt);
+        childInput.remove("input");
         childInput.put("agentId", specialistView.id());
         // Preserve caller's public sessionId so suspended approvals/workflow interactions bind to the real user session,
         // while disabling persistent session memory on the transient specialist sub-turn to avoid turn-lease contention.
@@ -285,7 +291,11 @@ public class SupervisorAgentHandoffService {
         childInput.put(HANDOFF_CHAIN_KEY, List.copyOf(nextChain));
         childInput.put(HANDOFF_COUNTER_KEY, turnHandoffCounter);
 
+        var childBudget = specialistCtx.config().getTotalTimeoutMs();
+        long remainingMs = state.deadline.remaining().toMillis();
+        if (remainingMs < 1) throw new IllegalStateException("Supervisor turn deadline exceeded");
         RuntimeAgentConfigSnapshot childConfig = specialistCtx.config().toBuilder()
+                .totalTimeoutMs((int) Math.min(remainingMs, childBudget == null ? Integer.MAX_VALUE : childBudget))
                 .sessionMemoryEnabled(false)
                 .build();
 
@@ -320,7 +330,6 @@ public class SupervisorAgentHandoffService {
                 callerReq.evalContext());
 
         SupervisorResult childResult = state.adapter.execute(childRequest);
-        state.handoffCallCount.incrementAndGet();
 
         boolean supervisorApprovalWaiting = "SUPERVISOR_CONFIRMATION_REQUIRED".equals(childResult.code());
         boolean workflowInteractionWaiting = WorkflowInteractionCodes.WAITING.equals(childResult.code());

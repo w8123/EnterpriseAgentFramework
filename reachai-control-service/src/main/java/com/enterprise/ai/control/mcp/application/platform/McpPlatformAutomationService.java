@@ -33,10 +33,11 @@ public class McpPlatformAutomationService {
     public enum Change { CREATE, UPDATE, RESUME, ARCHIVE }
     private static final TypeReference<LinkedHashMap<String, Object>> MAP = new TypeReference<>() { };
     private static final Set<String> FIELDS = Set.of("name", "description", "projectId", "projectCode", "activate", "target",
-            "schedule", "executionPolicy", "input");
+            "schedule", "executionPolicy", "input", "draftVersionId");
     // Fire times move on their own as the schedule runs; they are not part of what the owner approves.
     private static final List<String> FROZEN_SUMMARY = List.of("automationKey", "name", "description", "tenantId", "projectId",
-            "projectCode", "status", "revision", "targetType", "targetId", "targetVersionId", "triggerType", "scheduleLabel", "timeZone");
+            "projectCode", "status", "revision", "targetType", "targetId", "targetVersionId", "triggerType", "scheduleLabel", "timeZone",
+            "authorizedBy", "requireEmployee", "draftVersionId");
     private final McpPlatformAutomationPort automations;
     private final PlatformAiApprovalService approvals;
     private final ObjectMapper json;
@@ -137,11 +138,21 @@ public class McpPlatformAutomationService {
             before = new LinkedHashMap<>();
             for (String field : FROZEN_SUMMARY) before.put(field, json.convertValue(summary.get(field), Object.class));
             before.put("currentVersion", json.convertValue(root.get("currentVersion"), Object.class));
+            before.put("draftVersion", json.convertValue(root.get("draftVersion"), Object.class));
+            before.put("draftName", json.convertValue(root.get("draftName"), Object.class));
+            before.put("draftDescription", json.convertValue(root.get("draftDescription"), Object.class));
+            if (change == Change.UPDATE && ("WEBHOOK".equals(summary.path("triggerType").asText())
+                    || "WEBHOOK".equals(root.path("draftVersion").path("triggerType").asText()))) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请在自动化中心维护 Webhook 授权和映射");
+            }
             if (change == Change.ARCHIVE && "ARCHIVED".equals(before.get("status"))) throw changed();
         }
         result.put("before", before);
         if (change == Change.CREATE || change == Change.UPDATE) {
             if (input == null || input.isEmpty() || !FIELDS.containsAll(input.keySet())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            if ("WEBHOOK".equalsIgnoreCase(json.<JsonNode>valueToTree(input).path("schedule").path("type").asText().trim())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请在自动化中心签发 Webhook 密钥");
+            }
             Object project = input.get("projectCode");
             if (project != null && !(project instanceof String)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
             if (change == Change.CREATE || project != null) requireWrite(actor.session(), (String) project);

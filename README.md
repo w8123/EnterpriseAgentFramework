@@ -189,7 +189,7 @@ public PurchaseApplication create(
 
 ### 4. 企业级安全防线 + 平台 AI 自举：管得住业务，也能让 AI 安全管平台
 
-- **真实身份与写操作审批**：九大凭证域隔离、DENY 优先调用权限；写操作冻结参数提交审批，通过后仅以员工身份单次执行，原系统保留最终鉴权。
+- **真实身份与写操作审批**：凭证按用途隔离，调用权限 DENY 优先。开启员工写审批后，申请时冻结参数，通过并复核后以员工身份执行一次，原系统保留最终鉴权。
 - **飞书 / 钉钉 / 企微卡片协同**：工作流人工确认支持超时自动走兜底分支，并可推送外部 IM 交互卡片经签名回调一键完成审批。
 - **平台 AI 自举（覆盖 329+ 管理操作）**：开发者和管理员可把自己的 Codex / Claude Code 连上 `/mcp/platform`，配合乐观修订锁与「**待办与审核**」本人批准安全代办配置，密钥全程只存指纹。
 
@@ -341,7 +341,7 @@ flowchart LR
 | **业务人员** | [在业务系统里用助手](docs/business/use-assistant.md) · [在自己的 Claude / Codex 里办业务](docs/business/own-ai-tool.md) · [我的个人页与工作流应用](docs/business/my-portal.md) · [个人记忆](docs/business/memory.md) |
 | **管理人员** | [管理人员工作台](docs/manager/workspace.md) · [开通员工使用](docs/manager/open-to-employees.md) · [调用权限](docs/manager/permissions.md) · [审批操作](docs/manager/approvals.md) · [使用情况与自动评测](docs/manager/usage.md) · [自动化](docs/manager/automations.md) |
 | **平台管理员** | [安装 ReachAI](docs/admin/install.md) · [第一次登录](docs/admin/first-login.md) · [账号、角色与认证源](docs/admin/accounts-and-roles.md) · [日常运维](docs/admin/operations.md) |
-| **开发者** | [开发者总览](docs/developer/overview.md) · [Java Starter](docs/developer/java-starter.md) · [Java 定义 Agent/Workflow](docs/developer/java-definitions.md) · [C# / Python / Node / Go / PHP](docs/developer/other-sdks.md) · [零代码导入 OpenAPI / HAR](docs/developer/openapi-import.md) · [Workflow 编排](docs/developer/first-workflow.md) · [嵌入助手](docs/developer/embed-chat.md) · [芋道 ERP 实战](docs/developer/yudao-example.md) |
+| **开发者** | [从业务目标选路径](docs/developer/overview.md) · [让自己的 AI 协助接入](docs/developer/ai-tool-handoff.md) · [Java Starter](docs/developer/java-starter.md) · [Java 定义 Agent/Workflow](docs/developer/java-definitions.md) · [C# / Python / Node / Go / PHP](docs/developer/other-sdks.md) · [零代码导入 OpenAPI / HAR](docs/developer/openapi-import.md) · [Workflow 编排](docs/developer/first-workflow.md) · [嵌入助手](docs/developer/embed-chat.md) · [嵌入文档工作台](docs/developer/embed-documents.md) · [芋道 ERP 实战](docs/developer/yudao-example.md) |
 | **架构与治理** | [产品概念](docs/product.md) · [架构边界](docs/architecture.md) · [开放协议与双 MCP](docs/protocols.md) · [身份与安全](docs/security.md) · [数据与模型](docs/data.md) · [当前边界](docs/status.md) · [安全政策](SECURITY.md) · [参与贡献](CONTRIBUTING.md) |
 
 ## License

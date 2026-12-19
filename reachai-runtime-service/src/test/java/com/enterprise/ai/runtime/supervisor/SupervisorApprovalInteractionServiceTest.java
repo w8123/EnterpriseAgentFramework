@@ -226,7 +226,7 @@ class SupervisorApprovalInteractionServiceTest {
         return new RuntimeAgentView(
                 "agent-1", 7L, "qmssmp", "team-assistant", "班组助手", null,
                 "PROJECT", null, true,
-                7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null);
+                7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 1, null, null, null, null, null, null, null);
     }
 
     private RuntimeSupervisorApprovalService.ResumeDecision prepareResume(

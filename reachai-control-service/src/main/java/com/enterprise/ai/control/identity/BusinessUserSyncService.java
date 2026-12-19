@@ -31,6 +31,7 @@ public class BusinessUserSyncService {
     private final BusinessUserMapper businessUserMapper;
     private final ExternalUserBindingMapper externalUserBindingMapper;
     private final ExternalUserRoleBindingMapper externalUserRoleBindingMapper;
+    private final PersonnelDirectory directory;
 
     @Transactional
     public SyncedBusinessUser sync(AttestedBusinessUser attested) {
@@ -48,6 +49,7 @@ public class BusinessUserSyncService {
 
     private SyncedBusinessUser sync(AttestedBusinessUser attested, boolean replaceRoles) {
         String tenantId = tenant(attested.tenantId());
+        if (!"default".equals(tenantId)) throw new IllegalArgumentException("unsupported business identity partition");
         String appId = requireText(attested.appId(), "appId");
         String externalUserId = requireText(attested.externalUserId(), "externalUserId");
         String userName = StringUtils.hasText(attested.userName()) ? attested.userName().trim() : externalUserId;
@@ -78,6 +80,7 @@ public class BusinessUserSyncService {
         if (!STATUS_ACTIVE.equalsIgnoreCase(user.getStatus())) {
             throw new BusinessUserDisabledException(user.getId());
         }
+        directory.bindBusiness(user);
         user.setLastSeenAt(now);
         user.setUpdatedAt(now);
         businessUserMapper.updateById(user);
@@ -113,7 +116,7 @@ public class BusinessUserSyncService {
 
     /** Business systems (app ids) where this user has an active account binding. */
     public Set<String> activeAppIds(String tenantId, Long businessUserId) {
-        if (businessUserId == null) return Set.of();
+        if (businessUserId == null || !"default".equals(tenant(tenantId)) || !directory.activeBusinessOwner(businessUserId)) return Set.of();
         String tenant = tenant(tenantId);
         BusinessUserEntity user = businessUserMapper.selectById(businessUserId);
         if (user == null || !StringUtils.hasText(user.getTenantId())
@@ -135,7 +138,8 @@ public class BusinessUserSyncService {
 
     /** Exact origin binding of a personal connection; a different account in the same app is insufficient. */
     public boolean hasActiveOrigin(String tenantId, Long businessUserId, String appId, String externalUserId) {
-        if (businessUserId == null || !StringUtils.hasText(appId) || !StringUtils.hasText(externalUserId)) return false;
+        if (businessUserId == null || !StringUtils.hasText(appId) || !StringUtils.hasText(externalUserId)
+                || !"default".equals(tenant(tenantId)) || !directory.activeBusinessOwner(businessUserId)) return false;
         String tenant = tenant(tenantId);
         BusinessUserEntity user = businessUserMapper.selectById(businessUserId);
         if (user == null || !StringUtils.hasText(user.getTenantId()) || !tenant.equals(tenant(user.getTenantId()))
@@ -157,8 +161,9 @@ public class BusinessUserSyncService {
      * granted there. Empty when the employee or that account is no longer active.
      */
     public Optional<BusinessSystemAccount> activeAccount(String tenantId, Long businessUserId, String appId) {
-        if (!StringUtils.hasText(appId)) return Optional.empty();
-        BusinessUserEntity user = businessUserId == null ? null : businessUserMapper.selectById(businessUserId);
+        if (!StringUtils.hasText(appId) || businessUserId == null
+                || !"default".equals(tenant(tenantId)) || !directory.activeBusinessOwner(businessUserId)) return Optional.empty();
+        BusinessUserEntity user = businessUserMapper.selectById(businessUserId);
         String tenant = tenant(tenantId);
         String system = appId.trim();
         if (user == null || !StringUtils.hasText(user.getTenantId())
@@ -201,7 +206,7 @@ public class BusinessUserSyncService {
      */
     public Optional<BusinessSystemAccount> activeAccountByExternalUser(String tenantId, String appId,
                                                                        String externalUserId) {
-        if (!StringUtils.hasText(appId) || !StringUtils.hasText(externalUserId)) return Optional.empty();
+        if (!"default".equals(tenant(tenantId)) || !StringUtils.hasText(appId) || !StringUtils.hasText(externalUserId)) return Optional.empty();
         String tenant = tenant(tenantId);
         List<ExternalUserBindingEntity> bindings = externalUserBindingMapper.selectList(
                 new LambdaQueryWrapper<ExternalUserBindingEntity>()
@@ -224,7 +229,7 @@ public class BusinessUserSyncService {
      * creates a user, links an account or changes roles, so an unknown account stays unknown.
      */
     public Optional<Long> activeBusinessUserId(String tenantId, String appId, String externalUserId) {
-        if (!StringUtils.hasText(appId) || !StringUtils.hasText(externalUserId)) return Optional.empty();
+        if (!"default".equals(tenant(tenantId)) || !StringUtils.hasText(appId) || !StringUtils.hasText(externalUserId)) return Optional.empty();
         String tenant = tenant(tenantId);
         String system = appId.trim();
         String account = externalUserId.trim();

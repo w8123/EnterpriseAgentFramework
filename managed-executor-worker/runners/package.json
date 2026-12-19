@@ -1,0 +1,8 @@
+{
+  "name": "reachai-runners",
+  "private": true,
+  "dependencies": {
+    "@openai/codex": "0.144.3",
+    "opencode-ai": "1.2.27"
+  }
+}

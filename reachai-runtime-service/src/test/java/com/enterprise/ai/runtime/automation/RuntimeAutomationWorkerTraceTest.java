@@ -20,6 +20,7 @@ class RuntimeAutomationWorkerTraceTest {
     @SuppressWarnings({"unchecked", "rawtypes"})
     void businessTraceUsesThePersistedAttemptRootInsteadOfCallerInput(String source) {
         var occurrences = mock(RuntimeAutomationOccurrenceMapper.class);
+        when(occurrences.databaseUtcNow()).thenReturn(java.time.LocalDateTime.now(java.time.Clock.systemUTC()));
         var slots = mock(RuntimeAutomationExecutionSlotMapper.class);
         var automations = mock(RuntimeAutomationMapper.class);
         var versions = mock(RuntimeAutomationVersionMapper.class);

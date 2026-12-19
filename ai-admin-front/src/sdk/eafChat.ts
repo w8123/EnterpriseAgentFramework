@@ -119,6 +119,8 @@ export interface EafChatOptions {
   resizable?: boolean
   /** 浮动模式下是否允许拖动悬浮球并吸附到视口边缘，默认 true。 */
   launcherDraggable?: boolean
+  /** Enable local page/operation summaries. Form and row values require a one-turn preview and opt-in. */
+  pageAwareness?: boolean
   context?: Record<string, unknown>
   onEvent?: (event: EafChatEvent) => void
   onError?: (error: EafChatError) => void
@@ -678,6 +680,7 @@ export async function createEafChat(options: EafChatOptions): Promise<EafChatCli
     aiToolHeaderEntry: true,
     shortcutsEnabled: options.shortcuts !== false,
     showDelegationRequest: options.showDelegationRequest === true,
+    pageAwareness: options.pageAwareness === true,
     onEvent: emitPublicEvent,
     onError: (error: EafChatError) => options.onError?.(error),
     onAuthStateChange: handleAuthState,

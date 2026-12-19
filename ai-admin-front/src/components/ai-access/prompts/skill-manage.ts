@@ -12,12 +12,7 @@ const scenario: AiPromptScenario = {
   variables: [],
   template: `${PLATFORM_PREAMBLE}
 
-请先读取 reachai_guide（topic="platform-basics"）提供的通用规则，再按当前账号可用工具完成本次任务。
-
-可用工具：
-- 查询与市场搜索：reachai_skills_list、reachai_skill_get、reachai_skill_market_search
-- Skill 包探查与导入：reachai_skill_package_discover、reachai_skill_package_import
-- 评审与生命周期变更申请（仅提交申请，由我在「待办与审核」批准）：reachai_skill_version_request_review、reachai_skill_version_request_lifecycle
+请先读取 reachai_guide（topic="skill-manage"），按指南核对目标、权限与实际影响。
 
 任务：管理或评审 Skill
 我的需求：<请在这里补充真实需求>`,

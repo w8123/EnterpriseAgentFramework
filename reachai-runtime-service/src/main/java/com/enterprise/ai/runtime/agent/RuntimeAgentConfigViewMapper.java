@@ -191,7 +191,6 @@ final class RuntimeAgentConfigViewMapper {
                 entity.getAgentId(),
                 entity.getVersionNo(),
                 entity.getStatus(),
-                entity.getRuntimeType(),
                 entity.getSystemPrompt(),
                 entity.getModelInstanceId(),
                 entity.getMaxPlanSteps(),
@@ -227,7 +226,6 @@ final class RuntimeAgentConfigViewMapper {
 
     static void copyConfiguration(RuntimeAgentConfigVersionEntity source,
                                   RuntimeAgentConfigVersionEntity target) {
-        target.setRuntimeType(source.getRuntimeType());
         target.setSystemPrompt(source.getSystemPrompt());
         target.setModelInstanceId(source.getModelInstanceId());
         target.setMaxPlanSteps(source.getMaxPlanSteps());
@@ -247,7 +245,6 @@ final class RuntimeAgentConfigViewMapper {
     }
 
     static void apply(AgentConfigDraftRequest request, RuntimeAgentConfigVersionEntity target) {
-        if (StringUtils.hasText(request.runtimeType())) target.setRuntimeType(request.runtimeType().trim());
         if (request.systemPrompt() != null) target.setSystemPrompt(request.systemPrompt());
         if (request.modelInstanceId() != null) target.setModelInstanceId(trimToNull(request.modelInstanceId()));
         if (request.maxPlanSteps() != null) target.setMaxPlanSteps(positive(request.maxPlanSteps(), "maxPlanSteps"));
@@ -257,7 +254,12 @@ final class RuntimeAgentConfigViewMapper {
         if (request.workflowTimeoutMs() != null) target.setWorkflowTimeoutMs(positive(request.workflowTimeoutMs(), "workflowTimeoutMs"));
         if (request.pageBridgeTimeoutMs() != null) target.setPageBridgeTimeoutMs(positive(request.pageBridgeTimeoutMs(), "pageBridgeTimeoutMs"));
         if (request.parallelReadOnly() != null) target.setParallelReadOnly(request.parallelReadOnly());
-        if (StringUtils.hasText(request.policyProfile())) target.setPolicyProfile(request.policyProfile().trim());
+        if (request.policyProfile() != null) {
+            if (!java.util.Set.of("STANDARD", "DEV_ALLOW_ALL").contains(request.policyProfile())) {
+                throw new IllegalArgumentException("Unsupported Agent policy profile");
+            }
+            target.setPolicyProfile(request.policyProfile());
+        }
         if (StringUtils.hasText(request.toolCatalogMode())) target.setToolCatalogMode(request.toolCatalogMode().trim());
         if (request.configJson() != null) target.setConfigJson(request.configJson());
         AgentMemoryPolicyView memory = request.memory();
@@ -274,7 +276,6 @@ final class RuntimeAgentConfigViewMapper {
     }
 
     static void applyDefaults(RuntimeAgentConfigVersionEntity target) {
-        if (!StringUtils.hasText(target.getRuntimeType())) target.setRuntimeType("AGENTSCOPE");
         if (target.getMaxPlanSteps() == null) target.setMaxPlanSteps(6);
         if (target.getMaxWorkflowCalls() == null) target.setMaxWorkflowCalls(4);
         if (target.getMaxReplans() == null) target.setMaxReplans(2);
@@ -299,8 +300,8 @@ final class RuntimeAgentConfigViewMapper {
     }
 
     static AgentConfigDraftRequest emptyDraft() {
-        return new AgentConfigDraftRequest(null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null);
+        return new AgentConfigDraftRequest(null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null);
     }
 
     static void insertWorkflowTool(RuntimeAgentWorkflowToolMapper toolMapper,

@@ -9,10 +9,21 @@ import java.util.HexFormat;
 
 /** Server-resolved chunk generation; never reconstruct it from a caller-supplied file ID. */
 public record DocumentIndexTargetSnapshot(Long fileRowId, String fileGeneration, Long chunkId, String vectorId,
-        String collectionName, String contentHash, String content) {
+        String collectionName, String contentHash, String content, Edit edit) {
+    public record Edit(String previousTitle, Integer previousEnabled, String content, String title, Integer enabled) {}
+
+    public DocumentIndexTargetSnapshot editing(Chunk previous, String next, String title, Integer enabled) {
+        return new DocumentIndexTargetSnapshot(fileRowId, fileGeneration, chunkId, vectorId, collectionName,
+                contentHash, content, new Edit(previous.getTitle(), previous.getEnabled(), next, title, enabled));
+    }
+
+    public String indexedContent() {
+        return edit == null ? content : edit.content();
+    }
+
     public static DocumentIndexTargetSnapshot from(FileInfo file, Chunk chunk) {
         return new DocumentIndexTargetSnapshot(file.getId(), file.requireRecordGeneration(), chunk.getId(), chunk.getVectorId(),
-                chunk.getCollectionName(), hash(chunk.getContent()), chunk.getContent());
+                chunk.getCollectionName(), hash(chunk.getContent()), chunk.getContent(), null);
     }
 
     public static String hash(String content) {

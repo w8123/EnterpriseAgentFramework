@@ -13,7 +13,7 @@
         />
       </el-form>
       <div class="external-connection-tab__note">
-        内容在外部系统里增删改，这里不需要同步；ReachAI 每次检索都实时调用。命中记录在「命中分析」里能看到。
+        资料由外部系统维护，检索时实时调用。已记录的请求可在「使用与质量」中查看。
       </div>
       <el-alert v-if="saveError" :title="saveError" type="error" :closable="false" show-icon />
       <div v-if="canWriteKnowledge" class="external-connection-tab__footer">
@@ -43,7 +43,12 @@ const draft = ref<ExternalKnowledgeConnectionForm>({ provider: '', baseUrl: '', 
 const saving = ref(false)
 const saveError = ref('')
 
+const baseline = ref('')
+const dirty = computed(() => !!baseline.value && baseline.value !== JSON.stringify(draft.value))
+defineExpose({ dirty })
+
 watch(() => props.kb, (kb) => {
+  if (dirty.value) return
   draft.value = {
     provider: kb?.external?.provider || kb?.externalProvider || '',
     baseUrl: kb?.external?.baseUrl || '',
@@ -51,6 +56,7 @@ watch(() => props.kb, (kb) => {
     apiKey: '',
     datasets: [...(kb?.external?.datasets || [])],
   }
+  baseline.value = JSON.stringify(draft.value)
 }, { immediate: true })
 
 async function save() {
@@ -62,6 +68,8 @@ async function save() {
   saving.value = true
   try {
     await updateExternalKnowledge(props.kbCode, { ...draft.value, kbCode: props.kbCode })
+    draft.value.apiKey = ''
+    baseline.value = JSON.stringify(draft.value)
     ElMessage.success('连接已保存')
     emit('saved')
   } catch (error: unknown) {

@@ -214,7 +214,7 @@ public class McpEndpointController {
             }
             boolean structuredText = false;
             if (caller instanceof PlatformCaller && code.startsWith("MCP_GATEWAY_") && result.output() != null) {
-                for (String safeKey : List.of("tool", "replacedBy", "expectedExecutor", "expectedStage",
+                for (String safeKey : List.of("tool", "expectedExecutor", "expectedStage",
                         "detail", "required", "inputSchema", "permissionsOutdated")) {
                     if (result.output().containsKey(safeKey)) structured.put(safeKey, result.output().get(safeKey));
                 }
@@ -422,8 +422,7 @@ public class McpEndpointController {
 
         @Override
         public McpToolCallResult callTool(String toolName, Map<String, Object> arguments) {
-            String resolved = platformService.effectiveAuditToolName(toolName, arguments);
-            effectiveToolName = resolved != null ? resolved : toolName;
+            effectiveToolName = platformService.effectiveAuditToolName(toolName, arguments);
             attemptId = platformService.recordWriteIntent(identity, effectiveToolName);
             return platformService.callTool(identity, toolName, arguments);
         }

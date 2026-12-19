@@ -141,6 +141,8 @@ class RuntimeAutomationWebhookTriggerTest {
                 eventMapper, commandMapper, new RuntimeAutomationScheduleCalculator(),
                 targetValidator, new RuntimeAutomationJsonSupport(objectMapper), engineProvider);
         service.setCredentialCipher(new RuntimeWorkflowCredentialCipher("unit-test-webhook-secret-key-2026"));
+        when(engineProvider.getIfAvailable()).thenReturn(mock(RuntimeAutomationEnginePort.class));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "enabled", true);
         service.setClock(Clock.fixed(fixedNow, ZoneOffset.UTC));
         actor = new RuntimeAutomationService.Actor("default", "platform-user-1");
     }
@@ -280,6 +282,8 @@ class RuntimeAutomationWebhookTriggerTest {
                 new RuntimeAutomationScheduleCalculator(), targetValidator, new RuntimeAutomationJsonSupport(objectMapper),
                 engineProvider);
 
+        when(engineProvider.getIfAvailable()).thenReturn(mock(RuntimeAutomationEnginePort.class));
+        org.springframework.test.util.ReflectionTestUtils.setField(raceService, "enabled", true);
         String targetKey = "aut_0123456789abcdef0123456789abcdef";
         RuntimeAutomationEntity entity = new RuntimeAutomationEntity();
         entity.setId(77L);

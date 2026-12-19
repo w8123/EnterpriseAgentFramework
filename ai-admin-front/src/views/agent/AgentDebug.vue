@@ -329,7 +329,8 @@ import type { UiRequestPayload } from '@/types/interaction'
 import type { AgentConfigVersion, AgentResult, PendingHumanApproval, StepRecord } from '@/types/agent'
 import type { TraceNode } from '@/types/trace'
 import type { Agent } from '@/types/workflow'
-import { getAgent, listAgentConfigVersions } from '@/api/workflow'
+import { currentVersions } from './edit/agentPublication'
+import { getAgent, getAgentDraftEditContext } from '@/api/workflow'
 import { listPendingHumanApprovals } from '@/api/agent'
 import { getTraceDetail } from '@/api/trace'
 import {
@@ -429,8 +430,8 @@ const debugTargetHint = computed(() => {
   const config = debugConfig.value
   if (!config) return '保存配置后即可调试'
   return config.status === 'DRAFT'
-    ? '正在调试未发布的草稿，业务用户仍在使用线上版本'
-    : '正在调试线上版本'
+    ? '平台账号调试草稿，员工接口与页面操作需在业务页面验证'
+    : '平台账号调试线上版本，员工接口与页面操作需在业务页面验证'
 })
 
 const canInspectSandbox = computed(() => hasGlobalPlatformPermission(PLATFORM_PERMISSION_ADMIN))
@@ -549,19 +550,17 @@ function upsertLiveStep(raw: StepRecord & Record<string, unknown>) {
     title: raw.title ? String(raw.title) : undefined,
     timestamp: raw.timestamp ? String(raw.timestamp) : undefined,
   }
-  if (stepId) {
-    const index = liveSteps.value.findIndex((s) => s.stepId === stepId)
-    if (index >= 0) {
-      const prev = liveSteps.value[index]
-      liveSteps.value.splice(index, 1, {
-        ...prev,
-        ...next,
-        sequence: next.sequence ?? prev.sequence,
-      })
-      return
-    }
+  if (!stepId) return
+  const index = liveSteps.value.findIndex((s) => s.stepId === stepId)
+  if (index >= 0) {
+    const prev = liveSteps.value[index]
+    liveSteps.value.splice(index, 1, {
+      ...prev,
+      ...next,
+      sequence: next.sequence ?? prev.sequence,
+    })
+    return
   }
-  // 无 stepId 的旧事件：保持 append 兼容
   liveSteps.value.push(next)
 }
 
@@ -940,9 +939,9 @@ async function loadConfigVersions() {
   const targetAgentId = String(route.params.id || agentId)
   const seq = ++configVersionsReqSeq
   try {
-    const { data } = await listAgentConfigVersions(targetAgentId)
+    const { data } = await getAgentDraftEditContext(targetAgentId)
     if (seq !== configVersionsReqSeq || String(route.params.id || agentId) !== targetAgentId) return
-    configVersions.value = Array.isArray(data) ? data : []
+    configVersions.value = currentVersions(data.base, data.active)
   } catch {
     if (seq !== configVersionsReqSeq || String(route.params.id || agentId) !== targetAgentId) return
     configVersions.value = []

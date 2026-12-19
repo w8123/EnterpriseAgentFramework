@@ -16,7 +16,7 @@ class RuntimeProjectAgentDraftEditControllerTest {
 
     @Test void rejectsMissingPlatformOrMismatchedProjectIdentityBeforeOwnerCalls() {
         var request = new MockHttpServletRequest();
-        var command = new AgentDraftEditCommand("agent-1", 7L, "orders", null, null);
+        var command = new AgentDraftEditCommand("agent-1", 7L, "orders", null, null, null);
         assertThrows(ResponseStatusException.class, () -> controller.context(request, command));
         for (var identity : java.util.List.of(
                 new VerifiedInternalServiceAuth("control", InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "orders", "42"),
@@ -33,7 +33,7 @@ class RuntimeProjectAgentDraftEditControllerTest {
         var request = new MockHttpServletRequest();
         var identity = actor("orders", "ai-coding-" + "a".repeat(64));
         request.setAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR, identity);
-        var command = new AgentDraftEditCommand("agent-1", 7L, "orders", "b".repeat(64), null);
+        var command = new AgentDraftEditCommand("agent-1", 7L, "orders", "b".repeat(64), null, null);
         var publish = new AgentDraftVersionCommand("agent-1", 7L, "orders", "b".repeat(64), 11L);
         controller.context(request, command);
         controller.save(request, command);

@@ -1319,7 +1319,7 @@ function openDiagnostics() {
             ><span v-else
               ><strong>所属业务模块已在项目接入工作台开放</strong
               ><small
-                >已登记 {{ page.actions.length }} 个可执行页面操作，可直接服务嵌入式页面助手与员工 AI 工具协同；如需专属编排，可切换至「接入目标」补充页面工作流。</small
+                >已登记 {{ page.actions.length }} 个页面操作。助手调用还需审核操作效果、开启页面操作并满足角色权限。</small
               ></span
             >
           </article>

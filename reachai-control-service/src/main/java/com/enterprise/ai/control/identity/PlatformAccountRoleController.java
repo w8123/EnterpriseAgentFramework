@@ -47,9 +47,9 @@ import java.util.stream.Collectors;
 public class PlatformAccountRoleController {
 
     private static final Set<String> SYSTEM_ROLE_CODES = Set.of(
-            "PLATFORM_ADMIN", "DEVELOPER", "OPERATOR", "MANAGER");
+            "PLATFORM_ADMIN", "DEVELOPER", "OPERATOR", "MANAGER", "PROJECT_ADMIN", "PROJECT_EDITOR", "PROJECT_VIEWER");
     private static final Set<String> RESERVED_CUSTOM_PERMISSIONS = Set.of(
-            PlatformPermissions.ALL, PlatformPermissions.PLATFORM_ADMIN);
+            PlatformPermissions.ALL, PlatformPermissions.PLATFORM_ADMIN, PlatformPermissions.PROJECT_MEMBER_MANAGE);
     private static final Pattern USERNAME_PATTERN = Pattern.compile("[A-Za-z][A-Za-z0-9._-]{2,95}");
     private static final Pattern ROLE_CODE_PATTERN = Pattern.compile("[A-Z][A-Z0-9_]{2,63}");
 
@@ -66,6 +66,7 @@ public class PlatformAccountRoleController {
     private final PasswordEncoder passwordEncoder;
     private final CapabilityProjectOnboardingClient projectClient;
     private final PlatformAuthProviderMapper authProviderMapper;
+    private final PersonnelDirectory directory;
 
     @GetMapping("/api/platform/account-management/users")
     public ResponseEntity<List<AccountUserView>> listUsers(HttpServletRequest request) {
@@ -122,6 +123,7 @@ public class PlatformAccountRoleController {
         } catch (org.springframework.dao.DuplicateKeyException conflict) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "用户名或企微/飞书 ID 已被其他平台账号绑定");
         }
+        directory.bump();
         replaceGrants(entity.getId(), grants, now);
         auditService.record(actor, "PLATFORM_ACCOUNT_CREATED", "PLATFORM_USER",
                 String.valueOf(entity.getId()), Map.of(
@@ -140,6 +142,7 @@ public class PlatformAccountRoleController {
             @RequestBody AccountUserUpdateCommand command) {
         PlatformAuthenticatedSession actor = requireAdmin(request);
         PlatformUserEntity entity = requireUser(userId);
+        if ("ARCHIVED_SDK".equals(entity.getSourceProvider())) throw badRequest("已归档的身份不能重新启用");
         if (command == null) throw badRequest("account command is required");
         String nextStatus = normalizeStatus(command.status(), entity.getStatus());
         if (!"ACTIVE".equals(nextStatus) && actor.user() != null
@@ -149,6 +152,7 @@ public class PlatformAccountRoleController {
         if (!"ACTIVE".equals(nextStatus) && "ACTIVE".equalsIgnoreCase(entity.getStatus())) {
             ensureNotFinalAdministrator(entity.getId());
         }
+        directory.bump();
         String previousStatus = entity.getStatus();
         String nextWecom = command.wecomUserId() != null
                 ? ImIdentityBindingService.normalizeImUserId(command.wecomUserId(), "企业微信 ID")
@@ -234,11 +238,15 @@ public class PlatformAccountRoleController {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "role grants can be changed only for an ACTIVE account");
         }
-        List<NormalizedGrant> grants = normalizeGrants(commands);
+        String revision = request.getHeader("X-ReachAI-Directory-Revision");
+        if (revision != null) directory.lock(revision);
+        else directory.bump();
+        var previous = grantViews(userId);
+        List<NormalizedGrant> grants = normalizeGrants(commands, previous);
         ensureAdministratorGrantInvariant(userId, grants);
         replaceGrants(userId, grants, LocalDateTime.now());
         auditService.record(actor, "PLATFORM_USER_ROLE_GRANTS_REPLACED", "PLATFORM_USER",
-                String.valueOf(userId), Map.of("grantCount", grants.size()));
+                String.valueOf(userId), Map.of("grantCount", grants.size(), "before", previous, "after", grants));
         return ResponseEntity.ok(grantViews(userId));
     }
 
@@ -355,7 +363,7 @@ public class PlatformAccountRoleController {
         Map<Long, String> actors = actorIds.isEmpty() ? Map.of() : userMapper.selectBatchIds(actorIds).stream()
                 .collect(Collectors.toMap(PlatformUserEntity::getId, PlatformUserEntity::getUsername));
         return ResponseEntity.ok(events.stream().map(event -> new AuthAuditEventView(
-                event.getId(), event.getEventType(), event.getActorUserId(), actors.get(event.getActorUserId()),
+                event.getId(), event.getEventType(), event.getActorUserId(), event.getActorUserId() == null ? null : actors.get(event.getActorUserId()),
                 event.getTargetType(), event.getTargetId(), event.getDetailsJson(),
                 instantText(event.getCreatedAt()))).toList());
     }
@@ -369,6 +377,7 @@ public class PlatformAccountRoleController {
                 new LambdaQueryWrapper<PlatformUserRoleEntity>()
                         .in(PlatformUserRoleEntity::getUserId, userIds)
                         .orderByAsc(PlatformUserRoleEntity::getRoleId));
+        directory.filterExpired(grants);
         Set<Long> roleIds = grants.stream().map(PlatformUserRoleEntity::getRoleId)
                 .filter(Objects::nonNull).collect(Collectors.toCollection(LinkedHashSet::new));
         Map<Long, PlatformRoleEntity> roles = roleIds.isEmpty() ? Map.of()
@@ -389,7 +398,7 @@ public class PlatformAccountRoleController {
                 grantViews(grantsByUser.getOrDefault(user.getId(), List.of()), roles))).toList();
     }
 
-    private String requireBusinessLoginProvider(String value) {
+    String requireBusinessLoginProvider(String value) {
         String code = value.trim();
         PlatformAuthProviderEntity provider = authProviderMapper.selectOne(
                 new LambdaQueryWrapper<PlatformAuthProviderEntity>()
@@ -514,6 +523,7 @@ public class PlatformAccountRoleController {
                 new LambdaQueryWrapper<PlatformUserRoleEntity>()
                         .eq(PlatformUserRoleEntity::getUserId, userId)
                         .orderByAsc(PlatformUserRoleEntity::getRoleId));
+        directory.filterExpired(grants);
         if (grants.isEmpty()) return List.of();
         Map<Long, PlatformRoleEntity> roles = roleMapper.selectBatchIds(grants.stream()
                         .map(PlatformUserRoleEntity::getRoleId).distinct().toList()).stream()
@@ -533,6 +543,11 @@ public class PlatformAccountRoleController {
     }
 
     private List<NormalizedGrant> normalizeGrants(List<RoleGrantCommand> commands) {
+        return normalizeGrants(commands, List.of());
+    }
+
+    private List<NormalizedGrant> normalizeGrants(List<RoleGrantCommand> commands,
+            List<PlatformIdentityController.PlatformUserRoleGrantView> previous) {
         List<RoleGrantCommand> requested = commands == null ? List.of() : commands;
         if (requested.isEmpty()) return List.of();
         if (requested.stream().anyMatch(command -> command == null || command.roleId() == null)) {
@@ -548,14 +563,22 @@ public class PlatformAccountRoleController {
         Map<Long, Set<String>> roleScopes = new LinkedHashMap<>();
         for (RoleGrantCommand command : requested) {
             PlatformRoleEntity role = roles.get(command.roleId());
-            if (!"ACTIVE".equalsIgnoreCase(role.getStatus())) throw badRequest("role must be ACTIVE");
             String scopeType = text(command.scopeType()).toUpperCase(Locale.ROOT);
             if (!Set.of("GLOBAL", "PROJECT").contains(scopeType)) throw badRequest("unsupported scopeType");
             String scopeValue = "GLOBAL".equals(scopeType) ? "*" : text(command.scopeValue());
-            if ("PROJECT".equals(scopeType)) validateProjectScope(scopeValue);
+            if (ProjectAccessService.PROJECT_ONLY.contains(role.getRoleCode()) && !"PROJECT".equals(scopeType)) {
+                throw badRequest("项目角色必须选择具体项目");
+            }
+            boolean retained = previous.stream().anyMatch(old -> command.roleId().equals(old.roleId())
+                    && scopeType.equals(old.scopeType()) && scopeValue.equals(old.scopeValue()));
+            if (!retained && !"ACTIVE".equalsIgnoreCase(role.getStatus())) throw badRequest("role must be ACTIVE");
             if ("PLATFORM_ADMIN".equalsIgnoreCase(role.getRoleCode())
                     && !("GLOBAL".equals(scopeType) && "*".equals(scopeValue))) {
                 throw badRequest("PLATFORM_ADMIN must use GLOBAL/* scope");
+            }
+            if (!retained && "PROJECT".equals(scopeType)) validateProjectScope(scopeValue);
+            if ("GLOBAL".equals(scopeType) && StringUtils.hasText(command.scopeValue()) && !"*".equals(command.scopeValue().trim())) {
+                throw badRequest("GLOBAL role scopeValue must be *");
             }
             Set<String> scopes = roleScopes.computeIfAbsent(command.roleId(), ignored -> new LinkedHashSet<>());
             scopes.add(scopeType);
@@ -608,9 +631,16 @@ public class PlatformAccountRoleController {
     }
 
     private void replaceGrants(Long userId, List<NormalizedGrant> grants, LocalDateTime createdAt) {
-        userRoleMapper.delete(new LambdaQueryWrapper<PlatformUserRoleEntity>()
-                .eq(PlatformUserRoleEntity::getUserId, userId));
-        for (NormalizedGrant grant : grants) {
+        // Keep unchanged grant ids so expiry cannot be lost when another role is edited.
+        var pending = new LinkedHashSet<>(grants);
+        for (var old : userRoleMapper.selectList(new LambdaQueryWrapper<PlatformUserRoleEntity>()
+                .eq(PlatformUserRoleEntity::getUserId, userId).last("for update"))) {
+            if (!pending.remove(new NormalizedGrant(old.getRoleId(), old.getScopeType(), old.getScopeValue()))) {
+                userRoleMapper.deleteById(old.getId());
+                directory.removeExpiry(old.getId());
+            }
+        }
+        for (NormalizedGrant grant : pending) {
             PlatformUserRoleEntity entity = new PlatformUserRoleEntity();
             entity.setUserId(userId);
             entity.setRoleId(grant.roleId());
@@ -681,7 +711,7 @@ public class PlatformAccountRoleController {
         return SYSTEM_ROLE_CODES.contains(role.getRoleCode()) ? "SYSTEM" : "CUSTOM";
     }
 
-    private String normalizeUsername(String value) {
+    String normalizeUsername(String value) {
         String username = text(value);
         if (!USERNAME_PATTERN.matcher(username).matches()) {
             throw badRequest("username must start with a letter and use 3-96 letters, digits, dot, underscore or hyphen");
@@ -697,7 +727,7 @@ public class PlatformAccountRoleController {
         return code;
     }
 
-    private String validatePassword(String value) {
+    String validatePassword(String value) {
         String password = value == null ? "" : value;
         if (password.length() < 12 || password.length() > 128) {
             throw badRequest("password length must be between 12 and 128 characters");

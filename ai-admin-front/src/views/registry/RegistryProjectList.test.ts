@@ -2,7 +2,15 @@ import { flushPromises, shallowMount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import RegistryProjectList from './RegistryProjectList.vue'
 import AiHandoffPanel from '@/components/ai-access/AiHandoffPanel.vue'
-import type { ScanProject } from '@/types/scanProject'
+import ProjectBackgroundCard from '@/views/registry/components/ProjectBackgroundCard.vue'
+import ProjectBackgroundField from '@/views/registry/components/ProjectBackgroundField.vue'
+import {
+  PROJECT_BACKGROUND_MAX_LENGTH,
+  PROJECT_BACKGROUND_TEMPLATE,
+  applyProjectBackgroundTemplate,
+} from '@/views/registry/projectBackground'
+import { ElMessage } from 'element-plus'
+import type { ScanProject, ScanProjectUpsertRequest } from '@/types/scanProject'
 import type { RegistryEnrollmentToken, RegistryProjectRegisterRequest, RegistrySdkLanguage } from '@/types/registry'
 
 const mocks = vi.hoisted(() => ({
@@ -175,7 +183,8 @@ describe('RegistryProjectList project catalog boundary', () => {
 })
 
 interface EnrollmentState {
-  sdkForm: RegistryProjectRegisterRequest & { sdkLanguage: RegistrySdkLanguage }
+  sdkForm: RegistryProjectRegisterRequest & { sdkLanguage: RegistrySdkLanguage; projectBackground: string }
+  scanForm: ScanProjectUpsertRequest
   projects: ScanProject[]
   saving: boolean
   accessDialogVisible: boolean
@@ -194,6 +203,8 @@ interface EnrollmentState {
   openAccessDialog: (target?: 'ai' | 'sdk' | 'scan') => void
   switchAccessDialogMode: (mode: 'ai' | 'manual', tab?: 'sdk' | 'scan') => void
   saveSdkProject: () => Promise<void>
+  saveScanProject: () => Promise<void>
+  projectDescription: (project: ScanProject) => string
   goDetail: (project: ScanProject) => void
   regenerateEnrollment: () => Promise<void>
   copyEnrollmentSnippet: () => Promise<void>
@@ -488,5 +499,187 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
     const enrollmentButtons = enrollmentDialog.findAllComponents({ name: 'LiquidGlassButton' })
     expect(enrollmentButtons.length).toBeGreaterThanOrEqual(4)
     wrapper.unmount()
+  })
+
+  it('submits optional multi-line projectBackground on SDK and OpenAPI creation, omits blank, and enforces 3000 UTF-16 max', async () => {
+    const { wrapper, state } = prepareForm()
+    const background = '【系统用途】\n负责集团订单履约与逆向退款。\n【核心规则】\n退款金额超过 5000 元须走财务二级审批。'
+    state.sdkForm.projectBackground = `  ${background}\r\n  `
+    mocks.getScanProjects.mockResolvedValue({ data: [{ ...pendingProject, projectBackground: background, description: 'test 环境 · http://127.0.0.1:8080' }] })
+
+    await state.saveSdkProject()
+    expect(mocks.issueRegistryEnrollment).toHaveBeenCalledWith(expect.objectContaining({
+      projectCode: 'bzjs21',
+      projectBackground: background,
+      createOnly: true,
+    }))
+    // Generated environment description stays untouched and separate from projectBackground
+    expect(state.projectDescription(state.projects[0])).toBe('test 环境 · http://127.0.0.1:8080')
+
+    // Reject >3000 UTF-16 code units on SDK creation
+    mocks.issueRegistryEnrollment.mockClear()
+    state.openAccessDialog('sdk')
+    Object.assign(state.sdkForm, {
+      projectCode: 'over-limit',
+      name: '超长项目',
+      baseUrl: 'http://127.0.0.1:8080',
+      projectBackground: '中'.repeat(PROJECT_BACKGROUND_MAX_LENGTH + 1),
+    })
+    await state.saveSdkProject()
+    expect(ElMessage.warning).toHaveBeenCalledWith(`项目背景不能超过 ${PROJECT_BACKGROUND_MAX_LENGTH} 个字符`)
+    expect(mocks.issueRegistryEnrollment).not.toHaveBeenCalled()
+
+    // OpenAPI creation: omit blank projectBackground
+    mocks.createScanProject.mockResolvedValue({ data: createProject(30, 'legacy-crm') })
+    state.openAccessDialog('scan')
+    Object.assign(state.scanForm, {
+      name: 'Legacy CRM',
+      projectCode: 'legacy-crm',
+      baseUrl: 'http://127.0.0.1:18602',
+      specFile: 'openapi.json',
+      specContent: '{"openapi":"3.0.0"}',
+      projectBackground: '   \n  ',
+    })
+    await state.saveScanProject()
+    expect(mocks.createScanProject).toHaveBeenCalledTimes(1)
+    expect('projectBackground' in mocks.createScanProject.mock.calls[0][0]).toBe(false)
+
+    // OpenAPI creation: include non-blank projectBackground
+    mocks.createScanProject.mockClear()
+    state.openAccessDialog('scan')
+    Object.assign(state.scanForm, {
+      name: 'Legacy CRM 2',
+      projectCode: 'legacy-crm-2',
+      baseUrl: 'http://127.0.0.1:18602',
+      specFile: 'openapi.json',
+      specContent: '{"openapi":"3.0.0"}',
+      projectBackground: background,
+    })
+    await state.saveScanProject()
+    expect(mocks.createScanProject).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Legacy CRM 2',
+      projectBackground: background,
+    }))
+    wrapper.unmount()
+  })
+})
+
+describe('ProjectBackgroundCard and ProjectBackgroundField contracts', () => {
+  const buttonStub = {
+    name: 'LiquidGlassButton',
+    props: ['disabled'],
+    emits: ['click'],
+    template: '<button type="button" :disabled="disabled" @click="$emit(\'click\', $event)"><slot /></button>',
+  }
+  const cardStub = {
+    name: 'LiquidGlassCard',
+    template: '<section><slot /></section>',
+  }
+  const inputStub = {
+    name: 'ElInput',
+    props: ['modelValue', 'disabled', 'maxlength'],
+    emits: ['update:modelValue'],
+    template: '<textarea :value="modelValue" :disabled="disabled" :maxlength="maxlength" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+  }
+
+  it('renders plain text without interpreting HTML, supports expand/collapse, and resets on project switch', async () => {
+    const unsafeLongText = [
+      '<script>window.__xss = true</script><img src=x onerror="alert(1)">',
+      ...Array.from({ length: 8 }, (_, idx) => `模块 ${idx + 1}：负责核心单据流转与权限校验规则说明`),
+      '【末尾段落】采购结算最终一致性约束',
+    ].join('\n')
+
+    const card = shallowMount(ProjectBackgroundCard, {
+      props: {
+        projectBackground: unsafeLongText,
+        canWrite: false,
+        resetKey: '1:orders',
+      },
+      global: {
+        stubs: {
+          LiquidGlassCard: cardStub,
+          LiquidGlassButton: buttonStub,
+        },
+      },
+    })
+
+    const content = card.find('[data-testid="project-background-content"]')
+    expect(content.exists()).toBe(true)
+    expect(content.find('script').exists()).toBe(false)
+    expect(content.find('img').exists()).toBe(false)
+    expect(content.text()).toContain('<script>window.__xss = true</script>')
+    expect(content.text()).not.toContain('【末尾段落】')
+    expect(card.find('[data-testid="project-background-edit"]').exists()).toBe(false)
+
+    const toggle = card.find('[data-testid="project-background-toggle"]')
+    expect(toggle.exists()).toBe(true)
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(toggle.text()).toContain('展开全文')
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(toggle.text()).toContain('收起')
+    expect(card.find('[data-testid="project-background-content"]').text()).toContain('【末尾段落】采购结算最终一致性约束')
+
+    // Switching to another project resets expanded state immediately
+    await card.setProps({ resetKey: '2:billing' })
+    expect(card.find('[data-testid="project-background-toggle"]').attributes('aria-expanded')).toBe('false')
+    expect(card.find('[data-testid="project-background-content"]').text()).not.toContain('【末尾段落】')
+    card.unmount()
+  })
+
+  it('renders empty guidance and respects write permission and detail-unavailable state', async () => {
+    const emptyWritable = shallowMount(ProjectBackgroundCard, {
+      props: { projectBackground: '', canWrite: true, detailUnavailable: false },
+      global: { stubs: { LiquidGlassCard: cardStub, LiquidGlassButton: buttonStub } },
+    })
+    expect(emptyWritable.find('[data-testid="project-background-empty"]').text()).toContain('介绍系统用途')
+    const editBtn = emptyWritable.find('[data-testid="project-background-edit"]')
+    expect(editBtn.exists()).toBe(true)
+    expect(editBtn.text()).toContain('填写项目背景')
+    await editBtn.trigger('click')
+    expect(emptyWritable.emitted('edit')).toHaveLength(1)
+
+    await emptyWritable.setProps({ canWrite: false })
+    expect(emptyWritable.find('[data-testid="project-background-edit"]').exists()).toBe(false)
+
+    await emptyWritable.setProps({ canWrite: true, detailUnavailable: true })
+    expect(emptyWritable.find('[data-testid="project-background-empty"]').text()).toContain('项目扩展信息暂不可用')
+    expect(emptyWritable.find('[data-testid="project-background-edit"]').exists()).toBe(false)
+    emptyWritable.unmount()
+  })
+
+  it('inserts or appends template without overwriting existing user content and keeps undefined when untouched', async () => {
+    const field = shallowMount(ProjectBackgroundField, {
+      props: { modelValue: undefined },
+      global: { stubs: { LiquidGlassButton: buttonStub, ElInput: inputStub } },
+    })
+
+    // Untouched field does not emit so undefined stays omitted
+    expect(field.emitted('update:modelValue')).toBeUndefined()
+    expect(field.find('[data-testid="project-background-guidance"]').text()).toContain('本项目智能体在对话中会参考')
+    expect(field.find('[data-testid="project-background-guidance"]').text()).toContain('勿填写')
+
+    // Clicking template on empty fills full editable template
+    await field.find('[data-testid="project-background-template-btn"]').trigger('click')
+    expect(field.emitted('update:modelValue')?.[0]).toEqual([PROJECT_BACKGROUND_TEMPLATE])
+
+    // When user already wrote custom content, template appends missing sections without overwriting existing content
+    const existing = '本项目是制造业 MES 生产执行系统，核心对接工单与质检。'
+    await field.setProps({ modelValue: existing })
+    expect(field.find('[data-testid="project-background-template-btn"]').text()).toContain('补充模板')
+    await field.find('[data-testid="project-background-template-btn"]').trigger('click')
+    const nextEmitted = field.emitted('update:modelValue')?.[1]?.[0] as string
+    expect(nextEmitted.startsWith(existing)).toBe(true)
+    expect(nextEmitted).toContain('【系统用途】')
+    expect(nextEmitted).toContain('【核心模块】')
+    expect(nextEmitted).toContain('【业务术语】')
+    expect(nextEmitted).toContain('【核心规则】')
+
+    // Never overwrites or exceeds 3000 UTF-16 code units when remaining room is insufficient
+    const nearLimit = '业务规则说明'.repeat(495) // 2970 UTF-16 chars
+    const guarded = applyProjectBackgroundTemplate(nearLimit)
+    expect(guarded).toEqual({ applied: false, value: nearLimit, reason: 'exceeds_max_length' })
+    field.unmount()
   })
 })

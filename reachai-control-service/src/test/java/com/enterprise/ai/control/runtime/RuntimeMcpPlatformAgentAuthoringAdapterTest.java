@@ -28,7 +28,7 @@ class RuntimeMcpPlatformAgentAuthoringAdapterTest {
         var controller = new ControlRuntimePublicController(runtime);
         controller.setRuntimeManagementAccess(new RuntimeManagementAccess(
                 new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)), projects));
-        var adapter = new RuntimeMcpPlatformAgentAuthoringAdapter(controller, new RuntimeMcpActorScope());
+        var adapter = new RuntimeMcpPlatformAgentAuthoringAdapter(controller.authoring(), new RuntimeMcpActorScope());
         var request = new MockHttpServletRequest("POST", "/mcp/platform");
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
         var actor = actor("agent:write");
@@ -59,7 +59,7 @@ class RuntimeMcpPlatformAgentAuthoringAdapterTest {
         controller.setRuntimeManagementAccess(new RuntimeManagementAccess(
                 new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)), projects));
         controller.setAgentDraftGateway(gateway);
-        var adapter = new RuntimeMcpPlatformAgentAuthoringAdapter(controller, new RuntimeMcpActorScope());
+        var adapter = new RuntimeMcpPlatformAgentAuthoringAdapter(controller.authoring(), new RuntimeMcpActorScope());
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
         var reader = actor("agent:read"); var writer = actor("agent:write");
         when(projects.getProjectById(12L)).thenReturn(Map.of("id", 12L, "projectCode", "orders"));
@@ -113,18 +113,18 @@ class RuntimeMcpPlatformAgentAuthoringAdapterTest {
                 new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)), projects));
         controller.setAgentDraftGateway(gateway);
         var request = new MockHttpServletRequest();
-        request.setAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, actor("agent:publish"));
+        request.setAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, actor("agent:read", "agent:publish"));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
         when(projects.getProjectById(12L)).thenReturn(Map.of("id", 12L, "projectCode", "orders"));
         when(runtime.getAgent("own")).thenReturn(ResponseEntity.ok(Map.of("id", "own", "projectId", 12L, "projectCode", "orders")));
-        when(runtime.listAgentConfigVersions("own")).thenReturn(ResponseEntity.ok(List.of(
-                Map.of("id", 8L, "skills", List.of(Map.of("skillId", "before"))))));
+        when(runtime.agentVersion("own", 8L)).thenReturn(ResponseEntity.ok(
+                Map.of("id", 8L, "agentId", "own", "skills", List.of(Map.of("skillId", "before")))));
         when(assembler.assemble(eq(request), any(), eq("orders"))).thenReturn(Map.of("skills", List.of(Map.of("skillId", "after"))));
         assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class, () -> controller.publishAgentDraftIfUnchanged(
-                request, "own", 8L, Map.of("baseRevision", "a".repeat(64)))).getStatusCode());
-        verify(gateway, never()).publish(any(), any(), any(), any(), any(), any());
+                request, "own", 8L, Map.of("baseRevision", "a".repeat(64), "workflowVersions", Map.of()))).getStatusCode());
+        verify(gateway, never()).publishApproved(any(), any(), any(), any(), any(), any(), any());
         request.setAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, actor("agent:read", "agent:publish"));
-        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class, () -> controller.platformAgentPublishApproved(
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class, () -> controller.authoring().platformAgentPublishApproved(
                 request, "own", 8L, "a".repeat(64), 12L, "orders", Map.of())).getStatusCode());
         verify(gateway, never()).publishApproved(any(), any(), any(), any(), any(), any(), any());
     }
@@ -137,7 +137,7 @@ class RuntimeMcpPlatformAgentAuthoringAdapterTest {
         controller.setRuntimeManagementAccess(new RuntimeManagementAccess(
                 new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)), projects));
         controller.setAgentDraftGateway(gateway);
-        var adapter = new RuntimeMcpPlatformAgentAuthoringAdapter(controller, new RuntimeMcpActorScope());
+        var adapter = new RuntimeMcpPlatformAgentAuthoringAdapter(controller.authoring(), new RuntimeMcpActorScope());
         var request = new MockHttpServletRequest();
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
         when(projects.getProjectById(12L)).thenReturn(Map.of("id", 12L, "projectCode", "orders"));

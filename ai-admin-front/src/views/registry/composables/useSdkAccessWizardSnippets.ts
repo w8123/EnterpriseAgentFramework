@@ -139,7 +139,7 @@ export function useSdkAccessWizardSnippets(
     return `import { createEafChat, createEafPageBridge } from '@reachai/embed-chat'
 import '@reachai/embed-chat/style.css'
 
-const pageKey = '<current-page-key>'
+// 在全局布局挂载一次。只有需要受控页面动作时才额外声明 page 并注册动作。
 const route = window.location.pathname || '/'
 const pageBridge = createEafPageBridge({ route })
 // 将此值核对为实际已发布且允许嵌入的 Agent 标识。
@@ -151,14 +151,11 @@ const chat = await createEafChat({
   embedPathPrefix: '${embedPathPrefix}',
   agentId,
   position: 'bottom-right',
+  // 全站感知页面概况和近期操作。敏感区域标记 data-reachai-private，设为 false 可关闭。
+  pageAwareness: true,
   initialOpen: false,
   tokenTimeoutMs: 10000,
   bridge: pageBridge,
-  page: {
-    pageKey,
-    name: '<current-page-name>',
-    routePattern: route,
-  },
   tokenProvider: async (tokenContext) => {
     if (!tokenContext?.pageInstanceId) {
       throw new Error('ReachAI page identity is unavailable')

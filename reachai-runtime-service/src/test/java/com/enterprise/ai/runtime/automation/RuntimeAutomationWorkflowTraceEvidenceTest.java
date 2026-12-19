@@ -96,12 +96,16 @@ class RuntimeAutomationWorkflowTraceEvidenceTest {
 
     @Test
     void actualToolAndAssignmentProducePinnedSafeChildSpansAndOneToolAudit() throws Exception {
+        var before = java.time.LocalDateTime.now().minusSeconds(1);
         var result = execute();
+        var after = java.time.LocalDateTime.now().plusSeconds(1);
         assertTrue(result.success(), result.code());
         assertEquals(2, json.readTree(result.message()).path("assignments").path("var.count").asInt());
         ArgumentCaptor<RuntimeTraceSpanEntity> children = ArgumentCaptor.forClass(RuntimeTraceSpanEntity.class);
         verify(spans, times(2)).insert(children.capture());
-        String rootSpan = rootHandle().spanId();
+        var root = rootHandle();
+        assertTrue(root.startedAt().isAfter(before) && root.startedAt().isBefore(after));
+        String rootSpan = root.spanId();
         assertEquals(List.of("count", "assign"), children.getAllValues().stream().map(RuntimeTraceSpanEntity::getNodeId).toList());
         for (var child : children.getAllValues()) {
             assertEquals("WORKFLOW_NODE", child.getSpanType());
@@ -119,10 +123,12 @@ class RuntimeAutomationWorkflowTraceEvidenceTest {
             assertNull(child.getOutputSummary());
             assertNotNull(child.getStartedAt());
             assertNotNull(child.getEndedAt());
+            assertTrue(child.getStartedAt().isAfter(before) && child.getEndedAt().isBefore(after));
         }
         ArgumentCaptor<RuntimeToolCallLogEntity> audit = ArgumentCaptor.forClass(RuntimeToolCallLogEntity.class);
         verify(tools).insert(audit.capture());
         assertEquals("orders:count", audit.getValue().getToolName());
+        assertTrue(audit.getValue().getCreateTime().isAfter(before) && audit.getValue().getCreateTime().isBefore(after));
         assertEquals("tenant-a", audit.getValue().getTenantId());
         assertEquals("{}", audit.getValue().getArgsJson());
         assertEquals("[omitted]", audit.getValue().getResultSummary());

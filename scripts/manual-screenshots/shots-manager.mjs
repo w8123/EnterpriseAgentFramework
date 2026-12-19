@@ -50,7 +50,7 @@ export const managerShots = [
   }),
   managerPage('manager-dashboard', '管理人员的概览', '/dashboard'),
   managerPage('manager-usage', 'AI 使用情况', '/usage'),
-  managerPage('manager-usage-detail', '某位员工的使用详情', '/usage', async page => {
+  managerPage('manager-usage-detail', '某位员工的使用详情', '/usage?usageTab=people', async page => {
     await page.getByText('查看详情').first().click()
     await settle(page, 1800)
   }),

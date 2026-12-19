@@ -98,6 +98,8 @@ public class KnowledgeRetrievalInternalController {
 
         KnowledgeRetrievalCoreResponse response;
         if (request.sdkKnowledgeBindings() == null) {
+            coreRequest.setWorkflowScope(new com.enterprise.ai.common.knowledge.WorkflowKnowledgeScope(
+                    request.executionProjectCode(), request.expectedBaseId()));
             response = knowledgeRetrievalCore.retrieve(coreRequest);
         } else {
             Set<Long> allowed = requireBoundBases(request);
@@ -159,6 +161,9 @@ public class KnowledgeRetrievalInternalController {
             if (StringUtils.hasText(item.getTitle())) {
                 metadata.put("title", item.getTitle());
             }
+            if (item.getChunkDbId() != null) metadata.put("chunkDbId", item.getChunkDbId());
+            if (item.getChunkIndex() != null) metadata.put("chunkIndex", item.getChunkIndex());
+            if (StringUtils.hasText(item.getSourceLocatorJson())) metadata.put("sourceLocatorJson", item.getSourceLocatorJson());
             metadata.put("searchMode", searchMode);
             metadata.put("rerankApplied", !Boolean.FALSE.equals(rerankEnabled) && item.getRerankScore() != null);
             if (parentExpanded) {
@@ -277,8 +282,19 @@ public class KnowledgeRetrievalInternalController {
             String metadataFilterLogic,
             String identityDomain,
             List<String> queries,
-            Integer contextWindowChunks
+            Integer contextWindowChunks,
+            String executionProjectCode,
+            Long expectedBaseId
     ) {
+        public RetrievalRequest(String query, List<String> knowledgeBaseCodes, String userId, Integer topK,
+                                Float similarityThreshold, String searchMode, Boolean rerankEnabled, String traceId,
+                                List<ProjectKnowledgeBinding> sdkKnowledgeBindings, List<KnowledgeMetadataFilter> metadataFilters,
+                                String metadataFilterLogic, String identityDomain, List<String> queries, Integer contextWindowChunks) {
+            this(query, knowledgeBaseCodes, userId, topK, similarityThreshold, searchMode, rerankEnabled, traceId,
+                    sdkKnowledgeBindings, metadataFilters, metadataFilterLogic, identityDomain, queries, contextWindowChunks,
+                    null, null);
+        }
+
         public RetrievalRequest(String query, List<String> knowledgeBaseCodes, String userId, Integer topK,
                                 Float similarityThreshold, String searchMode, Boolean rerankEnabled, String traceId,
                                 List<ProjectKnowledgeBinding> sdkKnowledgeBindings,

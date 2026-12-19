@@ -9,14 +9,16 @@ import { markPlatformSessionAnonymous, markPlatformSessionAuthenticated } from '
 
 vi.mock('@/api/scanProject', () => ({ getScanProjects: vi.fn().mockResolvedValue({ data: [] }) }))
 vi.mock('@/api/platformAuth', () => ({ logoutPlatform: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('@/api/workflowApprovals', () => ({ countWorkflowApprovals: async () => ({ data: { count: 0 } }) }))
+vi.mock('@/api/platformAiApprovals', () => ({ countPlatformAiApprovals: async () => ({ data: { count: 1 } }) }))
 
 const wrappers: VueWrapper[] = []
 
-function session(permissions = ['*']) {
+function session(roles: string[] = ['PLATFORM_ADMIN'], permissions = ['*']) {
   markPlatformSessionAuthenticated({
     sessionId: 'sidebar-groups-test',
     expiresAt: '2030-01-01T00:00:00Z',
-    principal: { userId: 1, username: 'admin', permissions, permissionGrants: [] },
+    principal: { userId: 1, username: 'admin', roles, permissions, permissionGrants: [] },
   })
 }
 
@@ -58,7 +60,7 @@ describe('AppSidebar menu groups collapse behavior', () => {
     vi.restoreAllMocks()
   })
 
-  it('collapses AI 资产, 运行与治理, and 平台资源 by default on dashboard while keeping 智能化改造 open', async () => {
+  it('gives platform admin all role entries including 个人空间 while collapsing non-active groups by default', async () => {
     const { wrapper } = await setup('/dashboard')
     const groupLabels = wrapper.findAll<HTMLButtonElement>('.menu-group-label')
     const findGroup = (label: string) => groupLabels.find(item => item.text().trim() === label)!
@@ -67,10 +69,11 @@ describe('AppSidebar menu groups collapse behavior', () => {
     expect(transformation.attributes('aria-expanded')).toBe('true')
     expect(transformation.find('.menu-group-arrow').exists()).toBe(false)
     expect(wrapper.find('[data-sidebar-index="/dashboard"]').exists()).toBe(true)
+    expect(wrapper.find('[data-sidebar-index="/me/ai-connections"]').exists()).toBe(true)
     expect(wrapper.find('[data-sidebar-index="/getting-started"]').exists()).toBe(true)
     expect(wrapper.find('[data-sidebar-index="/registry/projects"]').exists()).toBe(true)
 
-    for (const label of ['AI 资产', '运行与治理', '平台资源']) {
+    for (const label of ['AI 资产', '运行与治理', '平台资源', '个人空间']) {
       const button = findGroup(label)
       expect(button, `group ${label} should exist`).toBeDefined()
       expect(button.attributes('aria-expanded')).toBe('false')
@@ -82,6 +85,16 @@ describe('AppSidebar menu groups collapse behavior', () => {
     expect(wrapper.find('[data-sidebar-index="/workflows"]').exists()).toBe(false)
     expect(wrapper.find('[data-sidebar-index="/agent"]').exists()).toBe(false)
     expect(wrapper.find('[data-sidebar-index="/automations"]').exists()).toBe(false)
+    expect(wrapper.find('[data-sidebar-index="/me/documents"]').exists()).toBe(false)
+
+    // 展开「个人空间」后，平台管理员可直接进入「我的首页」「文档工作台」「待办与审核」「我的记忆」
+    await findGroup('个人空间').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-sidebar-index="/me"]').exists()).toBe(true)
+    expect(wrapper.find('[data-sidebar-index="/me/documents"]').exists()).toBe(true)
+    expect(wrapper.find('[data-sidebar-index="/me/ai-approvals"]').exists()).toBe(true)
+    expect(wrapper.find('[data-sidebar-index="/me/ai-approvals"] [aria-label="1 条待审批"]').exists()).toBe(true)
+    expect(wrapper.find('[data-sidebar-index="/me/memories"]').exists()).toBe(true)
   })
 
   it('toggles group collapse state when clicking the group header button', async () => {
@@ -105,7 +118,7 @@ describe('AppSidebar menu groups collapse behavior', () => {
     expect(wrapper.find('[data-sidebar-index="/business-capabilities"]').exists()).toBe(false)
   })
 
-  it('automatically keeps active group expanded when visiting a sub-route directly', async () => {
+  it('automatically keeps only the active group expanded when visiting a sub-route directly', async () => {
     // 直接进入属于「AI 资产」分组的 /workflows 页面
     const { wrapper } = await setup('/workflows')
     const findGroup = (label: string) => wrapper.findAll<HTMLButtonElement>('.menu-group-label')
@@ -115,9 +128,71 @@ describe('AppSidebar menu groups collapse behavior', () => {
     expect(findGroup('AI 资产').attributes('aria-expanded')).toBe('true')
     expect(wrapper.find('[data-sidebar-index="/workflows"]').exists()).toBe(true)
 
-    // 其他默认折叠组依然折叠
+    // 其他所有分组默认折叠（含「智能化改造」和「个人空间」）
+    expect(findGroup('智能化改造').attributes('aria-expanded')).toBe('false')
     expect(findGroup('运行与治理').attributes('aria-expanded')).toBe('false')
     expect(findGroup('平台资源').attributes('aria-expanded')).toBe('false')
+    expect(findGroup('个人空间').attributes('aria-expanded')).toBe('false')
+  })
+
+  it('collapses all top-level groups by default for developer and manager roles on dashboard while keeping top entries visible', async () => {
+    session(['DEVELOPER'], [
+      'platform:read', 'agent:read', 'workflow:read', 'skill:read', 'knowledge:read',
+      'mcp-hub:read', 'a2a-hub:read', 'model:read',
+    ])
+    const dev = await setup('/dashboard')
+    expect(dev.wrapper.find('[data-sidebar-index="/dashboard"]').exists()).toBe(true)
+    expect(dev.wrapper.find('[data-sidebar-index="/me/ai-connections"]').exists()).toBe(true)
+    for (const label of ['接入与能力', '智能体开发', '开放与互联', '平台资源']) {
+      const button = dev.wrapper.findAll<HTMLButtonElement>('.menu-group-label').find(item => item.text().trim() === label)!
+      expect(button, `developer group ${label} should exist`).toBeDefined()
+      expect(button.attributes('aria-expanded')).toBe('false')
+    }
+    expect(dev.wrapper.find('[data-sidebar-index="/registry/projects"]').exists()).toBe(false)
+    expect(dev.wrapper.find('[data-sidebar-index="/agent"]').exists()).toBe(false)
+
+    const devAgent = await setup('/agent')
+    const devAgentGroups = (label: string) => devAgent.wrapper.findAll<HTMLButtonElement>('.menu-group-label').find(item => item.text().trim() === label)!
+    expect(devAgentGroups('智能体开发').attributes('aria-expanded')).toBe('true')
+    expect(devAgentGroups('接入与能力').attributes('aria-expanded')).toBe('false')
+    expect(devAgentGroups('开放与互联').attributes('aria-expanded')).toBe('false')
+    expect(devAgentGroups('平台资源').attributes('aria-expanded')).toBe('false')
+
+    session(['MANAGER'], [
+      'agent:read', 'workflow:read', 'skill:read', 'knowledge:read',
+      'mcp-hub:read', 'runops:read', 'automation:read', 'identity:business-user:read', 'tool-acl:read',
+    ])
+    const mgr = await setup('/dashboard')
+    expect(mgr.wrapper.find('[data-sidebar-index="/dashboard"]').exists()).toBe(true)
+    expect(mgr.wrapper.find('[data-sidebar-index="/me/ai-connections"]').exists()).toBe(true)
+    for (const label of ['使用与审批', '智能体', '员工与权限']) {
+      const button = mgr.wrapper.findAll<HTMLButtonElement>('.menu-group-label').find(item => item.text().trim() === label)!
+      expect(button, `manager group ${label} should exist`).toBeDefined()
+      expect(button.attributes('aria-expanded')).toBe('false')
+    }
+    expect(mgr.wrapper.find('[data-sidebar-index="/usage"]').exists()).toBe(false)
+    expect(mgr.wrapper.find('[data-sidebar-index="/agent"]').exists()).toBe(false)
+
+    const mgrUsage = await setup('/usage')
+    const mgrUsageGroups = (label: string) => mgrUsage.wrapper.findAll<HTMLButtonElement>('.menu-group-label').find(item => item.text().trim() === label)!
+    expect(mgrUsageGroups('使用与审批').attributes('aria-expanded')).toBe('true')
+    expect(mgrUsageGroups('智能体').attributes('aria-expanded')).toBe('false')
+    expect(mgrUsageGroups('员工与权限').attributes('aria-expanded')).toBe('false')
+  })
+
+  it('keeps personal workspace flat without collapsible group headers and collapses non-active groups for custom roles', async () => {
+    session([], [])
+    const my = await setup('/me')
+    expect(my.wrapper.findAll('.menu-group-label')).toHaveLength(0)
+    expect(my.wrapper.find('[data-sidebar-index="/me"]').exists()).toBe(true)
+    expect(my.wrapper.find('[data-sidebar-index="/me/documents"]').exists()).toBe(true)
+    expect(my.wrapper.find('[data-sidebar-index="/me/memories"]').exists()).toBe(true)
+
+    session(['CUSTOM'], ['knowledge:read'])
+    const custom = await setup('/dashboard')
+    const findGroup = (label: string) => custom.wrapper.findAll<HTMLButtonElement>('.menu-group-label').find(item => item.text().trim() === label)!
+    expect(findGroup('智能化改造').attributes('aria-expanded')).toBe('true')
+    expect(findGroup('AI 资产').attributes('aria-expanded')).toBe('false')
   })
 
   it('keeps the sidebar free of any project scope switcher across general and asset routes', async () => {

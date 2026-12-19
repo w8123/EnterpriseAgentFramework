@@ -169,14 +169,17 @@ public class CapabilityScanProjectCatalogController {
     private ScanProjectDTO toDto(ScanProjectEntity entity) {
         return toDto(
                 entity,
-                scanProjectCatalogService.hasActiveRegistryCredential(entity.getProjectCode()));
+                scanProjectCatalogService.hasActiveRegistryCredential(entity.getProjectCode()),
+                true);
     }
 
     private ScanProjectDTO toListDto(ScanProjectEntity entity) {
-        return toDto(entity, null);
+        return toDto(entity, null, false);
     }
 
-    private ScanProjectDTO toDto(ScanProjectEntity entity, Boolean registryCredentialConfigured) {
+    private ScanProjectDTO toDto(ScanProjectEntity entity,
+                                 Boolean registryCredentialConfigured,
+                                 boolean includeProjectBackground) {
         ScanSettings settings = ScanSettingsJson.parseOrDefault(entity.getScanSettings(), objectMapper);
         String lastScanned = entity.getLastScannedAt() == null
                 ? null
@@ -206,6 +209,7 @@ public class CapabilityScanProjectCatalogController {
                 entity.getAuthApiKeyValue(),
                 settings,
                 resolveProjectDescription(entity),
+                includeProjectBackground ? entity.getProjectBackground() : null,
                 null,
                 toolCount,
                 resolveRegistryStatusSummary(entity),
@@ -249,12 +253,20 @@ public class CapabilityScanProjectCatalogController {
             String contextPath,
             String specFile,
             String specContent,
-            String businessPageUrl
+            String businessPageUrl,
+            String projectBackground
     ) {
         ScanProjectUpsertRequest(String name, String projectCode, String projectKind, String environment, String owner,
                                  String visibility, String baseUrl, String contextPath, String specFile, String specContent) {
-            this(name, projectCode, projectKind, environment, owner, visibility, baseUrl, contextPath, specFile, specContent, null);
+            this(name, projectCode, projectKind, environment, owner, visibility, baseUrl, contextPath, specFile, specContent, null, null);
         }
+
+        ScanProjectUpsertRequest(String name, String projectCode, String projectKind, String environment, String owner,
+                                 String visibility, String baseUrl, String contextPath, String specFile, String specContent,
+                                 String businessPageUrl) {
+            this(name, projectCode, projectKind, environment, owner, visibility, baseUrl, contextPath, specFile, specContent, businessPageUrl, null);
+        }
+
         CapabilityScanProjectCatalogService.ScanProjectUpsertRequest toServiceRequest() {
             return new CapabilityScanProjectCatalogService.ScanProjectUpsertRequest(
                     name,
@@ -267,7 +279,8 @@ public class CapabilityScanProjectCatalogController {
                     contextPath,
                     specFile,
                     specContent,
-                    businessPageUrl
+                    businessPageUrl,
+                    projectBackground
             );
         }
     }
@@ -314,6 +327,7 @@ public class CapabilityScanProjectCatalogController {
             String authApiKeyValue,
             ScanSettings scanSettings,
             String description,
+            String projectBackground,
             String sdkVersion,
             int apiCount,
             String registryStatusSummary,

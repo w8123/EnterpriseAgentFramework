@@ -29,22 +29,15 @@ public class RuntimeAgentConfigController {
         return ResponseEntity.ok(configService.list(agentId));
     }
 
-    @PutMapping("/api/agents/{agentId}/config-versions/draft")
-    public ResponseEntity<Map<String, Object>> saveDraft(@PathVariable String agentId) {
-        return ResponseEntity.status(409).body(com.enterprise.ai.common.agent.AgentDraftProtocol.revisionRequired());
+    @GetMapping("/api/agents/{agentId}/config-versions/history")
+    public RuntimeAgentConfigService.VersionPage history(@PathVariable String agentId,
+            @org.springframework.web.bind.annotation.RequestParam int page,
+            @org.springframework.web.bind.annotation.RequestParam int size) {
+        return configService.history(agentId, page, size);
     }
 
-    @PostMapping("/api/agents/{agentId}/config-versions/{configVersionId}/publish")
-    public ResponseEntity<Map<String, Object>> publish(
-            @PathVariable String agentId,
-            @PathVariable Long configVersionId) {
-        return ResponseEntity.status(409).body(com.enterprise.ai.common.agent.AgentDraftProtocol.revisionRequired());
-    }
-
-    @PostMapping("/api/agents/{agentId}/config-versions/{configVersionId}/copy-to-draft")
-    public ResponseEntity<Map<String, Object>> copyToDraft(
-            @PathVariable String agentId,
-            @PathVariable Long configVersionId) {
-        return ResponseEntity.status(409).body(com.enterprise.ai.common.agent.AgentDraftProtocol.revisionRequired());
+    @GetMapping("/api/agents/{agentId}/config-versions/{versionId}")
+    public AgentConfigVersionView detail(@PathVariable String agentId, @PathVariable Long versionId) {
+        return configService.detail(agentId, versionId);
     }
 }

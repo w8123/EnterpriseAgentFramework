@@ -24,7 +24,7 @@ class RuntimeAgentDraftEditControllerTest {
         var service = mock(RuntimeAgentConfigService.class);
         var controller = new RuntimeAgentDraftEditController(service);
         var request = new MockHttpServletRequest();
-        var command = new AgentDraftEditCommand("agent-1", 7L, "orders", null, null);
+        var command = new AgentDraftEditCommand("agent-1", 7L, "orders", null, null, null);
         assertThrows(ResponseStatusException.class, () -> controller.context(request, command));
         request.setAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR, new VerifiedInternalServiceAuth(
                 InternalServiceAuthHeaders.CALLER_CONTROL, InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION,

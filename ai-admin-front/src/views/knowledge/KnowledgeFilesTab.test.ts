@@ -2,16 +2,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import KnowledgeFilesTab from './KnowledgeFilesTab.vue'
-import { getKbFiles } from '@/api/knowledge'
-import { commitDocumentImportJob, getDocumentImportJob } from '@/api/import'
+import { getFileChunks, getKbFiles } from '@/api/knowledge'
+import { commitDocumentImportJob, getDocumentImportJob, listDocumentImportJobs } from '@/api/import'
 import type { DocumentImportJob } from '@/types/import'
 
 const access = vi.hoisted(() => ({ write: true }))
 vi.mock('@/auth/usePlatformCan', () => ({ usePlatformCan: () => ({ can: () => access.write }) }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
-vi.mock('@/api/knowledge', () => ({ getKbFiles: vi.fn(), deleteFile: vi.fn(), reparseFile: vi.fn() }))
+vi.mock('@/api/knowledge', () => ({ getFileChunks: vi.fn(), getKbFiles: vi.fn(), deleteFile: vi.fn(), reparseFile: vi.fn() }))
 vi.mock('@/api/import', () => ({
-  getDocumentImportJob: vi.fn(), commitDocumentImportJob: vi.fn(), submitDocumentImportJob: vi.fn(),
+  listDocumentImportJobs: vi.fn(), getDocumentImportJob: vi.fn(), commitDocumentImportJob: vi.fn(), submitDocumentImportJob: vi.fn(),
   retryDocumentImportJob: vi.fn(), cancelDocumentImportJob: vi.fn(),
 }))
 
@@ -28,7 +28,7 @@ const completed: DocumentImportJob = { ...parsed, status: 'COMPLETED', stage: 'C
 function render() {
   return mount(KnowledgeFilesTab, {
     props: { kbCode: 'kb_test', kb: null },
-    global: { plugins: [ElementPlus], stubs: { LiquidGlassTable: { template: '<div><slot name="toolbar"/><slot/></div>' } } },
+    global: { plugins: [ElementPlus], stubs: { AppDrawer: { template: '<aside><slot /></aside>' }, LiquidGlassTable: { template: '<div><slot name="toolbar"/><slot/></div>' } } },
   })
 }
 function button(wrapper: ReturnType<typeof render>, label: string) {
@@ -62,6 +62,44 @@ describe('knowledge file import review', () => {
     expect(commitDocumentImportJob).toHaveBeenCalledWith('dij_review')
     expect(wrapper.emitted('changed')).toHaveLength(1)
     expect(wrapper.text()).toContain('入库完成')
+    wrapper.unmount()
+  })
+
+  it('requires explicit review of re-enabled content and invalidates approval on a concurrent edit', async () => {
+    window.sessionStorage.setItem('reachai:knowledge:file-job:kb_test', 'reparse:dij_review')
+    const existing = { id: 2, content: '旧版规定', enabled: false, vectorId: 'v1' }
+    vi.mocked(getDocumentImportJob).mockResolvedValue({ data: { ...parsed, replaceFileId: 'old', preview } } as never)
+    vi.mocked(getFileChunks).mockReset()
+      .mockResolvedValueOnce({ data: [existing] } as never)
+      .mockResolvedValueOnce({ data: [{ ...existing, enabled: true }] } as never)
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.text()).toContain('原有 1 段已停用')
+    expect(button(wrapper, '确认替换')!.attributes('disabled')).toBeDefined()
+    await wrapper.get('input[type="checkbox"]').setValue(true)
+    expect(button(wrapper, '确认替换')!.attributes('disabled')).toBeUndefined()
+    await button(wrapper, '确认替换')!.trigger('click')
+    await flushPromises()
+    expect(getFileChunks).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('原段落已发生变化')
+    expect(button(wrapper, '确认替换')!.attributes('disabled')).toBeDefined()
+    expect(commitDocumentImportJob).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('opens an owner task again without a browser cache or another upload', async () => {
+    window.sessionStorage.clear()
+    vi.mocked(listDocumentImportJobs).mockResolvedValueOnce({ data: [parsed, { ...parsed, jobId: 'else', knowledgeBaseCode: 'other', fileName: '其他库' }] } as never)
+    const wrapper = render()
+    await flushPromises()
+    await button(wrapper, '导入历史')!.trigger('click')
+    await flushPromises()
+    expect(listDocumentImportJobs).toHaveBeenCalledWith('kb_test')
+    expect(wrapper.text()).not.toContain('其他库')
+    await button(wrapper, '核对预览')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('演示库存低于 20 件时补货')
+    expect(commitDocumentImportJob).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

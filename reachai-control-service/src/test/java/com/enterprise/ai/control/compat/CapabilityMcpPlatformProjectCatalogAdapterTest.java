@@ -57,6 +57,32 @@ class CapabilityMcpPlatformProjectCatalogAdapterTest {
     }
 
     @Test
+    void resolvesOnlyASingleExactAuthorizedProjectBeforePagination() {
+        RestTemplate http = new RestTemplate();
+        var server = MockRestServiceServer.createServer(http);
+        var adapter = new CapabilityMcpPlatformProjectCatalogAdapter(
+                new CapabilityCompatibilityProxyController(http, "http://capability:18605"), new ObjectMapper());
+        var grants = new java.util.ArrayList<PlatformPermissionGrant>();
+        var rowsBeforeTarget = new StringBuilder();
+        for (int i = 100; i <= 200; i++) {
+            grants.add(new PlatformPermissionGrant("agent:read", "PROJECT", "visible" + i));
+            rowsBeforeTarget.append("{\"id\":").append(i).append(",\"projectCode\":\"visible").append(i).append("\"},");
+        }
+        grants.add(new PlatformPermissionGrant("agent:read", "PROJECT", "orders"));
+        var actor = actor(grants);
+        String entries = rowsBeforeTarget + "{\"id\":2,\"projectCode\":\"billing\"},{\"id\":7,\"projectCode\":\"orders\"}";
+        for (String rows : List.of(entries, entries, entries, entries + ",{\"id\":8,\"projectCode\":\"orders\"}")) {
+            server.expect(requestTo("http://capability:18605/api/scan-projects"))
+                    .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON).body("[" + rows + "]"));
+        }
+        assertEquals(7L, adapter.resolveProjectId(actor, "orders").orElseThrow());
+        assertTrue(adapter.resolveProjectId(actor, "billing").isEmpty());
+        assertTrue(adapter.resolveProjectId(actor, "ORDERS").isEmpty());
+        assertTrue(adapter.resolveProjectId(actor, "orders").isEmpty());
+        server.verify();
+    }
+
+    @Test
     void deniesBeforeContactingCapabilityAndDoesNotInferWorkspaceMembership() {
         RestTemplate http = new RestTemplate();
         MockRestServiceServer server = MockRestServiceServer.createServer(http);
@@ -66,6 +92,8 @@ class CapabilityMcpPlatformProjectCatalogAdapterTest {
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
                 () -> adapter.listProjects(noRead, 0, 50)).getStatusCode());
 
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+                () -> adapter.resolveProjectId(noRead, "orders")).getStatusCode());
         server.expect(requestTo("http://capability:18605/api/scan-projects"))
                 .andRespond(withStatus(HttpStatus.OK).contentType(MediaType.APPLICATION_JSON)
                         .body("[{\"id\":1,\"projectCode\":\"orders\"}]"));

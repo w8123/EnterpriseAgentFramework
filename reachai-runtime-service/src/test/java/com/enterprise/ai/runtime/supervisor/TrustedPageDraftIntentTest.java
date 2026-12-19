@@ -9,6 +9,23 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class TrustedPageDraftIntentTest {
     @Test
+    void onlyExplicitAndUnambiguousReviewedReadOptionsCanSupplyCodes() throws Exception {
+        var schema = new com.fasterxml.jackson.databind.ObjectMapper().readTree("""
+                {"properties":{"status":{"type":"integer","enum":[0,1],"x-enumLabels":["待支付","已支付"]}}}
+                """);
+        var labels = Map.of("status","订单状态");
+        String question = "帮我操作页面，查下待支付的订单";
+        assertTrue(TrustedPageDraftIntent.explicitPageRequest(question, "运营订单", "订单", false));
+        assertTrue(TrustedPageDraftIntent.readArgumentsMatch(question, Map.of("status",0), labels, schema));
+        assertFalse(TrustedPageDraftIntent.valuesAppearInMessage(question, Map.of("status",0), labels));
+        assertFalse(TrustedPageDraftIntent.readArgumentsMatch(question, Map.of("status",1), labels, schema));
+        assertFalse(TrustedPageDraftIntent.readArgumentsMatch(question, Map.of(), labels, schema));
+        for (String text: List.of("查订单","查非待支付的订单","查待支付或已支付订单","查订单，“待支付”")) {
+            assertFalse(TrustedPageDraftIntent.readArgumentsMatch(text,Map.of("status",0),labels,schema));
+        }
+    }
+
+    @Test
     void reportsOnlyLiteralUnmappedItemLabelsWithoutValues() {
         var pin = Map.<String, Object>of("declaration", Map.of("fieldLabels", Map.of("nickname", "昵称", "address", "地址")));
         var args = Map.<String, Object>of("nickname", "小蓝", "address", "示例路1号");

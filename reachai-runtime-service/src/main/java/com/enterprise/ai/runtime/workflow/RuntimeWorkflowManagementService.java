@@ -123,6 +123,10 @@ public class RuntimeWorkflowManagementService {
         return proposed ? validation.validateProposed(workflow, graph) : validation.validate(workflow);
     }
 
+    public List<RuntimeWorkflowVersionView> listReferencedGraphs() {
+        return versions.listReferencedGraphs().stream().map(RuntimeWorkflowVersionView::fromEntity).toList();
+    }
+
     public List<RuntimeWorkflowVersionView> listVersions(String workflowId) {
         return versions.listVersions(workflowId).stream().map(RuntimeWorkflowVersionView::fromEntity).toList();
     }

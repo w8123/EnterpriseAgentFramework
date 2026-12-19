@@ -15,6 +15,7 @@ public class FileInfoVO {
     private String fileType;
     private Long fileSize;
     private Integer chunkCount;
+    private Integer activeChunkCount;
     /** 状态: 0-解析中 1-完成 2-失败 */
     private Integer status;
     private String parseProvider;

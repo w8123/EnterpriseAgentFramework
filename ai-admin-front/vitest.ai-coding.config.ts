@@ -26,6 +26,7 @@ export default defineConfig({
       'src/views/registry/components/ProjectCodeAgentNotice.test.ts',
       'src/views/registry/components/SdkAgentReadinessPanel.test.ts',
       'src/views/registry/components/OnboardingModuleClosedLoopPanel.test.ts',
+      'src/views/registry/components/OnboardingPageReads.test.ts',
       'src/views/registry/components/ProjectResourceGrantsDrawer.test.ts',
       'src/views/registry/components/MethodRevisionCoverage.test.ts',
       'src/views/registry/PageAssistantWizard.test.ts',

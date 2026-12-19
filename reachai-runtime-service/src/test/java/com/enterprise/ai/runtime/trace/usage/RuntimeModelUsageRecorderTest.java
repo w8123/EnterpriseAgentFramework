@@ -54,8 +54,17 @@ class RuntimeModelUsageRecorderTest {
 
     @Test
     void usageClampsDaysAndTrimsProject() {
-        when(mapper.selectUsage(any(LocalDateTime.class), eq("yudao-erp"))).thenReturn(List.of(new RuntimeModelUsageRow()));
-        assertEquals(1, recorder.usage(" yudao-erp ", 500).size());
-        verify(mapper, never()).selectUsage(any(LocalDateTime.class), eq(" yudao-erp "));
+        when(mapper.selectUsage(any(LocalDateTime.class), any(LocalDateTime.class), eq("yudao-erp"))).thenReturn(List.of(new RuntimeModelUsageRow()));
+        assertEquals(1, recorder.usage(" yudao-erp ", 500, null).size());
+        verify(mapper, never()).selectUsage(any(LocalDateTime.class), any(LocalDateTime.class), eq(" yudao-erp "));
     }
+
+    @Test
+    void preservesExtraRowForAuditTruncationDetection() {
+        var localMapper = org.mockito.Mockito.mock(RuntimeModelUsageMapper.class);
+        new RuntimeModelUsageRecorder(localMapper).auditRuns("erp", 30, 50001, null);
+        org.mockito.Mockito.verify(localMapper).selectAuditRuns(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.eq("erp"), org.mockito.ArgumentMatchers.eq(50001));
+    }
+
 }

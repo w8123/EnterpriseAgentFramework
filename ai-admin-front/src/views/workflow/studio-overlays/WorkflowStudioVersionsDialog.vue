@@ -92,7 +92,7 @@
 
             <div class="banner-action">
               <el-button
-                v-if="canPublish && selectedVersion.status !== 'ACTIVE'"
+                v-if="canRollback && selectedVersion.status !== 'ACTIVE'"
                 type="primary"
                 size="small"
                 plain
@@ -279,6 +279,7 @@ import {
 import { getWorkflow, listWorkflowVersions, rollbackWorkflowVersion } from '@/api/workflow'
 import {
   listWorkflowAgentReferences,
+  getAgentWorkflowFreshness,
   publishLatestAgentWorkflowVersions,
   agentWorkflowFreshnessFailure,
 } from '@/api/agentWorkflowFreshness'
@@ -287,8 +288,9 @@ import type { WorkflowAgentReference, WorkflowAgentReferences } from '@/types/ag
 import {
   hasPlatformResourcePermission,
   PLATFORM_PERMISSION_AGENT_PUBLISH,
-  PLATFORM_PERMISSION_WORKFLOW_PUBLISH,
+  PLATFORM_PERMISSION_WORKFLOW_ROLLBACK,
 } from '@/auth/platformAccess'
+import { confirmWorkflowUpdate } from '@/views/agent/edit/agentPublication'
 import { platformSessionUser } from '@/auth/platformSession'
 import { diffWorkflowGraphSpecs, formatDiffNodeType } from '@/utils/workflowGraphDiff'
 
@@ -372,9 +374,9 @@ const versionDiff = computed(() => {
   return diffWorkflowGraphSpecs(baseline.specJson, targetJson)
 })
 
-const canPublish = computed(() => hasPlatformResourcePermission(
+const canRollback = computed(() => hasPlatformResourcePermission(
   platformSessionUser.value?.permissionGrants,
-  PLATFORM_PERMISSION_WORKFLOW_PUBLISH,
+  PLATFORM_PERMISSION_WORKFLOW_ROLLBACK,
   'PROJECT',
   null,
   props.projectCode,
@@ -460,7 +462,7 @@ function formatFullDate(dateStr?: string | null) {
 }
 
 async function handleRollback(ver: WorkflowVersion) {
-  if (!canPublish.value || rollingBackId.value !== null) return
+  if (!canRollback.value || rollingBackId.value !== null) return
   try {
     await ElMessageBox.confirm(
       `将活动版本切换到 ${ver.version}，当前工作区草稿会保留。确认回滚该版本？`,
@@ -507,16 +509,15 @@ async function handleUpdateAgent(agent: WorkflowAgentReference) {
   if (!agent.activeConfigVersionId || updatingAgentId.value !== null) return
   updatingAgentId.value = agent.agentId
   try {
-    await publishLatestAgentWorkflowVersions(
-      agent.agentId,
-      agent.activeConfigVersionId,
-      platformSessionUser.value?.displayName || (platformSessionUser.value?.userId ? String(platformSessionUser.value.userId) : 'admin-ui'),
-    )
+    const { data: freshness } = await getAgentWorkflowFreshness(agent.agentId)
+    if (freshness.activeConfigVersionId !== agent.activeConfigVersionId) throw new Error('线上配置已变化，请刷新后重新核对')
+    const pins = await confirmWorkflowUpdate(freshness)
+    await publishLatestAgentWorkflowVersions(agent.agentId, agent.activeConfigVersionId, pins)
     ElMessage.success(`Agent「${agent.agentName || agent.keySlug}」已更新并发布至最新 Workflow`)
     const { data } = await listWorkflowAgentReferences(props.workflowId)
     agentReferences.value = data
   } catch (error) {
-    ElMessage.error(agentWorkflowFreshnessFailure(error))
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(agentWorkflowFreshnessFailure(error))
   } finally {
     updatingAgentId.value = null
   }

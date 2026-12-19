@@ -58,7 +58,7 @@ public class RuntimeAgentIdentityReader implements RuntimeAgentIdentityQuery {
         return new RuntimeAgentView(
                 e.getId(), e.getProjectId(), e.getProjectCode(), e.getKeySlug(), e.getName(), e.getDescription(),
                 e.getVisibility(), e.getAllowedRolesJson(), e.getEnabled(),
-                e.getActiveConfigVersionId(), e.getActiveConfigVersionId(), null, "ACTIVE", "SUPERVISOR",
+                e.getActiveConfigVersionId(), e.getActiveConfigVersionId(), null, "ACTIVE", RuntimeAgentConfigSnapshot.ENGINE,
                 0, e.getCreatedAt(), e.getUpdatedAt(), null,
                 e.getDefinitionAuthority(), e.getSourceCode(), e.getSourceRevision(), e.getSourceDigest());
     }

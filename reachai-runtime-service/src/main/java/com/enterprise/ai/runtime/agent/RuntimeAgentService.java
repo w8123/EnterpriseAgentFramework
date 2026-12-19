@@ -226,7 +226,7 @@ public class RuntimeAgentService {
                 config == null ? null : config.getId(),
                 config == null ? null : config.getVersionNo(),
                 config == null ? "NONE" : config.getStatus(),
-                config == null ? null : config.getRuntimeType(),
+                config == null ? null : RuntimeAgentConfigSnapshot.ENGINE,
                 workflowToolCount,
                 entity.getCreatedAt(),
                 entity.getUpdatedAt(),

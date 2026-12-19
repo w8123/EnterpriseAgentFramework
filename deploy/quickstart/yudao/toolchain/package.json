@@ -1,0 +1,7 @@
+{
+  "name": "reachai-toolchain",
+  "private": true,
+  "dependencies": {
+    "pnpm": "10.34.10"
+  }
+}

@@ -118,6 +118,13 @@ public class PlatformAiApprovalService {
         return view(entity, now, null);
     }
 
+    public long pendingCount(PlatformAuthenticatedSession actor) {
+        return approvals.selectCount(new LambdaQueryWrapper<PlatformAiApprovalEntity>()
+                .eq(PlatformAiApprovalEntity::getOwnerUserId, requireOwner(actor))
+                .eq(PlatformAiApprovalEntity::getStatus, "PENDING")
+                .gt(PlatformAiApprovalEntity::getExpiresAt, LocalDateTime.now()));
+    }
+
     public List<ApprovalView> list(PlatformAuthenticatedSession actor) {
         Long owner = requireOwner(actor);
         LocalDateTime now = LocalDateTime.now();

@@ -4,6 +4,12 @@ Use Page Actions when the current browser page can expose its existing state and
 operations directly. Do not create a backend API Tool merely to read data that
 is already present on the page.
 
+## Selected modules and reviewed reads
+
+Bind the real host components with createEafPageBridge and bridge.registerAction. Reuse host queries, wait for their results and update visible controls. Declare each selected action in the checkpoint with its business targetAlias, title, risk and confirmation policy. Provide a versioned metadata.implementationRef, scoped permissions and scalar field titles. For reads use a one-to-one mapping such as {"type":"integer","title":"订单状态","enum":[0,1],"x-enumLabels":["待支付","已支付"]}. Only explicitly stated, unambiguous reviewed options can stand in for raw codes. Keep codes in the callback. Do not use this mapping for drafts or writes.
+
+Register the versioned SDK declarations from authorized host pages. The platform MCP can read reachai_page_action_effect_review_get. A publisher must check the implementation, effects and role scope and approve reads from the project workbench. Do not grant permission from a browser report. Preserve revocations and existing drafts. Keep dynamic routes in a dedicated Workflow or read a static page with a user-selected record. For legacy copilots merge businessDiscovery.pages and actions into existing settings and use normal approval and publication. Never mark a backend response as a completed UI operation.
+
 ## Browser bridge
 
 The business frontend exposes one global bridge:

@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.mcp.api.internal;
 
+import com.enterprise.ai.common.agent.AgentCapabilityScope;
 import com.enterprise.ai.control.internalauth.ControlInternalServiceAuthVerifier;
 import com.enterprise.ai.control.mcp.application.employee.AssistantCapabilityService;
 import com.enterprise.ai.control.mcp.application.employee.AssistantCapabilityService.CallResult;
@@ -30,36 +31,37 @@ public class AssistantCapabilityInternalController {
     private final ControlInternalServiceAuthVerifier authVerifier;
     private final ObjectMapper objectMapper;
 
-    @PostMapping("/search")
+    @PostMapping({"/search", "/scoped-search"})
     public SearchResult search(HttpServletRequest request, @RequestBody byte[] exactBody) {
         authVerifier.requireRuntime(request, exactBody);
         SearchRequest body = read(exactBody, SearchRequest.class);
-        return capabilities.search(caller(body.tenantId(), body.projectCode(), body.externalUserId(), body.readOnly()),
-                body.query(), body.limit(), body.options());
+        return capabilities.search(caller(body.tenantId(), body.projectCode(), body.externalUserId(), body.readOnly(), body.scope(), null),
+                body.query(), body.limit(), body.options(), body.catalog());
     }
 
     /** Every read-only capability the account may call: what automatic evaluation writes its questions from. */
-    @PostMapping("/read-catalog")
+    @PostMapping({"/read-catalog", "/scoped-read-catalog"})
     public SearchResult readCatalog(HttpServletRequest request, @RequestBody byte[] exactBody) {
         authVerifier.requireRuntime(request, exactBody);
         SearchRequest body = read(exactBody, SearchRequest.class);
-        return capabilities.readCatalog(caller(body.tenantId(), body.projectCode(), body.externalUserId(), true),
+        return capabilities.readCatalog(caller(body.tenantId(), body.projectCode(), body.externalUserId(), true, body.scope(), null),
                 body.limit());
     }
 
-    @PostMapping("/call")
+    @PostMapping({"/call", "/scoped-call"})
     public CallResult call(HttpServletRequest request, @RequestBody byte[] exactBody) {
         authVerifier.requireRuntime(request, exactBody);
         CallRequest body = read(exactBody, CallRequest.class);
-        return capabilities.call(caller(body.tenantId(), body.projectCode(), body.externalUserId(), body.readOnly()),
+        return capabilities.call(caller(body.tenantId(), body.projectCode(), body.externalUserId(), body.readOnly(), body.scope(), body.revision()),
                 body.toolName(), body.arguments());
     }
 
-    private static Caller caller(String tenantId, String projectCode, String externalUserId, Boolean readOnly) {
+    private static Caller caller(String tenantId, String projectCode, String externalUserId, Boolean readOnly,
+                                 AgentCapabilityScope scope, String revision) {
         if (projectCode == null || projectCode.isBlank() || externalUserId == null || externalUserId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "projectCode and externalUserId are required");
         }
-        return new Caller(tenantId, projectCode.trim(), externalUserId.trim(), Boolean.TRUE.equals(readOnly));
+        return new Caller(tenantId, projectCode.trim(), externalUserId.trim(), Boolean.TRUE.equals(readOnly), scope, revision);
     }
 
     private <T> T read(byte[] exactBody, Class<T> type) {
@@ -76,13 +78,14 @@ public class AssistantCapabilityInternalController {
 
     /** {@code readOnly=true}: automatic evaluation, which may only see and run READ capabilities. */
     public record SearchRequest(String tenantId, String projectCode, String externalUserId, String query, Integer limit,
-                                Boolean readOnly, com.enterprise.ai.control.mcp.application.employee.BusinessHybridSearch.Options options) {
+                                Boolean readOnly, com.enterprise.ai.control.mcp.application.employee.BusinessHybridSearch.Options options,
+                                AgentCapabilityScope scope, boolean catalog) {
         public SearchRequest(String tenantId, String projectCode, String externalUserId, String query, Integer limit, Boolean readOnly) {
-            this(tenantId, projectCode, externalUserId, query, limit, readOnly, null);
+            this(tenantId, projectCode, externalUserId, query, limit, readOnly, null, null, false);
         }
     }
 
     public record CallRequest(String tenantId, String projectCode, String externalUserId, String toolName,
-                              Map<String, Object> arguments, Boolean readOnly) {
+                              Map<String, Object> arguments, Boolean readOnly, AgentCapabilityScope scope, String revision) {
     }
 }

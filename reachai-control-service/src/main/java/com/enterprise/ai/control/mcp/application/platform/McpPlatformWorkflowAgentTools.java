@@ -28,6 +28,32 @@ import static com.enterprise.ai.control.mcp.application.platform.McpPlatformTool
 /** Workflow authoring, trials, releases, credentials, debug sessions, and Agent lifecycle/draft/publish Platform MCP tools. */
 final class McpPlatformWorkflowAgentTools {
 
+    // Keep discovery and the permitted field set together. Runtime applies the typed draft request.
+    private static final Map<String, Object> AGENT_DRAFT_FIELDS = agentDraftFields();
+
+    private static Map<String, Object> agentDraftFields() {
+        Map<String, Object> fields = new LinkedHashMap<>();
+        for (String name : List.of("systemPrompt", "modelInstanceId", "policyProfile", "toolCatalogMode", "configJson")) {
+            fields.put(name, Map.of("type", "string"));
+        }
+        for (String name : List.of("maxPlanSteps", "maxWorkflowCalls", "maxReplans", "totalTimeoutMs", "workflowTimeoutMs", "pageBridgeTimeoutMs")) {
+            fields.put(name, Map.of("type", "integer", "minimum", name.equals("maxReplans") ? 0 : 1));
+        }
+        fields.put("parallelReadOnly", Map.of("type", "boolean"));
+        for (String name : List.of("tools", "skills", "remoteAgents")) {
+            fields.put(name, Map.of("type", "array", "items", Map.of("type", "object")));
+        }
+        fields.put("memory", Map.of("type", "object", "properties", Map.of(
+                "sessionMemoryEnabled", Map.of("type", "boolean"), "sessionMemoryWindow", Map.of("type", "integer"),
+                "personalMemoryRead", Map.of("type", "boolean"), "personalMemoryWrite", Map.of("type", "string"))));
+        return java.util.Collections.unmodifiableMap(fields);
+    }
+
+    private static Map<String, Object> creationSlug() {
+        return Map.of("type", "string", "description", "全局唯一标识，2–128 位，首位须为字母或数字",
+                "pattern", "^[A-Za-z0-9][A-Za-z0-9_-]{1,127}$");
+    }
+
     static final List<Tool> TOOLS = List.of(
             new Tool("reachai_workflow_runtime_validate", "按运行时规则校验一个 Workflow 定义（可传未保存的 GraphSpec），只校验不保存。",
                     PlatformPermissions.WORKFLOW_READ, Map.of("workflowId", text("Workflow 标识"), "graphSpecJson", text("要校验的 GraphSpec JSON，不填用已保存的"),
@@ -39,16 +65,16 @@ final class McpPlatformWorkflowAgentTools {
                     "type", Map.of("type", "string", "enum", List.of("BEARER", "BASIC", "API_KEY_HEADER", "API_KEY_QUERY", "CUSTOM_HEADERS"), "description", "类型"),
                     "scope", Map.of("type", "string", "enum", List.of("PROJECT", "GLOBAL"), "description", "范围，默认 PROJECT"),
                     "projectId", integer("项目编号"), "projectCode", text("项目编码"), "credentialRef", text("引用标识，不填自动生成"),
-                    "secret", Map.of("type", "object", "description", "密钥内容，按类型：BEARER 用 token，BASIC 用 username/password，API_KEY_HEADER/API_KEY_QUERY 用 name/value，CUSTOM_HEADERS 用 headers")), List.of("name", "type", "secret"), false),
+                    "secret", McpPlatformInputSchemas.credential()), List.of("name", "type", "secret"), false),
             new Tool("reachai_workflow_credential_request_change", "申请本人审核一次凭据修改：UPDATE 修改名称、类型、范围或项目并可更换密钥（未传的沿用当前值，换类型必须同时给新密钥），DISABLE 停用凭据（引用它的调用会失败）。审核单只保存密钥指纹，执行时须再次提供同一密钥。",
                     PlatformPermissions.WORKFLOW_CREDENTIAL_MANAGE, Map.of("operation", Map.of("type", "string", "enum", List.of("UPDATE", "DISABLE"), "description", "操作"),
                     "credentialId", integer("凭据编号"), "projectId", integer("项目凭据所属项目编号；全局凭据不填"), "projectCode", text("项目凭据所属项目编码；全局凭据不填"),
                     "fields", Map.of("type", "object", "additionalProperties", false, "description", "UPDATE 时要改的字段",
                             "properties", Map.of("name", text("名称"), "type", text("类型"), "scope", text("PROJECT 或 GLOBAL"), "projectId", integer("项目编号"), "projectCode", text("项目编码"))),
-                    "secret", Map.of("type", "object", "description", "密钥内容，按类型：BEARER 用 token，BASIC 用 username/password，API_KEY_HEADER/API_KEY_QUERY 用 name/value，CUSTOM_HEADERS 用 headers"), "invocationId", text("本次申请的小写 UUID")),
+                    "secret", McpPlatformInputSchemas.credential(), "invocationId", text("本次申请的小写 UUID")),
                     List.of("operation", "credentialId", "invocationId"), false),
             new Tool("reachai_workflow_credential_execute_approved_change", "执行本人已批准的一次凭据修改；更换密钥时须提供与审核时相同的密钥，凭据已变化时拒绝。结果未知时查询原审批并重新读取，不新建申请重试。",
-                    PlatformPermissions.WORKFLOW_CREDENTIAL_MANAGE, Map.of("approvalId", text("已批准的审批标识"), "secret", Map.of("type", "object", "description", "密钥内容，按类型：BEARER 用 token，BASIC 用 username/password，API_KEY_HEADER/API_KEY_QUERY 用 name/value，CUSTOM_HEADERS 用 headers")), List.of("approvalId"), false),
+                    PlatformPermissions.WORKFLOW_CREDENTIAL_MANAGE, Map.of("approvalId", text("已批准的审批标识"), "secret", McpPlatformInputSchemas.credential()), List.of("approvalId"), false),
             new Tool("reachai_workflow_debug_session_get", "读取一个 Studio 调试会话的状态、步骤和待处理交互；传会话标识或创建键其一。",
                     PlatformPermissions.WORKFLOW_DEBUG, Map.of("sessionId", text("调试会话标识"), "creationKey", text("创建键")), List.of()),
             new Tool("reachai_workflow_debug_session_cancel", "取消一个进行中的 Studio 调试会话。",
@@ -89,7 +115,7 @@ final class McpPlatformWorkflowAgentTools {
             new Tool("reachai_workflow_trial_read_only", "真实试运行已保存的 Workflow 草稿，只允许服务端确认的只读节点。先读取工作副本并使用其 revision；同一连接的 trialId 最多派发一次，结果未知时查询试运行状态。使用项目测试身份，不冒充业务用户。",
                     PlatformPermissions.WORKFLOW_DEBUG, Map.of("workflowId", text("Workflow 标识"),
                     "trialId", text("本次试运行的唯一小写 UUID"), "expectedRevision", text("已保存工作副本的 revision"),
-                    "inputParams", Map.of("type", "object", "description", "按 Workflow 输入契约提供参数，支持对象和数组"),
+                    "inputParams", McpPlatformInputSchemas.dynamic("依照目标 Workflow 的输入契约填入，不要猜字段名"),
                     "message", Map.of("type", "string", "maxLength", 4000, "description", "可选的用户输入")),
                     List.of("workflowId", "trialId", "expectedRevision", "inputParams"), false),
             new Tool("reachai_workflow_trial_status", "按原 trialId 查询本连接试运行的状态；未查到记录不证明原请求不会继续派发。",
@@ -140,7 +166,8 @@ final class McpPlatformWorkflowAgentTools {
                     PlatformPermissions.AGENT_READ, Map.of("agentId", text("Agent 标识")), List.of("agentId")),
             new Tool("reachai_agent_save_draft", "按读取到的 revision 保存 Agent 草稿变更，不发布；并发修改会拒绝保存，请重新读取后合并。",
                     PlatformPermissions.AGENT_WRITE, Map.of("agentId", text("Agent 标识"), "baseRevision", text("读取草稿上下文得到的修订"),
-                    "changes", Map.of("type", "object", "description", "按 Agent 草稿字段提供变更，未提供的字段保持不变")),
+                    "changes", Map.of("type", "object", "properties", AGENT_DRAFT_FIELDS, "minProperties", 1, "additionalProperties", false,
+                            "description", "只传要修改的字段。tools、skills、remoteAgents 分别整组替换，空数组会清空该组。")),
                     List.of("agentId", "baseRevision", "changes"), false),
             new Tool("reachai_agent_copy_version_to_draft", "把指定配置版本复制为草稿，会替换现有草稿；只在用户要求时执行，不发布，并发修改会拒绝。",
                     PlatformPermissions.AGENT_WRITE, Map.of("agentId", text("Agent 标识"),
@@ -153,10 +180,10 @@ final class McpPlatformWorkflowAgentTools {
                     List.of("agentId", "configVersionId", "baseRevision", "invocationId"), false),
             new Tool("reachai_agent_execute_approved_publish", "执行本人已批准的一次 Agent 发布。只消费原连接的审批；配置、项目、线上配置或 Workflow 版本变化时拒绝。结果未知时查询原审批和 Agent 配置版本，不新建申请盲目重试。",
                     PlatformPermissions.AGENT_PUBLISH, Map.of("approvalId", text("已批准的发布审批标识")), List.of("approvalId"), false),
-            new Tool("reachai_agent_create", "在 ReachAI 平台创建 Agent 身份，不创建或发布配置。新对话中若用户未明确提到 ReachAI，调用前先确认是否要在 ReachAI 平台创建。agentId 使用 32 位小写十六进制 UUID；响应未知时先按 agentId 查询，勿重复创建。",
-                    PlatformPermissions.AGENT_WRITE, Map.of("agentId", text("32 位小写十六进制 UUID"),
-                    "name", text("Agent 名称"), "keySlug", text("全局唯一标识"),
-                    "projectId", integer("项目编号，与 projectCode 同时提供"), "projectCode", text("项目编码"),
+            new Tool("reachai_agent_create", "在 ReachAI 平台创建 Agent 身份，不创建或发布配置。新对话中若用户未明确提到 ReachAI，调用前先确认是否要在 ReachAI 平台创建。可只传 projectCode 确定所属项目。agentId 使用 32 位小写十六进制 UUID；响应未知时先按 agentId 查询，勿重复创建。",
+                    PlatformPermissions.AGENT_WRITE, Map.of("agentId", Map.of("type", "string", "pattern", "^[a-f0-9]{32}$"),
+                    "name", Map.of("type", "string", "maxLength", 128, "description", "Agent 名称"), "keySlug", creationSlug(),
+                    "projectId", integer("可省略。若提供，须与 projectCode 一致"), "projectCode", text("项目编码，平台可从当前账号的可见项目补齐 projectId"),
                     "description", text("用途说明"), "visibility", Map.of("type", "string", "enum", List.of("PROJECT", "PRIVATE", "PUBLIC")),
                     "allowedRoles", Map.of("type", "array", "items", Map.of("type", "string"), "maxItems", 100),
                     "enabled", Map.of("type", "boolean")), List.of("agentId", "name", "keySlug"), false),
@@ -164,11 +191,11 @@ final class McpPlatformWorkflowAgentTools {
                     PlatformPermissions.WORKFLOW_READ, patchProperties(), List.of("workflowId", "baseRevision", "operations")),
             new Tool("reachai_workflow_save_patch", "保存结构化 Workflow 草稿变更，不发布；必须使用刚读取的 revision。请检查返回的 saved 与 validation；冲突时重新读取。",
                     PlatformPermissions.WORKFLOW_WRITE, patchProperties(), List.of("workflowId", "baseRevision", "operations"), false),
-            new Tool("reachai_workflow_create_draft", "在 ReachAI 平台创建空 Workflow 草稿，不发布。新对话中若用户只说建 Workflow 而未明确提到 ReachAI，调用前先确认是否要在 ReachAI 平台创建。项目编号与项目编码须同时提供；仅全局权限可创建平台级草稿。超时后先按 keySlug 查询，不要盲目重试。",
+            new Tool("reachai_workflow_create_draft", "在 ReachAI 平台创建空 Workflow 草稿，不发布。新对话中若用户只说建 Workflow 而未明确提到 ReachAI，调用前先确认是否要在 ReachAI 平台创建。项目草稿可只传 projectCode，平台按可见项目精确匹配。仅全局权限可创建平台级草稿。超时后先按 keySlug 查询，不要盲目重试。",
                     PlatformPermissions.WORKFLOW_WRITE, Map.of(
-                    "name", text("Workflow 名称"), "keySlug", text("全局唯一标识，2–128 位字母、数字、下划线或连字符"),
-                    "projectId", integer("项目编号，与 projectCode 同时提供"),
-                    "projectCode", text("项目编码，与 projectId 同时提供"),
+                    "name", text("Workflow 名称"), "keySlug", creationSlug(),
+                    "projectId", integer("可省略。若提供，须与 projectCode 一致"),
+                    "projectCode", text("项目编码，平台可从当前账号的可见项目补齐 projectId"),
                     "workflowKind", Map.of("type", "string", "enum", List.of("GENERAL", "PAGE_ASSISTANT")),
                     "description", text("用途说明")), List.of("name", "keySlug"), false),
             new Tool("reachai_workflow_external_api_get", "读取一个 Workflow 的对外 API 开关、鉴权模式、限流及密钥状态（只返回脱敏提示，不返回密钥原文）。",
@@ -178,8 +205,8 @@ final class McpPlatformWorkflowAgentTools {
             new Tool("reachai_agent_sdk_readiness", "读取一个代码定义（Java SDK）Agent 的就绪诊断：模型别名授权、引用的 Workflow 与业务方法契约状态。",
                     PlatformPermissions.AGENT_READ, Map.of("agentId", text("Agent 标识")), List.of("agentId")),
             new Tool("reachai_agent_sdk_registration_attempts", "查看业务系统通过 Java SDK 上报 Agent 但尚未就绪的登记尝试与诊断原因（例如模型别名未授权）。",
-                    PlatformPermissions.AGENT_READ, Map.of("projectId", integer("项目编号"), "projectCode", text("项目编码")),
-                    List.of("projectId", "projectCode")),
+                    PlatformPermissions.AGENT_READ, Map.of("projectId", integer("可省略，平台按可见项目编码补齐"), "projectCode", text("项目编码")),
+                    List.of("projectCode")),
             new Tool("reachai_agent_learned_flows", "查看指定 Agent 已发现或已启用的只读直达流程沉淀列表及命中频次。",
                     PlatformPermissions.AGENT_READ, Map.of("agentId", text("Agent 标识"), "days", integer("统计天数，1–90")), List.of("agentId")),
             new Tool("reachai_learned_flows_pending", "查看有权访问的项目下待确认的直达流程沉淀候选汇总。",
@@ -295,8 +322,10 @@ final class McpPlatformWorkflowAgentTools {
             case "reachai_workflow_external_api_get" -> ctx.reads.getWorkflowExternalApi(actor, requiredText(arguments, "workflowId"));
             case "reachai_workflow_external_api_keys_list" -> ctx.reads.listWorkflowExternalApiKeys(actor, requiredText(arguments, "workflowId"));
             case "reachai_agent_sdk_readiness" -> ctx.reads.getAgentSdkReadiness(actor, requiredText(arguments, "agentId"));
-            case "reachai_agent_sdk_registration_attempts" -> ctx.reads.listAgentSdkRegistrationAttempts(actor,
-                        positiveLong(arguments, "projectId"), projectCode(arguments));
+            case "reachai_agent_sdk_registration_attempts" -> {
+                String code = projectCode(arguments);
+                yield ctx.reads.listAgentSdkRegistrationAttempts(actor, projectIdForCode(ctx, actor, arguments, code), code);
+            }
             case "reachai_agent_learned_flows" -> ctx.reads.listAgentLearnedFlows(actor, requiredText(arguments, "agentId"),
                         arguments.containsKey("days") ? Math.max(1, boundedInt(arguments, "days", 30, 90)) : null);
             case "reachai_learned_flows_pending" -> ctx.reads.listPendingLearnedFlows(actor, optionalText(arguments, "projectCode"),
@@ -311,7 +340,7 @@ final class McpPlatformWorkflowAgentTools {
             case "reachai_agent_execute_approved_lifecycle_change" -> ctx.agentLifecycle.execute(identity, requiredText(arguments, "approvalId"));
             case "reachai_agent_config_versions" -> ctx.reads.listAgentConfigVersions(actor, requiredText(arguments, "agentId"));
             case "reachai_agent_workflow_freshness" -> ctx.reads.getAgentWorkflowFreshness(actor, requiredText(arguments, "agentId"));
-            case "reachai_agent_create" -> ctx.agentAuthoring.create(actor, createAgentBody(ctx.objectMapper, arguments));
+            case "reachai_agent_create" -> ctx.agentAuthoring.create(actor, createAgentBody(ctx.objectMapper, withProjectId(ctx, actor, arguments)));
             case "reachai_agent_draft_context" -> ctx.agentAuthoring.readDraft(actor, requiredText(arguments, "agentId"));
             case "reachai_agent_request_publish" -> ctx.agentReleases.request(identity, requiredText(arguments, "agentId"),
                         requiredLong(arguments, "configVersionId"), agentDraftRevision(arguments), invocationId(arguments));
@@ -325,7 +354,7 @@ final class McpPlatformWorkflowAgentTools {
                     yield ctx.authoring.patch(actor, requiredText(arguments, "workflowId"), dryRun,
                             patchBody(arguments, dryRun));
                 }
-            case "reachai_workflow_create_draft" -> ctx.authoring.createDraft(actor, createDraftBody(arguments));
+            case "reachai_workflow_create_draft" -> ctx.authoring.createDraft(actor, createDraftBody(withProjectId(ctx, actor, arguments)));
             default -> throw new McpDomainException("MCP_TOOL_NOT_VISIBLE", "unknown platform tool");
         };
     }
@@ -335,10 +364,6 @@ final class McpPlatformWorkflowAgentTools {
             "SET_ENV", "SET_CONVERSATION_VARIABLES");
     private static final Set<String> PATCH_FIELDS = Set.of("op", "node", "nodeId", "patch", "edge", "edgeId",
             "entryNodeId", "exitNodeIds", "conversationVariables");
-    private static final Set<String> AGENT_DRAFT_FIELDS = Set.of("runtimeType", "systemPrompt", "modelInstanceId",
-            "maxPlanSteps", "maxWorkflowCalls", "maxReplans", "totalTimeoutMs", "workflowTimeoutMs", "pageBridgeTimeoutMs",
-            "parallelReadOnly", "policyProfile", "toolCatalogMode", "configJson", "tools", "skills", "remoteAgents", "memory");
-
     private static String publicationVersion(Map<String, Object> args) {
         String value = requiredText(args, "version");
         if (value.length() > 64) throw new McpDomainException("MCP_PARAMS_INVALID", "version is too long");
@@ -408,6 +433,21 @@ final class McpPlatformWorkflowAgentTools {
         String reason = optionalText(args, "reason");
         if (reason != null) body.put("reason", reason);
         return body;
+    }
+
+    private static Map<String, Object> withProjectId(McpPlatformProtocolService ctx,
+                                                      PlatformAuthenticatedSession actor,
+                                                      Map<String, Object> args) {
+        // Preserve explicit pairs (validated by the authoring service) and intentional platform scope.
+        // A failed lookup must never silently turn a project operation into a platform-wide one.
+        if (!args.containsKey("projectId") && !args.containsKey("projectCode")) return args;
+        String code = requiredText(args, "projectCode");
+        if (code.length() > 96) throw new McpDomainException("MCP_PARAMS_INVALID", "projectCode is too long");
+        long id = projectIdForCode(ctx, actor, args, code);
+        if (args.containsKey("projectId")) return args;
+        Map<String, Object> resolved = new LinkedHashMap<>(args);
+        resolved.put("projectId", id);
+        return resolved;
     }
 
     private static Map<String, Object> createDraftBody(Map<String, Object> args) {
@@ -502,7 +542,7 @@ final class McpPlatformWorkflowAgentTools {
         }
         Map<String, Object> result = new LinkedHashMap<>();
         for (var entry : source.entrySet()) {
-            if (!(entry.getKey() instanceof String field) || !AGENT_DRAFT_FIELDS.contains(field)) {
+            if (!(entry.getKey() instanceof String field) || !AGENT_DRAFT_FIELDS.containsKey(field)) {
                 throw new McpDomainException("MCP_PARAMS_INVALID", "unsupported Agent draft field");
             }
             result.put(field, entry.getValue());

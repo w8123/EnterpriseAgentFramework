@@ -185,7 +185,6 @@ class RuntimeAgentExecutionContextResolverTest {
         config.setId(id);
         config.setAgentId(agentId);
         config.setStatus("ACTIVE");
-        config.setRuntimeType("AGENTSCOPE");
         return config;
     }
 }

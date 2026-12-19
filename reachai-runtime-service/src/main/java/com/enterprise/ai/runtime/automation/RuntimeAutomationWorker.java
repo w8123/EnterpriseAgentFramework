@@ -88,6 +88,7 @@ final class RuntimeAutomationWorker {
             initialDelayString = "${reachai.runtime.automation.worker-heartbeat-ms:30000}",
             fixedDelayString = "${reachai.runtime.automation.worker-heartbeat-ms:30000}")
     void renewActiveLeases() {
+        if (active.isEmpty()) return;
         LocalDateTime until = now().plusSeconds(Math.max(60, leaseSeconds));
         active.forEach((occurrenceId, lease) -> {
             int occurrenceRenewed = occurrenceMapper.renew(occurrenceId, lease.token(), until);
@@ -156,8 +157,9 @@ final class RuntimeAutomationWorker {
                 throw new NonRetryableExecutionException(
                         "AUTOMATION_DEFINITION_MISSING", "Automation or pinned version is missing");
             }
-            if ("SCHEDULE".equals(occurrence.getSourceType())
-                    && !scheduledOccurrenceMayExecute(automation, version)) {
+            if ("ARCHIVED".equals(automation.getStatus()) || "PAUSED".equals(automation.getStatus())
+                    || "DRAFT".equals(automation.getStatus())
+                    || ("SCHEDULE".equals(occurrence.getSourceType()) && !scheduledOccurrenceMayExecute(automation, version))) {
                 occurrenceMapper.release(occurrence.getId(), claimed.token(), "CANCELLED", now(),
                         "AUTOMATION_DEACTIVATED", "Automation was paused, archived, or updated before execution");
                 return;
@@ -201,7 +203,7 @@ final class RuntimeAutomationWorker {
                 } else {
                     persistence.fail(claimed.occurrence(), version, attempt, claimed.token(),
                             RuntimeAutomationTargetExecutor.ExecutionOutcome.failure(
-                                    attempt.getTraceId(), "AUTOMATION_WORKER_FAILED", safe(failure), true));
+                                    attempt.getTraceId(), "AUTOMATION_WORKER_FAILED", safe(failure), false));
                 }
             } catch (Exception persistenceFailure) {
                 log.error("Automation occurrence {} failure could not be persisted: {}",
@@ -233,7 +235,7 @@ final class RuntimeAutomationWorker {
     }
 
     private LocalDateTime now() {
-        return LocalDateTime.now(java.time.Clock.systemUTC());
+        return occurrenceMapper.databaseUtcNow();
     }
 
     private String safe(Throwable error) {

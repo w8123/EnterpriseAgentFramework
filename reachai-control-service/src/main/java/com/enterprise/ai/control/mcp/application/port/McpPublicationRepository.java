@@ -38,4 +38,11 @@ public interface McpPublicationRepository {
             items = items == null ? List.of() : List.copyOf(items);
         }
     }
+
+    default List<McpPublicationRevision> currentRevisions(List<Long> publicationIds) {
+        return publicationIds.stream().distinct().map(this::findById).flatMap(Optional::stream)
+                .filter(p -> p.currentRevisionId() != null)
+                .map(p -> findRevision(p.id(), p.currentRevisionId())).flatMap(Optional::stream).toList();
+    }
+
 }

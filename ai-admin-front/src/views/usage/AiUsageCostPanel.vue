@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Coin } from '@element-plus/icons-vue'
 import {
@@ -10,21 +10,29 @@ import {
   LiquidGlassTabs,
 } from '@/components/common/liquid-glass'
 import { getAiCostReport, getAiDecisionRoutes, type AiDecisionRouteRow } from '@/api/mcp'
-import type { AiCostLine, AiCostReport } from '@/types/mcp'
+import type { AiCostLine } from '@/types/mcp'
 import { costDimensions, formatCost, formatCount, formatTokens, type CostDimension } from './aiUsageView'
 import { useMobileShell } from '@/utils/mobileShell'
+import { usePlatformCan } from '@/auth/usePlatformCan'
+import { PLATFORM_PERMISSION_MODEL_MANAGE, PLATFORM_PERMISSION_MODEL_READ } from '@/auth/platformAccess'
+import { useUsageReport } from './useUsageReport'
 
-const props = defineProps<{ days: number; projectCode?: string }>()
+const props = defineProps<{ days: number; projectCode?: string; refreshVersion?: number; asOf?: number }>()
+const emit = defineEmits<{ systems: [codes: string[]] }>()
+const { can } = usePlatformCan()
+const { report, loading, loadError, load } = useUsageReport(props, (range, signal) =>
+  getAiCostReport({ ...range, asOf: props.asOf }, signal),
+)
+const { report: routes, loadError: routeError, load: reloadRoutes } = useUsageReport(props, (range, signal) =>
+  getAiDecisionRoutes({ ...range, asOf: props.asOf }, signal),
+)
+watch(report, (result) => {
+  if (result?.available && result.systemCodes) emit('systems', result.systemCodes)
+})
 
 const router = useRouter()
 const isMobile = useMobileShell()
-const loading = ref(false)
-const loadError = ref('')
-const report = ref<AiCostReport | null>(null)
 const dimension = ref<CostDimension>('people')
-let sequence = 0
-let controller: AbortController | undefined
-
 const rows = computed<AiCostLine[]>(() => {
   const value = report.value
   if (!value) return []
@@ -33,12 +41,17 @@ const rows = computed<AiCostLine[]>(() => {
 })
 const total = computed(() => report.value?.total)
 const currency = computed(() => report.value?.currency ?? 'CNY')
-const dimensionHint = computed(
-  () => costDimensions.find((option) => option.value === dimension.value)?.hint ?? '',
-)
+const dimensionHint = computed(() => costDimensions.find((option) => option.value === dimension.value)?.hint ?? '')
 const hasUsage = computed(() => Boolean(total.value?.calls))
 
-const routes = ref<AiDecisionRouteRow[]>([])
+function amountLabel(line?: AiCostLine) {
+  if (!line) return '—'
+  const parts = Object.entries(line.amounts || {}).map(([code, amount]) => formatCost(amount, code))
+  if (parts.length) return parts.join(' · ') + (line.partialCost ? '（部分）' : '')
+  if (currency.value === 'MIXED') return line.cost == null ? '未填价格' : '多币种，未折算'
+  return formatCost(line.cost, currency.value) + (line.partialCost && line.cost != null ? '（部分）' : '')
+}
+
 const routeLabels: Record<string, { label: string; hint: string }> = {
   REASONING: { label: '靠推理完成', hint: '模型自己查找并调用业务能力' },
   FLOW: { label: '走固定流程', hint: '命中已配置或沉淀的 Workflow' },
@@ -46,7 +59,7 @@ const routeLabels: Record<string, { label: string; hint: string }> = {
 }
 const routeRows = computed(() =>
   ['REASONING', 'FLOW', 'CHAT']
-    .map((key) => routes.value.find((row) => String(row.route).toUpperCase() === key))
+    .map((key) => routes.value?.find((row) => String(row.route).toUpperCase() === key))
     .filter((row): row is AiDecisionRouteRow => Boolean(row) && Number(row!.runs) > 0),
 )
 
@@ -55,104 +68,52 @@ function formatLatency(ms: number) {
   if (safe < 1000) return `${Math.max(1, Math.round(safe))} ms`
   return `${(safe / 1000).toFixed(1)} 秒`
 }
-
-async function loadRoutes(current: number) {
-  try {
-    const { data } = await getAiDecisionRoutes({ days: props.days, projectCode: props.projectCode || undefined })
-    if (current !== sequence) return
-    routes.value = Array.isArray(data) ? data : []
-  } catch {
-    // 这块只是补充视图，读不到就不显示。
-    if (current === sequence) routes.value = []
-  }
-}
-
-async function load() {
-  const current = ++sequence
-  controller?.abort()
-  controller = new AbortController()
-  loading.value = true
-  loadError.value = ''
-  try {
-    const { data } = await getAiCostReport(
-      { days: props.days, projectCode: props.projectCode || undefined },
-      controller.signal,
-    )
-    if (current !== sequence) return
-    report.value = data
-    loadRoutes(current)
-  } catch (error) {
-    if (current !== sequence) return
-    report.value = null
-    const failure = error as { response?: { data?: { message?: string } }; message?: string }
-    loadError.value = failure?.response?.data?.message || failure?.message || '请检查网络后重试'
-  } finally {
-    if (current === sequence) loading.value = false
-  }
-}
-
-watch(() => [props.days, props.projectCode], load, { immediate: true })
-onBeforeUnmount(() => {
-  ++sequence
-  controller?.abort()
-})
 </script>
 
 <template>
   <div class="cost-panel">
     <p v-if="!isMobile" class="view-description">
-      ReachAI 自己调用大模型花的 Token 和估算费用（按模型中心里填的价格计算）。员工自己的 Claude Code、Codex
-      由员工的工具计费，这里看不到。
+      按当前模型单价估算 ReachAI 有用量记录的模型调用费用，调价会影响历史估算。员工自付的 Claude Code、Codex 等费用不计入。
     </p>
 
-    <section v-if="routeRows.length" class="route-summary" aria-label="推理与流程">
-      <header>
-        <strong>推理与流程</strong>
-        <small v-if="!isMobile">业务系统内的助手是怎么完成请求的。重复出现的推理请求可以在助手配置页沉淀为直达流程，更快也更省 Token。</small>
-      </header>
-      <div class="route-summary__grid">
-        <article v-for="row in routeRows" :key="row.route" class="route-summary__item">
-          <span>{{ routeLabels[String(row.route).toUpperCase()]?.label || row.route }}</span>
-          <strong>{{ formatCount(Number(row.runs)) }} 次</strong>
-          <small>平均 {{ formatLatency(Number(row.avgLatencyMs)) }} · {{ formatTokens(Number(row.avgTokens)) }} Token</small>
-          <small>{{ routeLabels[String(row.route).toUpperCase()]?.hint }}</small>
-        </article>
-      </div>
-    </section>
-
+    <LiquidGlassNotice v-if="loadError" type="error" title="费用加载失败" :description="loadError">
+      <template #actions><LiquidGlassButton :disabled="loading" @click="load">重试</LiquidGlassButton></template>
+    </LiquidGlassNotice>
     <LiquidGlassNotice
-      v-if="loadError"
-      type="error"
-      title="费用加载失败"
-      :description="loadError"
-      ><template #actions
-        ><LiquidGlassButton :disabled="loading" @click="load">重试</LiquidGlassButton></template
-      ></LiquidGlassNotice
-    >
-    <LiquidGlassNotice v-else-if="report?.notice" type="info" title="提示" :description="report.notice" />
+      v-else-if="report?.available && (currency === 'MIXED' || report.notice)"
+      type="info"
+      title="费用说明"
+      :description="
+        currency === 'MIXED' ? '多币种，未折算。各币种金额单列，按 Token 用量排序。' : report.notice || ''
+      "
+    />
     <LiquidGlassNotice
       v-if="report?.unpricedModels.length"
       type="warning"
-      title="有模型还没填价格"
-      :description="`${report.unpricedModels.map((model) => model.name).join('、')} 只统计了 Token，没算进费用。${isMobile ? '' : '到模型中心打开模型，在「价格」里填写每百万 Token 的价格。'}`"
-      ><template v-if="!isMobile" #actions
-        ><LiquidGlassButton @click="router.push('/model/instances')">去填价格</LiquidGlassButton></template
-      ></LiquidGlassNotice
+      title="部分模型价格不完整"
+      :description="`${report.unpricedModels.map((model) => model.name).join('、')} 存在未定价用量，${formatCount(report.unpricedTokens)} 个 Token 未纳入估算。${isMobile ? '' : '到模型中心打开模型，在「价格」里填写每百万 Token 的价格。'}`"
     >
+      <template
+        v-if="!isMobile && can(PLATFORM_PERMISSION_MODEL_READ) && can(PLATFORM_PERMISSION_MODEL_MANAGE)"
+        #actions
+      >
+        <LiquidGlassButton @click="router.push('/model/instances')">去填价格</LiquidGlassButton>
+      </template>
+    </LiquidGlassNotice>
 
-    <div v-if="report && report.available" class="cost-summary" role="group" aria-label="费用合计">
+    <div v-if="report?.available && hasUsage" class="cost-summary" role="group" aria-label="费用合计">
       <div class="cost-summary__item">
         <span>估算费用</span>
-        <strong
-          >{{ formatCost(total?.cost ?? null, currency) }}<small v-if="total?.partialCost && total?.cost != null"> 起</small></strong
-        >
+        <strong>
+          {{ amountLabel(total) }}
+        </strong>
       </div>
       <div class="cost-summary__item">
         <span>Token</span>
         <strong>{{ formatTokens((total?.inputTokens ?? 0) + (total?.outputTokens ?? 0)) }}</strong>
-        <small
-          >输入 {{ formatTokens(total?.inputTokens ?? 0) }} · 输出 {{ formatTokens(total?.outputTokens ?? 0) }}</small
-        >
+        <small>
+          输入 {{ formatTokens(total?.inputTokens ?? 0) }} · 输出 {{ formatTokens(total?.outputTokens ?? 0) }}
+        </small>
       </div>
       <div class="cost-summary__item">
         <span>模型调用</span>
@@ -164,11 +125,16 @@ onBeforeUnmount(() => {
     <LiquidGlassTabs
       v-if="report && report.available && hasUsage"
       v-model="dimension"
-      presentation="underline"
+      presentation="segmented"
       class="cost-tabs"
       aria-label="费用统计维度"
     >
-      <el-tab-pane v-for="option in costDimensions" :key="option.value" :name="option.value" :label="option.label" />
+      <el-tab-pane
+        v-for="option in costDimensions"
+        :key="option.value"
+        :name="option.value"
+        :label="option.label"
+      />
     </LiquidGlassTabs>
     <p v-if="!isMobile && report && report.available && hasUsage" class="view-description">{{ dimensionHint }}</p>
 
@@ -200,37 +166,61 @@ onBeforeUnmount(() => {
       class="usage-data-table"
     >
       <el-table :data="rows" empty-text=" " row-key="key">
-        <el-table-column :label="costDimensions.find((option) => option.value === dimension)?.column" min-width="180"
-          ><template #default="{ row }"
-            ><div class="cell-stack">
+        <el-table-column
+          :label="costDimensions.find((option) => option.value === dimension)?.column"
+          min-width="180"
+        >
+          <template #default="{ row }">
+            <div class="cell-stack">
               <strong>{{ row.name }}</strong>
-            </div></template
-          ></el-table-column
-        >
-        <el-table-column label="估算费用" min-width="130" align="right"
-          ><template #default="{ row }"
-            ><span :class="{ muted: row.cost == null }"
-              >{{ formatCost(row.cost, currency) }}<small v-if="row.partialCost && row.cost != null"> 起</small></span
-            ></template
-          ></el-table-column
-        >
-        <el-table-column label="输入 Token" min-width="120" align="right"
-          ><template #default="{ row }">{{ formatTokens(row.inputTokens) }}</template></el-table-column
-        >
-        <el-table-column label="输出 Token" min-width="120" align="right"
-          ><template #default="{ row }">{{ formatTokens(row.outputTokens) }}</template></el-table-column
-        >
-        <el-table-column label="模型调用" min-width="100" align="right"
-          ><template #default="{ row }">{{ formatCount(row.calls) }}</template></el-table-column
-        >
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="估算费用" min-width="130" align="right">
+          <template #default="{ row }">
+            <span :class="{ muted: row.cost == null && !Object.keys(row.amounts || {}).length }">
+              {{ amountLabel(row) }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="输入 Token" min-width="120" align="right">
+          <template #default="{ row }">{{ formatTokens(row.inputTokens) }}</template>
+        </el-table-column>
+        <el-table-column label="输出 Token" min-width="120" align="right">
+          <template #default="{ row }">{{ formatTokens(row.outputTokens) }}</template>
+        </el-table-column>
+        <el-table-column label="模型调用" min-width="100" align="right">
+          <template #default="{ row }">{{ formatCount(row.calls) }}</template>
+        </el-table-column>
       </el-table>
     </LiquidGlassTable>
+
+    <LiquidGlassNotice v-if="routeError" type="warning" title="推理与流程统计加载失败" :description="routeError">
+      <template #actions><LiquidGlassButton @click="reloadRoutes">重试</LiquidGlassButton></template>
+    </LiquidGlassNotice>
+    <section v-if="routeRows.length" class="route-summary" aria-label="推理与流程">
+      <header>
+        <strong>推理与流程</strong>
+        <small v-if="!isMobile">按系统内助手完成请求的方式对比平均耗时和 Token。</small>
+      </header>
+      <div class="route-summary__grid">
+        <article v-for="row in routeRows" :key="row.route" class="route-summary__item">
+          <span>{{ routeLabels[String(row.route).toUpperCase()]?.label || row.route }}</span>
+          <strong>{{ formatCount(Number(row.runs)) }} 次</strong>
+          <small>
+            平均 {{ formatLatency(Number(row.avgLatencyMs)) }} · {{ formatTokens(Number(row.avgTokens)) }} Token
+          </small>
+          <small>{{ routeLabels[String(row.route).toUpperCase()]?.hint }}</small>
+        </article>
+      </div>
+    </section>
   </div>
 </template>
 
 <style scoped lang="scss">
 .cost-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
 }
@@ -242,14 +232,15 @@ onBeforeUnmount(() => {
 }
 .cost-summary {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
   gap: 12px;
 }
 .cost-summary__item {
   display: grid;
+  align-content: start;
   gap: 4px;
   padding: 12px 14px;
-  border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.18));
+  border: 1px solid var(--border-divider);
   border-radius: 12px;
   min-width: 0;
 }
@@ -280,7 +271,7 @@ onBeforeUnmount(() => {
 }
 
 .route-summary {
-  margin-bottom: 16px;
+  margin-block: 4px;
   padding: 12px 14px;
   border: 1px solid var(--border-divider);
   border-radius: 12px;
@@ -297,7 +288,7 @@ onBeforeUnmount(() => {
 
   &__grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
     gap: 12px;
     margin-top: 10px;
   }

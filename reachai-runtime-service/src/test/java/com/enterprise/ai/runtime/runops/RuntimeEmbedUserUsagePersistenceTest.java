@@ -61,4 +61,31 @@ class RuntimeEmbedUserUsagePersistenceTest {
                 """, id, "trace-" + id, runType, entryType, status, projectCode, projectCode, sessionId, userId,
                 tokens, startedAt);
     }
+
+    @Test
+    void includesLowVolumeFailuresAndDoesNotMergeTenantAccounts() {
+        database.jdbc().update("""
+                INSERT INTO runtime_run (id, trace_id, run_type, entry_type, status, project_code, app_id,
+                    session_id, external_user_id, tenant_id, started_at)
+                SELECT x, CONCAT('t', x), 'AGENT', 'EMBED', CASE WHEN x=501 THEN 'FAILED' ELSE 'COMPLETED' END,
+                       'erp', 'erp', CONCAT('s', x), CASE WHEN x=501 THEN '1' ELSE CAST(x AS VARCHAR) END,
+                       CASE WHEN x=501 THEN 'second' ELSE 'first' END, CURRENT_TIMESTAMP
+                FROM SYSTEM_RANGE(1, 501) AS seq(x)
+                """);
+        var rows = mapper.selectEmbedUserUsage(now.minusDays(30), null);
+        assertEquals(501, rows.size());
+        assertEquals(1, rows.stream().mapToInt(RuntimeEmbedUserUsageView::getFailedCount).sum());
+    }
+
+
+    @Test void sessionAcrossDaysAndNonTerminalRunsAreNotCountedAsCompletions() {
+        run("EMBED", "AGENT", "SUSPENDED", "erp", "101", "s1", now.minusDays(2), 1);
+        run("EMBED", "AGENT", "CANCELLED", "erp", "101", "s1", now.minusDays(1), 0);
+        var rows = mapper.selectEmbedGroups(now.minusDays(3), now, "erp", true);
+        assertEquals(2, rows.size());
+        assertEquals(1, rows.stream().mapToInt(RuntimeEmbedUserUsageView::getSessionCount).sum());
+        assertEquals(0, rows.stream().mapToInt(RuntimeEmbedUserUsageView::getCompletedCount).sum());
+        assertEquals(2, mapper.usageRuns(now.minusDays(3), now, "erp", false, "default", "erp", "101", "", 10, 0).size());
+    }
+
 }

@@ -41,7 +41,6 @@ public class RuntimeTrustedAgentExecutionGateway {
     };
     private static final String WRITE_EXPLICIT = "EXPLICIT";
     /** Older Agent versions; there are no candidates any more, so it behaves like EXPLICIT. */
-    private static final String WRITE_EXPLICIT_AND_CANDIDATE = "EXPLICIT_AND_CANDIDATE";
     private static final long READ_POLICY_TTL_MS = 5 * 60 * 1000L;
 
     private final InternalServiceAuthSigner signer;
@@ -109,18 +108,35 @@ public class RuntimeTrustedAgentExecutionGateway {
                                                               String identityTenantId,
                                                               String identityUserId,
                                                               PersonalMemoryPrincipal memoryOwner) {
+        return postTrusted(RuntimeAgentExecutionInternalClient.EXECUTE_PATH, body,
+                identitySource, identityTenantId, identityUserId, memoryOwner);
+    }
+
+    /** A separate signed route, without Agent lookup or personal memory recall/observation. */
+    public ResponseEntity<Map<String, Object>> executeDocument(Map<String, Object> body, String userId) {
+        return postTrusted(RuntimeAgentExecutionInternalClient.DOCUMENT_PATH, body,
+                "AGENT", "default", userId, null);
+    }
+
+    private ResponseEntity<Map<String, Object>> postTrusted(String path, Map<String, Object> body,
+            String identitySource, String identityTenantId, String identityUserId,
+            PersonalMemoryPrincipal memoryOwner) {
         try {
-            byte[] payload = serializeEnvelope(body, identitySource, identityTenantId, identityUserId, memoryOwner);
+            boolean document = RuntimeAgentExecutionInternalClient.DOCUMENT_PATH.equals(path);
+            byte[] payload = document
+                    ? objectMapper.writeValueAsBytes(Map.of("body", body, "identity", Map.of(
+                            "source", identitySource, "tenantId", identityTenantId, "userId", identityUserId)))
+                    : serializeEnvelope(body, identitySource, identityTenantId, identityUserId, memoryOwner);
             Map<String, String> headers = signer.sign(
                     "POST",
-                    RuntimeAgentExecutionInternalClient.EXECUTE_PATH,
+                    path,
                     identitySource,
                     identityTenantId,
                     identityUserId,
                     payload);
             HttpRequest.Builder builder = HttpRequest.newBuilder()
-                    .uri(URI.create(runtimeServiceUrl + RuntimeAgentExecutionInternalClient.EXECUTE_PATH))
-                    .timeout(Duration.ofMinutes(3))
+                    .uri(URI.create(runtimeServiceUrl + path))
+                    .timeout(Duration.ofMinutes(document ? 4 : 3))
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/json");
             headers.forEach(builder::header);
@@ -132,7 +148,7 @@ public class RuntimeTrustedAgentExecutionGateway {
                 responseBytes = readBounded(responseStream);
             }
             Map<String, Object> responseBody = parseMap(responseBytes);
-            if (response.statusCode() >= 200 && response.statusCode() < 300) {
+            if (!document && response.statusCode() >= 200 && response.statusCode() < 300) {
                 observeCompletedTurn(body, responseBody, identitySource, identityTenantId, identityUserId, memoryOwner);
             }
             return ResponseEntity.status(response.statusCode()).body(responseBody);
@@ -349,7 +365,7 @@ public class RuntimeTrustedAgentExecutionGateway {
         rememberReadPolicy(body, responseBody, memoryPolicy);
         // The executed Agent configuration decides; a response without a policy writes nothing.
         String writeMode = stringValue(memoryPolicy, "personalMemoryWrite");
-        if (!WRITE_EXPLICIT.equals(writeMode) && !WRITE_EXPLICIT_AND_CANDIDATE.equals(writeMode)) {
+        if (!WRITE_EXPLICIT.equals(writeMode)) {
             return;
         }
         if (IDENTITY_SOURCE_A2A_REMOTE_AGENT.equalsIgnoreCase(identitySource)

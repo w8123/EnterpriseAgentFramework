@@ -24,13 +24,14 @@
       </el-form-item>
     </el-form>
     <div class="attach-explain">
-      <p>平台会做三件事：</p>
-      <ol>
-        <li>在该 Agent 所属项目里生成「知识问答：{{ kbName }}」Workflow：检索本库，按资料回答并注明出处，查不到时回复「资料里没有」；</li>
-        <li>发布这个 Workflow；</li>
-        <li>把它加入 Agent 的可调用 Workflow，并发布 Agent 的新配置版本。</li>
-      </ol>
-      <p>之后可以在 Workflow Studio 里像普通 Workflow 一样继续修改。已经接入过的 Agent 再点一次不会重复添加。</p>
+      <p v-if="projectCode">仅显示项目 {{ projectCode }} 内的 Agent。</p>
+      <p v-if="selected"><strong>{{ selected.name }}</strong> · {{ selected.projectCode || '项目未核实' }}
+        <template v-if="selected.displayConfigVersionNo"> · {{ selected.configStatus === 'DRAFT' ? '草稿' : '配置' }} v{{ selected.displayConfigVersionNo }}</template>
+        <template v-if="selected.configStatus === 'DRAFT'">。如需同时调整草稿，请先到 Agent 配置页处理。</template>
+      </p>
+      <p>将为「{{ kbName }}」创建或复用知识问答 Workflow，必要时先发布 Workflow。随后将它加入所选 Agent 并发布新的配置版本。</p>
+      <p>发布后，Agent 可按需检索资料。请在发布前核对目标项目和知识范围。</p>
+      <el-alert v-if="error" :title="error" type="error" :closable="false" />
     </div>
     <template #footer>
       <LiquidGlassButton @click="emit('update:modelValue', false)">取消</LiquidGlassButton>
@@ -41,7 +42,7 @@
 
 <script setup lang="ts">
 import { LiquidGlassButton } from '@/components/common/liquid-glass'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import AppDialog from '@/components/common/AppDialog.vue'
 import { listAgents } from '@/api/workflow'
@@ -54,6 +55,7 @@ const props = defineProps<{
   modelValue: boolean
   kbCode: string
   kbName: string
+  projectCode?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -61,28 +63,40 @@ const emit = defineEmits<{
   attached: [result: KnowledgeQaAttachResult]
 }>()
 
+const error = ref('')
+let generation = 0
 const agents = ref<Agent[]>([])
 const agentsLoading = ref(false)
 const agentId = ref('')
 const submitting = ref(false)
+const selected = computed(() => agents.value.find(item => item.id === agentId.value))
 
 watch(() => props.modelValue, (open) => {
-  if (open && agents.value.length === 0) void fetchAgents()
+  generation++
+  agents.value = []
+  error.value = ''
+  agentId.value = ''
+  if (open) void fetchAgents()
 })
 
 async function fetchAgents() {
+  const id = generation
   agentsLoading.value = true
   try {
     const { data } = await listAgents()
-    agents.value = (Array.isArray(data) ? data : []).filter((agent) => agent.enabled !== false)
+    if (id !== generation) return
+    agents.value = (Array.isArray(data) ? data : []).filter((agent) =>
+      agent.enabled !== false && (!props.projectCode || agent.projectCode === props.projectCode))
     if (agents.value.length === 1) agentId.value = agents.value[0].id
+  } catch {
+    if (id === generation) error.value = '无法读取 Agent 列表，请重新打开或检查权限。'
   } finally {
-    agentsLoading.value = false
+    if (id === generation) agentsLoading.value = false
   }
 }
 
 async function handleAttach() {
-  if (!agentId.value) return
+  if (!agentId.value || submitting.value) return
   submitting.value = true
   try {
     const { data } = await attachKnowledgeToAgent(agentId.value, {

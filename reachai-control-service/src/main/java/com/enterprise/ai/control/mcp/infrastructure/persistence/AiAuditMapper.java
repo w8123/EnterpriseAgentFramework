@@ -24,32 +24,32 @@ public interface AiAuditMapper {
               AND l.method IN ('tools/call', 'assistant/tools/call')
               AND l.tool_name IS NOT NULL
               AND l.tool_name &lt;&gt; 'reachai_approval_status'
-              AND l.created_at &gt;= #{since}
+              AND l.created_at &gt;= #{since} AND l.created_at &lt; #{until}
               <if test="projectCode != null">AND l.project_code = #{projectCode}</if>
             ORDER BY l.created_at DESC, l.id DESC
             LIMIT #{limit}
             </script>
             """)
-    List<ToolCallRow> selectToolCalls(@Param("since") LocalDateTime since, @Param("projectCode") String projectCode,
+    List<ToolCallRow> selectToolCalls(@Param("since") LocalDateTime since, @Param("until") LocalDateTime until, @Param("projectCode") String projectCode,
                                       @Param("limit") int limit);
 
     @Select("""
             <script>
             SELECT a.created_at AS createdAt, a.project_code AS projectCode, a.system_name AS systemName,
-                   a.tool_name AS toolName, a.tool_description AS toolDescription, a.state AS state,
+                   a.tool_name AS toolName, a.tool_description AS toolDescription, CASE WHEN a.state='PENDING' AND a.expires_at &lt;= #{until} THEN 'EXPIRED' ELSE a.state END AS state,
                    a.decided_by AS decidedBy, a.decided_at AS decidedAt, a.error_code AS errorCode,
                    a.run_id AS runId, a.trace_id AS traceId, a.external_user_id AS externalUserId,
                    a.user_name AS userName, a.tool_kind AS toolKind, a.business_user_id AS businessUserId,
                    c.app_id AS appId
             FROM control_mcp_write_approval a
             LEFT JOIN control_ai_tool_connection c ON c.id = a.connection_id
-            WHERE a.created_at &gt;= #{since}
+            WHERE a.created_at &gt;= #{since} AND a.created_at &lt; #{until}
               <if test="projectCode != null">AND a.project_code = #{projectCode}</if>
             ORDER BY a.created_at DESC, a.id DESC
             LIMIT #{limit}
             </script>
             """)
-    List<ApprovalRow> selectApprovals(@Param("since") LocalDateTime since, @Param("projectCode") String projectCode,
+    List<ApprovalRow> selectApprovals(@Param("since") LocalDateTime since, @Param("until") LocalDateTime until, @Param("projectCode") String projectCode,
                                       @Param("limit") int limit);
 
     @Select("""
@@ -58,14 +58,14 @@ public interface AiAuditMapper {
                    u.username AS username, u.display_name AS displayName, e.details_json AS detailsJson
             FROM control_platform_auth_audit_event e
             LEFT JOIN control_platform_user u ON u.id = e.actor_user_id
-            WHERE e.created_at &gt;= #{since}
+            WHERE e.created_at &gt;= #{since} AND e.created_at &lt; #{until}
               AND e.event_type IN
               <foreach collection="eventTypes" item="type" open="(" separator="," close=")">#{type}</foreach>
             ORDER BY e.created_at DESC, e.id DESC
             LIMIT #{limit}
             </script>
             """)
-    List<LoginRow> selectLogins(@Param("since") LocalDateTime since, @Param("eventTypes") List<String> eventTypes,
+    List<LoginRow> selectLogins(@Param("since") LocalDateTime since, @Param("until") LocalDateTime until, @Param("eventTypes") List<String> eventTypes,
                                 @Param("limit") int limit);
 
     @Data

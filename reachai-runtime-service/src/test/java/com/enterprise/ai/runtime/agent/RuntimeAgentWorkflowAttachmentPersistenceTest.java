@@ -94,7 +94,7 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
     void close() { if (database != null) database.close(); }
 
     @Test void reviewedRevisionCannotPublishOverHumanDraftChanges() {
-        var reviewed = configs.readEditableDraft(new RuntimeAgentConfigViews.AgentDraftEditCommand("agent-1", 7L, "orders", null, null));
+        var reviewed = configs.readEditableDraft(new RuntimeAgentConfigViews.AgentDraftEditCommand("agent-1", 7L, "orders", null, null, null));
         var draft = configs.createInitialDraft("agent-1", "human draft", "draft-model", null);
         var before = snapshot(draft.id());
         var failure = assertThrows(com.enterprise.ai.runtime.workflow.aicoding.AiCodingAttachmentException.class,
@@ -102,7 +102,7 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
         assertEquals("AGENT_DRAFT_CHANGED", failure.code());
         assertEquals(before, snapshot(draft.id()));
         assertEquals(List.of(), workflowIds(agents.selectById("agent-1").getActiveConfigVersionId()));
-        var current = configs.readEditableDraft(new RuntimeAgentConfigViews.AgentDraftEditCommand("agent-1", 7L, "orders", null, null));
+        var current = configs.readEditableDraft(new RuntimeAgentConfigViews.AgentDraftEditCommand("agent-1", 7L, "orders", null, null, null));
         assertEquals("approved prompt", current.active().systemPrompt());
         assertEquals("human draft", current.base().systemPrompt());
         assertNotEquals(current.active().id(), current.base().id());
@@ -114,7 +114,7 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
     }
 
     @Test void reviewedPageAssistantSyncNeedsTheCurrentRevisionAndRecordsTheSignedPublisher() {
-        var read = configs.readEditableDraft(new RuntimeAgentConfigViews.AgentDraftEditCommand("agent-1", 7L, "orders", null, null));
+        var read = configs.readEditableDraft(new RuntimeAgentConfigViews.AgentDraftEditCommand("agent-1", 7L, "orders", null, null, null));
         assertEquals("AGENT_DRAFT_CHANGED", assertThrows(com.enterprise.ai.runtime.workflow.aicoding.AiCodingAttachmentException.class,
                 () -> attachments.attachPageAssistantReviewed("page_orders", pageSync(null, true))).code());
         configs.createInitialDraft("agent-1", "human draft", "draft-model", null);
@@ -122,12 +122,12 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
                 () -> attachments.attachPageAssistantReviewed("page_orders", pageSync(read.revision(), false))).code());
         assertEquals(List.of(), workflowIds(agents.selectById("agent-1").getActiveConfigVersionId()));
 
-        var current = configs.readEditableDraft(new RuntimeAgentConfigViews.AgentDraftEditCommand("agent-1", 7L, "orders", null, null));
+        var current = configs.readEditableDraft(new RuntimeAgentConfigViews.AgentDraftEditCommand("agent-1", 7L, "orders", null, null, null));
         var attached = attachments.attachPageAssistantReviewed("page_orders", pageSync(current.revision(), false));
         assertEquals(List.of("page_orders"), workflowIds(attached.activeConfig().id()));
         assertEquals("platform-user:42", versions.selectById(attached.activeConfig().id()).getPublishedBy());
         assertEquals("human draft", configs.readEditableDraft(
-                new RuntimeAgentConfigViews.AgentDraftEditCommand("agent-1", 7L, "orders", null, null)).base().systemPrompt());
+                new RuntimeAgentConfigViews.AgentDraftEditCommand("agent-1", 7L, "orders", null, null, null)).base().systemPrompt());
     }
 
     @Test void pageCopilotInitializationNeverTakesOverAnExistingTarget() {
@@ -155,7 +155,7 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
     }
 
     @Test void concurrentRevisionBoundAttachmentsHaveOnlyOneWinner() throws Exception {
-        var revision = configs.readEditableDraft(new RuntimeAgentConfigViews.AgentDraftEditCommand("agent-1", 7L, "orders", null, null)).revision();
+        var revision = configs.readEditableDraft(new RuntimeAgentConfigViews.AgentDraftEditCommand("agent-1", 7L, "orders", null, null, null)).revision();
         var start = new CountDownLatch(1);
         var workers = Executors.newFixedThreadPool(2);
         try {

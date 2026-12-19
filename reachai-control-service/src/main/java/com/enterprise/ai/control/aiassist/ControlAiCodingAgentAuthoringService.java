@@ -393,7 +393,6 @@ public class ControlAiCodingAgentAuthoringService {
             String modelInstanceId,
             Map<String, Object> input) {
         Map<String, Object> config = new LinkedHashMap<>();
-        config.put("runtimeType", "AGENTSCOPE");
         config.put("systemPrompt", firstText(optionalText(input.get("systemPrompt")),
                 "你是“" + agentName + "”。理解用户意图，从允许的 Skill 和 Workflow 中选择合适能力完成任务。"));
         config.put("modelInstanceId", modelInstanceId);

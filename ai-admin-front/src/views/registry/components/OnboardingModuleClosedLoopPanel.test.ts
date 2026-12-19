@@ -95,6 +95,43 @@ describe('OnboardingModuleClosedLoopPanel', () => {
     return wrapper
   }
 
+  it.each(['OPENED', 'READY_TO_OPEN'] as const)('shows gaps including older projects in %s', async (stage) => {
+    api.getCheckpoint.mockResolvedValueOnce(buildFixture({
+      hasCheckpoint: true, stage,
+      modules: [{ moduleKey: 'orders', moduleName: '订单', selected: true, status: 'DONE', pages: [], capabilities: [] }],
+      coverage: {
+        selectedModules: 1, unassessedModules: 0, required: 2, covered: 1, published: 0,
+        excluded: 1, missing: 1, percent: 50, ready: false,
+        items: [
+          { moduleKey: 'orders', moduleName: '订单', title: '筛选', status: 'GAP', reason: '缺少参数 status' },
+          { moduleKey: 'orders', moduleName: '订单', title: '删除', status: 'EXCLUDED', reason: '需人工操作' },
+        ],
+      },
+    }))
+    const view = mountPanel()
+    await flushPromises()
+    const details = view.get('[data-testid="operation-coverage"]').text()
+    expect(details).toContain('50%')
+    expect(details).toContain('缺少参数 status')
+    expect(details).toContain('需人工操作')
+    if (stage === 'READY_TO_OPEN') expect(view.get('[data-testid="confirm-open-btn"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('reviews missing employee publication without automatically opening new tools', async () => {
+    api.getCheckpoint.mockResolvedValueOnce(buildFixture({
+      hasCheckpoint: true, stage: 'OPENED', revision: 18,
+      modules: [{ moduleKey: 'orders', moduleName: '订单', selected: true, status: 'OPENED', pages: [], capabilities: [] }],
+      coverage: { selectedModules: 1, unassessedModules: 0, required: 2, covered: 2,
+        published: 1, excluded: 0, missing: 0, percent: 100, ready: true, items: [] },
+    }))
+    const view = mountPanel()
+    await flushPromises()
+    expect(view.find('[data-testid="confirm-open-btn"]').exists()).toBe(false)
+    await view.get('[data-testid="review-increment"]').trigger('click')
+    expect(view.find('[data-testid="confirm-open-btn"]').exists()).toBe(true)
+    expect(api.confirmOpen).not.toHaveBeenCalled()
+  })
+
   it('stays hidden before onboarding starts and reveals analyzing state with neutral AI tool label once AI reports', async () => {
     api.getCheckpoint.mockResolvedValueOnce(buildFixture({ stage: 'NOT_STARTED', hasCheckpoint: false, toolLabel: null }))
     const view = mountPanel()

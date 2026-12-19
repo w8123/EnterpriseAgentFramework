@@ -5,5 +5,9 @@ import { resolve } from 'path'
 export default defineConfig({
   plugins: [vue({ template: { transformAssetUrls: { includeAbsolute: false } } })],
   resolve: { alias: { '@': resolve(__dirname, 'src') } },
-  test: { environment: 'happy-dom', include: ['src/views/runops/**/*.test.ts'], css: false },
+  test: {
+    environment: 'happy-dom',
+    include: ['src/views/runops/**/*.test.ts', 'src/views/automation/**/*.test.ts'],
+    css: false,
+  },
 })

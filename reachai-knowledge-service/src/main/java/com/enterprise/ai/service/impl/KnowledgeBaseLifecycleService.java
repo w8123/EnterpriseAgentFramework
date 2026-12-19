@@ -106,6 +106,12 @@ public class KnowledgeBaseLifecycleService {
             kb.setRerankEnabled(rerankEnabled);
             kb.setVectorWeight(request.getVectorWeight() != null ? request.getVectorWeight() : 0.7f);
             kb.setKeywordWeight(request.getKeywordWeight() != null ? request.getKeywordWeight() : 0.3f);
+            if (!Float.isFinite(kb.getVectorWeight() + kb.getKeywordWeight())
+                    || kb.getVectorWeight() < 0 || kb.getKeywordWeight() < 0
+                    || kb.getVectorWeight() > 1 || kb.getKeywordWeight() > 1
+                    || ("hybrid".equals(kb.getSearchMode()) && kb.getVectorWeight() + kb.getKeywordWeight() <= 0)) {
+                throw new IllegalArgumentException("请设置有效的检索权重");
+            }
             kb.setStatus(1);
             kb.setSourceType(KnowledgeBaseSettings.SOURCE_LOCAL);
 

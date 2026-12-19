@@ -118,11 +118,13 @@ class McpEndpointControllerTest {
     void platformWriteDoesNotRunWhenItsAuditIntentCannotBeRecorded() {
         ConnectionIdentity identity = new ConnectionIdentity(19L, "CODEX", null);
         when(platformService.authenticate("secret-key")).thenReturn(identity);
+        var gatewayArgs = Map.<String, Object>of("tool", "reachai_workflow_save_patch", "arguments", Map.of());
+        when(platformService.effectiveAuditToolName("reachai_write_draft", gatewayArgs)).thenReturn("reachai_workflow_save_patch");
         when(platformService.recordWriteIntent(identity, "reachai_workflow_save_patch"))
                 .thenThrow(new IllegalStateException("audit unavailable"));
         ResponseEntity<?> response = controller.platformJsonRpc(legacyRequest(true), Map.of(
                 "jsonrpc", "2.0", "id", 4, "method", "tools/call",
-                "params", Map.of("name", "reachai_workflow_save_patch", "arguments", Map.of())));
+                "params", Map.of("name", "reachai_write_draft", "arguments", gatewayArgs)));
 
         assertEquals(500, response.getStatusCode().value());
         verify(platformService, never()).callTool(org.mockito.ArgumentMatchers.any(),

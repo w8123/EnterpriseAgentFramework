@@ -5,8 +5,8 @@
       presentation="plain"
       action-presentation="inline"
       domain="platform"
-      title="认证源配置"
-      description="配置 ReachAI 的登录方式：平台账号密码、业务系统账号一键登录，以及企业微信 / 飞书移动端网页免登。"
+      title="身份接入"
+      description="管理目录来源与登录方式。登录成功后，工作台和项目权限由人员授权决定。"
     >
       <template v-if="loaded" #tags>
         <el-tag type="info" effect="light">共 {{ providers.length }} 个认证源</el-tag>
@@ -19,6 +19,12 @@
       </template>
     </PageHeader>
 
+    <LiquidGlassCard class="directory-sources">
+      <strong>企业人员目录</strong>
+      <span>IAM 按工号同步组织与岗位，Excel 适合批量导入。业务系统首次通过 SDK 验证身份时自动建档。</span>
+      <router-link to="/settings/platform-users">前往组织与人员</router-link>
+      <router-link to="/settings/access-audit">查看同步记录</router-link>
+    </LiquidGlassCard>
     <BusinessSsoProviderPanel class="auth-provider-page__sso" />
 
     <ImSsoProviderPanel class="auth-provider-page__im-sso" />
@@ -67,7 +73,7 @@
     </el-table>
     </LiquidGlassTable>
 
-    <AppDialog v-model="dialogOpen" title="认证源配置" width="680px">
+    <AppDialog v-model="dialogOpen" title="身份接入" width="680px">
       <LiquidGlassNotice
         type="info"
         title="账号密码登录（LOCAL）固定启用。OIDC、SAML 和 HEADER 这几项是占位，企业统一登录请用上方的「用业务系统账号登录」配置。"
@@ -111,6 +117,7 @@
 </template>
 
 <script setup lang="ts">
+import LiquidGlassCard from '@/components/common/LiquidGlassCard.vue'
 import { formatTableDateTime } from '@/utils/dateTime'
 import AppDialog from '@/components/common/AppDialog.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -199,4 +206,10 @@ code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color: var(--text-secondary);
 }
+</style>
+
+<style scoped>
+.directory-sources { display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+.directory-sources span { flex:1; min-width:220px; line-height:1.7; color:var(--text-secondary); }
+.directory-sources a { color:var(--brand-active); }
 </style>

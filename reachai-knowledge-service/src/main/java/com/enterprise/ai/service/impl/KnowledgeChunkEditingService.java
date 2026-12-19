@@ -17,9 +17,21 @@ import static com.enterprise.ai.service.impl.KnowledgeChunkProjection.toChunkVO;
 public class KnowledgeChunkEditingService {
     private final ChunkRepository chunkRepository;
 
+    static void requireSnapshot(Chunk chunk, ChunkUpdateRequest request) {
+        if ((request.getExpectedVectorId() != null && !request.getExpectedVectorId().equals(chunk.getVectorId()))
+                || (request.getExpectedTitle() != null && !request.getExpectedTitle().equals(
+                        java.util.Objects.toString(chunk.getTitle(), "")))
+                || (request.getExpectedEnabled() != null && !request.getExpectedEnabled().equals(chunk.getEnabled()))) {
+            throw new IllegalStateException("段落已被其他人修改，请刷新后核对");
+        }
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public ChunkVO updateChunk(Long chunkId, ChunkUpdateRequest request) {
         Chunk chunk = findChunk(chunkId);
+        chunk = chunkRepository.lockById(chunkId);
+        if (chunk == null) throw new IllegalStateException("段落已删除");
+        requireSnapshot(chunk, request);
         var change = new LambdaUpdateWrapper<Chunk>().eq(Chunk::getId, chunkId)
                 .eq(Chunk::getKnowledgeBaseId, chunk.getKnowledgeBaseId()).eq(Chunk::getFileId, chunk.getFileId());
         boolean changed = false;
@@ -27,10 +39,9 @@ public class KnowledgeChunkEditingService {
             change.set(Chunk::getTitle, request.getTitle()); changed = true;
         }
         if (request.getContent() != null) {
-            if (request.getContent().isBlank()) {
-                throw new IllegalArgumentException("chunk content cannot be blank");
+            if (!request.getContent().equals(chunk.getContent())) {
+                throw new IllegalStateException("段落正文已变化，请刷新后核对");
             }
-            change.set(Chunk::getContent, request.getContent()); changed = true;
         }
         if (request.getEnabled() != null) {
             change.set(Chunk::getEnabled, request.getEnabled() == 0 ? 0 : 1); changed = true;

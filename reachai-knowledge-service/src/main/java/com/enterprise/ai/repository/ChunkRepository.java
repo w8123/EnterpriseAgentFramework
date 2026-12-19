@@ -13,6 +13,20 @@ import java.util.List;
 
 @Mapper
 public interface ChunkRepository extends BaseMapper<Chunk> {
+    /** Prefer an exact phrase before the bounded candidate cut. Treat user wildcards as literal text. */
+    @Select({
+            "<script>",
+            "SELECT * FROM knowledge_chunk WHERE knowledge_base_id = #{baseId} AND enabled = 1 AND (",
+            "<foreach collection='terms' item='term' separator=' OR '>",
+            "LOCATE(#{term}, LOWER(content)) &gt; 0",
+            "</foreach>)",
+            "ORDER BY CASE WHEN LOCATE(#{phrase}, LOWER(content)) &gt; 0 THEN 0 ELSE 1 END, id",
+            "LIMIT #{limit}",
+            "</script>"
+    })
+    List<Chunk> keywordCandidates(@Param("baseId") Long baseId, @Param("terms") List<String> terms,
+                                  @Param("phrase") String phrase, @Param("limit") int limit);
+
     @Select("SELECT * FROM knowledge_chunk WHERE id=#{id} FOR UPDATE")
     @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
     Chunk lockById(@Param("id") Long id);
@@ -50,6 +64,17 @@ public interface ChunkRepository extends BaseMapper<Chunk> {
             "</script>"
     })
     List<KnowledgeBaseChunkAggregate> aggregateByKnowledgeBaseIds(@Param("kbIds") Collection<Long> kbIds);
+
+    @Select("""
+            SELECT file_id AS fileId, COUNT(*) AS totalCount,
+                   SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS activeCount
+              FROM knowledge_chunk
+             WHERE knowledge_base_id = #{kbId}
+             GROUP BY file_id
+            """)
+    List<FileChunkCounts> countsByFile(@Param("kbId") Long kbId);
+
+    record FileChunkCounts(String fileId, Integer totalCount, Integer activeCount) {}
 
     record KnowledgeBaseChunkAggregate(Long knowledgeBaseId, Long chunkCount, Long hitCount) {
     }

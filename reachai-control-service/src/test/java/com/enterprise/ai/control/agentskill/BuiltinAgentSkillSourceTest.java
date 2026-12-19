@@ -59,6 +59,24 @@ class BuiltinAgentSkillSourceTest {
     }
 
     @Test
+    void firstRegistrationAndReadOnlyExampleMatchTheJavaStarter() throws IOException {
+        String root = "/ai-assist/skills/reachai-onboarding/";
+        try (var config = getClass().getResourceAsStream(root + "templates/application-reachai.yml");
+             var example = getClass().getResourceAsStream(root + "templates/reach-capability-example.java")) {
+            assertNotNull(config);
+            assertNotNull(example);
+            String template = new String(config.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(template.contains("enrollment-token: ${REACHAI_REGISTRY_ENROLLMENT_TOKEN:}"));
+            assertTrue(template.contains("credential-store-path: ${REACHAI_REGISTRY_CREDENTIAL_STORE_PATH:}"));
+            assertTrue(template.contains("app-key: ${REACHAI_REGISTRY_APP_KEY:}"));
+            assertTrue(template.contains("app-secret: ${REACHAI_REGISTRY_APP_SECRET:}"));
+            String code = new String(example.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(code.contains("sideEffect = ReachSideEffectLevel.READ"));
+            assertTrue(code.contains("businessIdentityRequired = true"));
+        }
+    }
+
+    @Test
     void bundledBytesMatchTheirReleasedVersions() throws Exception {
         JsonNode releases;
         try (var stream = getClass().getResourceAsStream("/builtin-agent-skill-releases.json")) {

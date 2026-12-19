@@ -1,10 +1,10 @@
 package com.enterprise.ai.runtime.supervisor;
 
+import com.enterprise.ai.runtime.memory.RuntimeSessionMemoryService;
 import com.enterprise.ai.runtime.execution.RuntimeAgentExecutionEventSink;
 import com.enterprise.ai.runtime.agentscope.AgentScopeAnswerPhase;
 import com.enterprise.ai.runtime.agent.RuntimeAgentConfigSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeAgentView;
-import com.enterprise.ai.runtime.chat.RuntimeChatMemoryStore;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelChatData;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelChatResult;
@@ -115,10 +115,10 @@ class SupervisorCancellationTest {
                 mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowExecutionQuery.class),
                 mock(RuntimeGraphSpecExecutor.class),
                 mock(com.enterprise.ai.runtime.execution.RuntimeWorkflowInteractionSessionService.class),
-                new RuntimeChatMemoryStore(20),
+                RuntimeSessionMemoryService.transientOnly(),
                 policy,
                 traceService,
-                objectMapper);
+                objectMapper, null, null);
         adapter.setBusinessMethodRiskGuard(mock(SupervisorBusinessMethodRiskGuard.class));
         return adapter;
     }
@@ -127,7 +127,7 @@ class SupervisorCancellationTest {
         return new RuntimeAgentView(
                 "agent-1", 7L, "qmssmp", "team-assistant", "班组助手", null,
                 "PROJECT", null, true,
-                7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 2, null, null);
+                7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 2, null, null, null, null, null, null, null);
     }
 
     private RuntimeAgentConfigSnapshot config() {
@@ -135,7 +135,6 @@ class SupervisorCancellationTest {
                 .id(7L)
                 .agentId("agent-1")
                 .versionNo(1)
-                .runtimeType("AGENTSCOPE")
                 .systemPrompt("你是班组助手")
                 .modelInstanceId("model-1")
                 .maxPlanSteps(6)

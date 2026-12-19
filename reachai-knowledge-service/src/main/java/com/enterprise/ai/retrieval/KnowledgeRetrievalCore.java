@@ -50,6 +50,7 @@ public class KnowledgeRetrievalCore {
         }
         RetrievalTestRequest internal = toInternal(request);
         internal.setAllowedKnowledgeBaseIds(allowedBaseIds);
+        internal.setWorkflowScope(request.getWorkflowScope());
         RetrievalTestResponse response = engine.execute(internal);
         if (response == null || response.getDiagnostics() != null
                 && response.getDiagnostics().get("failedKnowledgeBaseCount") instanceof Number failed

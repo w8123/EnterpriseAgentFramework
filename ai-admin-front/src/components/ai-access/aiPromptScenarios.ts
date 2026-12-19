@@ -109,13 +109,18 @@ export function missingAiPromptVariables(scenario: AiPromptScenario, context: Ai
   return scenario.variables.filter(variable => variable.required && !String(values[variable.name] ?? '').trim())
 }
 
-/** 填入变量；未提供的可选变量写成「（未指定）」，让 AI 自己去问或去查。 */
+/** 保留给人阅读的缺省提示，实际的指南调用只带有值的参数。 */
 export function renderAiPrompt(scenario: AiPromptScenario, context: AiPromptContext) {
   const values = withBuiltinVariables(context)
-  return scenario.template
-    .replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, name: string) => {
-      const value = values[name]
-      return value === null || value === undefined || String(value).trim() === '' ? '（未指定）' : String(value)
+  const template = String(values.projectCode ?? '').trim()
+    ? scenario.template
+    : scenario.template.replace(/(reachai_guide（topic="[^"]+")，projectCode="{{projectCode}}"）/g, '$1）')
+  return template
+    .replace(/("?)\{\{\s*([a-zA-Z0-9_]+)\s*\}\}\1/g, (_match, quote: string, name: string) => {
+      const value = String(values[name] ?? '').trim() || '（未指定）'
+      if (quote) return JSON.stringify(value).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
+      // Preserve the user's task. Keep pasted page data within its own field.
+      return name === 'requirement' ? value : value.replace(/[\r\n\u0085\u2028\u2029]+/g, ' ')
     })
     .trim()
 }

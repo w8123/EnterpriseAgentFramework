@@ -111,7 +111,7 @@ class SupervisorExecutionTraceAuditIdentityTest {
         return new RuntimeAgentView(
                 "agent-1", 7L, "orders", "orders-agent", "Orders Agent", null,
                 "PROJECT", null, true,
-                91L, 91L, 4, "ARCHIVED", "AGENTSCOPE", 0, null, null);
+                91L, 91L, 4, "ARCHIVED", "AGENTSCOPE", 0, null, null, null, null, null, null, null);
     }
 
     private RuntimeAgentConfigSnapshot publishedConfig() {
@@ -120,7 +120,6 @@ class SupervisorExecutionTraceAuditIdentityTest {
                 .agentId("agent-1")
                 .versionNo(4)
                 .status("ARCHIVED")
-                .runtimeType("AGENTSCOPE")
                 .policyProfile("DEFAULT")
                 .toolCatalogMode("PUBLISHED")
                 .build();

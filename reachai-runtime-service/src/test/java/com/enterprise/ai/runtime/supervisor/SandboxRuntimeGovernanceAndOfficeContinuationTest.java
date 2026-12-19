@@ -55,6 +55,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SandboxRuntimeGovernanceAndOfficeContinuationTest {
+    private static final SupervisorSandboxConfig REVIEWED_SCRIPTS =
+            new SupervisorSandboxConfig(true, "", false, false, true, true, true);
 
     private static final String DEFAULT_SECRET = "default-worker-secret-test-123456";
     private static final String OFFICE_SECRET = "office-worker-secret-test-654321";
@@ -198,7 +200,7 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
 
         // 1. Unbound skill company/order-audit routes to "default" worker with default timeout=15000, out=262144
         WorkflowExecutionIdentity alice = WorkflowExecutionIdentity.fromEmbedSession("acme", 1L, "erp", "alice");
-        var auditSession = toolbox.open(preparedSkills, false, alice, noopHost());
+        var auditSession = toolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, alice, noopHost());
         assertNotNull(auditSession);
         assertEquals(2, auditSession.maxCalls());
 
@@ -225,7 +227,7 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
         String uploadedId = officeStore.upload(scope, "orders.csv",
                 Base64.getEncoder().encodeToString("id,amount\n1,500\n".getBytes(StandardCharsets.UTF_8))).id();
 
-        var officeSession = toolbox.open(preparedSkills, false, alice, noopHost());
+        var officeSession = toolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, alice, noopHost());
         toolbox.bindOffice(officeSession,
                 Map.of("sessionId", "chat-1", "officeEpoch", 1L, "officeFileIds", List.of(uploadedId)),
                 alice, "assistant-1", "run-office-1");
@@ -264,7 +266,7 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
         // 4. Required component missing blocks execution with SANDBOX_REQUIRED_COMPONENT_MISSING
         libreOfficeAvailable.set(false);
         adminService.check(); // refresh worker component cache showing libreoffice=false
-        var missingCompSession = toolbox.open(preparedSkills, false, alice, noopHost());
+        var missingCompSession = toolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, alice, noopHost());
         ToolResultBlock blockedComp = missingCompSession.invoke(Map.of(
                 "skill", "reachai/office-summary",
                 "scriptPath", "scripts/run.py"));
@@ -300,18 +302,18 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
         CountDownLatch release = new CountDownLatch(1);
         defaultHoldEntered.set(entered);
         defaultHoldRelease.set(release);
-        var holder = CompletableFuture.supplyAsync(() -> toolbox.open(preparedSkills, false, userA, noopHost())
+        var holder = CompletableFuture.supplyAsync(() -> toolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, userA, noopHost())
                 .invoke(Map.of("skill", "company/order-audit", "scriptPath", "scripts/run.py")));
         try {
             assertTrue(entered.await(5, TimeUnit.SECONDS));
-            var blocked = toolbox.open(preparedSkills, false, userB, noopHost())
+            var blocked = toolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, userB, noopHost())
                     .invoke(Map.of("skill", "reachai/office-summary", "scriptPath", "scripts/run.py"));
             assertEquals("SANDBOX_CONCURRENCY_LIMIT", parseToolJson(blocked).path("errorCode").asText());
         } finally {
             release.countDown();
         }
         assertTrue(SupervisorPromptSupport.isSuccessfulToolResult(holder.get(5, TimeUnit.SECONDS)));
-        var retry = toolbox.open(preparedSkills, false, userB, noopHost())
+        var retry = toolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, userB, noopHost())
                 .invoke(Map.of("skill", "reachai/office-summary", "scriptPath", "scripts/run.py"));
         assertTrue(SupervisorPromptSupport.isSuccessfulToolResult(retry));
     }
@@ -348,14 +350,14 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
 
         // Task 1 (userA) starts and holds the worker under default env version=2 (timeout=20s)
         CompletableFuture<ToolResultBlock> task1 = CompletableFuture.supplyAsync(() -> {
-            var s = toolbox.open(preparedSkills, false, userA, noopHost());
+            var s = toolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, userA, noopHost());
             return s.invoke(Map.of("skill", "company/order-audit", "scriptPath", "scripts/run.py"));
         });
         assertTrue(firstEntered.await(5, TimeUnit.SECONDS));
 
         // Task 2 (same userA) queues because per-user limit=1
         CompletableFuture<ToolResultBlock> task2Queued = CompletableFuture.supplyAsync(() -> {
-            var s = toolbox.open(preparedSkills, false, userA, noopHost());
+            var s = toolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, userA, noopHost());
             return s.invoke(Map.of("skill", "company/order-audit", "scriptPath", "scripts/run.py"));
         });
 
@@ -400,7 +402,7 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
         defaultHoldRelease.set(null);
 
         // New Task 3 from userB runs immediately (env max=2 allows userB concurrently!) and binds version=3 (timeout=35s)
-        var sessionB = toolbox.open(preparedSkills, false, userB, noopHost());
+        var sessionB = toolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, userB, noopHost());
         ToolResultBlock task3 = sessionB.invoke(Map.of("skill", "company/order-audit", "scriptPath", "scripts/run.py"));
         assertTrue(SupervisorPromptSupport.isSuccessfulToolResult(task3));
         assertEquals(35_000, lastDefaultExecPayload.get().path("timeoutMs").asInt());
@@ -421,11 +423,11 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
         defaultHoldRelease.set(timeoutHoldRelease);
 
         CompletableFuture<ToolResultBlock> holder = CompletableFuture.supplyAsync(() ->
-                toolbox.open(preparedSkills, false, userA, noopHost())
+                toolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, userA, noopHost())
                         .invoke(Map.of("skill", "company/order-audit", "scriptPath", "scripts/run.py")));
         assertTrue(timeoutHoldEntered.await(5, TimeUnit.SECONDS));
 
-        ToolResultBlock timedOutWaiter = toolbox.open(preparedSkills, false, userA, noopHost())
+        ToolResultBlock timedOutWaiter = toolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, userA, noopHost())
                 .invoke(Map.of("skill", "company/order-audit", "scriptPath", "scripts/run.py"));
         assertEquals(ToolResultState.ERROR, timedOutWaiter.getState());
         JsonNode timeoutJson = parseToolJson(timedOutWaiter);
@@ -437,7 +439,7 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
         adminService.updatePolicy("1", objectMapper.valueToTree(Map.of(
                 "revision", rev5.revision(),
                 "policy", Map.of("limit", 1, "queue", false, "wait", 0, "calls", 6))));
-        ToolResultBlock immediateReject = toolbox.open(preparedSkills, false, userA, noopHost())
+        ToolResultBlock immediateReject = toolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, userA, noopHost())
                 .invoke(Map.of("skill", "company/order-audit", "scriptPath", "scripts/run.py"));
         assertEquals(ToolResultState.ERROR, immediateReject.getState());
         JsonNode rejectJson = parseToolJson(immediateReject);
@@ -464,7 +466,7 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
             }
         };
         SkillSandboxProperties singleProps = new SkillSandboxProperties(
-                "sidecar", "http://127.0.0.1:18608", "sec", 5_000, 15_000, 65_536, 10,
+                "sidecar", "http://127.0.0.1:" + defaultServer.getAddress().getPort(), DEFAULT_SECRET, 5_000, 15_000, 65_536, 10,
                 "python,node", "", "", "python:3.12-slim", 120);
         SkillSandboxAdminProperties singleAdmin = new SkillSandboxAdminProperties();
         Path subStoreDir = tempDir.resolve("throw-store");
@@ -478,7 +480,7 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
         SupervisorSkillScriptToolbox subToolbox = new SupervisorSkillScriptToolbox(
                 throwingExecutor, singleProps, objectMapper, subCoord);
 
-        var throwSession = subToolbox.open(preparedSkills, false, userA, noopHost());
+        var throwSession = subToolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, userA, noopHost());
         ToolResultBlock exploded = throwSession.invoke(Map.of(
                 "skill", "company/order-audit", "scriptPath", "scripts/run.py"));
         assertEquals(ToolResultState.ERROR, exploded.getState());
@@ -486,7 +488,7 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
 
         // Subsequent 55 calls succeed (permit was released!) and recentTasks() stays bounded at 50
         for (int i = 0; i < 55; i++) {
-            var s = subToolbox.open(preparedSkills, false, userA, noopHost());
+            var s = subToolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, userA, noopHost());
             ToolResultBlock ok = s.invoke(Map.of("skill", "company/order-audit", "scriptPath", "scripts/run.py"));
             assertTrue(SupervisorPromptSupport.isSuccessfulToolResult(ok));
         }
@@ -495,7 +497,7 @@ class SandboxRuntimeGovernanceAndOfficeContinuationTest {
         // Corrupt the persistent config file on disk -> Skill script execution refuses to run!
         Files.writeString(subStoreDir.resolve(SandboxAdminConfigStore.CONFIG_FILE_NAME),
                 "NOT_VALID_JSON", StandardCharsets.UTF_8);
-        var corruptedSession = subToolbox.open(preparedSkills, false, userA, noopHost());
+        var corruptedSession = subToolbox.open(preparedSkills, REVIEWED_SCRIPTS, "agent/test", false, userA, noopHost());
         ToolResultBlock corruptedCall = corruptedSession.invoke(Map.of(
                 "skill", "company/order-audit", "scriptPath", "scripts/run.py"));
         assertEquals(ToolResultState.ERROR, corruptedCall.getState());

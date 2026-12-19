@@ -1,9 +1,12 @@
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { countWorkflowApprovals } from '@/api/workflowApprovals'
+import { countPlatformAiApprovals } from '@/api/platformAiApprovals'
 import { platformSessionUser } from '@/auth/platformSession'
 
-/** 侧边栏「待办与审核」角标：指派给我、还没处理的工作流审批数。 */
+/** 工作流标签只统计指派给本人的审批，侧边栏还包括本人 AI 连接发起的待审核操作。 */
 const pendingApprovalCount = ref(0)
+const personalAiCount = ref(0)
+const sidebarCount = computed(() => pendingApprovalCount.value + personalAiCount.value)
 let timer: ReturnType<typeof setInterval> | null = null
 let users = 0
 let inflight: Promise<void> | null = null
@@ -17,6 +20,7 @@ export function clearWorkflowApprovalCount(): void {
   inflight = null
   inflightUserId = null
   pendingApprovalCount.value = 0
+  personalAiCount.value = 0
 }
 
 export async function refreshWorkflowApprovalCount(): Promise<void> {
@@ -37,12 +41,16 @@ export async function refreshWorkflowApprovalCount(): Promise<void> {
   let task: Promise<void> | null = null
   task = (async () => {
     try {
-      const { data } = await countWorkflowApprovals()
+      const [workflow, mine] = await Promise.allSettled([
+        countWorkflowApprovals(),
+        currentUser.permissions?.length ? countPlatformAiApprovals() : Promise.resolve({ data: { count: 0 } }),
+      ])
       if (myEpoch !== epoch) return
       const activeUser = platformSessionUser.value
       const activeUserId = activeUser ? (activeUser.userId ?? activeUser.username ?? null) : null
       if (!activeUser || activeUserId !== currentUserId) return
-      pendingApprovalCount.value = Math.max(0, Number(data?.count ?? 0) || 0)
+      if (workflow.status === 'fulfilled') pendingApprovalCount.value = Math.max(0, Number(workflow.value.data?.count ?? 0) || 0)
+      if (mine.status === 'fulfilled') personalAiCount.value = Math.max(0, Number(mine.value.data?.count ?? 0) || 0)
     } catch {
       // 角标只是提示；接口暂时不可用时保持上一次的数字。
     } finally {
@@ -81,5 +89,5 @@ export function useWorkflowApprovalCount() {
     }
     void refreshWorkflowApprovalCount()
   })
-  return { count: pendingApprovalCount }
+  return { count: pendingApprovalCount, sidebarCount }
 }

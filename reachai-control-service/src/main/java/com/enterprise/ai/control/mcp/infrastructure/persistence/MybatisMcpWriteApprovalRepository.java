@@ -110,8 +110,9 @@ public class MybatisMcpWriteApprovalRepository implements McpWriteApprovalReposi
     @Override
     public SearchPage search(SearchQuery query, LocalDateTime now) {
         var wrapper = Wrappers.<McpWriteApprovalEntity>lambdaQuery();
-        if (StringUtils.hasText(query.projectCode())) {
-            wrapper.eq(McpWriteApprovalEntity::getProjectCode, query.projectCode().trim());
+        if (query.projects() != null) {
+            if (query.projects().isEmpty()) return new SearchPage(List.of(), 0);
+            wrapper.in(McpWriteApprovalEntity::getProjectCode, query.projects());
         }
         if (StringUtils.hasText(query.keyword())) {
             String keyword = query.keyword().trim();
@@ -136,8 +137,10 @@ public class MybatisMcpWriteApprovalRepository implements McpWriteApprovalReposi
     }
 
     @Override
-    public long countPending(LocalDateTime now) {
+    public long countPending(LocalDateTime now, List<String> projects) {
+        if (projects != null && projects.isEmpty()) return 0;
         return mapper.selectCount(Wrappers.<McpWriteApprovalEntity>lambdaQuery()
+                .in(projects != null, McpWriteApprovalEntity::getProjectCode, projects)
                 .eq(McpWriteApprovalEntity::getState, PENDING)
                 .gt(McpWriteApprovalEntity::getExpiresAt, now));
     }

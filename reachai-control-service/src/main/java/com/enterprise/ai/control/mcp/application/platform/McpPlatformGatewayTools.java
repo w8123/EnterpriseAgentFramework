@@ -1,13 +1,16 @@
 package com.enterprise.ai.control.mcp.application.platform;
 
 import com.enterprise.ai.control.identity.PlatformAiConnectionService.ConnectionIdentity;
+import com.enterprise.ai.control.identity.PlatformAiApprovalService.ApprovalView;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.mcp.application.platform.McpPlatformToolSupport.Tool;
 import com.enterprise.ai.control.mcp.application.protocol.McpProtocolApplicationService.McpToolCallResult;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import org.springframework.http.ResponseEntity;
 
-import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -18,8 +21,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -39,7 +42,7 @@ import static com.enterprise.ai.control.mcp.application.platform.McpPlatformTool
 /**
  * Permanent 8-tool Platform MCP gateway surface exposed to external AI clients (TRAE, Cursor,
  * WorkBuddy, Codex, Claude Code). Client {@code tools/list} caches stay stable across server
- * upgrades while all 346+ underlying domain tools remain dynamically discoverable and self-healing.
+ * upgrades while the authorized domain tools are discovered from the catalog.
  */
 final class McpPlatformGatewayTools {
 
@@ -52,21 +55,12 @@ final class McpPlatformGatewayTools {
     static final String WRITE_DRAFT = "reachai_write_draft";
     static final String APPROVAL = "reachai_approval";
 
-    private static final Set<String> GATEWAY_TOOL_NAMES = Set.of(
-            CONTEXT, GUIDE, CATALOG, TOOL_SCHEMA, READ, TRIAL, WRITE_DRAFT, APPROVAL);
+    private static final Set<String> GATEWAY_TOOL_NAMES;
+    private static final Set<String> OPERATION_KEYS = Set.of("tool", "arguments");
+    private static final List<String> APPROVAL_STAGES = List.of("REQUEST", "EXECUTE");
+    private static final Set<String> APPROVAL_KEYS = Set.of("stage", "tool", "arguments");
 
-    private static final Set<String> EXTRA_TRIAL_TOOLS = Set.of(
-            "reachai_model_test", "reachai_model_test_draft", "reachai_model_test_connection_model",
-            "reachai_model_provider_account_models", "reachai_model_provider_discover_draft",
-            "reachai_knowledge_retrieval_test", "reachai_skill_market_probe");
-
-    private static final Set<String> APPROVAL_QUERY_TOOLS = Set.of(
-            "reachai_platform_approval_status", "reachai_platform_approvals_list");
-
-    /** Legacy or renamed tool aliases mapped to current inner tool names for seamless upgrades. */
-    private static final Map<String, String> TOOL_ALIASES = Map.of(
-            CONTEXT, "reachai_platform_profile",
-            GUIDE, "reachai_integration_guide");
+    private static final int SCHEMAS_PER_PAGE = 25;
 
     private static final Pattern GUIDE_TOOL_PATTERN = Pattern.compile("\\breachai_[a-z][a-z0-9_]+\\b");
 
@@ -94,7 +88,7 @@ final class McpPlatformGatewayTools {
             new ModuleDef("project_onboarding", "项目对接与 AI 编程",
                     "首次接入、SDK 注册实例、嵌入对话、页面工作台、AI Coding 任务、AI 改造记录与接入体检"),
             new ModuleDef("capability_api", "业务系统与能力接口",
-                    "业务系统设置、业务方法、HTTP API、API 关系图与 API 市场"),
+                    "业务系统设置、业务方法、HTTP API、来源契约与 API 市场"),
             new ModuleDef("workflow", "工作流编排与调试",
                     "Workflow 草稿、结构化 Patch、发布前校验、只读试运行、凭据与页面流程交付"),
             new ModuleDef("agent", "智能体配置与发布",
@@ -122,6 +116,8 @@ final class McpPlatformGatewayTools {
         }
         MODULES_BY_CODE = Map.copyOf(byCode);
         PROTOCOL_DESCRIPTORS = List.copyOf(buildProtocolDescriptors());
+        GATEWAY_TOOL_NAMES = PROTOCOL_DESCRIPTORS.stream().map(tool -> (String) tool.get("name"))
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
     private McpPlatformGatewayTools() {
@@ -129,6 +125,13 @@ final class McpPlatformGatewayTools {
 
     static boolean isGatewayTool(String name) {
         return name != null && GATEWAY_TOOL_NAMES.contains(name);
+    }
+
+    static void requireGatewayTool(String name) {
+        if (!isGatewayTool(name)) {
+            throw new McpDomainException("MCP_TOOL_NOT_VISIBLE",
+                    "tools/call 仅接受 tools/list 中的网关名。请用 reachai_catalog 查询操作，将 executor 作为 name，操作名作为 tool。");
+        }
     }
 
     /** Fixed 8-tool MCP tools/list surface; never requires client cache refresh when inner tools evolve. */
@@ -139,25 +142,27 @@ final class McpPlatformGatewayTools {
     private static List<Map<String, Object>> buildProtocolDescriptors() {
         List<Map<String, Object>> tools = new ArrayList<>(8);
         tools.add(descriptor(CONTEXT,
-                "会话起点：查看当前平台身份、角色权限、可访问项目摘要、目录版本与权限快照同步状态；传 projectCode 可顺带执行项目接入体检。",
-                Map.of("projectCode", text("可选，项目编码；传入时顺带返回接入体检摘要"),
-                        "includeProjects", Map.of("type", "boolean", "description", "是否列出可访问项目，默认 true")),
+                "会话起点。传 task 一次取得身份、授权操作及参数和短指南，按 task.items 中的 executor 调用。省略 task 可查完整授权和项目。",
+                Map.of("task", text("简述目标，如新建智能体。匹配不到时按提示改查目录"),
+                        "projectCode", text("项目编码。未传 task 时附带体检，任务模式只用于指南，不代填执行参数"),
+                        "includeProjects", Map.of("type", "boolean", "description", "是否列出可访问项目。传 task 时默认 false，其他情况默认 true")),
                 List.of(), true, false, false));
         tools.add(descriptor(GUIDE,
-                "场景引导与操作规范：省略 topic 返回全部场景目录（可用 goal 筛选）；指定 topic 返回步骤规范并自动附带该场景底层工具的最新 inputSchema。",
+                "场景引导与操作规范：省略 topic 返回全部场景目录（可用 goal 筛选）；指定 topic 返回指南，默认仅附带当前账号获准操作的 inputSchema。指南提及某项操作不等于有权限。",
                 Map.of("topic", text("场景主题编码，如 workflow-draft、project-onboarding、capability-retrofit；省略则列出目录"),
                         "goal", text("可选，按目标关键词筛选推荐主题"),
                         "projectCode", text("可选，项目编码，自动填入指南"),
                         "includeSchemas", Map.of("type", "boolean", "description", "是否附带关联工具最新 inputSchema，默认 true")),
                 List.of(), true, false, false));
         tools.add(descriptor(CATALOG,
-                "平台能力目录（10 大业务模块）：不传参查看模块总览；传 module 拉取模块工具（传 all 分页拉全量）；传 query 检索工具；少量命中自动附带 inputSchema。",
+                "查授权操作。传 query 描述任务，例如「修改智能体草稿」。命中常用任务时优先返回少量相关操作和参数。先核对读写影响，再按 executor 调用。",
                 Map.of("module", text("模块编码（如 project_onboarding、capability_api、workflow、agent、skill、knowledge_index、model、mcp_a2a、run_eval_automation、governance_me 或 all）"),
-                        "query", text("搜索关键词（匹配工具名与中文说明）"),
-                        "mode", text("按执行模式过滤：READ、TRIAL、WRITE_DRAFT、APPROVAL"),
-                        "includeSchemas", Map.of("type", "boolean", "description", "是否附带 inputSchema（默认命中 ≤8 条自动附带）"),
+                        "query", text("任务、工具名或关键词。按相关性排序，排列顺序不是执行顺序"),
+                        "mode", Map.of("type", "string", "enum", java.util.Arrays.stream(GatewayMode.values()).map(Enum::name).toList(),
+                                "description", "按执行模式过滤"),
+                        "includeSchemas", Map.of("type", "boolean", "description", "常用任务首批或命中不超过 8 条时默认附带 inputSchema。显式开启时每页最多附带 " + SCHEMAS_PER_PAGE + " 条"),
                         "offset", integer("分页偏移，从 0 开始"),
-                        "limit", integer("每页数量，1–100，默认 50")),
+                        "limit", integer("每页 1–100。默认 50，任务首批只列重点操作，更多见 nextOffset。完整目录用 module=all")),
                 List.of(), true, false, false));
         tools.add(descriptor(TOOL_SCHEMA,
                 "查看 1–20 个底层工具在服务端当前最新的完整 inputSchema、必填字段、对应执行器与审批配对工具。",
@@ -165,28 +170,26 @@ final class McpPlatformGatewayTools {
                         "items", Map.of("type", "string"), "description", "底层工具名称列表")),
                 List.of("names"), true, false, false));
         tools.add(descriptor(READ,
-                "执行纯平台只读查询类底层工具（READ 模式，无副作用、不触发外部请求）。",
+                "只读查询。查平台审批进度用 tool=reachai_platform_approval_status，arguments 传 approvalId。找回审批用 reachai_platform_approvals_list。",
                 Map.of("tool", text("底层只读工具名，如 reachai_projects_list、reachai_workflow_working_copy"),
                         "arguments", Map.of("type", "object", "description", "传给该底层工具的参数对象")),
                 List.of("tool"), true, false, false));
         tools.add(descriptor(TRIAL,
-                "执行外部请求/模型连通与沙箱只读试运行类底层工具（TRIAL 模式，如 Workflow 试运行、业务方法/HTTP 只读试调用、模型测试）。",
+                "按目录执行 TRIAL 试运行或连通性探测。会产生真实请求，可能消耗模型额度或记录运行轨迹。",
                 Map.of("tool", text("底层试运行或连通探测工具名，如 reachai_workflow_trial_read_only"),
                         "arguments", Map.of("type", "object", "description", "传给该底层工具的参数对象")),
                 List.of("tool"), false, false, true));
         tools.add(descriptor(WRITE_DRAFT,
-                "执行工作区草稿与安全写入类底层工具（WRITE_DRAFT 模式，如新建/保存草稿 Patch、推进接入检查点、汇报改造记录、管理本人记忆）。",
-                Map.of("tool", text("底层草稿或工作区写工具名，如 reachai_workflow_save_patch"),
+                "执行 WRITE_DRAFT。先核对 writeEffect、对象和修订。DRAFT 保存草稿，IMMEDIATE 直接生效，TRIGGER 启动处理，REVOKE_OR_DELETE 撤销或删除。",
+                Map.of("tool", text("目录中 WRITE_DRAFT 操作名，如 reachai_workflow_save_patch"),
                         "arguments", Map.of("type", "object", "description", "传给该底层工具的参数对象")),
-                List.of("tool"), false, false, false));
+                List.of("tool"), false, true, true));
         tools.add(descriptor(APPROVAL,
-                "高影响变更本人审核状态机（APPROVAL 模式）：REQUEST 提交审核申请 → 请本人在控制台「待办与审核」批准 → STATUS/LIST 查询 → EXECUTE 原连接单次执行。",
-                Map.of("stage", Map.of("type", "string", "enum", List.of("REQUEST", "STATUS", "LIST", "EXECUTE"),
-                                "description", "审批阶段"),
-                        "tool", text("REQUEST 或 EXECUTE 时对应的底层审批工具名，如 reachai_workflow_request_publish"),
-                        "approvalId", text("STATUS 或 EXECUTE 时的审批单标识"),
-                        "arguments", Map.of("type", "object", "description", "传给底层审批工具的参数对象")),
-                List.of("stage"), false, true, true));
+                "REQUEST 提交本人审核。查进度或找回申请用 reachai_read。本人批准后由原连接用 approvedTool.name 显式 EXECUTE，结果未知先查原审批。",
+                Map.of("stage", Map.of("type", "string", "enum", APPROVAL_STAGES),
+                        "tool", text("对应阶段的准确操作名。执行时不可填申请操作名"),
+                        "arguments", Map.of("type", "object", "description", "按操作契约填写。EXECUTE 时在这里传 approvalId")),
+                List.of("stage", "tool", "arguments"), false, true, true));
         return tools;
     }
 
@@ -204,13 +207,12 @@ final class McpPlatformGatewayTools {
 
     static GatewayMode modeOf(Tool tool) {
         if (APPROVAL_TOOLS.contains(tool.name())) return GatewayMode.APPROVAL;
-        if (READ_ONLY_TRIAL_TOOLS.contains(tool.name()) || EXTRA_TRIAL_TOOLS.contains(tool.name())) return GatewayMode.TRIAL;
+        if (READ_ONLY_TRIAL_TOOLS.contains(tool.name())) return GatewayMode.TRIAL;
         return tool.readOnly() ? GatewayMode.READ : GatewayMode.WRITE_DRAFT;
     }
 
     static boolean isApprovalExecuteTool(String name) {
-        return name != null && APPROVAL_TOOLS.contains(name)
-                && (name.contains("_execute_approved") || name.endsWith("_execute"));
+        return McpPlatformApprovalRoutes.isExecute(name);
     }
 
     static boolean isApprovalRequestTool(String name) {
@@ -218,33 +220,15 @@ final class McpPlatformGatewayTools {
     }
 
     static String pairedApprovalTool(String name, Map<String, Tool> toolsByName) {
-        if (name == null || !APPROVAL_TOOLS.contains(name)) return null;
-        Map<String, String> special = Map.of(
-                "reachai_skill_version_request_review", "reachai_skill_version_execute_approved_change",
-                "reachai_skill_version_request_lifecycle", "reachai_skill_version_execute_approved_change",
-                "reachai_tool_acl_request_batch_grant", "reachai_tool_acl_execute_approved_change",
-                "reachai_business_system_request_credential", "reachai_business_system_execute_approved_change",
-                "reachai_business_method_request_write", "reachai_business_method_execute_approved",
-                "reachai_http_api_request_write", "reachai_http_api_execute_approved",
-                "reachai_onboarding_enrollment_request", "reachai_onboarding_enrollment_execute",
-                "reachai_page_workflow_delivery_request", "reachai_page_workflow_delivery_execute_approved");
-        if (special.containsKey(name)) return special.get(name);
-        for (Map.Entry<String, String> entry : special.entrySet()) {
-            if (entry.getValue().equals(name) && !entry.getValue().endsWith("_execute_approved_change")) {
-                return entry.getKey();
-            }
-        }
-        String candidate = isApprovalRequestTool(name)
-                ? name.replace("_request_", "_execute_approved_")
-                : name.replace("_execute_approved_", "_request_");
-        return !candidate.equals(name) && toolsByName.containsKey(candidate) ? candidate : null;
+        String paired = McpPlatformApprovalRoutes.paired(name);
+        return paired != null && toolsByName.containsKey(paired) ? paired : null;
     }
 
     /** Multi-tag module classification so cross-domain tools can be found from any related module. */
     static List<String> modulesOf(String name) {
         Set<String> tags = new LinkedHashSet<>();
         if (name.startsWith("reachai_project_onboarding_") || name.startsWith("reachai_onboarding_")
-                || name.equals("reachai_doctor") || name.equals("reachai_integration_guide")
+                || name.equals("reachai_doctor")
                 || name.startsWith("reachai_registry_instance") || name.startsWith("reachai_page_workbench_")
                 || name.equals("reachai_page_action_effect_review_get") || name.startsWith("reachai_embed_")
                 || name.startsWith("reachai_ai_coding_") || name.startsWith("reachai_retrofit_record")
@@ -306,22 +290,21 @@ final class McpPlatformGatewayTools {
         return List.copyOf(tags);
     }
 
-    /** Resolves the inner domain tool name for write-intent persistence and call auditing before dispatch. */
+    private static String approvalStage(Tool tool) {
+        return isApprovalExecuteTool(tool.name()) ? "EXECUTE" : "REQUEST";
+    }
+
+    /** Never record a write intent for a rejected direct call, alias or wrong gateway. */
     static String effectiveAuditToolName(String outerName, Map<String, Object> args, Map<String, Tool> toolsByName) {
-        if (outerName == null || !isGatewayTool(outerName)) return outerName;
-        Map<String, Object> safeArgs = args == null ? Map.of() : args;
-        if (READ.equals(outerName) || TRIAL.equals(outerName) || WRITE_DRAFT.equals(outerName)) {
-            Tool resolved = resolveInnerTool(rawText(safeArgs.get("tool")), toolsByName);
-            return resolved != null ? resolved.name() : outerName;
-        }
+        requireGatewayTool(outerName);
+        if (args == null || !(args.get("tool") instanceof String name)) return outerName;
+        Tool tool = toolsByName.get(name.trim());
+        if (tool == null || !modeOf(tool).executor().equals(outerName)) return outerName;
         if (APPROVAL.equals(outerName)) {
-            String stage = rawText(safeArgs.get("stage"));
-            if ("STATUS".equalsIgnoreCase(stage)) return "reachai_platform_approval_status";
-            if ("LIST".equalsIgnoreCase(stage)) return "reachai_platform_approvals_list";
-            Tool resolved = resolveApprovalTool(stage, rawText(safeArgs.get("tool")), toolsByName);
-            return resolved != null ? resolved.name() : outerName;
-        }
-        return outerName;
+            if (!APPROVAL_KEYS.equals(args.keySet()) || !approvalStage(tool).equals(args.get("stage"))) return outerName;
+        } else if (!OPERATION_KEYS.containsAll(args.keySet())) return outerName;
+        if (args.containsKey("arguments") && !(args.get("arguments") instanceof Map<?, ?>)) return outerName;
+        return tool.name();
     }
 
     static McpToolCallResult dispatch(McpPlatformProtocolService service, ConnectionIdentity identity,
@@ -337,7 +320,7 @@ final class McpPlatformGatewayTools {
             case READ -> executeShell(service, identity, GatewayMode.READ, arguments, toolsByName);
             case TRIAL -> executeShell(service, identity, GatewayMode.TRIAL, arguments, toolsByName);
             case WRITE_DRAFT -> executeShell(service, identity, GatewayMode.WRITE_DRAFT, arguments, toolsByName);
-            case APPROVAL -> executeApproval(service, identity, arguments, toolsByName);
+            case APPROVAL -> executeShell(service, identity, GatewayMode.APPROVAL, arguments, toolsByName);
             default -> throw new McpDomainException("MCP_TOOL_NOT_VISIBLE", "unknown platform gateway tool");
         };
     }
@@ -345,7 +328,8 @@ final class McpPlatformGatewayTools {
     private static McpToolCallResult context(McpPlatformProtocolService service, ConnectionIdentity identity,
                                              Map<String, Object> arguments, List<Tool> allTools,
                                              Map<String, Tool> toolsByName, String catalogRevision) {
-        requireKnownKeys(arguments, Set.of("projectCode", "includeProjects"));
+        requireKnownKeys(arguments, Set.of("projectCode", "includeProjects", "task"));
+        String task = optionalText(arguments, "task");
         String projectCode = optionalText(arguments, "projectCode");
         Boolean includeProjects = optionalBoolean(arguments, "includeProjects");
         PlatformAuthenticatedSession actor = identity.session();
@@ -357,7 +341,7 @@ final class McpPlatformGatewayTools {
         payload.put("userId", actor.user().getId());
         payload.put("username", actor.user().getUsername());
         payload.put("roles", actor.roles());
-        payload.put("permissionGrants", actor.permissionGrants());
+        if (task == null) payload.put("permissionGrants", actor.permissionGrants());
         payload.put("permissionsOutdated", identity.permissionsOutdated());
         if (identity.permissionsOutdated()) {
             payload.put("permissionSyncNotice",
@@ -366,26 +350,33 @@ final class McpPlatformGatewayTools {
         payload.put("catalogRevision", catalogRevision);
         payload.put("authorizedToolCount", authorizedCount);
 
-        if (!Boolean.FALSE.equals(includeProjects)) {
+        if (task != null) {
+            payload.put("task", taskContext(service, identity, task, projectCode, toolsByName));
+        }
+        if (includeProjects != null ? includeProjects : task == null) {
             Tool listProjects = toolsByName.get("reachai_projects_list");
             if (listProjects != null && allowed(identity, listProjects)) {
                 try {
                     McpToolCallResult projects = service.callInnerTool(identity, "reachai_projects_list", Map.of());
-                    if (projects.success() && projects.output() != null) {
+                    if (projects.success() && projects.output() != null && projects.output().get("data") != null) {
                         payload.put("projects", projects.output().get("data"));
+                    } else {
+                        payload.put("projectsStatus", "UNAVAILABLE");
                     }
                 } catch (RuntimeException degraded) {
                     payload.put("projectsStatus", "UNAVAILABLE");
                 }
             }
         }
-        if (projectCode != null && service.integration != null) {
+        if (task == null && projectCode != null && service.integration != null) {
             Tool doctorTool = toolsByName.get("reachai_doctor");
             if (doctorTool != null && allowed(identity, doctorTool)) {
                 try {
                     ResponseEntity<?> doctor = service.integration.doctor(identity, projectCode);
-                    if (doctor != null && doctor.getStatusCode().is2xxSuccessful()) {
+                    if (doctor != null && doctor.getStatusCode().is2xxSuccessful() && doctor.getBody() != null) {
                         payload.put("projectDoctor", doctor.getBody());
+                    } else {
+                        payload.put("projectDoctorStatus", "UNAVAILABLE");
                     }
                 } catch (RuntimeException degraded) {
                     payload.put("projectDoctorStatus", "UNAVAILABLE");
@@ -395,13 +386,34 @@ final class McpPlatformGatewayTools {
         return new McpToolCallResult(true, payload, null, null, null);
     }
 
+    private static Map<String, Object> taskContext(McpPlatformProtocolService service, ConnectionIdentity identity,
+                                                   String task, String projectCode, Map<String, Tool> tools) {
+        var hint = McpPlatformTaskSearch.find(task);
+        if (hint == null) {
+            return Map.of("items", List.of(), "nextStep", "任务可能包含多个目标。拆成单一操作，或用 reachai_catalog 查询模块、关键词或工具名。");
+        }
+        var items = hint.names().stream().map(tools::get).filter(Objects::nonNull)
+                .filter(tool -> allowed(identity, tool) && !isApprovalExecuteTool(tool.name()))
+                .map(tool -> discoveryView(tool, tools, true)).toList();
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("items", items);
+        if (items.size() < hint.names().size()) {
+            result.put("partial", true);
+            result.put("nextStep", "部分操作不可用。只按已授权的操作执行，缺少必要权限时停止并说明。");
+        }
+        if (!items.isEmpty()) {
+            result.put("guideTopic", hint.topic());
+            if (service.integration != null) {
+                String steps = service.integration.taskGuide(hint.topic(), projectCode);
+                if (steps != null) result.put("guide", steps);
+            }
+        }
+        return result;
+    }
+
     private static McpToolCallResult guide(McpPlatformProtocolService service, ConnectionIdentity identity,
                                            Map<String, Object> arguments, Map<String, Tool> toolsByName) {
         requireKnownKeys(arguments, Set.of("topic", "goal", "projectCode", "includeSchemas"));
-        Tool guideInner = toolsByName.get("reachai_integration_guide");
-        if (guideInner != null && !allowed(identity, guideInner)) {
-            throw new McpDomainException("MCP_TOOL_ACL_DENIED", "platform permission is required");
-        }
         if (service.integration == null) {
             return McpPlatformToolSupport.failed(503);
         }
@@ -419,6 +431,7 @@ final class McpPlatformGatewayTools {
         rawBody.forEach((k, v) -> data.put(String.valueOf(k), v));
 
         if ((topic == null || topic.isBlank()) && goal != null) {
+            var hint = McpPlatformTaskSearch.find(goal);
             List<String> keywords = tokens(goal);
             List<Map<String, String>> matched = new ArrayList<>();
             for (Map.Entry<String, String> entry : new java.util.TreeMap<>(McpPlatformIntegrationService.GUIDE_TOPICS).entrySet()) {
@@ -427,23 +440,27 @@ final class McpPlatformGatewayTools {
                     matched.add(Map.of("topic", entry.getKey(), "title", entry.getValue()));
                 }
             }
+            if (hint != null) {
+                matched.removeIf(entry -> hint.topic().equals(entry.get("topic")));
+                matched.add(0, Map.of("topic", hint.topic(), "title", McpPlatformIntegrationService.GUIDE_TOPICS.get(hint.topic())));
+            }
             data.put("recommendedTopics", matched);
         }
 
         if (topic != null && !topic.isBlank() && includeSchemas && data.get("markdown") instanceof String markdown) {
             Set<String> mentioned = new LinkedHashSet<>();
-            Matcher matcher = GUIDE_TOOL_PATTERN.matcher(markdown);
+            Matcher matcher = GUIDE_TOOL_PATTERN.matcher(McpPlatformIntegrationService.topicBody(topic, markdown));
             while (matcher.find()) {
                 String name = matcher.group();
-                if (!isGatewayTool(name) && !"reachai_integration_guide".equals(name)) {
+                if (!isGatewayTool(name)) {
                     mentioned.add(name);
                 }
             }
             List<Map<String, Object>> schemas = new ArrayList<>();
             for (String toolName : mentioned) {
                 Tool tool = toolsByName.get(toolName);
-                if (tool != null && allowed(identity, tool)) {
-                    schemas.add(toolView(tool, toolsByName, true));
+                if (tool != null && allowed(identity, tool) && !isApprovalExecuteTool(tool.name())) {
+                    schemas.add(discoveryView(tool, toolsByName, true));
                 }
             }
             data.put("recommendedTools", schemas);
@@ -482,7 +499,7 @@ final class McpPlatformGatewayTools {
                 view.put("description", def.description());
                 view.put("toolCount", inModule.size());
                 view.put("modeCounts", modeCounts);
-                view.put("sampleTools", inModule.stream().limit(5).map(Tool::name).toList());
+                view.put("sampleTools", inModule.stream().filter(tool -> !isApprovalExecuteTool(tool.name())).limit(5).map(Tool::name).toList());
                 modules.add(view);
             }
             Map<String, Object> overview = new LinkedHashMap<>();
@@ -498,47 +515,65 @@ final class McpPlatformGatewayTools {
         }
 
         String normalizedModule = module == null ? null : module.trim().toLowerCase(Locale.ROOT);
-        boolean allModules = normalizedModule == null || "all".equals(normalizedModule) || "*".equals(normalizedModule);
+        boolean allModules = normalizedModule == null || "all".equals(normalizedModule);
         if (!allModules && !MODULES_BY_CODE.containsKey(normalizedModule)) {
             throw new McpDomainException("MCP_PARAMS_INVALID", "unknown catalog module");
         }
         GatewayMode expectedMode = parseModeFilter(modeFilter);
         List<String> queryTokens = tokens(query);
 
-        record ScoredTool(Tool tool, int score) { }
+        // Ordinary discovery omits execution operations until approval.
+        boolean inventory = "all".equals(normalizedModule)
+                || expectedMode == GatewayMode.APPROVAL || (query != null && query.contains("_"));
+        var hint = McpPlatformTaskSearch.find(query);
+        record ScoredTool(Tool tool, int priority, int score) { }
         List<ScoredTool> matched = new ArrayList<>();
         for (Tool tool : authorized) {
+            if (!inventory && isApprovalExecuteTool(tool.name())) continue;
             List<String> toolModules = modulesOf(tool.name());
             if (!allModules && !toolModules.contains(normalizedModule)) continue;
             if (expectedMode != null && modeOf(tool) != expectedMode) continue;
             if (queryTokens.isEmpty()) {
-                matched.add(new ScoredTool(tool, 1));
+                matched.add(new ScoredTool(tool, 0, 1));
             } else {
                 int score = matchScore(tool, toolModules, queryTokens);
-                if (score > 0) matched.add(new ScoredTool(tool, score));
+                int priority = hint == null ? 0 : hint.priority(tool.name());
+                if (priority > 0 || score > 0) matched.add(new ScoredTool(tool, priority, score));
             }
         }
         if (!queryTokens.isEmpty()) {
-            matched.sort(Comparator.comparingInt(ScoredTool::score).reversed());
+            matched.sort(Comparator.comparingInt(ScoredTool::priority).thenComparingInt(ScoredTool::score).reversed());
         }
 
+        // Keep the long tail pageable. Only the initial, unsized task query gets a compact page.
+        int focused = hint == null ? 0 : (int) matched.stream().filter(item -> item.priority() > 0).count();
+        boolean firstTaskPage = focused > 0 && offset == 0 && !arguments.containsKey("limit");
+        if (firstTaskPage) limit = focused;
         int total = matched.size();
-        int end = Math.min(total, offset + limit);
+        int end = (int) Math.min(total, (long) offset + limit);
         List<Tool> page = offset >= total ? List.of()
                 : matched.subList(offset, end).stream().map(ScoredTool::tool).toList();
-        boolean withSchema = includeSchemasArg != null ? includeSchemasArg : (total <= 8);
-        int schemaCap = 25;
+        boolean withSchema = includeSchemasArg != null ? includeSchemasArg : (total <= 8 || firstTaskPage);
+        int schemaCount = withSchema ? Math.min(page.size(), SCHEMAS_PER_PAGE) : 0;
         List<Map<String, Object>> items = new ArrayList<>(page.size());
         for (int i = 0; i < page.size(); i++) {
-            items.add(toolView(page.get(i), toolsByName, withSchema && i < schemaCap));
+            items.add(inventory ? toolView(page.get(i), toolsByName, i < schemaCount)
+                    : discoveryView(page.get(i), toolsByName, i < schemaCount));
         }
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("catalogRevision", catalogRevision);
+        if (focused > 0) result.put("guideTopic", hint.topic());
+        if (total == 0 && query != null) {
+            result.put("nextStep", "当前范围没有匹配的平台操作。用模块或较短的关键词重查，核对权限与筛选条件。员工办理业务时请检查对应的员工 MCP 连接。");
+        }
         result.put("total", total);
         result.put("offset", offset);
         result.put("limit", limit);
-        result.put("schemasIncluded", withSchema && !items.isEmpty());
+        result.put("schemasIncluded", schemaCount > 0);
+        result.put("schemaCount", schemaCount);
+        result.put("schemasTruncated", withSchema && schemaCount < page.size());
+        if (end < total) result.put("nextOffset", end);
         result.put("items", items);
         return new McpToolCallResult(true, result, null, null, null);
     }
@@ -552,7 +587,7 @@ final class McpPlatformGatewayTools {
         }
         List<Map<String, Object>> schemas = new ArrayList<>(names.size());
         for (String requested : names) {
-            Tool resolved = resolveInnerTool(requested, toolsByName);
+            Tool resolved = toolsByName.get(requested);
             if (resolved == null) {
                 schemas.add(Map.of("requestedName", requested, "status", "NOT_FOUND",
                         "hint", "未找到该工具，请调用 reachai_catalog 按模块或关键词检索最新工具名。"));
@@ -570,10 +605,6 @@ final class McpPlatformGatewayTools {
                 continue;
             }
             Map<String, Object> item = new LinkedHashMap<>();
-            if (!requested.equals(resolved.name())) {
-                item.put("requestedName", requested);
-                item.put("replacedBy", resolved.name());
-            }
             item.put("status", "AVAILABLE");
             item.putAll(toolView(resolved, toolsByName, true));
             schemas.add(item);
@@ -584,111 +615,38 @@ final class McpPlatformGatewayTools {
     private static McpToolCallResult executeShell(McpPlatformProtocolService service, ConnectionIdentity identity,
                                                   GatewayMode shellMode, Map<String, Object> arguments,
                                                   Map<String, Tool> toolsByName) {
-        requireKnownKeys(arguments, Set.of("tool", "arguments"));
+        boolean approval = shellMode == GatewayMode.APPROVAL;
+        requireKnownKeys(arguments, approval ? APPROVAL_KEYS : OPERATION_KEYS);
+        String stage = arguments.get("stage") instanceof String value ? value : null;
+        if (approval && (stage == null || !APPROVAL_STAGES.contains(stage))) {
+            throw new McpDomainException("MCP_PARAMS_INVALID", "stage must be REQUEST or EXECUTE");
+        }
         String requestedTool = requiredText(arguments, "tool");
         Map<String, Object> innerArgs = objectArgument(arguments, "arguments");
-        Tool inner = resolveInnerTool(requestedTool, toolsByName);
+        if (innerArgs == null && (approval || arguments.containsKey("arguments"))) {
+            throw new McpDomainException("MCP_PARAMS_INVALID", "arguments must be an object");
+        }
+        Tool inner = toolsByName.get(requestedTool);
         if (inner == null) {
             return gatewayError("MCP_GATEWAY_TOOL_UNKNOWN",
-                    "未知的平台工具定义，可能已在服务端改名或下线；请调用 reachai_catalog 检索最新工具名。",
-                    Map.of("tool", requestedTool), null);
+                    "未知操作，请用 reachai_catalog 检索操作名和执行器。", Map.of("tool", requestedTool), null);
         }
         if (!allowed(identity, inner)) {
             throw new McpDomainException("MCP_TOOL_ACL_DENIED", "platform permission is required");
         }
+
         GatewayMode actualMode = modeOf(inner);
-        boolean compatibleApprovalQuery = shellMode == GatewayMode.READ && APPROVAL_QUERY_TOOLS.contains(inner.name());
-        if (actualMode != shellMode && !compatibleApprovalQuery) {
-            Map<String, Object> extra = new LinkedHashMap<>();
-            extra.put("tool", inner.name());
-            if (!requestedTool.equals(inner.name())) extra.put("replacedBy", inner.name());
-            extra.put("expectedExecutor", actualMode.executor());
-            if (actualMode == GatewayMode.APPROVAL) {
-                extra.put("expectedStage", isApprovalExecuteTool(inner.name()) ? "EXECUTE" : "REQUEST");
-            }
-            extra.put("required", inner.required());
-            extra.put("inputSchema", schemaOf(inner));
-            return gatewayError("MCP_GATEWAY_EXECUTOR_MISMATCH",
-                    "工具安全分级不匹配：请改用 " + actualMode.executor() + " 调用该工具（已附最新参数契约）。",
-                    extra, inner.name());
-        }
-        return invokeWithSchemaSelfHealing(service, identity, inner, requestedTool,
-                innerArgs == null ? Map.of() : innerArgs, actualMode.executor(), null);
-    }
-
-    private static McpToolCallResult executeApproval(McpPlatformProtocolService service, ConnectionIdentity identity,
-                                                     Map<String, Object> arguments, Map<String, Tool> toolsByName) {
-        requireKnownKeys(arguments, Set.of("stage", "tool", "approvalId", "arguments"));
-        String stage = requiredText(arguments, "stage").toUpperCase(Locale.ROOT);
-        if (!Set.of("REQUEST", "STATUS", "LIST", "EXECUTE").contains(stage)) {
-            throw new McpDomainException("MCP_PARAMS_INVALID", "stage must be REQUEST, STATUS, LIST, or EXECUTE");
-        }
-        Map<String, Object> innerArgs = new LinkedHashMap<>();
-        Map<String, Object> passedArgs = objectArgument(arguments, "arguments");
-        if (passedArgs != null) innerArgs.putAll(passedArgs);
-        String topApprovalId = optionalText(arguments, "approvalId");
-        if (topApprovalId != null && !innerArgs.containsKey("approvalId")) {
-            innerArgs.put("approvalId", topApprovalId);
-        }
-
-        if ("STATUS".equals(stage)) {
-            Tool statusTool = toolsByName.get("reachai_platform_approval_status");
-            if (!allowed(identity, statusTool)) {
-                throw new McpDomainException("MCP_TOOL_ACL_DENIED", "platform permission is required");
-            }
-            return invokeWithSchemaSelfHealing(service, identity, statusTool, statusTool.name(),
-                    innerArgs, APPROVAL, "STATUS");
-        }
-        if ("LIST".equals(stage)) {
-            Tool listTool = toolsByName.get("reachai_platform_approvals_list");
-            if (!allowed(identity, listTool)) {
-                throw new McpDomainException("MCP_TOOL_ACL_DENIED", "platform permission is required");
-            }
-            return invokeWithSchemaSelfHealing(service, identity, listTool, listTool.name(),
-                    innerArgs, APPROVAL, "LIST");
-        }
-
-        String requestedTool = requiredText(arguments, "tool");
-        Tool inner = resolveApprovalTool(stage, requestedTool, toolsByName);
-        if (inner == null) {
-            return gatewayError("MCP_GATEWAY_TOOL_UNKNOWN",
-                    "未知的平台审批工具名；请调用 reachai_catalog(mode=\"APPROVAL\") 查询最新审批工具。",
-                    Map.of("tool", requestedTool, "expectedExecutor", APPROVAL), null);
-        }
-        if (!allowed(identity, inner)) {
-            throw new McpDomainException("MCP_TOOL_ACL_DENIED", "platform permission is required");
-        }
-        if (modeOf(inner) != GatewayMode.APPROVAL) {
-            GatewayMode actualMode = modeOf(inner);
+        if (shellMode != actualMode || (approval && !approvalStage(inner).equals(stage))) {
             Map<String, Object> extra = new LinkedHashMap<>();
             extra.put("tool", inner.name());
             extra.put("expectedExecutor", actualMode.executor());
-            extra.put("required", inner.required());
+            if (actualMode == GatewayMode.APPROVAL) extra.put("expectedStage", approvalStage(inner));
+            extra.put("required", inner.unconditionalFields());
             extra.put("inputSchema", schemaOf(inner));
             return gatewayError("MCP_GATEWAY_EXECUTOR_MISMATCH",
-                    "该工具不需要走审批状态机，请直接改用 " + actualMode.executor() + " 调用。",
+                    "操作与执行器或审批阶段不匹配。请核对目标和操作契约后使用 " + actualMode.executor() + "。",
                     extra, inner.name());
         }
-        boolean expectExecute = "EXECUTE".equals(stage);
-        if (expectExecute != isApprovalExecuteTool(inner.name())) {
-            String actualStage = isApprovalExecuteTool(inner.name()) ? "EXECUTE" : "REQUEST";
-            Map<String, Object> extra = new LinkedHashMap<>();
-            extra.put("tool", inner.name());
-            extra.put("expectedExecutor", APPROVAL);
-            extra.put("expectedStage", actualStage);
-            extra.put("required", inner.required());
-            extra.put("inputSchema", schemaOf(inner));
-            return gatewayError("MCP_GATEWAY_EXECUTOR_MISMATCH",
-                    "审批阶段与工具不匹配：工具 " + inner.name() + " 属于 " + actualStage + " 阶段（已附最新参数契约）。",
-                    extra, inner.name());
-        }
-        return invokeWithSchemaSelfHealing(service, identity, inner, requestedTool, innerArgs, APPROVAL, stage);
-    }
-
-    private static McpToolCallResult invokeWithSchemaSelfHealing(McpPlatformProtocolService service,
-                                                                 ConnectionIdentity identity, Tool inner,
-                                                                 String requestedName, Map<String, Object> innerArgs,
-                                                                 String executor, String stage) {
         try {
             return service.callInnerTool(identity, inner.name(), innerArgs).withPublishedName(inner.name());
         } catch (McpDomainException failure) {
@@ -697,13 +655,12 @@ final class McpPlatformGatewayTools {
             }
             Map<String, Object> extra = new LinkedHashMap<>();
             extra.put("tool", inner.name());
-            if (!requestedName.equals(inner.name())) extra.put("replacedBy", inner.name());
-            extra.put("expectedExecutor", executor);
+            extra.put("expectedExecutor", actualMode.executor());
             if (stage != null) extra.put("expectedStage", stage);
             if (failure.getMessage() != null && !failure.getMessage().isBlank()) {
                 extra.put("detail", failure.getMessage());
             }
-            extra.put("required", inner.required());
+            extra.put("required", inner.unconditionalFields());
             extra.put("inputSchema", schemaOf(inner));
             return gatewayError("MCP_GATEWAY_PARAMS_INVALID",
                     "调用参数与服务端当前最新工具契约不匹配；请对照附带的最新 inputSchema 与 required 字段修正后重试。",
@@ -719,25 +676,27 @@ final class McpPlatformGatewayTools {
         return new McpToolCallResult(false, payload, null, null, code, publishedName);
     }
 
-    private static Tool resolveApprovalTool(String stage, String requestedName, Map<String, Tool> toolsByName) {
-        Tool direct = resolveInnerTool(requestedName, toolsByName);
-        if (direct == null) return null;
-        if ("EXECUTE".equalsIgnoreCase(stage) && isApprovalRequestTool(direct.name())) {
-            String paired = pairedApprovalTool(direct.name(), toolsByName);
-            if (paired != null && toolsByName.containsKey(paired)) {
-                return toolsByName.get(paired);
-            }
+    static McpToolCallResult approvalStatus(ConnectionIdentity identity, McpToolCallResult result,
+                                             Map<String, Tool> tools) {
+        if (!result.success() || !(result.output().get("data") instanceof ApprovalView view)) return result;
+        var payload = new LinkedHashMap<>(result.output());
+        Tool next = McpPlatformApprovalRoutes.approvedTool(identity, view, tools);
+        if (next != null) {
+            payload.put("approvedTool", discoveryView(next, tools, true));
+        } else if ("APPROVED".equals(view.status())) {
+            payload.put("nextStep", "当前连接无法确定获准的执行操作，请核对审批和权限，不要尝试其他工具。");
+        } else if ("PENDING".equals(view.status())) {
+            payload.put("nextStep", "等待本人在「待办与审核」处理，保留原审批号，不要重复申请。");
+        } else {
+            payload.put("nextStep", "按原审批状态核对结果，不要重放写入。");
         }
-        return direct;
+        return new McpToolCallResult(true, payload, result.runId(), result.traceId(), null, result.publishedName());
     }
 
-    private static Tool resolveInnerTool(String name, Map<String, Tool> toolsByName) {
-        if (name == null || name.isBlank()) return null;
-        String trimmed = name.trim();
-        Tool direct = toolsByName.get(trimmed);
-        if (direct != null) return direct;
-        String aliased = TOOL_ALIASES.get(trimmed);
-        return aliased == null ? null : toolsByName.get(aliased);
+    private static Map<String, Object> discoveryView(Tool tool, Map<String, Tool> tools, boolean withSchema) {
+        var view = toolView(tool, tools, withSchema);
+        view.remove("pairedTool");
+        return view;
     }
 
     private static Map<String, Object> toolView(Tool tool, Map<String, Tool> toolsByName, boolean withSchema) {
@@ -748,45 +707,63 @@ final class McpPlatformGatewayTools {
         view.put("modules", modulesOf(tool.name()));
         view.put("executionMode", mode.name());
         view.put("executor", mode.executor());
+        if (mode == GatewayMode.WRITE_DRAFT) view.put("writeEffect", McpPlatformWriteEffect.of(tool.name()).name());
+        view.put("openWorldHint", McpPlatformPermissionPolicy.openWorld(tool));
         if (mode == GatewayMode.APPROVAL) {
-            view.put("approvalStage", isApprovalExecuteTool(tool.name()) ? "EXECUTE" : "REQUEST");
+            view.put("approvalStage", approvalStage(tool));
             String paired = pairedApprovalTool(tool.name(), toolsByName);
             if (paired != null) view.put("pairedTool", paired);
         }
-        view.put("required", tool.required());
+        view.put("required", tool.unconditionalFields());
         if (withSchema) {
             view.put("inputSchema", schemaOf(tool));
         }
         return view;
     }
 
-    private static Map<String, Object> schemaOf(Tool tool) {
+    static Map<String, Object> schemaOf(Tool tool) {
         Map<String, Object> schema = new LinkedHashMap<>();
         schema.put("type", "object");
-        schema.put("properties", tool.properties());
-        schema.put("required", tool.required());
+        if (tool.acceptsProjectReference()) {
+            Map<String, Object> fields = new LinkedHashMap<>(tool.properties());
+            fields.put("projectCode", text("与 projectId 二选一。按当前账号唯一可见的项目编码解析"));
+            schema.put("properties", fields);
+            schema.put("oneOf", List.of(Map.of("required", List.of("projectCode")), Map.of("required", List.of("projectId"))));
+        } else {
+            schema.put("properties", tool.properties());
+        }
+        schema.put("required", tool.unconditionalFields());
         schema.put("additionalProperties", false);
         return schema;
     }
 
     private static GatewayMode parseModeFilter(String raw) {
         if (raw == null || raw.isBlank()) return null;
-        return switch (raw.trim().toUpperCase(Locale.ROOT)) {
-            case "READ" -> GatewayMode.READ;
-            case "TRIAL", "READ_ONLY_TRIAL" -> GatewayMode.TRIAL;
-            case "WRITE", "WRITE_DRAFT", "PLATFORM_WRITE" -> GatewayMode.WRITE_DRAFT;
-            case "APPROVAL" -> GatewayMode.APPROVAL;
-            default -> throw new McpDomainException("MCP_PARAMS_INVALID", "unsupported mode filter");
-        };
+        try {
+            return GatewayMode.valueOf(raw);
+        } catch (IllegalArgumentException invalid) {
+            throw new McpDomainException("MCP_PARAMS_INVALID", "unsupported mode filter");
+        }
     }
 
     private static List<String> tokens(String query) {
         if (query == null || query.isBlank()) return List.of();
-        List<String> result = new ArrayList<>();
-        for (String part : query.trim().toLowerCase(Locale.ROOT).split("[\\s,;/|]+")) {
-            if (!part.isBlank()) result.add(part);
+        Set<String> result = new LinkedHashSet<>();
+        for (String part : query.trim().toLowerCase(Locale.ROOT).split("[\\s,，。；、;/|]+")) {
+            if (part.isBlank()) continue;
+            result.add(part);
+            // Preserve exact identifiers. Also recognize common goals with no whitespace.
+            if (part.codePoints().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN)) {
+                for (String word : List.of("workflow", "agent", "mcp", "skill", "知识库", "业务索引", "自动化",
+                        "定时", "模型", "智能体", "体检", "业务页面", "项目接入", "外部接口", "运行记录")) {
+                    if (part.contains(word)) result.add(word);
+                }
+                if (part.contains("工作流")) result.add("workflow");
+                if (part.contains("智能体")) result.add("agent");
+                if (part.contains("定时")) result.add("自动化");
+            }
         }
-        return result;
+        return List.copyOf(result);
     }
 
     private static int matchScore(Tool tool, List<String> toolModules, List<String> queryTokens) {
@@ -819,27 +796,23 @@ final class McpPlatformGatewayTools {
         }
     }
 
-    private static String rawText(Object value) {
-        if (!(value instanceof String text)) return null;
-        String trimmed = text.trim();
-        return trimmed.isEmpty() || trimmed.length() > 128 ? null : trimmed;
-    }
-
-    /** Deterministic short revision fingerprint over all registered domain tools and their argument keys. */
+    /** Fingerprint the gateway, modules, task recommendations and domain contracts. */
     static String computeCatalogRevision(List<Tool> tools) {
         try {
+            // Use the actual catalog views, including nested constraints. Map iteration order varies between JVMs.
+            ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            Map<String, Tool> byName = new LinkedHashMap<>();
+            tools.forEach(tool -> byName.put(tool.name(), tool));
+            digest.update(mapper.writeValueAsBytes(PROTOCOL_DESCRIPTORS));
+            digest.update(mapper.writeValueAsBytes(MODULES));
+            digest.update(mapper.writeValueAsBytes(McpPlatformTaskSearch.hints()));
             for (Tool tool : tools) {
-                digest.update(tool.name().getBytes(StandardCharsets.UTF_8));
-                digest.update((byte) ':');
-                digest.update(new TreeSet<>(tool.properties().keySet()).toString().getBytes(StandardCharsets.UTF_8));
-                digest.update((byte) ':');
-                digest.update(tool.required().toString().getBytes(StandardCharsets.UTF_8));
-                digest.update((byte) '\n');
+                digest.update(mapper.writeValueAsBytes(toolView(tool, byName, true)));
             }
             return "cat-" + HexFormat.of().formatHex(digest.digest()).substring(0, 12);
-        } catch (NoSuchAlgorithmException unreachable) {
-            return "cat-v1";
+        } catch (NoSuchAlgorithmException | JsonProcessingException ex) {
+            throw new IllegalStateException("Cannot fingerprint platform tool catalog", ex);
         }
     }
 }

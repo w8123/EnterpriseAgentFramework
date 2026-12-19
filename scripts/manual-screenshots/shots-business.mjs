@@ -1,5 +1,5 @@
 // 业务人员篇的截图（在芋道 ERP 里使用 AI 助手和员工个人页）。
-import { loginYudao, mark, settle } from './helpers.mjs'
+import { loginYudao, mark, openReachai, settle } from './helpers.mjs'
 
 const panel = page => page.locator('section.eaf-chat__panel')
 
@@ -62,6 +62,111 @@ function portalShot(name, title, tab, prepare, height = 900) {
 }
 
 export const businessShots = [
+  {
+    name: 'business-documents-assistant',
+    title: '使用平台默认模型处理文档',
+    async run({ page, env }) {
+      const doc = { id: 'example-note', title: '项目会议纪要', revision: 1, updatedAt: '2026-05-18T07:28:00Z' }
+      await page.route('**/api/me/documents/commands', route => {
+        const command = route.request().postDataJSON()
+        if (command.action === 'LIST') return route.fulfill({ json: { documents: [doc] } })
+        if (command.action !== 'GET' || command.id !== doc.id) return route.abort()
+        const blocks = [doc.title, '本周五下午两点在项目材料库召开到货验收会议。', '请各小组准备验收清单和质量证明材料。']
+          .map((text, i) => ({ id: 'p' + i, kind: i ? 'paragraph' : 'title', text }))
+        return route.fulfill({ json: { ...doc, content: { blocks, comments: [], suggestions: [] } } })
+      })
+      await openReachai(page, env, '/me/documents?documentId=' + doc.id)
+      // Keep the synthetic request pending until the screenshot context closes.
+      await page.route('**/api/**/execute*', () => {})
+      const question = '根据纪要起草一份到货验收通知，请生成可对照的候选稿。'
+      await page.locator('.rd-box textarea').fill(question)
+      await page.locator('.rd-box [title="发送"]').click()
+      await page.locator('.rd-stream .rd-human').filter({ hasText: question }).waitFor()
+      await page.locator('.rd-stream [role="status"]').waitFor()
+      return page.locator('.rd-workspace')
+    },
+  },
+  {
+    name: 'business-documents-home',
+    title: '从文档首页新建、导入或继续编辑',
+    async run({ page, env }) {
+      // Only synthetic summaries appear in the handbook. Never load a personal draft.
+      await page.route('**/api/me/documents/commands', route => {
+        if (route.request().postDataJSON().action !== 'LIST') return route.abort()
+        const documents = ['工程物资采购合同', '设备验收记录', '项目周会纪要', '采购补充协议'].map((title, i) => ({
+          title, id: 'sample-' + i, revision: [4, 1, 2, 1][i],
+          updatedAt: new Date(Date.UTC(2026, 4, 18 - i, 7, 28 - i)).toISOString(),
+        }))
+        return route.fulfill({ json: { documents } })
+      })
+      await openReachai(page, env, '/me/documents')
+      await page.getByText('工程物资采购合同', { exact: true }).waitFor()
+      return page.locator('.documents-home')
+    },
+  },
+  {
+    name: 'business-documents',
+    title: '工作台中的修订与原文',
+    async run({ page, env }) {
+      // 使用隔离的宿主示例，避免对用户文档或真实模型会话产生写入。
+      const host = 'https://documents.example.test'
+      await page.route(host + '/**', async route => {
+        const req = route.request()
+        if (req.url() === host + '/') {
+          return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><style>body{margin:0}#host{height:100vh}</style><div id="host"></div></html>' })
+        }
+        if (/\/documents\/commands$/.test(req.url())) {
+          const cmd = req.postDataJSON()
+          if (cmd.action === 'CREATE') return route.fulfill({ json: {
+            id:'manual-doc', title:cmd.title, content:cmd.content, revision:1, updatedAt:'2026-01-01T00:00:00Z',
+          } })
+          if (cmd.action === 'SAVE') return route.fulfill({ json: { ...cmd, revision:cmd.baseRevision+1, updatedAt:'2026-01-01T00:00:01Z' } })
+        }
+        return route.abort()
+      })
+      await page.goto(host)
+      const sdk = process.env.REACHAI_SCREENSHOT_SDK_DIR
+      const asset = name => sdk ? { path: sdk + '/' + name } : { url: env.reachai + '/sdk/documents/' + name }
+      await page.addStyleTag(asset('style.css'))
+      await page.addScriptTag(asset('reachai-documents.umd.js'))
+      await page.evaluate(async () => {
+        const sample = [
+          '# 项目采购合同', '甲方　工程建设有限公司', '乙方　材料供应有限公司',
+          '## 第一条　采购内容', '双方就工程项目所需材料的供应和验收约定如下。',
+          '## 第二条　付款方式', '甲方应在签订合同后支付合同总额的40%作为预付款。',
+          '余款在双方完成到货验收后，按实际结算情况支付。',
+          '## 第三条　交付与验收', '交货时应同时提供交货清单与项目要求的质量证明材料。',
+        ].join('\n\n')
+        let opened
+        const ready = new Promise(resolve => { opened = resolve })
+        const draft = window.ReachAIDocuments.createDocumentWorkspace({
+          container: document.querySelector('#host'), file: new File([sample], '采购合同.md'),
+          baseUrl: location.origin, session: () => ({token:'sample',sessionId:'sample'}),
+          agentName: '文档协作助手', onEvent: name => { if (name === 'opened') opened() },
+        })
+        await ready
+        const file = new File([draft.exportFile()], '采购合同.docx')
+        draft.destroy()
+        const nativeReady = new Promise(resolve => { opened = resolve })
+        const handle = window.ReachAIDocuments.createDocumentWorkspace({
+          container: document.querySelector('#host'), file,
+          baseUrl: location.origin, session: () => ({token:'sample',sessionId:'sample'}),
+          agentName: '文档协作助手', onEvent: name => { if (name === 'opened') opened() },
+        })
+        await nativeReady
+        const {documentId, revision, draftRevision, blocks} = handle.snapshot()
+        const b=blocks.find(item=>item.text.includes('40%'))
+        const start=b.text.indexOf('40%')
+        handle.present({type:'document', documentId, revision, draftRevision,
+          suggestions:[{blockId:b.id, start, end:start+3, quote:'40%', replacement:'30%',
+            title:'核对预付款比例', reason:'请核对项目付款计划，确认后再调整。', source:'项目计划表 · 示例'}]})
+        await handle.save()
+      })
+      await page.locator('.word-tabs').getByText('审阅').click()
+      await page.locator('.rd-review-tools').getByText('修订').click()
+      await page.locator('.rd-side').getByText('采纳', {exact:true}).waitFor()
+    },
+  },
   {
     name: 'business-assistant-panel',
     title: '芋道 ERP 右下角的 AI 助手',

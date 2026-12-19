@@ -1,8 +1,8 @@
 # ReachAI 操作手册
 
-ReachAI 让员工用一句话操作企业里的业务系统：在业务系统右下角的助手里问，或者在自己的 Codex、Claude Code 里说。AI 以员工本人的身份办事，改数据要审批，每一步都有记录。
+ReachAI 让员工在业务系统的助手或自己的 AI 工具里查数据、办业务。平台按身份和权限调用已开放的能力，写入按配置执行确认或审批，结果可回查。
 
-手册按角色组织，找到你的角色，从第一篇开始读。主要示例使用开源芋道 ERP。Java 代码 Agent 的接入状态使用 NewBee 商城订单助手演示，截图来自实际运行的系统。
+按角色找操作步骤，按任务找实现路径，按参考资料核对技术细节。主要示例使用芋道 ERP，Java 代码 Agent 使用 NewBee 商城订单助手。
 
 ## 第一次了解 ReachAI
 
@@ -22,6 +22,7 @@ ReachAI 让员工用一句话操作企业里的业务系统：在业务系统右
 5. [让 AI 记住你的习惯](business/memory.md)
 6. [用同事沉淀的 Skill](business/skills.md)
 7. [业务人员常见问题](business/faq.md)
+8. [编辑、批注与对照文档](business/documents.md)
 
 ## 我是管理人员
 
@@ -43,13 +44,13 @@ ReachAI 让员工用一句话操作企业里的业务系统：在业务系统右
 
 1. [安装 ReachAI](admin/install.md)
 2. [第一次登录和「开始使用」](admin/first-login.md)
-3. [账号和角色](admin/accounts-and-roles.md)
+3. [组织、人员和项目授权](admin/accounts-and-roles.md)
 4. [日常运维：升级、备份、恢复、卸载](admin/operations.md)
 5. [平台常见问题和排查](admin/troubleshooting.md)
 
 ## 我是开发者
 
-把业务系统接入 ReachAI，开发助手和流程，开放给员工的 AI 工具。
+从[业务目标选路径](developer/overview.md#从业务目标选路径)，或先了解[服务分工](principles/architecture.md)与[身份传递](principles/identity.md)。以下手册供你和协作的 AI 按需查阅。
 
 1. [开发者从这里开始](developer/overview.md)
 2. [接入第一个业务系统](developer/connect-project.md)
@@ -67,6 +68,7 @@ ReachAI 让员工用一句话操作企业里的业务系统：在业务系统右
 14. [创建知识库](developer/knowledge-base.md)
 15. [芋道 ERP 接入实战](developer/yudao-example.md)
 16. [开发者常见问题](developer/troubleshooting.md)
+17. [嵌入文档工作台](developer/embed-documents.md)
 
 ## 深入原理
 

@@ -2,6 +2,18 @@
   "schema": "reachai.internal-module-boundaries.v1",
   "services": [
     {
+      "name": "document",
+      "root": "reachai-document-service/src/main/java",
+      "packagePrefix": "com.enterprise.ai.document",
+      "packageAliases": [],
+      "ignoredImportPrefixes": [],
+      "modules": ["(root)"],
+      "allowedReciprocalPairs": [],
+      "forbiddenEdges": [],
+      "allowedCrossModulePersistenceImports": [],
+      "allowedCycleEdges": []
+    },
+    {
       "name": "control",
       "root": "reachai-control-service/src/main/java",
       "packagePrefix": "com.enterprise.ai.control",
@@ -21,6 +33,7 @@
         "compliance",
         "config",
         "governance",
+        "document",
         "identity",
         "internal",
         "internalauth",

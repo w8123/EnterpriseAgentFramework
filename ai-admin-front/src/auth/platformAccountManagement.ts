@@ -35,6 +35,18 @@ export function groupPlatformPermissions(
 }
 
 const AUDIT_LABELS: Record<string, string> = {
+  PERSONNEL_SIGN_IN_ENABLED: '开通人员登录',
+  PERSONNEL_IDENTITY_LINKED: '关联业务身份',
+  PERSONNEL_IAM_SYNC: 'IAM 同步',
+  PERSONNEL_EXCEL_SYNC: 'Excel 导入',
+  PERSONNEL_UNIT_SAVED: '维护组织、岗位或团队',
+  PERSONNEL_UNIT_REMOVED: '移除组织、岗位或团队',
+  PERSONNEL_ASSIGNED: '调整人员任职与团队',
+  PROJECT_MEMBERS_ADD: '授予项目角色',
+  PROJECT_MEMBERS_REMOVE: '移除项目角色',
+  PROJECT_MEMBERS_SUSPEND: '暂停项目授权',
+  PROJECT_MEMBERS_RESUME: '恢复项目授权',
+  PROJECT_MEMBERS_RULE: '变更自动授权规则',
   PLATFORM_ACCOUNT_CREATED: '创建平台账号',
   PLATFORM_ACCOUNT_UPDATED: '更新平台账号',
   PLATFORM_ACCOUNT_PASSWORD_RESET: '重置账号密码',
@@ -61,7 +73,8 @@ export function safeAuditDetailEntries(
     if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') return []
     return Object.entries(parsed)
       .filter(([key]) => !SENSITIVE_DETAIL_KEY.test(key))
-      .map(([key, value]) => [key, value == null ? '-' : String(value)])
+      .map(([key, value]) => [key, value == null ? '-' : typeof value === 'object'
+        ? JSON.stringify(value, (nestedKey, v) => SENSITIVE_DETAIL_KEY.test(nestedKey) ? undefined : v) : String(value)])
   } catch {
     return []
   }

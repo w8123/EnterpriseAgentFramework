@@ -15,6 +15,7 @@ export interface EmbedTransportOptions {
   getOfficeFileIds?: () => string[] | undefined
   setSessionId: (sessionId: string | undefined) => void
   getContext?: () => Record<string, unknown> | undefined
+  getPageObservation?: () => object | undefined
   createSessionPayload?: () => Record<string, unknown>
   onUnauthorized?: () => Promise<string | void>
   /** false 时走 JSON /messages，不走 SSE */
@@ -196,6 +197,7 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
     input: ConversationTurnInput,
     signal?: AbortSignal,
     allowSessionRecovery = true,
+    pageObservation?: object,
   ): AsyncIterable<ConversationEventEnvelope> {
     const path = options.messagesJsonPath?.(sessionId)
       || `/chat/sessions/${encodeURIComponent(sessionId)}/messages`
@@ -205,6 +207,7 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
         message: input.message,
         managedExecutorRequested: input.managedExecutorRequested === true ? true : undefined,
         officeFileIds: options.getOfficeFileIds?.(),
+        pageObservation,
         context: options.getContext?.(),
         interactionId: input.interactionId,
         uiSubmit: input.uiSubmit,
@@ -230,6 +233,7 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
     input: ConversationTurnInput,
     signal?: AbortSignal,
     allowSessionRecovery = true,
+    pageObservation?: object,
   ): AsyncIterable<ConversationEventEnvelope> {
     const path = options.messagesPath?.(sessionId)
       || `/chat/sessions/${encodeURIComponent(sessionId)}/messages/stream`
@@ -240,6 +244,7 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
         message: input.message,
         managedExecutorRequested: input.managedExecutorRequested === true ? true : undefined,
         officeFileIds: options.getOfficeFileIds?.(),
+        pageObservation,
         context: options.getContext?.(),
         interactionId: input.interactionId,
         uiSubmit: input.uiSubmit,
@@ -260,7 +265,7 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
         bytesOrEventsConsumed: false,
         aborted: signal?.aborted,
       })) {
-        yield* startTurnJson(sessionId, input, signal, allowSessionRecovery)
+        yield* startTurnJson(sessionId, input, signal, allowSessionRecovery, pageObservation)
         return
       }
       if (response.status >= 500 || response.ok) { yield unconfirmed(sessionId); return }
@@ -289,11 +294,13 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
     try {
       const sessionId = await ensureSession(controller.signal)
 
+      // Take once per turn. A transport fallback may reuse this snapshot, a replacement session may not.
+      const pageObservation = options.getPageObservation?.()
       if (!preferStream) {
-        yield* startTurnJson(sessionId, input, controller.signal)
+        yield* startTurnJson(sessionId, input, controller.signal, true, pageObservation)
         return
       }
-      yield* startTurnStream(sessionId, input, controller.signal)
+      yield* startTurnStream(sessionId, input, controller.signal, true, pageObservation)
     } catch (error) {
       if (isAbortError(error) || controller.signal.aborted) {
         yield createEvent('turn.cancelled', {}, { sessionId: options.getSessionId() })

@@ -25,7 +25,32 @@ class BusinessUserSyncServiceTest {
     private final BusinessUserMapper users = mock(BusinessUserMapper.class);
     private final ExternalUserBindingMapper bindings = mock(ExternalUserBindingMapper.class);
     private final ExternalUserRoleBindingMapper roles = mock(ExternalUserRoleBindingMapper.class);
-    private final BusinessUserSyncService service = new BusinessUserSyncService(users, bindings, roles);
+    private final PersonnelDirectory directory = mock(PersonnelDirectory.class);
+    private final BusinessUserSyncService service = new BusinessUserSyncService(users, bindings, roles, directory);
+
+    @org.junit.jupiter.api.BeforeEach
+    void activePersonnel() {
+        when(directory.activeBusinessOwner(7L)).thenReturn(true);
+    }
+
+    @Test
+    void refusesUnsupportedPartitionsBeforeReadingOrCreatingAnyAccount() {
+        var request = new AttestedBusinessUser("legacy", "erp", "1", null, "name", List.of());
+        assertThrows(IllegalArgumentException.class, () -> service.sync(request));
+        assertThrows(IllegalArgumentException.class, () -> service.syncKeepingRoles(request));
+        assertTrue(service.activeAccount("legacy", 7L, "erp").isEmpty());
+        assertTrue(service.activeBusinessUserId("legacy", "erp", "1").isEmpty());
+        org.mockito.Mockito.verifyNoInteractions(users, bindings, roles);
+    }
+
+    @Test
+    void disabledOwnerInvalidatesAllBusinessIdentityLookups() {
+        when(directory.activeBusinessOwner(7L)).thenReturn(false);
+        assertTrue(service.activeAccount("default", 7L, "erp").isEmpty());
+        assertTrue(service.activeAppIds("default", 7L).isEmpty());
+        assertEquals(false,service.hasActiveOrigin("default", 7L, "erp", "Alice"));
+        org.mockito.Mockito.verifyNoInteractions(users, bindings, roles);
+    }
 
     @Test
     void personalConnectionOriginRequiresTheExactActiveBindingAndOwner() {
@@ -162,11 +187,11 @@ class BusinessUserSyncServiceTest {
             return 1;
         }).when(users).insert(any(BusinessUserEntity.class));
 
-        var synced = service.sync(new AttestedBusinessUser("Tenant-A", "yudao-erp", "1", null, "张三",
+        var synced = service.sync(new AttestedBusinessUser("Default", "yudao-erp", "1", null, "张三",
                 List.of("erp_user", " erp_user ", "")));
 
         assertEquals(7L, synced.businessUserId());
-        assertEquals("tenant-a", synced.tenantId());
+        assertEquals("default", synced.tenantId());
         assertTrue(synced.globalUserId().matches("local:[0-9a-f-]{36}"));
         assertEquals(List.of("erp_user"), synced.roles());
         ArgumentCaptor<BusinessUserEntity> user = ArgumentCaptor.forClass(BusinessUserEntity.class);
@@ -202,17 +227,17 @@ class BusinessUserSyncServiceTest {
     void existingBindingCannotResolveAnOwnerInAnotherTenantOrSilentlyRecreateAnOrphan() {
         var existing = new ExternalUserBindingEntity();
         existing.setId(3L); existing.setBusinessUserId(7L); existing.setStatus("ACTIVE");
-        existing.setTenantId("tenant-a"); existing.setAppId("erp"); existing.setExternalUserId("1");
+        existing.setTenantId("default"); existing.setAppId("erp"); existing.setExternalUserId("1");
         when(bindings.selectOne(any())).thenReturn(existing);
         var wrong = new BusinessUserEntity(); wrong.setId(7L); wrong.setTenantId("tenant-b"); wrong.setStatus("ACTIVE");
         when(users.selectById(7L)).thenReturn(wrong).thenReturn(null);
-        var attested = new AttestedBusinessUser("tenant-a", "erp", "1", null, "name", List.of());
+        var attested = new AttestedBusinessUser("default", "erp", "1", null, "name", List.of());
         assertThrows(IllegalStateException.class, () -> service.sync(attested));
         assertThrows(IllegalStateException.class, () -> service.sync(attested));
         verify(users, never()).insert(any(BusinessUserEntity.class));
         verify(bindings, never()).updateById(any(ExternalUserBindingEntity.class));
         when(users.selectById(7L)).thenReturn(wrong);
-        assertEquals(java.util.Optional.empty(), service.activeAccount("tenant-a", 7L, "erp"));
+        assertEquals(java.util.Optional.empty(), service.activeAccount("default", 7L, "erp"));
     }
 
     @Test

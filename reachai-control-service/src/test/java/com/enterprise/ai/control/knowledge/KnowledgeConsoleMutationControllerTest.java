@@ -48,7 +48,7 @@ class KnowledgeConsoleMutationControllerTest {
     private final MockMvc mvc;
 
     KnowledgeConsoleMutationControllerTest() {
-        var controller = new KnowledgeConsoleMutationController(gateway, catalog, audit, objectMapper, "default");
+        var controller = new KnowledgeConsoleMutationController(gateway, catalog, audit, objectMapper, org.mockito.Mockito.mock(KnowledgeReferenceGuard.class), "default");
         mvc = MockMvcBuilders.standaloneSetup(controller).build();
     }
 

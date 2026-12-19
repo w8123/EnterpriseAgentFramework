@@ -35,7 +35,7 @@ public final class EmbedPageObservation {
         for (String key : List.of("breadcrumbs", "tabs", "actions", "fields", "columns", "alerts", "recent")) {
             result.items(key, input.path(key), 100, 32);
         }
-        if (Boolean.TRUE.equals(input.path("includeDetails").booleanValue())) {
+        if (input.path("includeDetails").booleanValue()) {
             for (String key : List.of("selectedRows", "visibleRows", "formValues")) {
                 result.items(key, input.path(key), 240, 20);
             }

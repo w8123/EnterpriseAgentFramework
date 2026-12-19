@@ -43,10 +43,10 @@
 | `control_a2a_rate_limit_window` | `reachai-control-service` | - | Multi-instance Principal/publication request-rate windows |
 | `control_a2a_conformance_run` | `reachai-control-service` | - | A2A TCK and publication preflight evidence |
 | `control_a2a_outbox` | `reachai-control-service` | - | Durable A2A dispatch and notification outbox without content bodies |
-| `runtime_automation` | `reachai-runtime-service` | - | Automation aggregate and current immutable-version projection |
-| `runtime_automation_version` | `reachai-runtime-service` | - | Exact Agent/Workflow target, schedule or inbound Webhook trigger (auth/secret/mapping), policy, principal and input snapshot |
-| `runtime_automation_occurrence` | `reachai-runtime-service` | - | Idempotent nominal trigger occurrence and recoverable execution lease |
-| `runtime_automation_attempt` | `reachai-runtime-service` | - | Per-lease Automation execution attempt and bounded result evidence |
+| `runtime_automation` | `reachai-runtime-service` | - | Automation aggregate, current immutable version and optional independent draft pointer |
+| `runtime_automation_version` | `reachai-runtime-service` | - | Exact Agent/Workflow target, schedule or inbound Webhook trigger (auth/secret/mapping), policy, explicit run-as authorizer, employee requirement and input snapshot |
+| `runtime_automation_occurrence` | `reachai-runtime-service` | - | Idempotent nominal occurrence, lease, replay eligibility and review evidence |
+| `runtime_automation_attempt` | `reachai-runtime-service` | - | Per-lease Automation attempt, effective identity mode and bounded result evidence |
 | `runtime_automation_event` | `reachai-runtime-service` | - | Metadata-only Automation lifecycle and operator audit ledger |
 | `runtime_automation_engine_command` | `reachai-runtime-service` | - | Durable Automation-definition to cluster-clock synchronization command |
 | `runtime_automation_execution_slot` | `reachai-runtime-service` | - | Cross-replica Automation concurrency-policy lease slot |
@@ -72,6 +72,9 @@
 | `runtime_http_api_connection` | `reachai-runtime-service` | - | Revisioned per-API override of the project default connection (origin, auth mode, PROJECT credential reference, `override_active`); no secret material |
 | `runtime_http_api_project_connection` | `reachai-runtime-service` | - | Revisioned project + environment default HTTP API connection inherited by APIs without an active override; no secret material |
 | `runtime_workflow_http_api_pin` | `reachai-runtime-service` | - | Immutable Workflow API release pin for owner contract and connection/credential revisions; no origin or secret |
+| `document_internal_auth_nonce` | `reachai-document-service` | - | Control 调用文档服务的签名防重放 |
+| `document_workspace_doc` | `reachai-document-service` | - | 当前草稿，限定租户、身份来源、用户、项目与业务引用 |
+| `document_workspace_version` | `reachai-document-service` | - | 同一文档按修订号追加的版本快照 |
 | `runtime_internal_auth_nonce` | `reachai-runtime-service` | - | Control→Runtime HMAC nonce anti-replay store (multi-instance safe) |
 | `runtime_conversation_session` | `reachai-runtime-service` | - | Trusted tenant/user/Agent session ownership, turn/lifecycle leases, Legal Hold, and retention state machine |
 | `runtime_conversation_event` | `reachai-runtime-service` | - | Durable full conversation event ledger; not canonical long-term personal memory |
@@ -198,7 +201,16 @@
 | `control_platform_permission` | `reachai-control-service` | - | Platform permission catalog |
 | `control_platform_role` | `reachai-control-service` | - | Platform role |
 | `control_platform_role_permission` | `reachai-control-service` | - | Platform role permission binding |
-| `control_platform_user` | `reachai-control-service` | - | Platform user |
+| `control_platform_user` | `reachai-control-service` | - | 企业人员主键与登录身份 |
+| `control_personnel_version` | `reachai-control-service` | - | 目录和项目授权写入修订号 |
+| `control_personnel_profile` | `reachai-control-service` | - | 企业工号与档案来源 |
+| `control_personnel_identity` | `reachai-control-service` | - | 业务主体到人员的显式归属 |
+| `control_personnel_unit` | `reachai-control-service` | - | 组织层级、岗位和团队 |
+| `control_personnel_appointment` | `reachai-control-service` | - | 人员的组织与岗位任职 |
+| `control_personnel_team` | `reachai-control-service` | - | 团队成员 |
+| `control_project_access_rule` | `reachai-control-service` | - | 按任职和团队匹配的自动授权 |
+| `control_project_suspension` | `reachai-control-service` | - | 人员在具体项目的授权暂停 |
+| `control_project_grant_expiry` | `reachai-control-service` | - | 按直接授权 ID 记录到期时间 |
 | `control_platform_user_role` | `reachai-control-service` | - | Platform user role |
 | `capability_registry_project_credential` | `reachai-capability-service` | - | SDK registry credential |
 | `capability_registry_enrollment_token` | `reachai-capability-service` | - | One-time SDK enrollment proof digest |

@@ -120,6 +120,57 @@ class RuntimeAgentDraftEditPersistenceTest {
         }
     }
 
+    @Test void editorCommitsIdentityAndDraftTogetherAndRejectsStaleActivation() {
+        var changed = new RuntimeAgentConfigViews.AgentIdentityEdit("新名称", "描述", java.util.List.of("staff"), 7L, "orders");
+        var saved = configs.saveEditableDraft(new AgentDraftEditCommand("agent-1", 7L, "orders",
+                configs.readEditableDraft(read()).revision(), editorChanges("提示", "model-A", "STANDARD"), changed));
+        assertEquals("新名称", saved.identity().name());
+        var clear = new RuntimeAgentConfigViews.AgentIdentityEdit("新名称", "", java.util.List.of(), 7L, "orders");
+        configs.saveEditableDraft(new AgentDraftEditCommand("agent-1", 7L, "orders", saved.revision(),
+                editorChanges("", "", "STANDARD"), clear));
+        var current = configs.readEditableDraft(read());
+        assertNull(current.identity().allowedRolesJson());
+        assertNull(current.base().modelInstanceId());
+        assertEquals("", current.base().systemPrompt());
+        var invalid = new RuntimeAgentConfigViews.AgentIdentityEdit("不应写入", "描述", java.util.List.of(), 7L, "orders");
+        assertThrows(IllegalArgumentException.class, () -> configs.saveEditableDraft(new AgentDraftEditCommand(
+                "agent-1", 7L, "orders", current.revision(), editorChanges("丢弃", "model-A", "STRICT"), invalid)));
+        assertEquals(current.revision(), configs.readEditableDraft(read()).revision());
+        database.jdbc().update("UPDATE runtime_agent SET enabled=false WHERE id='agent-1'");
+        assertThrows(RuntimeAgentDraftConflictException.class, () -> configs.saveEditableDraft(new AgentDraftEditCommand(
+                "agent-1", 7L, "orders", current.revision(), changes("丢弃"), invalid)));
+        var disabled = configs.readEditableDraft(read());
+        assertFalse(disabled.identity().enabled());
+        assertEquals("新名称", disabled.identity().name());
+        assertEquals("", disabled.base().systemPrompt());
+    }
+
+    private static AgentConfigDraftRequest editorChanges(String prompt, String model, String policy) {
+        return new AgentConfigDraftRequest(prompt, model, null, null, null, null, null, null,
+                null, policy, null, null, null, null, null, null);
+    }
+
+    @Test void historyUsesBoundedBatchQueriesAndReturnsTheRequestedPage() {
+        for (int i = 1; i <= 10; i++) {
+            var saved = configs.saveEditableDraft(new AgentDraftEditCommand("agent-1", 7L, "orders",
+                    configs.readEditableDraft(read()).revision(), editorChanges("v" + i, "model-A", "STANDARD"), null));
+            configs.publishEditableDraft(version(saved.revision(), saved.base().id()), "publisher");
+            if (i == 1 || i == 10) {
+                database.jdbc().execute("SET QUERY_STATISTICS FALSE");
+                database.jdbc().execute("SET QUERY_STATISTICS TRUE");
+                assertEquals(i, configs.list("agent-1").size());
+                Long queries = database.jdbc().queryForObject("select sum(execution_count) from information_schema.query_statistics "
+                        + "where lower(sql_statement) like 'select%runtime_agent%'", Long.class);
+                assertTrue(queries > 0 && queries <= 5, "Agent SELECT count: " + queries);
+            }
+        }
+        var page = configs.history("agent-1", 2, 4);
+        assertEquals(10, page.total());
+        assertEquals(4, page.items().size());
+        assertEquals(6, page.items().get(0).versionNo());
+        assertEquals("publisher", page.items().get(0).publishedBy());
+    }
+
     @Test void detectsHumanChangesAndProjectMovesWithoutOverwritingThem() {
         var empty = configs.readEditableDraft(read());
         assertNull(empty.base());
@@ -190,8 +241,6 @@ class RuntimeAgentDraftEditPersistenceTest {
                 "/internal/runtime/agent-config-drafts/save", invocation.getArgument(0), invocation.getArgument(1)));
         when(runtime.copyAgentDraftIfUnchanged(any(), any())).thenAnswer(invocation -> forward(mvc, json,
                 "/internal/runtime/agent-config-drafts/copy", invocation.getArgument(0), invocation.getArgument(1)));
-        when(runtime.publishAgentDraftIfUnchanged(any(), any())).thenAnswer(invocation -> forward(mvc, json,
-                "/internal/runtime/agent-config-drafts/publish", invocation.getArgument(0), invocation.getArgument(1)));
         when(runtime.readAgentDraftPublicationContext(any(), any())).thenAnswer(invocation -> forward(mvc, json,
                 "/internal/runtime/agent-config-drafts/publication-context", invocation.getArgument(0), invocation.getArgument(1)));
         when(runtime.publishApprovedAgentDraft(any(), any())).thenAnswer(invocation -> forward(mvc, json,
@@ -215,7 +264,7 @@ class RuntimeAgentDraftEditPersistenceTest {
         assertEquals("审核订单", configs.readEditableDraft(read()).base().systemPrompt());
         var savedBody = (Map<?, ?>) saved.getBody();
         long versionId = ((Number) ((Map<?, ?>) savedBody.get("base")).get("id")).longValue();
-        assertEquals(409, gateway.publish("agent-1", 7L, "orders", revision, versionId, actor).getStatusCode().value());
+        assertEquals(409, gateway.publishApproved("agent-1", 7L, "orders", revision, versionId, Map.of(), actor).getStatusCode().value());
         var preview = gateway.publicationContext("agent-1", 7L, "orders", (String) savedBody.get("revision"), versionId, actor);
         assertEquals(200, preview.getStatusCode().value());
         assertEquals(Map.of(), ((Map<?, ?>) preview.getBody()).get("workflowVersions"));
@@ -365,15 +414,15 @@ class RuntimeAgentDraftEditPersistenceTest {
         return ResponseEntity.status(response.getStatus()).body(parsed);
     }
 
-    private static AgentDraftEditCommand read() { return new AgentDraftEditCommand("agent-1", 7L, "orders", null, null); }
+    private static AgentDraftEditCommand read() { return new AgentDraftEditCommand("agent-1", 7L, "orders", null, null, null); }
     private static AgentDraftEditCommand save(String revision, String prompt) {
-        return new AgentDraftEditCommand("agent-1", 7L, "orders", revision, changes(prompt));
+        return new AgentDraftEditCommand("agent-1", 7L, "orders", revision, changes(prompt), null);
     }
     private static AgentDraftVersionCommand version(String revision, Long configVersionId) {
         return new AgentDraftVersionCommand("agent-1", 7L, "orders", revision, configVersionId);
     }
     private static AgentConfigDraftRequest changes(String prompt) {
-        return new AgentConfigDraftRequest(null, prompt, null, null, null, null, null, null, null,
-                null, null, null, null, null);
+        return new AgentConfigDraftRequest(prompt, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null);
     }
 }

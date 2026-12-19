@@ -21,10 +21,12 @@ import {
   formatScanProjectBlockersMessage,
   parseScanProjectBlockersFromError,
 } from '@/utils/scanProjectBlockers'
+import { resolveProjectBackgroundForUpdate } from '@/views/registry/projectBackground'
 
 export interface UseRegistryProjectDetailActionsDeps {
   project: Ref<ScanProject | null>
   projectCode: Ref<string>
+  canWriteProject?: Readonly<Ref<boolean>>
   offlineInstanceCount: Readonly<Ref<number>>
   refresh: () => Promise<void>
   loadInstances: () => Promise<void>
@@ -41,13 +43,36 @@ export interface UseRegistryProjectDetailActionsDeps {
 export function useRegistryProjectDetailActions(deps: UseRegistryProjectDetailActionsDeps) {
   const router = useRouter()
   const projectStore = useProjectStore()
+  const canWrite = () => (deps.canWriteProject ? deps.canWriteProject.value : true)
 
   let deletionContextGeneration = 0
-  watch(() => [platformSessionId.value, deps.project.value?.id, deps.project.value?.projectCode] as const,
-    () => { deletionContextGeneration++; deps.deleteLoading.value = false }, { flush: 'sync' })
-  onScopeDispose(() => { deletionContextGeneration++ })
+  let initialBackground: string | undefined
+  let editContextGeneration = 0
+  watch(() => [platformSessionId.value, deps.project.value?.id, deps.project.value?.projectCode, deps.projectCode.value] as const,
+    () => {
+      deletionContextGeneration++
+      editContextGeneration++
+      deps.deleteLoading.value = false
+      deps.editSaving.value = false
+      deps.editDialogVisible.value = false
+    }, { flush: 'sync' })
+  if (deps.canWriteProject) {
+    watch(deps.canWriteProject, (allowed) => {
+      if (!allowed) {
+        editContextGeneration++
+        deps.editSaving.value = false
+        deps.editDialogVisible.value = false
+      }
+    }, { flush: 'sync' })
+  }
+  onScopeDispose(() => {
+    deletionContextGeneration++
+    editContextGeneration++
+  })
   const deletionIsCurrent = (generation: number) =>
     generation === deletionContextGeneration && Boolean(platformSessionId.value)
+  const editIsCurrent = (generation: number) =>
+    generation === editContextGeneration && Boolean(platformSessionId.value) && canWrite()
 
   async function ensureProjectDeletionAllowed(projectId: number, generation: number): Promise<boolean> {
     if (!deletionIsCurrent(generation)) return false
@@ -105,7 +130,7 @@ export function useRegistryProjectDetailActions(deps: UseRegistryProjectDetailAc
 
   function openEditDialog() {
     const p = deps.project.value
-    if (!p?.id) return
+    if (!p?.id || !canWrite()) return
     const projectKind = p.projectKind || 'REGISTERED'
     deps.editAccessLockedToSdk.value = projectKind === 'REGISTERED'
     deps.editForm.name = p.name
@@ -120,6 +145,8 @@ export function useRegistryProjectDetailActions(deps: UseRegistryProjectDetailAc
     deps.editForm.specFile = p.specFile ?? ''
     // 文档内容不随项目返回；留空表示保留已上传的文档。
     deps.editForm.specContent = ''
+    initialBackground = p.projectBackground || undefined
+    deps.editForm.projectBackground = initialBackground
     // The credential is deliberately write-only: project detail returns only the
     // configured flag, never the stored key/secret. Keep both inputs empty so a
     // plain project edit cannot accidentally replace the credential.
@@ -130,9 +157,14 @@ export function useRegistryProjectDetailActions(deps: UseRegistryProjectDetailAc
 
   async function saveEditProject() {
     const p = deps.project.value
-    if (!p?.id) return
+    if (!p?.id || deps.editSaving.value || !canWrite() || !platformSessionId.value) return
     if (!deps.editForm.name.trim() || !deps.editForm.baseUrl.trim()) {
       ElMessage.warning('请填写项目名称与业务系统后端地址')
+      return
+    }
+    const backgroundResult = resolveProjectBackgroundForUpdate(deps.editForm.projectBackground)
+    if (!backgroundResult.ok) {
+      ElMessage.warning(backgroundResult.error)
       return
     }
     const businessPageUrl = deps.editForm.businessPageUrl?.trim() || ''
@@ -157,7 +189,9 @@ export function useRegistryProjectDetailActions(deps: UseRegistryProjectDetailAc
     const credentialAppSecret = deps.editCredentialForm.appSecret.trim()
     const hasStoredRegistryCredential = Boolean(p.registryCredentialConfigured)
     const hasCredentialInput = Boolean(credentialAppKey || credentialAppSecret)
-    if (deps.isEditingSdkProject.value) {
+    const editingSdk = deps.isEditingSdkProject.value
+    const canEditCredential = editingSdk && p.sdkRegistrationStatus !== 'PENDING'
+    if (canEditCredential) {
       if (!hasStoredRegistryCredential && (!credentialAppKey || !credentialAppSecret)) {
         ElMessage.warning('请填写 App Key 和 App Secret')
         return
@@ -167,36 +201,50 @@ export function useRegistryProjectDetailActions(deps: UseRegistryProjectDetailAc
         return
       }
     }
+    const targetProjectId = p.id
+    const generation = editContextGeneration
+    const sessionAtStart = platformSessionId.value
     deps.editSaving.value = true
     try {
+      const { projectBackground: _rawBackground, ...restEditForm } = deps.editForm
       const payload: ScanProjectUpsertRequest = {
-        ...deps.editForm,
+        ...restEditForm,
+        ...(backgroundResult.value !== undefined && backgroundResult.value !== (initialBackground ?? '') ? { projectBackground: backgroundResult.value } : {}),
         businessPageUrl,
         projectKind: deps.editAccessLockedToSdk.value ? 'REGISTERED' : deps.editForm.projectKind,
-        specFile: !deps.isEditingSdkProject.value && deps.editForm.specContent ? deps.editForm.specFile || null : null,
-        specContent: !deps.isEditingSdkProject.value ? deps.editForm.specContent || null : null,
-        contextPath: deps.isEditingSdkProject.value ? '' : deps.editForm.contextPath || '',
+        specFile: !editingSdk && deps.editForm.specContent ? deps.editForm.specFile || null : null,
+        specContent: !editingSdk ? deps.editForm.specContent || null : null,
+        contextPath: deps.editForm.contextPath || '',
         owner: deps.editForm.owner || '',
       }
-      const { data } = await updateScanProject(p.id, payload)
-      if (deps.isEditingSdkProject.value && credentialAppKey && credentialAppSecret) {
-        await updateScanProjectRegistryCredential(p.id, {
+      const { data } = await updateScanProject(targetProjectId, payload)
+      if (!editIsCurrent(generation)) return
+      if (canEditCredential && credentialAppKey && credentialAppSecret) {
+        await updateScanProjectRegistryCredential(targetProjectId, {
           appKey: credentialAppKey,
           appSecret: credentialAppSecret,
         })
+        if (!editIsCurrent(generation)) return
       }
       ElMessage.success('项目已更新')
       deps.editDialogVisible.value = false
       const routeCode = deps.projectCode.value
-      const newCode = (data.projectCode || '').trim()
+      const newCode = (data?.projectCode || '').trim()
       if (newCode && newCode !== routeCode) {
         await router.replace(`/registry/projects/${encodeURIComponent(newCode)}`)
+        if (platformSessionId.value === sessionAtStart) {
+          await deps.refresh()
+        }
+        return
       }
-      await deps.refresh()
+      if (editIsCurrent(generation)) {
+        await deps.refresh()
+      }
     } catch (error) {
+      if (!editIsCurrent(generation)) return
       ElMessage.error((error as Error).message || '保存失败')
     } finally {
-      deps.editSaving.value = false
+      if (editIsCurrent(generation)) deps.editSaving.value = false
     }
   }
 

@@ -527,9 +527,8 @@ public class SupervisorToolPolicyService {
     private ParsedPolicy policy(String configJson) {
         if (!StringUtils.hasText(configJson)) return new ParsedPolicy(Map.of(), true);
         try {
-            Map<String, Object> root = objectMapper.readValue(configJson, MAP_TYPE);
-            Map<String, Object> nested = mapValue(root.get("policy"));
-            return new ParsedPolicy(nested.isEmpty() ? root : nested, true);
+            var policy = com.enterprise.ai.runtime.agent.AgentPolicyConfig.read(objectMapper.readTree(configJson));
+            return new ParsedPolicy(policy.isMissingNode() ? Map.of() : objectMapper.convertValue(policy, MAP_TYPE), true);
         } catch (Exception ex) {
             return new ParsedPolicy(Map.of(), false);
         }
@@ -571,8 +570,8 @@ public class SupervisorToolPolicyService {
 
     private boolean explicitPageIntent(Map<String, Object> input) {
         String message = firstText(
-                text(input == null ? null : input.get("message")),
-                text(input == null ? null : input.get("input")), "");
+                text(input == null ? null : input.get("userInput")),
+                text(input == null ? null : input.get("message")), "");
         if (!StringUtils.hasText(message)) return false;
         // A negative clause must never become positive solely because it contains
         // "页面上" or an action verb. Separate clauses preserve a later, explicit

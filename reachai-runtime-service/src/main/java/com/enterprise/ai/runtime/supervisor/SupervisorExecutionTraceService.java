@@ -109,7 +109,7 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
                 "memoryPolicy", RuntimeAgentMemoryPolicy.of(config).toMetadata())))
                 .startedAt(now).build());
         RuntimeRunSnapshots.AgentConfiguration runConfig = new RuntimeRunSnapshots.AgentConfiguration(
-                config.getId(), config.getVersionNo(), config.getRuntimeType(),
+                config.getId(), config.getVersionNo(), RuntimeAgentConfigSnapshot.ENGINE,
                 workflowTools == null ? 0 : workflowTools.size(),
                 workflowTools == null ? List.of() : workflowTools.stream()
                         .map(RuntimeAgentWorkflowToolSnapshot::getToolName).filter(StringUtils::hasText).toList());

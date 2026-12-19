@@ -26,6 +26,25 @@ import static org.mockito.Mockito.when;
 class McpPublicationApplicationServiceTest {
 
     @Test
+    void refusesAutomaticExpansionWithUnrelatedUnpublishedChanges() {
+        var repository = mock(McpPublicationRepository.class);
+        var precheck = mock(McpPrecheckService.class);
+        var service = new McpPublicationApplicationService(repository, mock(McpClientRepository.class),
+                precheck, mock(CompositeMcpItemContractResolver.class), new ObjectMapper());
+        var publication = new McpPublication(1L, "orders", "Orders", McpPublicationStatus.PUBLISHED, 7L, null, null);
+        var tool = new McpToolProjection("lookup", "Lookup", "{}", McpPublicationItemKind.CAPABILITY,
+                "orders.lookup", null, "READ");
+        var revision = new com.enterprise.ai.control.mcp.domain.publication.McpPublicationRevision(
+                7L,1L,1,List.of(tool),"{}",java.time.LocalDateTime.now());
+        when(repository.findRevision(1L,7L)).thenReturn(Optional.of(revision));
+        when(precheck.resolveEnabledItems(publication)).thenReturn(List.of(tool));
+        assertEquals(true,service.matchesPublishedRevision(publication));
+        when(precheck.resolveEnabledItems(publication)).thenReturn(List.of());
+        assertEquals(false,service.matchesPublishedRevision(publication));
+    }
+
+
+    @Test
     void listAcceptsMissingOptionalFilters() {
         McpPublicationRepository publicationRepository = mock(McpPublicationRepository.class);
         McpClientRepository clientRepository = mock(McpClientRepository.class);

@@ -41,20 +41,23 @@ public class McpWriteApprovalController {
                                              @RequestParam(required = false) Integer offset) {
         PlatformAuthenticatedSession session = access.require(request, McpHubManagementAccess.READ);
         int safeLimit = Math.min(Math.max(limit == null ? 20 : limit, 1), 200);
-        return service.list(projectCode, state, keyword, safeLimit, Math.max(offset == null ? 0 : offset, 0),
-                seesArguments(session));
+        return service.list(McpHubManagementAccess.readableProjects(session, projectCode), state, keyword,
+                safeLimit, Math.max(offset == null ? 0 : offset, 0), code -> seesArguments(session, code));
     }
 
     @GetMapping("/{id}")
     public ApprovalView get(HttpServletRequest request, @PathVariable long id) {
         PlatformAuthenticatedSession session = access.require(request, McpHubManagementAccess.READ);
-        return service.get(id, seesArguments(session));
+        String code = service.projectCode(id);
+        McpHubManagementAccess.checkProject(session, McpHubManagementAccess.READ, code);
+        return service.get(id, seesArguments(session, code));
     }
 
     @PostMapping("/{id}/approve")
     public ApprovalView approve(HttpServletRequest request, @PathVariable long id,
                                 @RequestBody(required = false) DecisionRequest body) {
         PlatformAuthenticatedSession session = access.require(request, McpHubManagementAccess.MANAGE_WRITE_APPROVALS);
+        McpHubManagementAccess.checkProject(session, McpHubManagementAccess.MANAGE_WRITE_APPROVALS, service.projectCode(id));
         ApprovalView decided = service.approve(id, access.actor(session), body == null ? null : body.comment());
         auditService.record(session, "MCP_WRITE_APPROVAL_APPROVED", "MCP_WRITE_APPROVAL", String.valueOf(id),
                 Map.of("toolName", decided.toolName(), "state", decided.state()));
@@ -65,6 +68,7 @@ public class McpWriteApprovalController {
     public ApprovalView reject(HttpServletRequest request, @PathVariable long id,
                                @RequestBody(required = false) DecisionRequest body) {
         PlatformAuthenticatedSession session = access.require(request, McpHubManagementAccess.MANAGE_WRITE_APPROVALS);
+        McpHubManagementAccess.checkProject(session, McpHubManagementAccess.MANAGE_WRITE_APPROVALS, service.projectCode(id));
         ApprovalView decided = service.reject(id, access.actor(session), body == null ? null : body.comment());
         auditService.record(session, "MCP_WRITE_APPROVAL_REJECTED", "MCP_WRITE_APPROVAL", String.valueOf(id),
                 Map.of("toolName", decided.toolName()));
@@ -72,11 +76,9 @@ public class McpWriteApprovalController {
     }
 
     /** Approvers must see what they approve; other readers only with the payload permission. */
-    private static boolean seesArguments(PlatformAuthenticatedSession session) {
-        var permissions = session.permissions();
-        return permissions != null && (permissions.contains("*")
-                || permissions.contains(McpHubManagementAccess.MANAGE_WRITE_APPROVALS)
-                || permissions.contains(McpHubManagementAccess.READ_PAYLOAD));
+    private static boolean seesArguments(PlatformAuthenticatedSession session, String code) {
+        return session.hasResourcePermission(McpHubManagementAccess.MANAGE_WRITE_APPROVALS, "PROJECT", null, code)
+                || session.hasResourcePermission(McpHubManagementAccess.READ_PAYLOAD, "PROJECT", null, code);
     }
 
     public record DecisionRequest(String comment) {

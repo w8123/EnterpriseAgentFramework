@@ -30,6 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SupervisorSkillScriptToolboxTest {
+    private static final SupervisorSandboxConfig REVIEWED_SCRIPTS =
+            new SupervisorSandboxConfig(true, "", false, false, true, true, true);
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -75,7 +77,7 @@ class SupervisorSkillScriptToolboxTest {
         // 1. Disabled backend never exposes tool
         SupervisorSkillScriptToolbox disabledToolbox = new SupervisorSkillScriptToolbox(
                 new DisabledSkillSandboxExecutor(), propsNoShell, objectMapper);
-        assertNull(disabledToolbox.open(withReviewed, false, noopHost()));
+        assertNull(disabledToolbox.open(withReviewed, REVIEWED_SCRIPTS, "agent/test", false, com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity.untrustedDebug(), noopHost()));
 
         // 2. Enabled backend still returns null when all skills have scriptPolicy=DENY or during evaluation
         AtomicInteger backendInvocations = new AtomicInteger();
@@ -97,12 +99,13 @@ class SupervisorSkillScriptToolboxTest {
 
         SupervisorSkillScriptToolbox toolbox = new SupervisorSkillScriptToolbox(
                 stubBackend, propsNoShell, objectMapper);
-        assertNull(toolbox.open(onlyDenied, false, noopHost()));
-        assertNull(toolbox.open(withReviewed, true, noopHost()));
+        SandboxTestConsumer.enable(toolbox, 2);
+        assertNull(toolbox.open(onlyDenied, REVIEWED_SCRIPTS, "agent/test", false, com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity.untrustedDebug(), noopHost()));
+        assertNull(toolbox.open(withReviewed, REVIEWED_SCRIPTS, "agent/test", true, com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity.untrustedDebug(), noopHost()));
 
         // 3. Opens strictly for SANDBOX_REVIEWED skills
         List<String> tracedScripts = new ArrayList<>();
-        SupervisorSkillScriptToolbox.Session session = toolbox.open(withReviewed, false, new SupervisorSkillScriptToolbox.Host() {
+        SupervisorSkillScriptToolbox.Session session = toolbox.open(withReviewed, REVIEWED_SCRIPTS, "agent/test", false, com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity.untrustedDebug(), new SupervisorSkillScriptToolbox.Host() {
             @Override public String blockedReason() { return null; }
             @Override public void throwIfCancelled() { }
             @Override public void phase(String stepId, String state, String title, String detail) { }
@@ -165,13 +168,14 @@ class SupervisorSkillScriptToolboxTest {
         toolbox.setWorkspaceStore(store);
         var scope = new OfficeWorkspaceStore.Scope("acme", "user", "erp", "reports", "chat", 2L);
         String fileId = store.upload(scope, "orders.csv", "b3JkZXJz").id();
-        var office = toolbox.open(withReviewed, false, noopHost());
+        var office = toolbox.open(withReviewed, REVIEWED_SCRIPTS, "agent/test", false, com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity.untrustedDebug(), noopHost());
         Map<String, Object> input = Map.of("sessionId", "chat", "officeEpoch", 2, "officeFileIds", List.of(fileId));
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () ->
                 toolbox.bindOffice(office, input, WorkflowExecutionIdentity.fromAgent(1L, "erp"), "reports", "trace"));
         toolbox.bindOffice(office, input, WorkflowExecutionIdentity.fromEmbedSession("acme", 1L, "erp", "user"),
                 "reports", "trace");
         assertTrue(SupervisorSkillScriptToolbox.systemPrompt(office).contains("orders.csv"));
+        assertEquals("", SupervisorSkillScriptToolbox.systemPrompt(office, name -> false));
         ToolResultBlock generated = office.invoke(Map.of("skill", "company/order-audit", "scriptPath", "scripts/check.py"));
         String response = ((TextBlock) generated.getOutput().get(0)).getText();
         assertEquals("report.txt", objectMapper.readTree(response).at("/artifacts/0/name").asText());

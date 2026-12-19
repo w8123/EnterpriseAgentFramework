@@ -39,6 +39,8 @@ public class AiCostService {
             Map.entry("MCP", "MCP"),
             Map.entry("AUTOMATION", "AUTOMATION"),
             Map.entry("API", "API"),
+            Map.entry("GATEWAY", "API"),
+            Map.entry("PROJECT_EVAL", "BUILD"),
             Map.entry("DEBUG", "BUILD"),
             Map.entry("WORKFLOW_STUDIO", "BUILD"),
             Map.entry("STUDIO_READ_ONLY_TRIAL", "BUILD"),
@@ -69,15 +71,23 @@ public class AiCostService {
         this.reader = reader;
     }
 
+    public List<Map<String, Object>> decisionRoutes(UsageWindow window, boolean includeRuns) {
+        return includeRuns ? source.decisionRoutes(window) : List.of();
+    }
+
     public CostReport report(Integer days, String projectCode, boolean includeRuns) {
-        int safeDays = days == null || days <= 0 ? 30 : Math.min(days, 90);
-        String project = StringUtils.hasText(projectCode) ? projectCode.trim() : null;
+        return report(UsageWindow.of(days, projectCode, null), includeRuns);
+    }
+
+    public CostReport report(UsageWindow window, boolean includeRuns) {
+        int safeDays = window.days();
+        String project = window.project();
         if (!includeRuns) {
             return CostReport.empty(safeDays, project, "你没有查看运行记录的权限，看不到费用。");
         }
         List<TokenRow> rows;
         try {
-            rows = source.tokens(project, safeDays);
+            rows = source.tokens(project, safeDays, window.asOf());
         } catch (RuntimeException failure) {
             log.warn("[AiCost] token usage unavailable: {}", failure.getMessage());
             return CostReport.empty(safeDays, project, "暂时读不到模型用量，请稍后再试。");
@@ -100,7 +110,7 @@ public class AiCostService {
         if (!keys.isEmpty()) {
             try {
                 reader.accounts(keys).forEach(account ->
-                        accounts.put(new AccountKey(account.appId(), account.externalUserId()), account));
+                        accounts.put(account.key(), account));
             } catch (RuntimeException failure) {
                 log.warn("[AiCost] account names unavailable: {}", failure.getMessage());
             }
@@ -115,22 +125,28 @@ public class AiCostService {
         Map<String, Acc> byModel = new LinkedHashMap<>();
         Set<String> currencies = new HashSet<>();
         Set<String> unpriced = new LinkedHashSet<>();
+        long unpricedTokens = 0;
 
         for (TokenRow row : rows) {
             PriceRow price = prices.get(row.modelInstanceId());
             BigDecimal cost = cost(price, row.inputTokens(), row.outputTokens());
-            if (cost == null) {
+            boolean missing = cost == null || (row.inputTokens() > 0 && price.inputPricePerMillion() == null)
+                    || (row.outputTokens() > 0 && price.outputPricePerMillion() == null);
+            if (missing) {
                 unpriced.add(row.modelInstanceId());
-            } else if (price.currency() != null) {
-                currencies.add(price.currency());
+                if (cost == null || price.inputPricePerMillion() == null) unpricedTokens += row.inputTokens();
+                if (cost == null || price.outputPricePerMillion() == null) unpricedTokens += row.outputTokens();
             }
+            String unit = cost == null ? null : price.currency();
+            if (unit != null) currencies.add(unit);
             String channel = CHANNEL_OF_ENTRY.getOrDefault(row.entryType(), "OTHER");
-            total.add(row, cost);
+            total.add(row, cost, unit, missing, row.runs());
             if (row.day() != null) {
-                byDay.computeIfAbsent(row.day(), day -> new Acc(day.toString(), day.toString())).add(row, cost);
+                byDay.computeIfAbsent(row.day(), day -> new Acc(day.toString(), day.toString())).add(row, cost, unit, missing, row.dayRuns());
             }
             AccountKey key = accountKey(row);
-            AccountRow account = key == null ? null : accounts.get(key);
+            AccountRow account = key == null ? null : AccountRow.resolve(accounts, key, row.globalUserId(),
+                    row.day() == null ? null : row.day().atTime(java.time.LocalTime.MAX));
             String personKey;
             String personName;
             if (key == null) {
@@ -140,17 +156,17 @@ public class AiCostService {
                 personKey = "u:" + account.businessUserId();
                 personName = StringUtils.hasText(account.name()) ? account.name() : key.externalUserId();
             } else {
-                personKey = "a:" + key.appId() + ":" + key.externalUserId();
+                personKey = key.fallback(row.globalUserId());
                 personName = account != null && StringUtils.hasText(account.name()) ? account.name()
                         : key.appId() + " 账号 " + key.externalUserId();
             }
             String finalName = personName;
-            byPerson.computeIfAbsent(personKey, k -> new Acc(k, finalName)).add(row, cost);
+            byPerson.computeIfAbsent(personKey, k -> new Acc(k, finalName)).add(row, cost, unit, missing, row.runs());
             String system = StringUtils.hasText(row.projectCode()) ? row.projectCode() : "-";
-            bySystem.computeIfAbsent(system, k -> new Acc(k, "-".equals(k) ? "不属于某个系统" : k)).add(row, cost);
-            byChannel.get(channel).add(row, cost);
+            bySystem.computeIfAbsent(system, k -> new Acc(k, "-".equals(k) ? "不属于某个系统" : k)).add(row, cost, unit, missing, row.runs());
+            byChannel.get(channel).add(row, cost, unit, missing, row.runs());
             String modelId = StringUtils.hasText(row.modelInstanceId()) ? row.modelInstanceId() : "-";
-            byModel.computeIfAbsent(modelId, k -> new Acc(k, modelName(price, k))).add(row, cost);
+            byModel.computeIfAbsent(modelId, k -> new Acc(k, modelName(price, k))).add(row, cost, unit, missing, row.modelRuns());
         }
 
         List<UnpricedModel> missing = unpriced.stream()
@@ -160,18 +176,19 @@ public class AiCostService {
                 : currencies.isEmpty() ? "CNY" : "MIXED";
         String notice = priceNotice;
         if (notice == null && "MIXED".equals(currency)) {
-            notice = "模型价格里同时有人民币和美元，合计金额按原币种直接相加，仅供参考。";
+            notice = "金额按币种分别估算，未换算汇率。排行按 Token 用量排序。";
         }
         return new CostReport(safeDays, project, currency, total.view(),
                 byDay.values().stream().map(Acc::view).toList(),
-                top(byPerson), top(bySystem),
+                top(byPerson, currencies.size() > 1), top(bySystem, currencies.size() > 1),
                 byChannel.values().stream().filter(acc -> acc.calls > 0).map(Acc::view).toList(),
-                top(byModel), missing, notice, true);
+                top(byModel, currencies.size() > 1), missing, notice, true, unpricedTokens,
+                bySystem.keySet().stream().filter(code -> !"-".equals(code)).sorted().toList());
     }
 
-    private static List<CostLine> top(Map<String, Acc> map) {
+    private static List<CostLine> top(Map<String, Acc> map, boolean mixed) {
         return map.values().stream()
-                .sorted(Comparator.comparing((Acc acc) -> acc.cost == null ? BigDecimal.ZERO : acc.cost).reversed()
+                .sorted(Comparator.comparing((Acc acc) -> mixed ? BigDecimal.ZERO : acc.singleCostOrZero()).reversed()
                         .thenComparing(Comparator.comparingLong(Acc::tokens).reversed()))
                 .limit(MAX_ROWS)
                 .map(Acc::view)
@@ -183,11 +200,12 @@ public class AiCostService {
             return null;
         }
         String app = StringUtils.hasText(row.appId()) ? row.appId() : row.projectCode();
-        return StringUtils.hasText(app) ? new AccountKey(app, row.externalUserId()) : null;
+        return StringUtils.hasText(app) ? new AccountKey(row.tenantId(), app, row.externalUserId()) : null;
     }
 
     static BigDecimal cost(PriceRow price, long inputTokens, long outputTokens) {
-        if (price == null || (price.inputPricePerMillion() == null && price.outputPricePerMillion() == null)) {
+        if (price == null || !StringUtils.hasText(price.currency()) || ((inputTokens == 0 || price.inputPricePerMillion() == null)
+                && (outputTokens == 0 || price.outputPricePerMillion() == null))) {
             return null;
         }
         BigDecimal in = price.inputPricePerMillion() == null ? BigDecimal.ZERO : price.inputPricePerMillion();
@@ -214,7 +232,7 @@ public class AiCostService {
         private long runs;
         private long inputTokens;
         private long outputTokens;
-        private BigDecimal cost;
+        private final Map<String, BigDecimal> amounts = new TreeMap<>();
         private boolean partial;
 
         Acc(String key, String name) {
@@ -222,16 +240,17 @@ public class AiCostService {
             this.name = name;
         }
 
-        void add(TokenRow row, BigDecimal rowCost) {
+        void add(TokenRow row, BigDecimal rowCost, String currency, boolean missing, long runCount) {
             calls += row.calls();
-            runs += row.runs();
+            runs += runCount;
             inputTokens += row.inputTokens();
             outputTokens += row.outputTokens();
-            if (rowCost == null) {
-                partial = true;
-            } else {
-                cost = cost == null ? rowCost : cost.add(rowCost);
-            }
+            if (missing) partial = true;
+            if (rowCost != null && currency != null) amounts.merge(currency, rowCost, BigDecimal::add);
+        }
+
+        BigDecimal singleCostOrZero() {
+            return amounts.size() == 1 ? amounts.values().iterator().next() : BigDecimal.ZERO;
         }
 
         long tokens() {
@@ -240,13 +259,14 @@ public class AiCostService {
 
         CostLine view() {
             return new CostLine(key, name, calls, runs, inputTokens, outputTokens,
-                    cost == null ? null : cost.setScale(4, RoundingMode.HALF_UP), partial);
+                    amounts.size() == 1 ? singleCostOrZero().setScale(4, RoundingMode.HALF_UP) : null, partial,
+                    java.util.Collections.unmodifiableMap(amounts));
         }
     }
 
     /** {@code partialCost}: some calls used a model without a price, so cost is lower than the real spend. */
     public record CostLine(String key, String name, long calls, long runs, long inputTokens, long outputTokens,
-                           BigDecimal cost, boolean partialCost) {
+                           BigDecimal cost, boolean partialCost, Map<String, BigDecimal> amounts) {
     }
 
     public record UnpricedModel(String modelInstanceId, String name) {
@@ -255,11 +275,11 @@ public class AiCostService {
     public record CostReport(int days, String projectCode, String currency, CostLine total, List<CostLine> byDay,
                              List<CostLine> people, List<CostLine> systems, List<CostLine> channels,
                              List<CostLine> models, List<UnpricedModel> unpricedModels, String notice,
-                             boolean available) {
+                             boolean available, long unpricedTokens, List<String> systemCodes) {
         static CostReport empty(int days, String projectCode, String notice) {
             return new CostReport(days, projectCode, "CNY",
-                    new CostLine("total", "合计", 0, 0, 0, 0, null, false),
-                    List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), notice, false);
+                    new CostLine("total", "合计", 0, 0, 0, 0, null, false, Map.of()),
+                    List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), notice, false, 0, List.of());
         }
     }
 }

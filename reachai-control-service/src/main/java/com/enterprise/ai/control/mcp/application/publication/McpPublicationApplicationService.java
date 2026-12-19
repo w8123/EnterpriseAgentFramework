@@ -137,6 +137,14 @@ public class McpPublicationApplicationService {
         return preview;
     }
 
+    /** Refuse to include pending edits in an unrelated module expansion. */
+    public boolean matchesPublishedRevision(McpPublication publication) {
+        var draft = precheckService.resolveEnabledItems(publication);
+        if (publication.currentRevisionId() == null) return draft.isEmpty();
+        return publicationRepository.findRevision(publication.id(), publication.currentRevisionId())
+                .map(revision -> revision.tools().equals(draft)).orElse(false);
+    }
+
     /** Full publish gate: every enabled item resolves and IRREVERSIBLE is acknowledged. */
     public Map<String, Object> precheck(long publicationId) {
         McpPublication publication = require(publicationId);

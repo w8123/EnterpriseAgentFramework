@@ -69,7 +69,7 @@ function formatDateTime(value?: string) {
             <small>{{ pageWorkbenchModuleName(page.moduleName, page.moduleKey) }} · {{ page.routePattern || page.pageKey }}</small>
             <h3>{{ pageWorkbenchPageName(page) }}</h3>
             <p>
-              来源：{{ pageWorkbenchSourceLabel(page.sourceType) }} · 已登记 {{ page.actions.length }} 个可执行页面操作，可直接用于嵌入式页面助手与员工 AI 工具协同。
+              来源：{{ pageWorkbenchSourceLabel(page.sourceType) }} · 已登记 {{ page.actions.length }} 个页面操作。助手调用还需审核操作效果、开启页面操作并满足角色权限。
             </p>
           </div>
           <el-tag type="success" effect="plain">已接入</el-tag>

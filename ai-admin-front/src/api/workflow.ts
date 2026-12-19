@@ -38,6 +38,28 @@ export interface AgentDraftEditContext {
   projectCode: string | null
   revision: string
   base: AgentConfigVersion | null
+  active: AgentConfigVersion | null
+  identity: Pick<Agent, 'name' | 'keySlug' | 'description' | 'visibility' | 'allowedRolesJson' | 'enabled'>
+}
+
+export interface AgentIdentityEdit {
+  name: string
+  description: string
+  allowedRoles: string[]
+  projectId: number | null
+  projectCode: string | null
+}
+
+export function getAgentConfigVersion(agentId: string, versionId: number) {
+  return controlRequest.get<AgentConfigVersion>(
+    '/api/agents/' + encodeURIComponent(agentId) + '/config-versions/' + versionId,
+  )
+}
+
+export function getAgentVersionHistory(agentId: string, page: number, size: number) {
+  return controlRequest.get<{ items: AgentConfigVersion[]; total: number }>(
+    '/api/agents/' + encodeURIComponent(agentId) + '/config-versions/history', { params: { page, size } },
+  )
 }
 
 export function listAgents(params?: {
@@ -82,10 +104,10 @@ export function getAgentDraftEditContext(agentId: string) {
   )
 }
 
-export function saveAgentDraftIfUnchanged(agentId: string, baseRevision: string, changes: AgentConfigDraft) {
+export function saveAgentDraftIfUnchanged(agentId: string, baseRevision: string, changes: AgentConfigDraft, identity: AgentIdentityEdit) {
   return controlRequest.put<AgentDraftEditContext>(
     `/api/agents/${encodeURIComponent(agentId)}/config-versions/draft-if-unchanged`,
-    { baseRevision, changes }, { errorFeedback: 'local' },
+    { baseRevision, changes, identity }, { errorFeedback: 'local' },
   )
 }
 
@@ -96,10 +118,17 @@ export function copyAgentConfigToDraftIfUnchanged(agentId: string, configVersion
   )
 }
 
-export function publishAgentConfigIfUnchanged(agentId: string, configVersionId: number, baseRevision: string) {
+export function reviewAgentPublication(agentId: string, configVersionId: number, baseRevision: string) {
+  return controlRequest.post<{ revision: string; workflowVersions: Record<string, number> }>(
+    `/api/agents/${encodeURIComponent(agentId)}/config-versions/${configVersionId}/publication-context`,
+    { baseRevision }, { errorFeedback: 'local' },
+  )
+}
+
+export function publishAgentConfigIfUnchanged(agentId: string, configVersionId: number, baseRevision: string, workflowVersions: Record<string, number>) {
   return controlRequest.post<AgentDraftEditContext>(
     `/api/agents/${encodeURIComponent(agentId)}/config-versions/${configVersionId}/publish-if-unchanged`,
-    { baseRevision }, { errorFeedback: 'local' },
+    { baseRevision, workflowVersions }, { errorFeedback: 'local' },
   )
 }
 

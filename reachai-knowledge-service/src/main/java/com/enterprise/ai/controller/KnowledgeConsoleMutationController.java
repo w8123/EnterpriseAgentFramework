@@ -7,14 +7,11 @@ import com.enterprise.ai.domain.dto.ExternalKnowledgeConnectionRequest;
 import com.enterprise.ai.domain.dto.KnowledgeBaseRequest;
 import com.enterprise.ai.domain.dto.RetrievalTestRequest;
 import com.enterprise.ai.domain.dto.RetrievalTestResponse;
-import com.enterprise.ai.domain.entity.Chunk;
 import com.enterprise.ai.external.ExternalKnowledgeConnection;
 import com.enterprise.ai.external.ExternalKnowledgeException;
 import com.enterprise.ai.external.ExternalKnowledgeService;
 import com.enterprise.ai.internalauth.KnowledgeInternalAuthFilter;
-import com.enterprise.ai.repository.ChunkRepository;
 import com.enterprise.ai.service.KnowledgeService;
-import com.enterprise.ai.service.impl.KnowledgeChunkProjection;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -31,7 +28,6 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * Signed Control → Knowledge console operations for knowledge bases, external connections,
@@ -44,7 +40,6 @@ public class KnowledgeConsoleMutationController {
 
     private final KnowledgeService knowledgeService;
     private final ExternalKnowledgeService externalKnowledgeService;
-    private final ChunkRepository chunkRepository;
 
     @PostMapping("/bases")
     public ApiResult<Void> createBase(HttpServletRequest request,
@@ -98,17 +93,7 @@ public class KnowledgeConsoleMutationController {
                                           @PathVariable Long chunkId,
                                           @RequestBody ChunkUpdateRequest body) {
         requireVerifiedConsoleActor(request);
-        Chunk previous = chunkRepository.selectById(chunkId);
-        ChunkVO updated = knowledgeService.updateChunk(chunkId, body);
-        if (body != null && body.getContent() != null && previous != null
-                && !Objects.equals(previous.getContent(), updated.getContent())) {
-            knowledgeService.reembedChunk(chunkId);
-            Chunk refreshed = chunkRepository.selectById(chunkId);
-            if (refreshed != null) {
-                updated = KnowledgeChunkProjection.toChunkVO(refreshed);
-            }
-        }
-        return ApiResult.ok(updated);
+        return ApiResult.ok(knowledgeService.updateChunk(chunkId, body));
     }
 
     @PostMapping("/chunks/{chunkId}/toggle")

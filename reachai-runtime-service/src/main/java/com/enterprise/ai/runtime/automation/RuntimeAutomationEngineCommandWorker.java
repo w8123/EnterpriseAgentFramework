@@ -61,7 +61,9 @@ final class RuntimeAutomationEngineCommandWorker {
                         && version.getId().equals(automation.getCurrentVersionId())) {
                     engine.upsert(automation, version);
                 }
-            } else if (!"ACTIVE".equals(automation.getStatus())) {
+            } else if (!"ACTIVE".equals(automation.getStatus())
+                    || (version != null && "WEBHOOK".equals(version.getTriggerType())
+                    && version.getId().equals(automation.getCurrentVersionId()))) {
                 engine.cancel(automation.getAutomationKey());
             }
             complete(command);

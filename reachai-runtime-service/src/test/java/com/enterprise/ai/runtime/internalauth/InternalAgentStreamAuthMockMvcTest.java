@@ -64,9 +64,7 @@ class InternalAgentStreamAuthMockMvcTest {
                         .accept(MediaType.TEXT_EVENT_STREAM)
                         .content(bodyBytes("EMBED_SESSION", "claims-user", "hi")))
                 .andExpect(status().isUnauthorized());
-        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any());
-        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any());
-        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any());
+        org.mockito.Mockito.verifyNoInteractions(executionService);
     }
 
     @Test
@@ -90,9 +88,7 @@ class InternalAgentStreamAuthMockMvcTest {
                         .header(InternalServiceAuthHeaders.SIGNATURE, headers.get(InternalServiceAuthHeaders.SIGNATURE))
                         .content(tampered))
                 .andExpect(status().isUnauthorized());
-        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any());
-        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any());
-        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any());
+        org.mockito.Mockito.verifyNoInteractions(executionService);
     }
 
     @Test
@@ -244,9 +240,7 @@ class InternalAgentStreamAuthMockMvcTest {
                         .content(bodyBytesWithTiming("EMBED_SESSION", "claims-user", "hi",
                                 Map.of("control.sessionLookupMs", 987654))))
                 .andExpect(status().isUnauthorized());
-        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any());
-        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any());
-        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any());
+        org.mockito.Mockito.verifyNoInteractions(executionService);
     }
 
     @Test

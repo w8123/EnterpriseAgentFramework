@@ -6,12 +6,13 @@ import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
 const mocks = vi.hoisted(() => ({
   query: {} as Record<string, string>, routeId: 'agent-1', create: vi.fn(), update: vi.fn(), getAgent: vi.fn(), list: vi.fn(),
   context: vi.fn(), save: vi.fn(), copy: vi.fn(), publish: vi.fn(), freshness: vi.fn(), fetchProjects: vi.fn(), push: vi.fn(),
-  workflowVersions: vi.fn(),
+  catalog: vi.fn(), review: vi.fn(), latest: vi.fn(), workflowVersions: vi.fn(),
 }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { id: mocks.routeId }, query: mocks.query }),
   useRouter: () => ({ push: mocks.push, replace: mocks.push }),
 }))
+vi.mock('@/api/agentBusinessCatalog', () => ({ loadBusinessCatalog: mocks.catalog }))
 vi.mock('@/api/sandbox', () => ({
   getSandboxOptions: vi.fn().mockResolvedValue({ data: {
     environments: [{ id: 'default', name: '测试环境', version: 1, ready: true, lang: ['python', 'javascript'] }],
@@ -26,10 +27,10 @@ vi.mock('@/api/workflow', () => ({
   createAgent: mocks.create, updateAgent: mocks.update, getAgent: mocks.getAgent,
   listAgentConfigVersions: mocks.list, getAgentDraftEditContext: mocks.context,
   saveAgentDraftIfUnchanged: mocks.save, copyAgentConfigToDraftIfUnchanged: mocks.copy,
-  publishAgentConfigIfUnchanged: mocks.publish, searchWorkflows: vi.fn(), listWorkflowVersions: mocks.workflowVersions,
+  reviewAgentPublication: mocks.review, publishAgentConfigIfUnchanged: mocks.publish, searchWorkflows: vi.fn(), listWorkflowVersions: mocks.workflowVersions,
 }))
 vi.mock('@/api/agentWorkflowFreshness', () => ({
-  getAgentWorkflowFreshness: mocks.freshness, publishLatestAgentWorkflowVersions: vi.fn(),
+  getAgentWorkflowFreshness: mocks.freshness, publishLatestAgentWorkflowVersions: mocks.latest,
   agentWorkflowFreshnessFailure: () => '更新失败', formatWorkflowVersionLabel: (v: string) => v,
 }))
 vi.mock('@/store/project', () => ({
@@ -43,10 +44,11 @@ vi.mock('@/auth/platformSession', () => ({ platformSessionUser: ref({ userId: 7,
   ] }) }))
 
 import AgentBasicSection from './AgentBasicSection.vue'
+import AgentBusinessSection from './AgentBusinessSection.vue'
 import { provideAgentEditor, useAgentEditor } from './useAgentEditor'
 
 const draft = {
-  id: 4, agentId: 'agent-1', versionNo: 1, status: 'DRAFT', runtimeType: 'AGENTSCOPE',
+  id: 4, agentId: 'agent-1', versionNo: 1, status: 'DRAFT',
   systemPrompt: '原始草稿', modelInstanceId: 'model-1', maxPlanSteps: 6, maxWorkflowCalls: 4,
   maxReplans: 2, totalTimeoutMs: 300000, workflowTimeoutMs: 180000, pageBridgeTimeoutMs: 30000,
   parallelReadOnly: true, policyProfile: 'STANDARD', toolCatalogMode: 'ALLOW_LIST', configJson: '{}',
@@ -55,12 +57,12 @@ const draft = {
 let editor: ReturnType<typeof useAgentEditor>
 let wrapper: ReturnType<typeof mount> | undefined
 
-async function mountEditor(withDialog = false) {
+async function mountEditor(withDialog: boolean | 'business' = false) {
   wrapper = mount(defineComponent({
     setup() {
       editor = useAgentEditor()
       provideAgentEditor(editor)
-      return () => withDialog ? h(AgentBasicSection) : h('div')
+      return () => withDialog === 'business' ? h(AgentBusinessSection) : withDialog ? h(AgentBasicSection) : h('div')
     },
   }), {
     global: {
@@ -83,6 +85,7 @@ beforeEach(() => {
   mocks.fetchProjects.mockResolvedValue([{ id: 12, projectCode: 'orders' }])
   mocks.getAgent.mockResolvedValue({ data: { id: 'agent-1', name: '订单助手', keySlug: 'orders-agent',
     projectId: 12, projectCode: 'orders', visibility: 'PROJECT', enabled: true } })
+  mocks.review.mockResolvedValue({ data: { revision: 'a'.repeat(64), workflowVersions: { orders: 42 } } })
   mocks.list.mockResolvedValue({ data: [draft] })
   mocks.context.mockResolvedValue({ data: { agentId: 'agent-1', projectId: 12, projectCode: 'orders',
     revision: 'a'.repeat(64), base: draft } })
@@ -95,6 +98,68 @@ beforeEach(() => {
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.restoreAllMocks() })
 
 describe('Agent 编辑工作区', () => {
+  it('能力管理按需读取目录，排除、停用和跨项目切换后原项目规则仍可恢复', async () => {
+    const scope = { mode: 'CUSTOM', projectCode: 'orders', modules: { 'module:orders': 'ALL' } }
+    mocks.context.mockResolvedValueOnce({ data: { revision: 'b'.repeat(64), base: {
+      ...draft, toolCatalogMode: 'PROJECT_CAPABILITIES', configJson: JSON.stringify({ businessDiscovery: { scope } }),
+    } } })
+    mocks.fetchProjects.mockResolvedValueOnce([{ id: 12, projectCode: 'orders' }, { id: 13, projectCode: 'another' }])
+    const item = { name: 'find', title: '查询订单', type: 'CAPABILITY', key: 'CAPABILITY:orders:find',
+      groups: { 'module:orders': '订单' }, readOnly: true, approval: false }
+    mocks.catalog.mockResolvedValue({ data: { opened: true, modulesComplete: true, items: [item] } })
+    await mountEditor('business')
+    expect(mocks.catalog).not.toHaveBeenCalled()
+    editor.showConfigSection('business')
+    await flushPromises()
+    expect(mocks.catalog).toHaveBeenCalledTimes(1)
+    expect(mocks.catalog.mock.calls[0][0].agentId).toBe('orders-agent')
+    expect(wrapper!.text()).toContain('随模块')
+    await wrapper!.get('.record .name input[type="checkbox"]').setValue(false)
+    expect(wrapper!.text()).toContain('已排除')
+    editor.useProjectCapabilities.value = false
+    await flushPromises()
+    expect(editor.buildConfigDraft().toolCatalogMode).toBe('ALLOW_LIST')
+    expect(JSON.parse(editor.buildConfigDraft().configJson!).businessDiscovery.scope.exclude).toEqual([item.key])
+    editor.useProjectCapabilities.value = true
+    await editor.handleProjectChange(13)
+    expect(() => editor.buildConfigDraft()).toThrow('能力范围与当前项目不匹配')
+    await editor.handleProjectChange(12)
+    expect(JSON.parse(editor.buildConfigDraft().configJson!).businessDiscovery.scope.exclude).toEqual([item.key])
+  })
+
+  it('退出能力管理时终止目录请求，员工预览失败后不显示先前员工的结果', async () => {
+    mocks.context.mockResolvedValueOnce({ data: { revision: 'c'.repeat(64), base: {
+      ...draft, toolCatalogMode: 'PROJECT_CAPABILITIES', configJson: '{"businessDiscovery":{"strategy":"AUTO"}}',
+    } } })
+    const row = { name: 'find', title: '查询订单', type: 'CAPABILITY', key: 'CAPABILITY:orders:find',
+      groups: {}, readOnly: true, approval: false }
+    const data = { opened: true, canPreview: true, maxBytes: 16384, modulesComplete: true, items: [row] }
+    mocks.catalog.mockResolvedValue({ data })
+    await mountEditor('business')
+    editor.showConfigSection('business')
+    await flushPromises()
+    await wrapper!.findAll('button').find(b => b.text().includes('员工预览'))!.trigger('click')
+    const id = wrapper!.get('.employee input')
+    await id.setValue('first')
+    mocks.catalog.mockResolvedValueOnce({ data: { ...data, items: [{ ...row, bytes: 42 }] } })
+    await id.trigger('keydown.enter')
+    await flushPromises()
+    expect(wrapper!.text()).toContain('员工可用 1 项')
+    mocks.catalog.mockRejectedValueOnce({ response: { status: 404 } })
+    await id.setValue('second')
+    await id.trigger('keydown.enter')
+    await flushPromises()
+    expect(wrapper!.text()).toContain('找不到该项目下已同步的员工')
+    expect(wrapper!.text()).not.toContain('员工可用')
+    mocks.catalog.mockImplementationOnce(() => new Promise(() => {}))
+    await id.trigger('keydown.enter')
+    const signal = mocks.catalog.mock.calls[mocks.catalog.mock.calls.length - 1][1]
+    editor.showConfigSection('decision')
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(editor.hasChanges.value).toBe(false)
+  })
+
   it('编辑从对话与决策开始，跨分区保留同一份输入，保存成功后才切换调试版本', async () => {
     await mountEditor()
     expect(editor.activeSection.value).toBe('config')
@@ -134,7 +199,7 @@ describe('Agent 编辑工作区', () => {
     editor.form.name = '订单助手'
     editor.form.keySlug = 'orders'
     expect(await editor.handleSave()).toBe(true)
-    expect(mocks.save).toHaveBeenCalledWith('created-agent', 'c'.repeat(64), expect.objectContaining({ systemPrompt: '核对采购订单' }))
+    expect(mocks.save).toHaveBeenCalledWith('created-agent', 'c'.repeat(64), expect.objectContaining({ systemPrompt: '核对采购订单' }), expect.objectContaining({ allowedRoles: expect.any(Array) }))
     expect(mocks.push).toHaveBeenCalledWith('/agent/created-agent/edit?section=workflows')
     expect(editor.slugEditable.value).toBe(false)
     expect(editor.hasChanges.value).toBe(false)
@@ -165,7 +230,7 @@ describe('Agent 编辑工作区', () => {
     expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({
       name: '订单助手', keySlug: 'order-agent', allowedRolesJson: '["采购主管"]',
     }))
-    expect(mocks.save).toHaveBeenCalledWith('created-agent', 'c'.repeat(64), expect.objectContaining({ systemPrompt: '仅处理本项目订单' }))
+    expect(mocks.save).toHaveBeenCalledWith('created-agent', 'c'.repeat(64), expect.objectContaining({ systemPrompt: '仅处理本项目订单' }), expect.objectContaining({ allowedRoles: expect.any(Array) }))
     expect(mocks.push).toHaveBeenCalledWith('/agent/created-agent/edit')
   })
 
@@ -250,7 +315,7 @@ describe('human and AI Agent draft collaboration', () => {
     await mountEditor()
     expect(editor.canWriteAgent.value).toBe(false)
     await editor.handlePublish()
-    expect(mocks.publish).toHaveBeenCalledWith('agent-1', draft.id, 'a'.repeat(64))
+    expect(mocks.publish).toHaveBeenCalledWith('agent-1', draft.id, 'a'.repeat(64), { orders: 42 })
     expect(mocks.update).not.toHaveBeenCalled()
     expect(mocks.save).not.toHaveBeenCalled()
   })
@@ -319,7 +384,7 @@ describe('human and AI Agent draft collaboration', () => {
     await mountEditor()
     editor.supervisor.systemPrompt = '人工未保存的修改'
     expect(await editor.saveDraft()).toBe(false)
-    expect(mocks.save).toHaveBeenCalledWith('agent-1', 'a'.repeat(64), expect.objectContaining({ systemPrompt: '人工未保存的修改' }))
+    expect(mocks.save).toHaveBeenCalledWith('agent-1', 'a'.repeat(64), expect.objectContaining({ systemPrompt: '人工未保存的修改' }), expect.objectContaining({ name: '订单助手' }))
     expect(editor.supervisor.systemPrompt).toBe('人工未保存的修改')
     expect(error).toHaveBeenCalledWith(expect.objectContaining({
       message: expect.stringContaining('请先复制需要保留的内容'), duration: 0, showClose: true,
@@ -365,16 +430,66 @@ describe('human and AI Agent draft collaboration', () => {
     }))
   })
 
-  it('publishes only the revision saved after the human confirmation', async () => {
+  it('publishes only the reviewed revision and exact Workflow versions', async () => {
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     const error = vi.spyOn(ElMessage, 'error').mockImplementation(() => undefined as never)
     mocks.save.mockResolvedValue({ data: { revision: 'b'.repeat(64), base: draft } })
     mocks.publish.mockRejectedValue({ response: { status: 409, data: { code: 'AGENT_DRAFT_CHANGED' } } })
     await mountEditor()
     await editor.handlePublish()
-    expect(mocks.publish).toHaveBeenCalledWith('agent-1', 4, 'b'.repeat(64))
+    expect(mocks.save).not.toHaveBeenCalled()
+    expect(mocks.publish).toHaveBeenCalledWith('agent-1', 4, 'a'.repeat(64), { orders: 42 })
     expect(error).toHaveBeenCalledWith(expect.objectContaining({
       message: expect.stringContaining('发布已停止'), duration: 0,
     }))
+  })
+
+  it('requires an explicit save and keeps the activation switch out of the edit request', async () => {
+    await mountEditor()
+    editor.form.name = '新名字'
+    editor.supervisor.systemPrompt = ''
+    editor.supervisor.modelInstanceId = ''
+    await editor.handlePublish()
+    expect(mocks.review).not.toHaveBeenCalled()
+    expect(mocks.publish).not.toHaveBeenCalled()
+    mocks.save.mockResolvedValue({ data: { revision: 'b'.repeat(64), base: draft } })
+    await editor.saveDraft()
+    expect(mocks.update).not.toHaveBeenCalled()
+    const [, , changes, identity] = mocks.save.mock.calls[0]
+    expect(changes).toMatchObject({ systemPrompt: '', modelInstanceId: '' })
+    expect(identity.name).toBe('新名字')
+    expect(identity).not.toHaveProperty('enabled')
+  })
+
+  it('only updates reviewed pins and refreshes the revision without replacing the saved draft by the active version', async () => {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    mocks.freshness.mockResolvedValue({ data: { activeConfigVersionId: 9, activeConfigVersionNo: 3, tools: [
+      { workflowId: 'orders', stale: true, pinnedWorkflowVersionId: 41, latestWorkflowVersionId: 42 },
+      { workflowId: 'other', stale: false, latestWorkflowVersionId: 7 },
+    ] } })
+    mocks.latest.mockResolvedValue({ data: { published: true, config: { versionNo: 4 } } })
+    await mountEditor()
+    mocks.context.mockResolvedValue({ data: { revision: 'c'.repeat(64), base: { ...draft, systemPrompt: '保留草稿' },
+      active: { ...draft, id: 10, status: 'ACTIVE', systemPrompt: '线上提示词' } } })
+    await editor.handlePublishLatestWorkflows()
+    expect(mocks.latest).toHaveBeenCalledWith('agent-1', 9, { orders: 42 }, { errorFeedback: 'local' })
+    expect(editor.supervisor.systemPrompt).toBe('保留草稿')
+    mocks.save.mockResolvedValue({ data: { revision: 'd'.repeat(64), base: draft } })
+    editor.supervisor.systemPrompt = '继续编辑'
+    await editor.saveDraft()
+    expect(mocks.save.mock.calls[0][1]).toBe('c'.repeat(64))
+  })
+
+  it('keeps policy separate from guardrails and rejects nested configuration wrappers', async () => {
+    await mountEditor()
+    editor.policyText.value = JSON.stringify({ allowedTenantIds: ['orders'] })
+    editor.middlewareForm.blockedKeywords = ['禁止词']
+    const result = JSON.parse(editor.buildConfigDraft().configJson!)
+    expect(result.policy.allowedTenantIds).toEqual(['orders'])
+    expect(result.middleware.blockedKeywords).toEqual(['禁止词'])
+    editor.policyText.value = '{"policy":{}}'
+    expect(() => editor.buildConfigDraft()).toThrow('只填写策略内容')
+    editor.policyText.value = '{}'
+    expect(JSON.parse(editor.buildConfigDraft().configJson!)).not.toHaveProperty('policy')
   })
 })

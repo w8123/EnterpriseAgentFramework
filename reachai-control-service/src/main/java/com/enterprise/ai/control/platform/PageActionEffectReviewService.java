@@ -44,7 +44,9 @@ public class PageActionEffectReviewService {
                 locked.action().title(), locked.action().description(), locked.action().implementationRef(),
                 locked.action().inputSchema(), locked.action().riskLevel(), locked.action().confirmRequired(),
                 PageActionContractFingerprint.of(locked.action(), locked.page(), objectMapper), revision == null ? 0 : revision,
-                resolveApprovedForUpdate(projectCode, pageKey, actionKey).orElse(null));
+                resolveApprovedForUpdate(projectCode, pageKey, actionKey).orElse(null),
+                readable(locked.action(), locked.page()) && !locked.action().confirmRequired()
+                        && "ACTIVE".equals(locked.action().status()) && "ACTIVE".equals(locked.page().lifecycleStatus()));
     }
 
     @Transactional
@@ -159,7 +161,7 @@ public class PageActionEffectReviewService {
         return Boolean.FALSE.equals(PageActionRiskFloor.requiresConfirmation(action.riskLevel()))
                 && TrustedPageDraftInputContract.staticRoute(page.routePattern())
                 && schema != null && "object".equals(schema.path("type").asText())
-                && (TrustedPageDraftInputContract.validSchema(schema)
+                && (com.enterprise.ai.common.page.ReviewedPageReadInput.validSchema(schema)
                     || ((!schema.has("properties") || (schema.path("properties").isObject() && schema.path("properties").isEmpty()))
                         && (!schema.has("required") || (schema.path("required").isArray() && schema.path("required").isEmpty()))
                         && (!schema.has("additionalProperties") || (schema.path("additionalProperties").isBoolean()
@@ -252,7 +254,7 @@ public class PageActionEffectReviewService {
     public record ContractPreview(Long pageId, Long actionId, String projectCode, String pageKey, String actionKey,
             String routePattern, String actionTitle, String actionDescription, String implementationVersion,
             com.fasterxml.jackson.databind.JsonNode inputSchema, String riskLevel, boolean confirmRequired,
-            String catalogHash, long currentRevision, ActiveApproval approval) { }
+            String catalogHash, long currentRevision, ActiveApproval approval, boolean readReviewSupported) { }
     public record ActiveApproval(Long approvalId, long revision, String effect, String catalogHash,
             String implementationVersion, String targetAlias, String projectCode, String pageKey, String actionKey,
             Long pageId, Long actionId, String routePattern, String actionTitle, String actionDescription, boolean active,

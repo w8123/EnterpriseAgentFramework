@@ -1,5 +1,7 @@
 package com.enterprise.ai.runtime.automation;
 
+import com.enterprise.ai.agent.graph.GraphSpec;
+import com.enterprise.ai.agent.graph.GraphSpecUserInputContract;
 import com.enterprise.ai.runtime.agent.RuntimeAgentPublishedConfigQuery;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowExecutionQuery;
 import lombok.RequiredArgsConstructor;
@@ -27,7 +29,7 @@ final class RuntimeAutomationTargetValidator {
                     "AUTOMATION_TARGET_REQUIRED", "target id and exact published versionId are required");
         }
         String type = RuntimeAutomationTypes.upper(command.type());
-        if (!RuntimeAutomationTypes.TARGET_TYPES.contains(type)) {
+        if (type == null || !RuntimeAutomationTypes.TARGET_TYPES.contains(type)) {
             throw RuntimeAutomationException.badRequest(
                     "AUTOMATION_TARGET_INVALID", "target.type must be AGENT or WORKFLOW");
         }
@@ -92,6 +94,36 @@ final class RuntimeAutomationTargetValidator {
         snapshot.put("version", version.getVersion());
         snapshot.put("executionEngine", workflow.getExecutionEngine());
         snapshot.put("publishedAt", version.getPublishedAt());
+        if (StringUtils.hasText(version.getGraphSpecSnapshotJson())) {
+            try {
+                GraphSpec graph = json.mapper().readValue(version.getGraphSpecSnapshotJson(), GraphSpec.class);
+                var nodes = graph.getNodes() == null ? java.util.List.<GraphSpec.Node>of() : graph.getNodes();
+                var fields = nodes.stream().filter(Objects::nonNull).filter(n -> "USER_INPUT".equals(n.getType()))
+                        .flatMap(n -> GraphSpecUserInputContract.inputFields(n).stream()).toList();
+                Map<String, Object> schema = graph.getInputSchema();
+                if (schema == null || schema.isEmpty()) schema = GraphSpecUserInputContract.inputSchema(fields);
+                // Do not expose editor config, expressions, defaults or graph internals.
+                Map<String, String> properties = new LinkedHashMap<>();
+                var defaulted = new java.util.HashSet<String>();
+                if (schema.get("properties") instanceof Map<?, ?> props) {
+                    props.forEach((key, prop) -> {
+                        if (prop instanceof Map<?, ?> field && field.get("type") instanceof String type) {
+                            properties.put(key.toString(), type);
+                            if (field.get("default") != null) defaulted.add(key.toString());
+                        }
+                    });
+                }
+                snapshot.put("inputFields", properties);
+                if (schema.get("required") instanceof java.util.List<?> required) {
+                    snapshot.put("requiredFields", required.stream().filter(properties::containsKey)
+                            .filter(key -> !defaulted.contains(key)).toList());
+                }
+                snapshot.put("fileOutput", nodes.stream().anyMatch(n -> n != null && "FILE_OUTPUT".equals(n.getType())));
+                snapshot.put("hasInteraction", nodes.stream().anyMatch(n -> n != null && "INTERACTION".equals(n.getType())));
+            } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+                throw RuntimeAutomationException.badRequest("AUTOMATION_WORKFLOW_SNAPSHOT_INVALID", "无法解析发布版输入契约");
+            }
+        }
         return new TargetSnapshot("WORKFLOW", workflow.getId(), version.getId(),
                 workflow.getProjectId(), workflow.getProjectCode(), immutableSnapshot(snapshot), json.fingerprint(snapshot));
     }

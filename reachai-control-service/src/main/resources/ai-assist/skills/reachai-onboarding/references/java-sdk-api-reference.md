@@ -14,6 +14,7 @@ Add `reachai-capability-sdk` to each module that declares capabilities.
     description = "Read one authorized order",
     domain = "order",
     sideEffect = ReachSideEffectLevel.READ,
+    businessIdentityRequired = true,
     requiredRoles = {"ORDER_READ"},
     timeoutMs = 3000,
     retryLimit = 0)
@@ -29,11 +30,13 @@ public OrderView query(
 String name() default "";
 String title() default "";
 String description() default "";
+String implementationRevision() default "";
 String domain() default "";
 String module() default "";
 String[] tags() default {};
 ReachSideEffectLevel sideEffect() default ReachSideEffectLevel.WRITE;
 String[] requiredRoles() default {};
+boolean businessIdentityRequired() default false;
 int timeoutMs() default 0;
 int retryLimit() default -1;
 ```
@@ -128,7 +131,21 @@ Resolve the principal from the authenticated server request. Never deserialize
 it from browser input. Return only `ReachAiEmbedTokenResult.getToken()`,
 `getExpiresIn()` and, when useful, `getSessionHint()` to the browser.
 
+For the Starter's `POST /reachai/embed/token`, implement
+`ReachAiEmbedPrincipalResolver.resolve(String agentId)`. Use the seven-argument
+principal constructor to append `String businessSessionId` (opaque per login,
+never the raw login token) and `Long businessSessionExpiresAt` (epoch seconds).
+Revoke that identifier with `ReachAiEmbedTokenClient.revokeBusinessSession`
+at logout. For user-scoped operations set `businessIdentityRequired = true`
+and enforce authorization in the business service using the signed invocation.
+
 ## Installation and configuration
+
+For a new project use `templates/application-reachai.yml` with the platform
+root URL, approved one-time `REACHAI_REGISTRY_ENROLLMENT_TOKEN` and a protected,
+durable `REACHAI_REGISTRY_CREDENTIAL_STORE_PATH` outside the application.
+Leave AppKey and AppSecret unset. After registration keep the store and
+remove the enrollment token. Do not request another token on every restart.
 
 Use the manifest `sdkArtifacts` entries and their SHA-256 values. For module
 placement, configuration, scan boundaries, callback routing and verification,

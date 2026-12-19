@@ -19,7 +19,7 @@ import {
   resumeA2aPublication,
   suspendA2aPublication,
 } from '@/api/a2aHub'
-import { listAgentConfigVersions, listAgents } from '@/api/workflow'
+import { getAgentConfigVersion, listAgents } from '@/api/workflow'
 import type { AgentConfigVersion } from '@/types/agent'
 import type { Agent } from '@/types/workflow'
 import type {
@@ -182,15 +182,17 @@ async function openCreate() {
 
 async function agentChanged(agentId: string) {
   form.agentConfigVersionId = undefined
+  configVersions.value = []
   const agent = agents.value.find((item) => item.id === agentId)
   if (agent) {
     form.publicationKey = agent.keySlug
     form.name = agent.name
     form.description = agent.description ?? ''
   }
-  if (!agentId) return
-  const { data } = await listAgentConfigVersions(agentId)
-  configVersions.value = data ?? []
+  if (!agent?.activeConfigVersionId) return
+  const { data } = await getAgentConfigVersion(agent.id, agent.activeConfigVersionId)
+  if (form.agentId !== agent.id || data.agentId !== agent.id || data.id !== agent.activeConfigVersionId) return
+  configVersions.value = [data]
   form.agentConfigVersionId = activeConfigs.value[0]?.id
 }
 
@@ -391,7 +393,7 @@ onMounted(reload)
           </el-form-item>
           <el-form-item label="固定配置版本">
             <el-select v-model="form.agentConfigVersionId" placeholder="选择 ACTIVE 配置版本">
-              <el-option v-for="version in activeConfigs" :key="version.id" :label="`v${version.versionNo} · ${version.runtimeType}`" :value="version.id" />
+              <el-option v-for="version in activeConfigs" :key="version.id" :label="`线上 v${version.versionNo}`" :value="version.id" />
             </el-select>
           </el-form-item>
           <LiquidGlassNotice

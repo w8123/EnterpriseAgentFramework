@@ -64,6 +64,13 @@ describe('McpWriteApprovalList', () => {
     mocks.get.mockResolvedValue({ data: pending })
   })
 
+  it('keeps the system selected in the usage drawer when opening all approval states', async () => {
+    mocks.query = { keyword: '101', state: 'ALL', projectCode: 'yudao-erp' }
+    mountPage()
+    await flushPromises()
+    expect(mocks.list).toHaveBeenCalledWith(expect.objectContaining({ projectCode: 'yudao-erp', keyword: '101', state: undefined }))
+  })
+
   it('opens pending requests by default and approves with the comment', async () => {
     mocks.approve.mockResolvedValue({ data: { ...pending, state: 'SUCCEEDED', decidedBy: 'manager01' } })
     const wrapper = mountPage()

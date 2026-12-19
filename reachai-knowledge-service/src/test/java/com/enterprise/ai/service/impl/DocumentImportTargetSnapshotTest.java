@@ -37,6 +37,25 @@ class DocumentImportTargetSnapshotTest {
     void close() { if (db != null) db.close(); }
 
     @Test
+    void recentImportsRequireSameOwnerScopeAndPhysicalCollection() {
+        var service = service(mock(DocumentArtifactStore.class), mock(DocumentParseRouter.class));
+        var access = new DocumentImportAccessContext("default", "42", "default", null, "WORKSPACE");
+        seedJob("PARSED");
+        setSnapshot("physical-old");
+        db.jdbc().update("UPDATE knowledge_document_import_job SET resource_scope='WORKSPACE',workspace_id='default',project_code=NULL");
+        var jobs = service.recent("kb", access);
+        assertEquals(1, jobs.size());
+        assertEquals("job", jobs.get(0).getJobId());
+        assertNull(jobs.get(0).getPreview());
+        assertTrue(service.recent("kb", new DocumentImportAccessContext("default", "43", "default", null, "WORKSPACE")).isEmpty());
+        assertTrue(service.recent("kb", new DocumentImportAccessContext("tenant-b", "42", "default", null, "WORKSPACE")).isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> service.recent("kb",
+                new DocumentImportAccessContext("default", "42", "other", null, "WORKSPACE")));
+        setSnapshot("physical-unrelated");
+        assertTrue(service.recent("kb", access).isEmpty());
+    }
+
+    @Test
     void reusedDatabaseIdAndBusinessCodeCannotReplaceAnAlreadyBoundPhysicalTarget() {
         var context = context("physical-old");
         db.jdbc().update("DELETE FROM knowledge_base WHERE id=7");
@@ -146,6 +165,7 @@ class DocumentImportTargetSnapshotTest {
         assertEquals("physical-old", job.getVectorCollectionName());
         assertEquals("kb", job.getKnowledgeBaseCode()); assertEquals(7L, job.getKnowledgeBaseId());
         assertEquals("快照文档.txt", job.getFileName());
+        if (reparse) assertEquals(0, job.getAutoCommit(), "重解必须等待人工核对，避免恢复停用段落");
         assertEquals(reparse ? "old-file" : null, job.getReplaceFileId());
         assertEquals(reparse ? db.jdbc().queryForObject("SELECT id FROM knowledge_file_info WHERE file_id='old-file'", Long.class) : null, job.getReplaceFileRowId());
         assertEquals(reparse ? db.jdbc().queryForObject("SELECT record_generation FROM knowledge_file_info WHERE file_id='old-file'", String.class) : null, job.getReplaceFileGeneration());

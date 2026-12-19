@@ -127,6 +127,35 @@ class SkillSandboxExecutorsTest {
     }
 
     @Test
+    void openSandboxRetriesTransientGetOnceButDoesNotRetryAuthorizationOrRunCode() throws Exception {
+        AtomicInteger reads = new AtomicInteger();
+        AtomicInteger firstStatus = new AtomicInteger(503);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/sandboxes", exchange -> {
+            try (exchange) {
+                assertEquals("GET", exchange.getRequestMethod());
+                exchange.sendResponseHeaders(reads.incrementAndGet() == 1 ? firstStatus.get() : 200, -1);
+            }
+        });
+        server.start();
+        try {
+            SkillSandboxProperties props = new SkillSandboxProperties(
+                    "opensandbox", "", "", 10_000, 30_000, 65_536, 6,
+                    "python", "http://127.0.0.1:" + server.getAddress().getPort() + "/v1", "test",
+                    "sandbox:dev", 90);
+            var executor = new OpenSandboxSkillSandboxExecutor(props, objectMapper);
+            assertTrue(executor.probeControlPlane(false).ok());
+            assertEquals(2, reads.get());
+            firstStatus.set(403);
+            reads.set(0);
+            assertFalse(executor.probeControlPlane(false).ok());
+            assertEquals(1, reads.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void openSandboxExecutorImplementsOfficialLifecycleEndpointsMultipartUploadSseStreamStdinAndWorkspace(
             @TempDir Path tempDir) throws Exception {
         byte[] skillMd = "---\nname: audit\ndescription: demo\n---\n".getBytes(StandardCharsets.UTF_8);

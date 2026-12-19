@@ -1,10 +1,10 @@
 package com.enterprise.ai.runtime.supervisor;
 
+import com.enterprise.ai.runtime.memory.RuntimeSessionMemoryService;
 import com.enterprise.ai.runtime.execution.RuntimeAgentExecutionEventSink;
 import com.enterprise.ai.runtime.agent.RuntimeAgentConfigSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeAgentView;
 import com.enterprise.ai.runtime.agent.RuntimeAgentWorkflowToolSnapshot;
-import com.enterprise.ai.runtime.chat.RuntimeChatMemoryStore;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelChatData;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient.ModelChatResult;
@@ -101,7 +101,7 @@ class SupervisorWorkflowCancellationTest {
                     "Workflow execution cancelled", null, null, List.of(), Map.of());
         });
 
-        RuntimeChatMemoryStore memory = new RuntimeChatMemoryStore(20);
+        RuntimeSessionMemoryService memory = org.mockito.Mockito.spy(RuntimeSessionMemoryService.transientOnly());
         AgentScopeSupervisorRuntimeAdapter adapter = adapterWithMemory(modelForPlanAndTool(), memory);
         java.util.concurrent.atomic.AtomicReference<SupervisorRuntimeAdapter.SupervisorResult> resultRef =
                 new java.util.concurrent.atomic.AtomicReference<>();
@@ -117,7 +117,9 @@ class SupervisorWorkflowCancellationTest {
         runner.join(10_000);
 
         assertEquals(1, graphCalls.get());
-        assertTrue(memory.getHistory("s-mid").isEmpty(), "cancelled run must not write success chat memory");
+        org.mockito.Mockito.verify(memory, org.mockito.Mockito.never()).recordTurn(
+                any(), any(), any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.eq(true),
+                org.mockito.ArgumentMatchers.anyBoolean(), org.mockito.ArgumentMatchers.anyBoolean(), any());
         SupervisorRuntimeAdapter.SupervisorResult result = resultRef.get();
         assertFalse(result == null || result.success());
         assertEquals("SUPERVISOR_CANCELLED", result.code());
@@ -168,7 +170,8 @@ class SupervisorWorkflowCancellationTest {
         when(graphExecutor.execute(any(), any(), any(), any(), any(), any())).thenReturn(
                 new RuntimeGraphSpecExecutionResult(true, "OK", "done", null, null, List.of(), Map.of()));
         RuntimeAgentExecutionCancellation cancellation = new RuntimeAgentExecutionCancellation();
-        AgentScopeSupervisorRuntimeAdapter adapter = adapter(modelForPlanAndToolThenAnswer());
+        RuntimeSessionMemoryService memory = org.mockito.Mockito.spy(RuntimeSessionMemoryService.transientOnly());
+        AgentScopeSupervisorRuntimeAdapter adapter = adapterWithMemory(modelForPlanAndToolThenAnswer(), memory);
 
         SupervisorRuntimeAdapter.SupervisorResult result = adapter.execute(
                 new SupervisorRuntimeAdapter.SupervisorRequest(
@@ -177,6 +180,9 @@ class SupervisorWorkflowCancellationTest {
                         null, RuntimeAgentExecutionEventSink.NOOP, cancellation));
 
         assertTrue(result.success());
+        org.mockito.Mockito.verify(memory).recordTurn(
+                any(), any(), any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.eq(true),
+                org.mockito.ArgumentMatchers.anyBoolean(), org.mockito.ArgumentMatchers.anyBoolean(), any());
         cancellation.cancel();
         cancellation.cancel();
         assertTrue(result.success());
@@ -476,11 +482,11 @@ class SupervisorWorkflowCancellationTest {
     }
 
     private AgentScopeSupervisorRuntimeAdapter adapter(RuntimeModelServiceClient modelClient) {
-        return adapterWithMemory(modelClient, new RuntimeChatMemoryStore(20));
+        return adapterWithMemory(modelClient, RuntimeSessionMemoryService.transientOnly());
     }
 
     private AgentScopeSupervisorRuntimeAdapter adapterWithMemory(RuntimeModelServiceClient modelClient,
-                                                                 RuntimeChatMemoryStore memory) {
+                                                                 RuntimeSessionMemoryService memory) {
         SupervisorExecutionTraceService.TraceHandle handle =
                 new SupervisorExecutionTraceService.TraceHandle("trace-1", "span-1", 1L, LocalDateTime.now());
         when(traceService.begin(any(), any(), any(), any())).thenReturn(handle);
@@ -492,7 +498,7 @@ class SupervisorWorkflowCancellationTest {
         var adapter = new AgentScopeSupervisorRuntimeAdapter(
                 modelClient, null, null, new com.enterprise.ai.runtime.workflow.RuntimeWorkflowExecutionReader(workflowMapper, versionMapper), graphExecutor,
                 interactionSessionService,
-                memory, policy, traceService, objectMapper);
+                memory, policy, traceService, objectMapper, null, null);
         adapter.setBusinessMethodRiskGuard(mock(SupervisorBusinessMethodRiskGuard.class));
         return adapter;
     }
@@ -550,7 +556,7 @@ class SupervisorWorkflowCancellationTest {
         return new RuntimeAgentView(
                 "agent-1", 7L, "qmssmp", "team-assistant", "班组助手", null,
                 "PROJECT", null, true,
-                7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 2, null, null);
+                7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 2, null, null, null, null, null, null, null);
     }
 
     private RuntimeAgentConfigSnapshot config(boolean parallelReadOnly) {
@@ -558,7 +564,6 @@ class SupervisorWorkflowCancellationTest {
                 .id(7L)
                 .agentId("agent-1")
                 .versionNo(1)
-                .runtimeType("AGENTSCOPE")
                 .systemPrompt("你是班组助手")
                 .modelInstanceId("model-1")
                 .maxPlanSteps(6)

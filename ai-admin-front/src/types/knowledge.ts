@@ -98,6 +98,7 @@ export interface FileInfo {
   fileType: string
   fileSize: number
   chunkCount: number
+  activeChunkCount?: number
   status: number
   parseProvider?: string
   parseProviderVersion?: string
@@ -153,6 +154,11 @@ export interface RetrievalTestRequest {
 
 /** 检索结果条目 */
 export interface RetrievalItem {
+  title?: string
+  sectionPath?: string
+  sourceLocatorJson?: string
+  elementType?: string
+  parentContext?: string
   chunkId: string
   chunkDbId: number
   content: string
@@ -177,9 +183,13 @@ export interface RetrievalTestResponse {
   totalResults: number
   costMs: number
   items: RetrievalItem[]
+  diagnostics?: Record<string, number | boolean>
 }
 
 export interface ChunkUpdateForm {
+  expectedVectorId?: string
+  expectedTitle?: string
+  expectedEnabled?: number
   title?: string
   content?: string
   enabled?: number
@@ -225,23 +235,32 @@ export interface PipelineFileStatus {
 }
 
 export interface KnowledgeOpsDashboard {
-  stats: KnowledgeStats
-  recentFiles: PipelineFileStatus[]
   hotChunks: ChunkDetail[]
   zeroHitChunks: ChunkDetail[]
-  recentHits: KnowledgeHitLog[]
-  lowConfidenceHits: KnowledgeHitLog[]
 }
 
 /** 一个用到某知识库的 Workflow，以及当前运行它的 Agent。 */
+export interface WorkflowRetrievalProfile {
+  version: string
+  nodeId: string
+  searchMode?: string | null
+  topK?: number | null
+  similarityThreshold?: number | null
+  rerankEnabled?: boolean | null
+}
+
 export interface KnowledgeWorkflowUsage {
+  retrievalProfiles?: WorkflowRetrievalProfile[]
+  publishedWriteReference?: boolean
+  publishedReference?: boolean
+  draftReference?: boolean
   id: string
   name: string
   keySlug: string
   status: string
   projectId?: number
   projectCode?: string
-  agents: Array<{ id: string; name: string; projectCode?: string }>
+  agents: Array<{ id: string; name: string; projectCode?: string; workflowVersion?: string; configVersion?: number }>
 }
 
 export interface KnowledgeUsage {

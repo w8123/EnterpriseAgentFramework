@@ -14,6 +14,7 @@ vi.mock('@/api/platformAiConnections', () => ({
   revokePlatformAiConnection: mocks.revoke,
 }))
 vi.mock('@/api/platformAiApprovals', () => ({
+  countPlatformAiApprovals: vi.fn().mockResolvedValue({ data: { count: 0 } }),
   listPlatformAiApprovals: mocks.listApprovals,
   reviewPlatformAiApproval: mocks.review,
   decidePlatformAiApproval: mocks.decide,
@@ -348,6 +349,8 @@ describe('AI 操作审核', () => {
     expect(document.body.textContent).toContain('审核自动化新建')
     expect(document.body.textContent).toContain('0 9 * * *')
     expect(document.body.textContent).toContain('无人值守')
+    expect(document.body.textContent).toContain('以本人身份授权并启用')
+    expect(document.body.textContent).toContain('可回退到服务账号')
     button('批准一次执行').click(); await flushPromises()
     expect(mocks.decide).toHaveBeenCalledWith('approval-1', 'review-digest', true)
   })

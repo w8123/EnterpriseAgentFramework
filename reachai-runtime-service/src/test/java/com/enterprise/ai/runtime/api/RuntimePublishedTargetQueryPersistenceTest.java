@@ -63,7 +63,7 @@ class RuntimePublishedTargetQueryPersistenceTest {
         agents.insert(agent);
         config = new RuntimeAgentConfigVersionEntity();
         config.setId(11L); config.setAgentId("agent-1"); config.setVersionNo(1);
-        config.setStatus(" archived "); config.setRuntimeType("AGENTSCOPE"); config.setPublishedAt(publishedAt);
+        config.setStatus(" archived "); config.setPublishedAt(publishedAt);
         configs.insert(config);
         workflow = new RuntimeWorkflowDefinitionEntity();
         workflow.setId("workflow-1"); workflow.setKeySlug("workflow-one"); workflow.setName("Workflow One");
@@ -96,7 +96,6 @@ class RuntimePublishedTargetQueryPersistenceTest {
         assertEquals(publishedAt, workflowTarget.version().getPublishedAt());
 
         agent.setName("Changed Agent"); agents.updateById(agent);
-        config.setRuntimeType("CHANGED"); configs.updateById(config);
         published.setGraphSpecSnapshotJson("{\"changed\":true}");
         published.setPublishedAt(publishedAt.plusDays(1)); versions.updateById(published);
 

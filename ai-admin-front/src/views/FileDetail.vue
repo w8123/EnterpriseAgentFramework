@@ -234,12 +234,17 @@ async function handleSave() {
   }
   saving.value = true
   try {
+    const previous = chunkList.value.find(item => item.id === editingId.value)
+    if (!previous) return
     await updateChunk(fileId, editingId.value, {
+      expectedVectorId: previous.vectorId,
+      expectedTitle: previous.title || '',
+      expectedEnabled: previous.enabled,
       title: editForm.title,
       content: editForm.content,
       enabled: editEnabled.value ? 1 : 0,
     })
-    ElMessage.success('段落已保存并更新向量')
+    ElMessage.success('段落已保存')
     editVisible.value = false
     await fetchChunks()
   } finally {

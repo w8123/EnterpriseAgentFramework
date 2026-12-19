@@ -27,6 +27,6 @@ public class RuntimeAgentPublishedConfigReader implements RuntimeAgentPublishedC
                     "Agent has no exact published configuration: " + agent.getId() + "#" + versionId);
         }
         return new Target(agent.getId(), agent.getProjectId(), agent.getProjectCode(), agent.getKeySlug(),
-                agent.getName(), version.getId(), version.getVersionNo(), version.getRuntimeType(), version.getPublishedAt());
+                agent.getName(), version.getId(), version.getVersionNo(), "AGENTSCOPE", version.getPublishedAt());
     }
 }

@@ -278,6 +278,7 @@ const platformBase = resolveEafChatPlatformBase('http://localhost:18603/api/embe
 
 const options: EafChatOptions = {
   agentId: 'demo-agent',
+  pageAwareness: true,
   mount: '#app',
   tokenProvider: async (tokenContext?: EafChatTokenProviderContext) => {
     const pageInstanceId: string | undefined = tokenContext?.pageInstanceId
@@ -471,6 +472,7 @@ bridge.destroy()
     'createEafChat(options: EafChatOptions): Promise<EafChatClient>',
     'export interface EafChatTokenProviderContext',
     'export interface EafChatOptions',
+    'pageAwareness?: boolean',
     'export interface EafChatClient',
     'createEafPageBridge(options?: EafPageBridgeOptions): EafPageBridge',
     'export interface EafPageBridge',

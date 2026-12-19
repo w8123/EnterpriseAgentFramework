@@ -31,10 +31,23 @@ class RuntimeAutomationExecutionPersistenceService {
         for (Long id : occurrenceMapper.findRecoveryCandidateIds()) {
             RuntimeAutomationOccurrenceEntity occurrence = occurrenceMapper.lockExpiredById(id);
             if (occurrence == null) continue;
+            boolean started = "RUNNING".equals(occurrence.getStatus());
+            if (started && runs.completedAutomation(occurrence.getTraceId())) {
+                attemptMapper.update(null, Wrappers.<RuntimeAutomationAttemptEntity>lambdaUpdate()
+                        .eq(RuntimeAutomationAttemptEntity::getOccurrenceId, id)
+                        .eq(RuntimeAutomationAttemptEntity::getLeaseToken, occurrence.getLeaseToken())
+                        .eq(RuntimeAutomationAttemptEntity::getStatus, "RUNNING")
+                        .set(RuntimeAutomationAttemptEntity::getStatus, "SUCCEEDED")
+                        .set(RuntimeAutomationAttemptEntity::getEndedAt, now()));
+                if (occurrenceMapper.complete(id, occurrence.getLeaseToken()) != 1) throw new StaleAutomationLeaseException(id);
+                slots.releaseLease(occurrence.getAutomationId(), id, occurrence.getLeaseToken());
+                event(occurrence, "AUTOMATION_COMPLETION_RECOVERED", Map.of("traceId", occurrence.getTraceId()));
+                continue;
+            }
             closeAbandonedAttempts(occurrence, true);
             RuntimeAutomationEntity automation = automations.selectById(occurrence.getAutomationId());
             String next = automation == null || "ARCHIVED".equals(automation.getStatus())
-                    ? "CANCELLED" : exhausted(occurrence) ? "DEAD" : "RETRY";
+                    ? "CANCELLED" : started ? "REVIEW" : exhausted(occurrence) ? "DEAD" : "RETRY";
             if (occurrenceMapper.releaseExpired(id, occurrence.getLeaseToken(), next) != 1) {
                 throw new StaleAutomationLeaseException(id);
             }
@@ -115,7 +128,9 @@ class RuntimeAutomationExecutionPersistenceService {
                   RuntimeAutomationTargetExecutor.ExecutionOutcome outcome) {
         lockOwnedLease(occurrence.getId(), token);
         attempt.setStatus("SUCCEEDED");
-        attempt.setResultSummary(json.limit(outcome.message(), 4000));
+        recordIdentity(attempt, outcome);
+        attempt.setResultSummary(json.limit(com.enterprise.ai.runtime.trace.WorkflowTraceSanitizer
+                .sanitizeAnswer(outcome.message()), 4000));
         attempt.setEndedAt(now());
         attemptMapper.updateById(attempt);
         if (occurrenceMapper.complete(occurrence.getId(), token) != 1) {
@@ -138,14 +153,23 @@ class RuntimeAutomationExecutionPersistenceService {
         }
         boolean exhausted = occurrence.getAttemptCount() != null && occurrence.getMaxAttempts() != null
                 && occurrence.getAttemptCount() >= occurrence.getMaxAttempts();
-        boolean retry = outcome.retryable() && !exhausted;
-        String nextStatus = retry ? "RETRY" : (exhausted ? "DEAD" : "FAILED");
-        LocalDateTime availableAt = retry ? now().plusSeconds(backoff(version, occurrence.getAttemptCount())) : now();
+        boolean safe = outcome.beforeDispatch();
+        String nextStatus = RuntimeAutomationReplayPolicy.failureStatus(outcome, exhausted);
+        boolean retry = "RETRY".equals(nextStatus);
+        occurrenceMapper.update(null, Wrappers.<RuntimeAutomationOccurrenceEntity>lambdaUpdate()
+                .eq(RuntimeAutomationOccurrenceEntity::getId, occurrence.getId())
+                .eq(RuntimeAutomationOccurrenceEntity::getLeaseToken, token)
+                .set(RuntimeAutomationOccurrenceEntity::getReplaySafe, safe));
+        LocalDateTime endedAt = now();
+        LocalDateTime availableAt = retry ? endedAt.plusSeconds(backoff(version, occurrence.getAttemptCount())) : endedAt;
         attempt.setStatus(retry ? "RETRY" : nextStatus);
         attempt.setErrorCode(json.limit(outcome.code(), 96));
-        attempt.setErrorMessage(json.limit(outcome.message(), 2000));
-        attempt.setResultSummary(json.limit(outcome.message(), 4000));
-        attempt.setEndedAt(now());
+        attempt.setErrorMessage(json.limit(com.enterprise.ai.runtime.trace.WorkflowTraceSanitizer
+                .sanitizeAnswer(outcome.message()), 2000));
+        recordIdentity(attempt, outcome);
+        attempt.setResultSummary(json.limit(com.enterprise.ai.runtime.trace.WorkflowTraceSanitizer
+                .sanitizeAnswer(outcome.message()), 4000));
+        attempt.setEndedAt(endedAt);
         attemptMapper.updateById(attempt);
         if (occurrenceMapper.release(
                 occurrence.getId(), token, nextStatus, availableAt,
@@ -178,8 +202,15 @@ class RuntimeAutomationExecutionPersistenceService {
         attempt.setCreatedAt(attempt.getStartedAt());
         attemptMapper.insert(attempt);
         fail(occurrence, version, attempt, token,
-                RuntimeAutomationTargetExecutor.ExecutionOutcome.failure(
-                        occurrence.getTraceId(), code, message, retryable));
+                RuntimeAutomationTargetExecutor.ExecutionOutcome.beforeDispatch(
+                        defaultText(occurrence.getTraceId(), ""), code, message, retryable));
+    }
+
+    private void recordIdentity(RuntimeAutomationAttemptEntity attempt,
+                                RuntimeAutomationTargetExecutor.ExecutionOutcome outcome) {
+        if (outcome.metadata() == null) return;
+        if (outcome.metadata().get("automationRunAs") instanceof String mode) attempt.setIdentityMode(json.limit(mode, 32));
+        if (outcome.metadata().get("automationRunAsReason") instanceof String reason) attempt.setIdentityReason(json.limit(reason, 96));
     }
 
     private long backoff(RuntimeAutomationVersionEntity version, Integer attemptNo) {
@@ -216,7 +247,7 @@ class RuntimeAutomationExecutionPersistenceService {
     }
 
     private LocalDateTime now() {
-        return LocalDateTime.now(java.time.Clock.systemUTC());
+        return occurrenceMapper.databaseUtcNow();
     }
 
     static final class StaleAutomationLeaseException extends IllegalStateException {

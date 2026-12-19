@@ -133,9 +133,16 @@ public class DocumentIndexExecutionStore {
         if (!"REEMBED".equals(operation(context))) throw denied(context);
         lockForPublication(context, context.getKnowledgeBaseId());
         var target = context.getIndexTarget();
-        if (chunks.update(null, new LambdaUpdateWrapper<Chunk>().eq(Chunk::getId, target.chunkId())
+        var change = new LambdaUpdateWrapper<Chunk>().eq(Chunk::getId, target.chunkId())
                 .set(Chunk::getVectorId, context.getVectorIds().get(0))
-                .set(Chunk::getCollectionName, context.getVectorCollectionName())) != 1) throw denied(context);
+                .set(Chunk::getCollectionName, context.getVectorCollectionName());
+        var edit = target.edit();
+        if (edit != null) {
+            change.set(Chunk::getContent, edit.content());
+            if (edit.title() != null) change.set(Chunk::getTitle, edit.title());
+            if (edit.enabled() != null) change.set(Chunk::getEnabled, edit.enabled() == 0 ? 0 : 1);
+        }
+        if (chunks.update(null, change) != 1) throw denied(context);
         retirePreviousVector(context, target);
         publish(context);
     }
@@ -299,7 +306,11 @@ public class DocumentIndexExecutionStore {
                 || !Objects.equals(chunk.getCollectionName(), target.collectionName())
                 || !Objects.equals(DocumentIndexTargetSnapshot.hash(chunk.getContent()), target.contentHash())
                 || context.getChunks() == null || context.getChunks().size() != 1
-                || !Objects.equals(context.getChunks().get(0), chunk.getContent())) throw denied(context);
+                || !Objects.equals(context.getChunks().get(0), target.indexedContent())) throw denied(context);
+        if (target.edit() != null && (!Objects.equals(target.edit().previousEnabled(), chunk.getEnabled())
+                || !Objects.equals(target.edit().previousTitle(), chunk.getTitle()))) {
+            throw new IllegalStateException("段落已被其他人修改，请刷新后重试");
+        }
         if (target.vectorId() != null && !target.vectorId().isBlank()
                 && !Objects.equals(target.collectionName(), context.getVectorCollectionName())) throw denied(context);
     }

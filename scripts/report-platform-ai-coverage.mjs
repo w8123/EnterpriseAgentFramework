@@ -45,6 +45,8 @@ export const LINKS = [
   ['GET', '/api/agents', 'reachai_agents_list', '支持项目筛选'],
   ['GET', '/api/agents/{}', 'reachai_agent_get', '按 Agent 标识读取'],
   ['GET', '/api/agents/{}/config-versions', 'reachai_agent_config_versions', '读取已授权 Agent 的配置版本'],
+  ['GET', '/api/agents/{}/config-versions/history', 'reachai_agent_config_versions', '按已授权 Agent 列出版本，不等同于按页读取历史'],
+  ['POST', '/api/agents/{}/config-versions/{}/publication-context', 'reachai_agent_request_publish', '申请发布时由平台读取并冻结上下文，不能为了预览发起审批'],
   ['GET', '/api/agents/{}/workflow-freshness', 'reachai_agent_workflow_freshness', '查看线上 Workflow 引用的版本状态'],
   ['GET', '/api/agents/{}/config-versions/draft-context', 'reachai_agent_draft_context', '读取共享草稿及修订'],
   ['PUT', '/api/agents/{}/config-versions/draft-if-unchanged', 'reachai_agent_save_draft', '按修订保存草稿，不发布'],
@@ -54,6 +56,7 @@ export const LINKS = [
   ['POST', '/api/agents/{}/config-versions/{}/publish-if-unchanged', 'reachai_agent_execute_approved_publish', '先申请本人审核，冻结配置和 Workflow 版本；批准后消费一次'],
   ['POST', '/api/agents/{}/config-versions/{}/publish', 'reachai_agent_execute_approved_publish', 'AI 发布改走带修订及固定 Workflow 版本的个人审核入口'],
   ['GET', '/api/me/ai-approvals', 'reachai_platform_approvals_list', '仅本连接审批元数据；人可跨本人连接审核，完整审核内容从本人页面查看'],
+  ['GET', '/api/me/ai-approvals/count', 'reachai_platform_approvals_list', '只列本连接的申请，不能推算本人所有连接的待办总数'],
   ['GET', '/api/workflows', 'reachai_workflows_list', '支持部分筛选'],
   ['GET', '/api/workflows/{}', 'reachai_workflow_get', '按 Workflow 标识读取'],
   ['GET', '/api/workflows/{}/versions', 'reachai_workflow_versions', '读取发布历史，结果未知先核对原版本'],
@@ -139,9 +142,11 @@ export const LINKS = [
   ['GET', '/api/mcp/publications/{}/employee-access', 'reachai_mcp_publication_employee_access', '只读'],
   ['PUT', '/api/mcp/publications/{}/employee-access', 'reachai_mcp_publication_request_change', '本人审核'],
   ['GET', '/api/automations', 'reachai_automations_list', '同一控制器与项目授权'],
+  ['GET', '/api/automations/page', 'reachai_automations_list', '分页版列表，同一控制器与项目授权'],
   ['GET', '/api/automations/readiness', 'reachai_automation_readiness', '只读'],
   ['GET', '/api/automations/{}', 'reachai_automation_get', '按自动化所属项目授权'],
   ['GET', '/api/automations/{}/occurrences', 'reachai_automation_occurrences', '只读'],
+  ['GET', '/api/automations/{}/occurrences/page', 'reachai_automation_occurrences', '分页版运行记录，只读'],
   ['POST', '/api/automations', 'reachai_automation_request_change', '本人审核，按目标项目写权限'],
   ['PUT', '/api/automations/{}', 'reachai_automation_request_change', '本人审核，按审核时修订提交'],
   ['POST', '/api/automations/{}:pause', 'reachai_automation_pause', '须提交当前修订'],
@@ -186,6 +191,8 @@ export const LINKS = [
   ['GET', '/api/a2a-hub/trust-profiles', 'reachai_a2a_trust_profiles_list', '经同一 A2A 管理控制器，要求 a2a-hub:read'],
   ['GET', '/api/a2a-hub/credentials', 'reachai_a2a_credentials_list', '经同一 A2A 管理控制器，要求 a2a-hub:read'],
   ['GET', '/api/mcp/usage', 'reachai_mcp_usage', '要求 mcp-hub:read，嵌入式对话部分按 runops:read'],
+  ['GET', '/api/mcp/usage/range', 'reachai_mcp_usage', '同一用量报告返回 asOf 和授权系统列表，平台操作同时读取汇总'],
+  ['GET', '/api/mcp/usage/query', 'reachai_mcp_usage', '可查已授权范围的用量统计，不保证支持页面的组合筛选条件'],
   ['GET', '/api/mcp/call-logs', 'reachai_mcp_call_logs', '要求 mcp-hub:read，不含正文'],
   ['GET', '/api/mcp/call-logs/{}', 'reachai_mcp_call_log_get', '正文只给 mcp-hub:payload:read'],
   ['GET', '/api/mcp/employee-connections', 'reachai_mcp_employee_connections', '要求 mcp-hub:read'],
@@ -277,7 +284,8 @@ export const LINKS = [
   ['POST', '/api/runtime/debug-sessions/{}/cancel', 'reachai_workflow_debug_session_cancel', '直接执行；结果丢失报未知'],
   ['POST', '/api/apis/{}/accept', 'reachai_http_api_accept', '必须带读取到的来源修订'],
   ['POST', '/api/knowledge/import-files/{}/reparse', 'reachai_knowledge_import_file_reparse', '只更新预览，写入仍需提交审核'],
-  ['GET', '/api/platform/auth/me', 'reachai_platform_profile', '当前连接的账号与授权'],
+  ['POST', '/api/knowledge/import-files/{}/reparse-preview', 'reachai_knowledge_import_file_reparse', '与 /reparse 同一方法，只更新预览，写入仍需提交审核'],
+  ['GET', '/api/platform/auth/me', 'reachai_context', '当前连接的账号与授权'],
   ['GET', '/api/internal-services/health', 'reachai_platform_services_health', '只读'],
   ['GET', '/api/platform/system-check', 'reachai_platform_system_check', '仅管理员'],
   ['GET', '/api/platform/auth-providers', 'reachai_platform_auth_providers', '仅管理员，不含密钥'],
@@ -373,11 +381,29 @@ const A2A_FROZEN = ['a2a-frozen', 'A2A 写操作按产品方向冻结，只开�
 const SECRET_ONCE = ['secret-shown-once', '会生成只展示一次给人的密钥或令牌，不交给 AI']
 const HUMAN_DECISION = ['human-decision', '人对 AI 或员工操作的批准、验收或合规签署，AI 不能替人决定']
 export const UNOPENED = {
+  'GET /api/agents/{}/config-versions/{}': ['not-yet', '缺少按版本编号单独读取配置的操作，不得为查看旧版本而覆盖草稿'],
+  'GET /api/mcp/usage/activity/settings': ['not-yet', '操作统计不提供采集范围和隐私设置详情'],
+  'GET /api/mcp/usage/evidence': ['not-yet', '用量汇总不能替代逐项证据查询，需按来源校验可见范围'],
+  'GET /api/platform/personnel': ['not-yet', '账号查询不等同于人员目录'],
+  'GET /api/platform/personnel/{}/access': ['not-yet', '未提供按人员汇总的访问权限查询'],
+  'GET /api/platform/project-members': ['not-yet', '可访问的项目与可管理成员的项目范围不同'],
+  'GET /api/platform/project-members/detail': ['not-yet', '未提供项目成员和角色明细查询'],
+  'POST /api/platform/personnel/import/preview': ['not-yet', '人员导入预览包含员工资料与匹配结果'],
+  'POST /api/platform/personnel/import/confirm': ['human-decision', '批量新增或更新人员由管理人员确认'],
+  'POST /api/platform/personnel/units': ['human-only', '组织单元维护由管理人员操作'],
+  'POST /api/platform/personnel/{}/associate': ['human-decision', '人员与账号关联影响身份归属'],
+  'POST /api/platform/personnel/{}/preview': ['not-yet', '人员变更影响预览没有对应查询'],
+  'POST /api/platform/personnel/{}/sign-in': ['human-decision', '登录资格变更由管理人员决定'],
+  'POST /api/platform/project-members/change': ['human-decision', '成员与项目角色调整影响授权范围'],
+  'PUT /api/platform/personnel/{}': ['human-only', '人员档案由管理人员维护'],
+  'POST /api/me/documents/commands': ['session', '个人文档草稿和版本管理依赖工作台登录态与归属校验，平台 MCP 不接管文档'],
+  'POST /api/me/documents/execute': ['session', '个人文档助手使用当前用户的文档和选区，属于文档工作台会话'],
+  'POST /api/runtime/agents/execute': ['session', '工作台以用户会话运行已选 Agent，独立于平台 MCP 的配置管理权限'],
   'GET /api/ai-assist/projects/{}/onboarding-manifest': ['secret-shown-once', '接入清单含项目的 AI Coding 密钥，只给项目维护人看'],
   'POST /api/scan-projects/{}/manual-http-apis/import/preview': ['covered-elsewhere', '只解析文档、不写库；智能体能直接读文档，用 reachai_http_apis_upload 上传整理好的接口'],
   'POST /api/scan-projects/{}/manual-http-apis/import/platform-preview': ['covered-elsewhere', '只读取 Dify 应用 / n8n Webhook 列成候选接口、不写库；智能体可以用 reachai_http_apis_upload 上传整理好的接口'],
   'DELETE /api/scan-projects/{}/manual-http-apis/{}': ['human-only', '删除手工来源可能让已接纳的 API 变成来源缺失、无法调用，留给人在详情页确认'],
-  'GET /api/me/ai-access/capabilities': ['covered-elsewhere', '同一份能力清单就是 MCP tools/list'],
+  'GET /api/me/ai-access/capabilities': ['covered-elsewhere', '个人页按账号展示平台操作，已连接工具通过 reachai_catalog 核对当前凭据可用集合'],
   'POST /api/knowledge/external/test': ['secret-shown-once', '测试外部知识库连接要提交外部系统的 API Key，密钥只给人填写'],
   'PUT /api/knowledge/bases/{}/external': ['secret-shown-once', '修改外部知识库连接要提交外部系统的 API Key，留给人在详情页操作'],
   'GET /api/platform/embed/chat-events': ['human-only', '终端用户的嵌入聊天内容，暂不向 AI 开放'],
@@ -496,6 +522,10 @@ export const UNOPENED = {
   'POST /api/sandbox/executors': ['human-only', '安装、探针验证、启用、回滚或停用托管执行器版本，由平台管理员在控制台操作'],
   'POST /api/sandbox/executors/import': ['human-only', '上传离线执行器二进制包并校验 SHA256，由平台管理员在控制台操作'],
   'POST /api/sandbox/image-import': ['human-only', '导入离线沙箱镜像包，由平台管理员在控制台操作'],
+  'POST /api/automations/preview': ['covered-elsewhere', '仅在控制台预览自动化触发计划时间表、不写库；AI 通过 reachai_automation_request_change 提交本人审核'],
+  'POST /api/automations/{}/occurrences/{}:review': HUMAN_DECISION,
+  'GET /api/knowledge/bases/{}/import-jobs': ['covered-elsewhere', '知识库近期导入任务列表用于上传弹窗断点恢复；AI 通过 reachai_knowledge_import_job_get 按任务 ID 读取导入状态'],
+  'POST /api/agents/business-catalog': ['covered-elsewhere', 'Agent 配置页的只读业务能力目录与按员工角色预览投影；AI 通过 reachai_agent_draft_context 与能力查询工具读取'],
 }
 
 // Browser storage reviewed file by file. Only shared business state would need a server copy the AI can reach;
@@ -574,7 +604,14 @@ export function readPlatformToolSources(root = path.resolve(path.dirname(fileURL
 }
 
 export function registeredPlatformTools(source = readPlatformToolSources()) {
-  return new Set([...source.matchAll(/new Tool\("([A-Za-z0-9_]+)"/g)].map(match => match[1]))
+  const names = new Set([...source.matchAll(/new Tool\("([A-Za-z0-9_]+)"/g)].map(match => match[1]))
+  const gateways = new Map([...source.matchAll(/static final String (\w+) = "(reachai_\w+)";/g)]
+    .map(([, key, name]) => [key, name]))
+  for (const [, key] of source.matchAll(/tools\.add\(descriptor\((\w+),/g)) {
+    if (!gateways.has(key)) throw new Error('Missing platform gateway descriptor name: ' + key)
+    names.add(gateways.get(key))
+  }
+  return names
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

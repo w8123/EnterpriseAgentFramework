@@ -21,6 +21,7 @@ tmp/
 logs/
 
 # ---- Python cache ----
+/reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/*.whl
 __pycache__/
 *.py[cod]
 .pytest_cache/

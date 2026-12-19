@@ -32,7 +32,8 @@ public class RuntimeWorkflowDocumentCanonicalizer {
             "id", "type", "name", "description", "ref", "inputs", "outputs",
             "inputSchema", "outputSchema", "retry", "errorPolicy", "config");
     private static final Set<String> GRAPH_EDGE_FIELDS = Set.of(
-            "id", "from", "to", "condition", "sourceHandle", "targetHandle", "priority");
+            "id", "from", "to", "condition", "sourceHandle", "targetHandle", "priority",
+            "allowLoop", "maxTraversals");
     private static final Set<String> CANVAS_FIELDS = Set.of(
             "schemaVersion", "layoutVersion", "viewport", "layout", "nodes", "edges", "notes");
     private static final Set<String> CANVAS_NODE_FIELDS = Set.of(

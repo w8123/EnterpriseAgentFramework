@@ -143,6 +143,9 @@ final class RuntimeIoNodeHandlers {
                             config.get("sdkKnowledgeBindings"), new com.fasterxml.jackson.core.type.TypeReference<List<com.enterprise.ai.common.knowledge.ProjectKnowledgeBinding>>() { }) : null)
                     .userId(userId)
                     .identityDomain(identityDomain)
+                    .executionProjectCode(identity.projectTrusted() ? identity.projectCode() : null)
+                    .expectedBaseId(config.get("expectedBaseId") == null ? null
+                            : Long.valueOf(String.valueOf(config.get("expectedBaseId"))))
                     .traceId(firstText(text(context.get("supervisorTraceId")), text(context.get("traceId"))))
                     .topK(topK)
                     .similarityThreshold(threshold)

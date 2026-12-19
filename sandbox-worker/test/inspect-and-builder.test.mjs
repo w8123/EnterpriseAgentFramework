@@ -600,7 +600,7 @@ test('offline image builder validates reachai.sandbox.v1 whitelist and generates
   // 2. Multi-stage Node package install & isolated import wiring (/node_modules + NODE_PATH + /tmp verification)
   assert.match(df, /FROM\s+node-runtime\s+AS\s+sandbox-node-deps/);
   assert.match(df, /dayjs@\^1\.11\.13/);
-  assert.match(df, /sharp@\^0\.33\.5/);
+  assert.match(df, /sharp@\^0\.35\.5/);
   assert.equal(df.includes('exceljs@'), false);
   assert.equal(df.includes('lodash@'), false);
   assert.match(df, /COPY\s+--from=sandbox-node-deps\s+\/opt\/reachai-node\/node_modules\s+\/opt\/reachai-node\/node_modules/);
@@ -609,7 +609,7 @@ test('offline image builder validates reachai.sandbox.v1 whitelist and generates
   assert.match(df, /RUN\s+cd\s+\/tmp\s+&&\s+node\s+--disable-proto=delete\s+--input-type=module/);
 
   // 3. Python & system packages only install requested non-baseline additions and end as non-root 65532:65532
-  assert.match(df, /'pillow>=10\.4\.0,<13'/);
+  assert.match(df, /'pillow>=13,<14'/);
   assert.match(df, /'pymupdf>=1\.24\.0,<2'/);
   assert.match(df, /libreoffice-writer-nogui/);
   assert.match(df, /tesseract-ocr-chi-sim/);

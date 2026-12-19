@@ -246,9 +246,9 @@ class RuntimeAuditAttributionPersistenceTest {
                 mock(RuntimeSupervisorApprovalPort.class), mock(RuntimeInteractionResumeService.class),
                 mock(RuntimeSessionClearPort.class), runs);
         var disabled = new RuntimeAgentExecutionView("agent-1", 7L, "orders", "orders-agent", "Orders Agent",
-                null, "PROJECT", null, false, 91L, null, null);
+                null, "PROJECT", null, false, 91L, null, null, "STUDIO");
         when(resolver.resolve("agent-1")).thenReturn(knownAgent
-                ? Optional.of(new RuntimeAgentExecutionContext(disabled, config(), List.of(), List.of(), null))
+                ? Optional.of(new RuntimeAgentExecutionContext(disabled, config(), List.of(), List.of(), List.of(), List.of(), null))
                 : Optional.empty());
         var input = forgedInput("trace-rejected");
         input.put("agentId", "agent-1");
@@ -289,11 +289,11 @@ class RuntimeAuditAttributionPersistenceTest {
 
     private RuntimeAgentView agent(Long projectId, String projectCode) {
         return new RuntimeAgentView("agent-1", projectId, projectCode, "orders-agent", "Orders Agent", null,
-                "PROJECT", null, true, 91L, 91L, 4, "ACTIVE", "AGENTSCOPE", 0, null, null);
+                "PROJECT", null, true, 91L, 91L, 4, "ACTIVE", "AGENTSCOPE", 0, null, null, null, null, null, null, null);
     }
 
     private RuntimeAgentConfigSnapshot config() {
         return RuntimeAgentConfigSnapshot.builder().id(91L).agentId("agent-1").versionNo(4)
-                .status("ACTIVE").runtimeType("AGENTSCOPE").policyProfile("DEFAULT").toolCatalogMode("PUBLISHED").build();
+                .status("ACTIVE").policyProfile("DEFAULT").toolCatalogMode("PUBLISHED").build();
     }
 }

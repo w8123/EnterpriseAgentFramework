@@ -251,7 +251,7 @@ public class KnowledgeBizIndexGateway {
             header.append("; filename=\"").append(escapeQuoted(filename)).append('"');
         }
         header.append("\r\nContent-Type: ").append(contentType).append("\r\n\r\n");
-        output.write(header.toString().getBytes(StandardCharsets.US_ASCII));
+        output.write(header.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     private static String safeFilename(String value) {

@@ -15,7 +15,6 @@ public final class RuntimeAgentConfigViews {
             String agentId,
             Integer versionNo,
             String status,
-            String runtimeType,
             String systemPrompt,
             String modelInstanceId,
             Integer maxPlanSteps,
@@ -47,102 +46,9 @@ public final class RuntimeAgentConfigViews {
             }
         }
 
-        /** Source-compatible constructor for callers that do not read the memory policy. */
-        public AgentConfigVersionView(
-                Long id,
-                String agentId,
-                Integer versionNo,
-                String status,
-                String runtimeType,
-                String systemPrompt,
-                String modelInstanceId,
-                Integer maxPlanSteps,
-                Integer maxWorkflowCalls,
-                Integer maxReplans,
-                Integer totalTimeoutMs,
-                Integer workflowTimeoutMs,
-                Integer pageBridgeTimeoutMs,
-                Boolean parallelReadOnly,
-                String policyProfile,
-                String toolCatalogMode,
-                String configJson,
-                String publishedBy,
-                LocalDateTime publishedAt,
-                LocalDateTime createdAt,
-                LocalDateTime updatedAt,
-                List<WorkflowToolView> tools,
-                List<SkillBindingView> skills,
-                List<RemoteAgentBindingView> remoteAgents) {
-            this(id, agentId, versionNo, status, runtimeType, systemPrompt, modelInstanceId,
-                    maxPlanSteps, maxWorkflowCalls, maxReplans, totalTimeoutMs, workflowTimeoutMs,
-                    pageBridgeTimeoutMs, parallelReadOnly, policyProfile, toolCatalogMode, configJson,
-                    publishedBy, publishedAt, createdAt, updatedAt, tools, skills, remoteAgents, null);
-        }
-
-        /** Source-compatible constructor for callers without remote A2A bindings. */
-        public AgentConfigVersionView(
-                Long id,
-                String agentId,
-                Integer versionNo,
-                String status,
-                String runtimeType,
-                String systemPrompt,
-                String modelInstanceId,
-                Integer maxPlanSteps,
-                Integer maxWorkflowCalls,
-                Integer maxReplans,
-                Integer totalTimeoutMs,
-                Integer workflowTimeoutMs,
-                Integer pageBridgeTimeoutMs,
-                Boolean parallelReadOnly,
-                String policyProfile,
-                String toolCatalogMode,
-                String configJson,
-                String publishedBy,
-                LocalDateTime publishedAt,
-                LocalDateTime createdAt,
-                LocalDateTime updatedAt,
-                List<WorkflowToolView> tools,
-                List<SkillBindingView> skills) {
-            this(id, agentId, versionNo, status, runtimeType, systemPrompt, modelInstanceId,
-                    maxPlanSteps, maxWorkflowCalls, maxReplans, totalTimeoutMs, workflowTimeoutMs,
-                    pageBridgeTimeoutMs, parallelReadOnly, policyProfile, toolCatalogMode, configJson,
-                    publishedBy, publishedAt, createdAt, updatedAt, tools, skills, List.of());
-        }
-
-        /** Source-compatible constructor for callers that do not configure Skills. */
-        public AgentConfigVersionView(
-                Long id,
-                String agentId,
-                Integer versionNo,
-                String status,
-                String runtimeType,
-                String systemPrompt,
-                String modelInstanceId,
-                Integer maxPlanSteps,
-                Integer maxWorkflowCalls,
-                Integer maxReplans,
-                Integer totalTimeoutMs,
-                Integer workflowTimeoutMs,
-                Integer pageBridgeTimeoutMs,
-                Boolean parallelReadOnly,
-                String policyProfile,
-                String toolCatalogMode,
-                String configJson,
-                String publishedBy,
-                LocalDateTime publishedAt,
-                LocalDateTime createdAt,
-                LocalDateTime updatedAt,
-                List<WorkflowToolView> tools) {
-            this(id, agentId, versionNo, status, runtimeType, systemPrompt, modelInstanceId,
-                    maxPlanSteps, maxWorkflowCalls, maxReplans, totalTimeoutMs, workflowTimeoutMs,
-                    pageBridgeTimeoutMs, parallelReadOnly, policyProfile, toolCatalogMode, configJson,
-                    publishedBy, publishedAt, createdAt, updatedAt, tools, List.of(), List.of());
-        }
     }
 
     public record AgentConfigDraftRequest(
-            String runtimeType,
             String systemPrompt,
             String modelInstanceId,
             Integer maxPlanSteps,
@@ -160,84 +66,23 @@ public final class RuntimeAgentConfigViews {
             List<RemoteAgentBindingRequest> remoteAgents,
             AgentMemoryPolicyView memory) {
 
-        /** Source-compatible constructor for callers that leave the memory policy unchanged. */
-        public AgentConfigDraftRequest(
-                String runtimeType,
-                String systemPrompt,
-                String modelInstanceId,
-                Integer maxPlanSteps,
-                Integer maxWorkflowCalls,
-                Integer maxReplans,
-                Integer totalTimeoutMs,
-                Integer workflowTimeoutMs,
-                Integer pageBridgeTimeoutMs,
-                Boolean parallelReadOnly,
-                String policyProfile,
-                String toolCatalogMode,
-                String configJson,
-                List<WorkflowToolRequest> tools,
-                List<SkillBindingRequest> skills,
-                List<RemoteAgentBindingRequest> remoteAgents) {
-            this(runtimeType, systemPrompt, modelInstanceId, maxPlanSteps, maxWorkflowCalls,
-                    maxReplans, totalTimeoutMs, workflowTimeoutMs, pageBridgeTimeoutMs,
-                    parallelReadOnly, policyProfile, toolCatalogMode, configJson, tools, skills,
-                    remoteAgents, null);
-        }
-
-        /** Source-compatible constructor for callers without remote A2A bindings. */
-        public AgentConfigDraftRequest(
-                String runtimeType,
-                String systemPrompt,
-                String modelInstanceId,
-                Integer maxPlanSteps,
-                Integer maxWorkflowCalls,
-                Integer maxReplans,
-                Integer totalTimeoutMs,
-                Integer workflowTimeoutMs,
-                Integer pageBridgeTimeoutMs,
-                Boolean parallelReadOnly,
-                String policyProfile,
-                String toolCatalogMode,
-                String configJson,
-                List<WorkflowToolRequest> tools,
-                List<SkillBindingRequest> skills) {
-            this(runtimeType, systemPrompt, modelInstanceId, maxPlanSteps, maxWorkflowCalls,
-                    maxReplans, totalTimeoutMs, workflowTimeoutMs, pageBridgeTimeoutMs,
-                    parallelReadOnly, policyProfile, toolCatalogMode, configJson, tools, skills, null);
-        }
-
-        /** Source-compatible constructor for existing Workflow-only callers. */
-        public AgentConfigDraftRequest(
-                String runtimeType,
-                String systemPrompt,
-                String modelInstanceId,
-                Integer maxPlanSteps,
-                Integer maxWorkflowCalls,
-                Integer maxReplans,
-                Integer totalTimeoutMs,
-                Integer workflowTimeoutMs,
-                Integer pageBridgeTimeoutMs,
-                Boolean parallelReadOnly,
-                String policyProfile,
-                String toolCatalogMode,
-                String configJson,
-                List<WorkflowToolRequest> tools) {
-            this(runtimeType, systemPrompt, modelInstanceId, maxPlanSteps, maxWorkflowCalls,
-                    maxReplans, totalTimeoutMs, workflowTimeoutMs, pageBridgeTimeoutMs,
-                    parallelReadOnly, policyProfile, toolCatalogMode, configJson, tools, null, null);
-        }
     }
 
     /** Editable base and opaque revision returned by Runtime for human/AI collaboration. */
     public record AgentDraftEditView(String agentId, Long projectId, String projectCode,
-                                     String revision, AgentConfigVersionView base, AgentConfigVersionView active) { }
+                                     String revision, AgentConfigVersionView base, AgentConfigVersionView active,
+                                     AgentPublicationIdentity identity) { }
+
+    /** Fields edited with a draft. Lifecycle switches and stable identifiers are never part of this command. */
+    public record AgentIdentityEdit(String name, String description, List<String> allowedRoles,
+                                    Long projectId, String projectCode) { }
 
     public record AgentConfigVersionsView(String agentId, Long projectId, String projectCode,
                                           List<AgentConfigVersionView> versions) { }
 
     /** Owner facts are filled by Control after project authorization, never by a browser or model. */
     public record AgentDraftEditCommand(String agentId, Long projectId, String projectCode,
-                                        String expectedRevision, AgentConfigDraftRequest changes) { }
+                                        String expectedRevision, AgentConfigDraftRequest changes, AgentIdentityEdit identity) { }
 
     /** A version operation bound to the same owner and editable draft revision. */
     public record AgentDraftVersionCommand(String agentId, Long projectId, String projectCode,

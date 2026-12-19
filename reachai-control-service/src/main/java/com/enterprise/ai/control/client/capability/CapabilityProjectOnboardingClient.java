@@ -42,6 +42,9 @@ public interface CapabilityProjectOnboardingClient {
     @GetMapping("/internal/capability/projects/by-id/{projectId}/tools")
     List<Map<String, Object>> listProjectTools(@PathVariable("projectId") Long projectId);
 
+    @GetMapping("/internal/capability/projects/by-id/{projectId}/capability-labels")
+    com.enterprise.ai.common.agent.ProjectCapabilityLabels capabilityLabels(@PathVariable("projectId") Long projectId);
+
     @GetMapping("/internal/capability/projects/by-id/{projectId}/business-method-states")
     Map<String, Object> getBusinessMethodStates(
             @PathVariable("projectId") Long projectId,

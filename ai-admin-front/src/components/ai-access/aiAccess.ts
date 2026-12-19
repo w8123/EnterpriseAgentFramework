@@ -191,16 +191,16 @@ export function buildInstallPrompt(input: InstallPromptInput) {
   ]
   let step = 2
   if (input.secretVariable && input.secret) {
-    lines.push('', `${step}. 把我的密钥保存为环境变量 ${input.secretVariable}，写进我的 shell 配置（如 ~/.zshrc 或 ~/.bashrc），不要写进项目文件：`,
+    lines.push('', `${step}. 把我的密钥保存为环境变量 ${input.secretVariable}，按本机系统和客户端的启动方式设置。下方是 POSIX shell 示例，其他系统使用相应的用户环境变量。不要写进项目文件：`,
       '', '```', `export ${input.secretVariable}="${input.secret}"`, '```')
     step += 1
   }
   lines.push('', input.manual
-    ? `${step}. 在客户端中重新连接 MCP 服务，确认能加载工具列表，再发起一次有权限的查询以验证连接。`
-    : `${step}. 重新加载 MCP 配置，列出 reachai 提供的工具，确认能看到它们后告诉我「已接好」，并用一两句话说说你现在能帮我做什么。`)
-  lines.push('', '注意：上面的内容包含我的个人密钥，不要上传到代码仓库，也不要发给任何人。按平台列出的能力和影响范围操作；需要审核的操作先提交审核，批准后才执行。')
+    ? `${step}. 在客户端中重新连接 MCP 服务，确认能加载工具列表，核对连接和工具范围。验证接入无需执行真实业务。`
+    : `${step}. 重新加载 MCP 配置，列出 reachai 提供的工具，读取成功后说明已验证的范围。无法重载时告诉我还需怎样验证，不要声称已接好。`)
+  lines.push('', '注意：上面的内容包含我的个人密钥，不要在回复、日志或记忆里复述，不要提交到仓库或转发。按平台列出的能力和影响范围操作；需要审核的操作先提交审核，批准后才执行。')
   if (input.platformGuides) {
-    lines.push('', '后续执行 ReachAI 平台任务前，调用 reachai_guide（兼容 reachai_integration_guide）获取操作指引：先省略 topic 读取目录，再按我的目标读取对应主题（会自动附带最新工具参数契约，也可通过 reachai_catalog 按模块检索最新能力）。无需让我查找或复制技术模板。在后续新对话里，如果我提出宽泛需求（如建 Workflow、查项目接入）但未明确提到 ReachAI，请先向我简短确认是否要在 ReachAI 平台中处理，确认后再执行。')
+    lines.push('', '先用 reachai_context 核对当前平台账号和项目范围。有明确目标时传入 task。tools/call 的 name 只能用 tools/list 中的 8 个网关名。查操作用 reachai_catalog，缺操作步骤时用 reachai_guide，缺参数定义时用 reachai_tool_schema。执行时将 executor 作为网关名，操作名填 tool，业务参数填 arguments。无需让我查找或复制技术模板。在后续新对话里，如果我提出宽泛需求（如建 Workflow、查项目接入）但未明确提到 ReachAI，请先向我简短确认是否要在 ReachAI 平台中处理，确认后再执行。')
   }
   return lines.join('\n')
 }

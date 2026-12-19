@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "npm run build:sdk && vue-tsc && vite build && node scripts/copy-embed-chat-to-dist.mjs",
+    "build": "npm run build:sdk && npm run build:documents && vue-tsc && vite build && node scripts/copy-embed-chat-to-dist.mjs && node scripts/copy-documents-to-dist.mjs",
+    "build:documents": "vite build --config vite.document.config.ts",
+    "test:documents": "vitest run --config vitest.document.config.ts",
     "build:admin": "npm run build",
     "check:glass-theme": "node scripts/check-glass-theme-contract.mjs",
     "check:glass-components": "node scripts/check-glass-components-contract.mjs",
@@ -43,6 +45,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@docx-editor.dev/core": "2.45.1",
+    "@docx-editor.dev/i18n": "2.45.1",
     "@element-plus/icons-vue": "^2.3.1",
     "@vue-flow/background": "^1.3.2",
     "@vue-flow/core": "^1.48.2",
@@ -50,6 +54,7 @@
     "axios": "^1.21.1",
     "element-plus": "~2.13.7",
     "elkjs": "^0.12.2",
+    "fflate": "^0.8.2",
     "marked": "^14.1.3",
     "pinia": "^2.3.0",
     "vue": "^3.5.46",
@@ -59,11 +64,16 @@
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.2.1",
     "@vue/test-utils": "2.4.11",
+    "fast-check": "4.11.0",
     "happy-dom": "^21.0.4",
     "sass": "^1.108.2",
     "typescript": "~5.9.3",
     "vite": "^6.4.6",
     "vitest": "^4.1.12",
     "vue-tsc": "^2.2.0"
+  },
+  "overrides": {
+    "glob": "14.0.6",
+    "minimatch": "11.0.13"
   }
 }

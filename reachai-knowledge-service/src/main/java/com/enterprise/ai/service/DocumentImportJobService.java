@@ -4,6 +4,7 @@ import com.enterprise.ai.domain.dto.DocumentImportAccessContext;
 import com.enterprise.ai.domain.dto.DocumentImportJobResponse;
 import com.enterprise.ai.domain.dto.DocumentImportResourceScope;
 import org.springframework.web.multipart.MultipartFile;
+import java.util.List;
 
 /** Orchestrates upload, parse preview, commit and retry without re-uploading. */
 public interface DocumentImportJobService {
@@ -16,6 +17,8 @@ public interface DocumentImportJobService {
     DocumentImportJobResponse submitWithFileId(MultipartFile file, String knowledgeBaseCode, String fileId,
                                                String chunkStrategy, Integer chunkSize, Integer chunkOverlap,
                                                boolean autoCommit, DocumentImportAccessContext accessContext);
+
+    List<DocumentImportJobResponse> recent(String knowledgeBaseCode, DocumentImportAccessContext accessContext);
 
     DocumentImportJobResponse get(String jobId, boolean includePreview, DocumentImportAccessContext accessContext);
 

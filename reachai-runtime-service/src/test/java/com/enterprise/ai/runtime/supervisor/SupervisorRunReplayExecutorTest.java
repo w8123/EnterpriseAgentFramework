@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.supervisor;
 
+import com.enterprise.ai.runtime.client.model.RuntimeModelCatalogClient;
 import com.enterprise.ai.runtime.agent.RuntimeAgentConfigSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeAgentExecutionContext;
 import com.enterprise.ai.runtime.agent.RuntimeAgentExecutionContextResolver;
@@ -40,11 +41,11 @@ class SupervisorRunReplayExecutorTest {
     @BeforeEach
     void wireProductionEntries() {
         var agent = new RuntimeAgentExecutionView("agent-1", 7L, "orders", "orders-bot", "Orders", null,
-                "PROJECT", null, false, 99L, null, null);
+                "PROJECT", null, false, 99L, null, null, "STUDIO");
         var archived = RuntimeAgentConfigSnapshot.builder().id(11L).agentId("agent-1").versionNo(3)
-                .status("ARCHIVED").runtimeType("AGENTSCOPE").build();
+                .status("ARCHIVED").build();
         when(resolver.resolvePublished("agent-1", 11L)).thenReturn(Optional.of(new RuntimeAgentExecutionContext(
-                agent, archived, List.of(), List.of(), null)));
+                agent, archived, List.of(), List.of(), List.of(), List.of(), null)));
         when(planner.execute(any())).thenAnswer(call -> {
             SupervisorRuntimeAdapter.SupervisorRequest request = call.getArgument(0);
             captured.set(request);
@@ -55,6 +56,7 @@ class SupervisorRunReplayExecutorTest {
         app = new AnnotationConfigApplicationContext();
         app.registerBean(RuntimeAgentExecutionContextResolver.class, () -> resolver);
         app.registerBean(RuntimeSdkAgentResourceAccess.class, () -> mock(RuntimeSdkAgentResourceAccess.class));
+        app.registerBean(RuntimeModelCatalogClient.class, () -> mock(RuntimeModelCatalogClient.class));
         app.registerBean(SupervisorRuntimeAdapter.class, () -> planner);
         app.registerBean(RuntimeSupervisorApprovalPort.class, () -> mock(RuntimeSupervisorApprovalPort.class));
         app.registerBean(RuntimeWorkflowDefinitionService.class, () -> mock(RuntimeWorkflowDefinitionService.class));

@@ -4,6 +4,41 @@
     class="onboarding-loop"
     aria-label="全业务模块接入进度与选择"
   >
+    <LiquidGlassCard v-if="coverage?.selectedModules" class="onboarding-coverage" source="backdrop">
+      <details data-testid="operation-coverage">
+        <summary>
+          <strong>业务能力覆盖率 {{ coverage.percent == null ? '待核对' : coverage.percent + '%' }}</strong>
+          <span v-if="coverage.unassessedModules">{{ coverage.unassessedModules }} 个模块待盘点 · </span>
+          已接纳 {{ coverage.covered }}/{{ coverage.required }} 项 · 员工版已发布 {{ coverage.published }} 项 ·
+          缺口 {{ coverage.missing }} 项 · 已排除 {{ coverage.excluded }} 项
+        </summary>
+        <p class="onboarding-muted-note">
+          按所选模块的原始操作清单核对。排除项不计入分母，员工调用仍需角色授权，页面操作另行审核。
+        </p>
+        <div class="onboarding-action-bar__links">
+          <LiquidGlassButton size="small" link @click="loadCheckpoint(false)">重新核对</LiquidGlassButton>
+          <LiquidGlassButton
+            v-if="!coverage.ready && checkpoint?.resumePrompt"
+            size="small" link
+            @click="copyPrompt(checkpoint.resumePrompt, '已复制补齐业务能力的任务说明')"
+          >复制补齐任务</LiquidGlassButton>
+        </div>
+        <ul>
+          <li v-for="(row, index) in coverageRows" :key="index">
+            <strong>{{ row.moduleName }} · {{ row.title }}</strong>
+            <span>{{ coverageLabels[row.status] }} · {{ row.reason }}</span>
+            <small v-if="row.source || row.capability">{{ [row.source, row.capability].filter(Boolean).join(' → ') }}</small>
+          </li>
+        </ul>
+      </details>
+      <div v-if="pendingPublication" class="onboarding-action-bar">
+        <span>员工版还有 {{ coverage.required - coverage.published }} 项待核对。请检查发布版本和角色权限。</span>
+        <LiquidGlassButton
+          v-if="canWrite" size="small" data-testid="review-increment"
+          @click="reviewIncrement = !reviewIncrement"
+        >{{ reviewIncrement ? '返回摘要' : '核对增量开放' }}</LiquidGlassButton>
+      </div>
+    </LiquidGlassCard>
     <!-- 阶段 6（已开放）：收起向导，展示紧凑摘要卡（可按需展开回查模块） -->
     <LiquidGlassCard
       v-if="isOpenedSummaryMode"
@@ -49,6 +84,7 @@
           >
             工作记录 ({{ allWorkLogs.length }})
           </LiquidGlassButton>
+          <OnboardingPageReads v-if="canWrite" :project-code="projectCode" :modules="modules" />
           <LiquidGlassButton size="small" @click="goToCapabilities">查看业务能力</LiquidGlassButton>
           <LiquidGlassButton size="small" @click="goToMcpHub">员工 MCP 开放</LiquidGlassButton>
         </div>
@@ -581,7 +617,7 @@
 
           <!-- 阶段 4：核对提交类操作确认方式并正式开放 -->
           <section
-            v-if="effectiveStage === 'READY_TO_OPEN'"
+            v-if="showOpenReview"
             class="onboarding-open-panel"
             aria-label="提交类操作确认方式"
             data-testid="ready-to-open-panel"
@@ -629,13 +665,14 @@
               </div>
               <LiquidGlassButton
                 type="primary"
-                :disabled="!canWrite"
+                :disabled="!canWrite || coverage?.ready === false"
                 :loading="submittingOpen"
                 data-testid="confirm-open-btn"
                 @click="handleConfirmAndOpen"
               >
                 确认并开放使用
               </LiquidGlassButton>
+              <OnboardingPageReads v-if="canWrite" :project-code="projectCode" :modules="modules" />
             </div>
           </section>
         </template>
@@ -786,6 +823,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import OnboardingPageReads from './OnboardingPageReads.vue'
 import { ElMessage } from 'element-plus'
 import { Check, Refresh } from '@element-plus/icons-vue'
 import AppDialog from '@/components/common/AppDialog.vue'
@@ -850,6 +888,14 @@ const incrementalSelectedKeys = ref<string[]>([])
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
+const coverage = computed(() => checkpoint.value?.coverage)
+const coverageLabels = {
+  MISSING_INVENTORY: '待盘点', GAP: '缺口', ACCEPTED: '已接纳', EXCLUDED: '已排除', PUBLISHED: '已发布',
+}
+const coverageRows = computed(() => {
+  const order = Object.keys(coverageLabels)
+  return [...(coverage.value?.items ?? [])].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status))
+})
 const modules = computed(() => checkpoint.value?.modules ?? [])
 const scopeGuidance = computed(() => checkpoint.value?.scopeGuidance ?? null)
 const isLargeProjectScale = computed(() => scopeGuidance.value?.projectScale === 'LARGE')
@@ -894,8 +940,13 @@ const showPanel = computed(() => Boolean(
   props.projectCode && (effectiveStage.value !== 'NOT_STARTED' || hasActiveLoopData.value),
 ))
 
-const isOpenedSummaryMode = computed(() => effectiveStage.value === 'OPENED' && !checkpoint.value?.disconnected)
-const showProgressColumn = computed(() => effectiveStage.value !== 'READY_TO_OPEN' || Boolean(checkpoint.value?.disconnected))
+const reviewIncrement = ref(false)
+const pendingPublication = computed(() => effectiveStage.value === 'OPENED' && coverage.value?.ready
+  && coverage.value.published < coverage.value.required)
+const showOpenReview = computed(() => effectiveStage.value === 'READY_TO_OPEN'
+  || (pendingPublication.value && reviewIncrement.value && props.canWrite))
+const isOpenedSummaryMode = computed(() => effectiveStage.value === 'OPENED' && !showOpenReview.value && !checkpoint.value?.disconnected)
+const showProgressColumn = computed(() => !showOpenReview.value || Boolean(checkpoint.value?.disconnected))
 
 const toolDisplayName = computed(() => {
   return checkpoint.value?.toolLabel?.trim() || 'AI 工具'
@@ -1364,7 +1415,7 @@ async function handleResolveRisk(itemKey: string, resolution: 'SKIP' | 'KEEP_WIT
 }
 
 async function handleConfirmAndOpen() {
-  if (!props.projectCode) return
+  if (!props.projectCode || coverage.value?.ready === false) return
   submittingOpen.value = true
   try {
     const choices = writePolicyRows.value.map((row) => ({
@@ -1383,10 +1434,15 @@ async function handleConfirmAndOpen() {
       expectedRevision: checkpoint.value?.revision,
     })
     policiesDirty.value = false
+    reviewIncrement.value = false
     checkpoint.value = updated
     syncDraftsFromView(updated)
     ElMessage.success('所选业务模块已确认开放')
     emit('opened', updated)
+  } catch (err) {
+    const message = (err as { response?: { data?: { message?: string } } })?.response?.data?.message
+    ElMessage.error(message || '未确认开放，请核对当前契约、员工发布与待审核改动')
+    await loadCheckpoint(false)
   } finally {
     submittingOpen.value = false
   }
@@ -1462,6 +1518,7 @@ watch(
     openedModulesExpanded.value = false
     incrementalExpanding.value = false
     incrementalSelectedKeys.value = []
+    reviewIncrement.value = false
     checkpoint.value = null
     loadCheckpoint(true)
     setupPolling()
@@ -1495,6 +1552,16 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.onboarding-coverage {
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+  summary { cursor: pointer; line-height: 1.8; }
+  strong { margin-right: 12px; }
+  ul { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow: auto; }
+  li { padding: 8px 0; border-top: 1px solid var(--border-subtle); }
+  small { display: block; color: var(--text-secondary); }
 }
 
 .onboarding-loop__steps-card {

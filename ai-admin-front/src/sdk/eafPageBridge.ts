@@ -272,7 +272,7 @@ export function createEafPageBridge(options: EafPageBridgeOptions = {}): EafPage
         emit(result)
         return result
       }
-      const userConfirmed = await confirmIfNeeded(event, options.confirmAction, executionOptions?.signal)
+      const userConfirmed = await confirmIfNeeded(event, options.confirmAction, executionOptions?.signal, definitions.get(event.actionKey))
       if (executionOptions?.isActive?.() === false) return null
       if (!userConfirmed.accepted) {
         const result = resultOf(
@@ -453,6 +453,7 @@ async function confirmIfNeeded(
   request: PageActionRequest,
   confirmAction?: PageActionConfirm,
   signal?: AbortSignal,
+  definition?: PageActionRegisterOptions,
 ): Promise<{ accepted: boolean; confirmed: boolean }> {
   if (!request.confirm) return { accepted: true, confirmed: false }
   if (signal?.aborted) return { accepted: false, confirmed: true }
@@ -468,7 +469,7 @@ async function confirmIfNeeded(
     })
     return { accepted, confirmed: true }
   }
-  return { accepted: await showReachAiPageActionConfirmation(request, signal), confirmed: true }
+  return { accepted: await showReachAiPageActionConfirmation(request, signal, definition), confirmed: true }
 }
 
 /**
@@ -479,7 +480,7 @@ async function confirmIfNeeded(
  */
 let cancelActiveConfirmation: (() => void) | undefined
 
-function showReachAiPageActionConfirmation(request: PageActionRequest, signal?: AbortSignal): Promise<boolean> {
+function showReachAiPageActionConfirmation(request: PageActionRequest, signal?: AbortSignal, definition?: PageActionRegisterOptions): Promise<boolean> {
   if (typeof document === 'undefined' || !document.body) return Promise.resolve(false)
   if (signal?.aborted) return Promise.resolve(false)
 
@@ -488,6 +489,7 @@ function showReachAiPageActionConfirmation(request: PageActionRequest, signal?: 
   return new Promise((resolve) => {
     const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
     const backdrop = document.createElement('div')
+    backdrop.setAttribute('data-reachai-private', '')
     backdrop.dataset.reachaiPageActionConfirm = request.requestId
     backdrop.setAttribute('role', 'presentation')
     Object.assign(backdrop.style, {
@@ -532,7 +534,8 @@ function showReachAiPageActionConfirmation(request: PageActionRequest, signal?: 
 
     const title = document.createElement('h2')
     title.id = `reachai-confirm-title-${request.requestId}`
-    title.textContent = request.title || request.actionKey
+    title.textContent = request.title && request.title !== request.actionKey
+      ? request.title : definition?.title || request.actionKey
     Object.assign(title.style, {
       margin: '0 0 10px',
       fontSize: '20px',
@@ -541,7 +544,7 @@ function showReachAiPageActionConfirmation(request: PageActionRequest, signal?: 
 
     const message = document.createElement('p')
     message.id = `reachai-confirm-message-${request.requestId}`
-    message.textContent = '此操作会修改当前业务页面数据。确认后 ReachAI 才会领取请求并调用页面动作。'
+    message.textContent = '请核对操作和参数，确认后将在页面执行。保存或提交可能修改业务数据。'
     Object.assign(message.style, {
       margin: '0 0 12px',
       color: '#52605f',
@@ -561,7 +564,17 @@ function showReachAiPageActionConfirmation(request: PageActionRequest, signal?: 
     })
 
     const argsLabel = document.createElement('p')
-    argsLabel.textContent = '操作内容'
+    // Labels explain codes without changing or hiding the exact JSON submitted to the host.
+    const fields = definition?.inputSchema?.properties as Record<string, Record<string, unknown>> | undefined
+    const choices: string[] = []
+    for (const [key, value] of Object.entries(request.args ?? {})) {
+      const field = fields?.[key]
+      const labels = field?.['x-enumLabels']
+      if (!Array.isArray(labels) || !Array.isArray(field?.enum) || labels.length !== field.enum.length) continue
+      const label = labels[field.enum.indexOf(value)]
+      if (typeof label === 'string' && label.trim()) choices.push((typeof field.title === 'string' ? field.title : key) + '为' + label)
+    }
+    argsLabel.textContent = choices.length ? choices.join('，') : '操作内容'
     Object.assign(argsLabel.style, { margin: '0 0 6px', fontSize: '13px', fontWeight: '700' })
     const args = document.createElement('pre')
     args.setAttribute('aria-label', '操作内容')

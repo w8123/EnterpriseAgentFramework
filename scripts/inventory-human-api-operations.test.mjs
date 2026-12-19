@@ -23,6 +23,22 @@ export function listModels() { return modelRequest.get('/instances') }
   assert.deepEqual(sites.map((site) => site.function), ['updatePage', 'getKnowledge', 'listModels'])
 })
 
+test('resolves exported literal roots and whole id segments without guessing dynamic URLs', () => {
+  const files = new Map([['src/directory.ts', "export const base = '/api/platform/personnel'; export const remote = makeUrl()"]])
+  const sites = collectRequestSites('src/page.ts', `
+    import { controlRequest } from './request'
+    import { base as root, remote } from './directory'
+    const id = props.account.id
+    controlRequest.put(root + '/' + id, {})
+    controlRequest.post(root + '/' + user?.id + '/associate', {})
+    controlRequest.get(remote + '/' + user.id)
+    controlRequest.get(root + '/' + props.path)
+  `, files)
+  assert.deepEqual(sites.map(site => site.pathResolved), [true, true, false, false])
+  assert.equal(sites[0].path, '/api/platform/personnel/{id}')
+  assert.equal(sites[1].path, '/api/platform/personnel/{id}/associate')
+})
+
 test('retains unknown paths and methods instead of presenting guesses as facts', () => {
   const sites = collectRequestSites('ai-admin-front/src/api/example.ts', `
 import { controlRequest } from './request'
@@ -124,4 +140,24 @@ test('finds Vue event bindings through nested templates without treating comment
     { event: 'click', expression: 'open', line: 5 },
     { event: 'change', expression: 'save', line: 6 },
   ])
+})
+
+test('conditional targets are counted separately without hiding an unresolved branch', () => {
+  const sites = collectRequestSites('ai-admin-front/src/example.ts', `
+    fetch(selected ? '/api/first' : (other ? '/api/second' : computePath()), { method: 'POST' })
+    fetch(selected ? '/api/same' : '/api/same')
+  `)
+  assert.deepEqual(sites.map(site => site.pathResolved), [true, true, false, true])
+  assert.deepEqual(sites.slice(0, 2).map(site => site.path), ['/api/first', '/api/second'])
+})
+
+test('only the embedded document adapter belongs to the SDK surface', () => {
+  const sites = collectRequestSites('ai-admin-front/src/documents/client.ts', `
+    export function createEmbedClient() {
+      function request() { return fetch(host + '/api/embed/chat/sessions') }
+    }
+    function personal() { return fetch('/api/me/documents/commands') }
+  `)
+  assert.deepEqual(sites.map(site => site.surface), ['embedded-sdk', 'admin-frontend'])
+  assert.equal(sites[0].pathResolved, false)
 })

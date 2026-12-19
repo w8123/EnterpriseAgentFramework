@@ -99,7 +99,14 @@ check_docker() {
       Linux)
         warn "没有找到 Docker。"
         if [ "$(id -u)" = 0 ] && confirm "要现在自动安装 Docker 吗（使用 Docker 官方安装脚本）" y; then
-          curl -fsSL https://get.docker.com | sh || fail "Docker 安装失败。国内服务器可参考 https://developer.aliyun.com/mirror/docker-ce 手动安装后重新运行"
+          (
+            local installer
+            installer="$(mktemp)" || exit 1
+            trap 'rm -f "$installer"' EXIT
+            curl -fsSL 'https://raw.githubusercontent.com/docker/docker-install/6937af6a110f3e5935f3116242eb079505cd56f0/install.sh' -o "$installer" || exit 1
+            printf '%s  %s\n' '77f623a9f23857ebc45a50e37696fc406e3a60bda4ef17399444f792ecf8895d' "$installer" | sha256sum -c - || exit 1
+            sh "$installer"
+          ) || fail "Docker 安装脚本下载、校验或执行失败，请参考 https://docs.docker.com/engine/install/ 手动安装后重新运行"
           systemctl enable --now docker >/dev/null 2>&1 || true
         else
           fail "请先安装 Docker：https://docs.docker.com/engine/install/ ，然后重新运行这条命令"

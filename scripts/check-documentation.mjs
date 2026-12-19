@@ -107,7 +107,13 @@ for (const file of markdownFiles) {
 const rootPom = readText(path.join(repoRoot, 'pom.xml'))
 const allPomModules = [...rootPom.matchAll(/<module>([^<]+)<\/module>/g)].map((match) => match[1])
 const serviceModules = allPomModules.filter((name) => name.endsWith('-service'))
+const architecture = path.join(docsRoot, 'architecture.md')
+const architectureText = fs.existsSync(architecture) ? readText(architecture) : ''
+const documentedServices = new Set(architectureText.match(/[\w-]+/g))
 for (const moduleName of serviceModules) {
+  if (!documentedServices.has(moduleName)) {
+    fail(architecture, `架构说明缺少 Maven 服务模块 ${moduleName}`)
+  }
   const readme = path.join(repoRoot, moduleName, 'README.md')
   if (!fs.existsSync(readme)) {
     fail(readme, `Maven 服务模块 ${moduleName} 缺少 README.md`)
@@ -131,13 +137,16 @@ validateMarkdownFile(path.join(repoRoot, 'README.md'), false)
 // 模块之外的规则、设计、部署和随产品分发的 Skill 同样需要可用的引用。
 const additionalPaths = [
   'AGENTS.md', 'CODE_OF_CONDUCT.md', 'CONTRIBUTING.md', 'SECURITY.md', 'sql/README.md',
-  'deploy/quickstart/README.md', 'managed-executor-worker/README.md',
+  '.github/PULL_REQUEST_TEMPLATE.md',
+  'deploy/quickstart/README.md', 'managed-executor-worker/README.md', 'sandbox-worker/README.md',
   'ai-admin-front/DESIGN.md', 'ai-admin-front/THIRD_PARTY_NOTICES.md',
   // 官网仅在开发库分发；下面会过滤开源检出中不存在的文件。
   'reachai-website/README.md', 'reachai-website/DESIGN.md',
+  'reachai-website/THIRD_PARTY_NOTICES.md', 'reachai-website/public/logos/LICENSE.md',
   '.cursor/rules/reachai-project.mdc',
 ]
 const additionalRoots = [
+  'examples/skills',
   'reachai-control-service/src/main/resources/ai-assist/guides',
   'reachai-control-service/src/main/resources/ai-assist/skills',
   'ai-admin-front/src/assets/ai-coding-providers',

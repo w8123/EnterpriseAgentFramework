@@ -16,6 +16,7 @@ import com.enterprise.ai.control.mcp.application.port.McpPlatformCapabilityInvoc
 import com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgePort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformWorkflowAuthoringPort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformWorkflowTrialPort;
+import com.enterprise.ai.control.mcp.application.protocol.McpProtocolApplicationService.McpToolCallResult;
 import com.enterprise.ai.control.mcp.domain.McpDomainException;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -31,6 +32,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -51,14 +53,14 @@ class McpPlatformProtocolServiceTest {
         var integration = new McpPlatformIntegrationService(null, null, null, null, null, new com.fasterxml.jackson.databind.ObjectMapper());
         org.springframework.test.util.ReflectionTestUtils.setField(fixture.service, "integration", integration);
         var reader = identity("platform:read");
-        var tool = fixture.service.visibleTools(reader).stream()
-                .filter(item -> "reachai_integration_guide".equals(item.get("name"))).findFirst().orElseThrow();
+        var tool = fixture.service.protocolTools(reader).stream()
+                .filter(item -> "reachai_guide".equals(item.get("name"))).findFirst().orElseThrow();
         assertEquals(List.of(), ((Map<?, ?>) tool.get("inputSchema")).get("required"));
         assertEquals(true, ((Map<?, ?>) tool.get("annotations")).get("readOnlyHint"));
-        var catalog = fixture.service.callTool(reader, "reachai_integration_guide", Map.of());
+        var catalog = fixture.service.callTool(reader, "reachai_guide", Map.of());
         assertTrue(catalog.success());
         assertTrue(catalog.output().toString().contains("workflow-draft"));
-        var guide = fixture.service.callTool(reader, "reachai_integration_guide", Map.of("topic", "workflow-draft", "projectCode", "orders"));
+        var guide = fixture.service.callTool(reader, "reachai_guide", Map.of("topic", "workflow-draft", "projectCode", "orders"));
         assertTrue(guide.success());
         assertTrue(guide.output().toString().contains("reachai_workflow_preview_patch"));
         assertTrue(guide.output().toString().contains("是否要在 ReachAI 平台中处理"));
@@ -66,16 +68,20 @@ class McpPlatformProtocolServiceTest {
         String handshake = fixture.service.instructions(reader);
         assertTrue(handshake.contains("新对话首次确认"));
         assertTrue(handshake.contains("是否要在 ReachAI 平台中为你处理"));
-        assertTrue(handshake.contains("reachai_integration_guide"));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader, "reachai_workflow_create_draft", Map.of("name", "草稿")));
-        assertFalse(fixture.service.callTool(reader, "reachai_integration_guide", Map.of("topic", "../secrets")).success());
-        var names = fixture.service.visibleTools(identity("*")).stream().map(item -> item.get("name")).toList();
+        assertTrue(handshake.contains("reachai_guide"));
+        assertThrows(McpDomainException.class, () -> fixture.write(reader, "reachai_workflow_create_draft", Map.of("name", "草稿")));
+        assertFalse(fixture.service.callTool(reader, "reachai_guide", Map.of("topic", "../secrets")).success());
+        var names = McpPlatformProtocolService.registeredDomainTools().stream().map(toolDef -> toolDef.name()).toList();
         var pattern = java.util.regex.Pattern.compile("\\breachai_[a-z][a-z0-9_]+\\b");
         for (String topic : McpPlatformIntegrationService.GUIDE_TOPICS.keySet()) {
-            if (topic.startsWith("sdk-") || topic.startsWith("embed-")) continue;
             String markdown = (String) ((Map<?, ?>) integration.guide(topic, "orders").getBody()).get("markdown");
             var matcher = pattern.matcher(markdown);
-            while (matcher.find()) assertTrue(names.contains(matcher.group()), topic + " names unknown tool " + matcher.group());
+            while (matcher.find()) {
+                String name = matcher.group();
+                if ("sdk-python".equals(topic) && "reachai_fastapi".equals(name)) continue; // Python package
+                assertTrue(names.contains(name) || McpPlatformGatewayTools.isGatewayTool(name),
+                        topic + " names unknown tool " + name);
+            }
         }
     }
 
@@ -87,18 +93,18 @@ class McpPlatformProtocolServiceTest {
         org.springframework.test.util.ReflectionTestUtils.setField(fixture.service, "projectOnboarding", onboarding);
         var actor = identity("platform:read", "platform:write");
         var reader = identity("platform:read");
-        assertTrue(fixture.service.visibleTools(reader).stream().anyMatch(tool -> "reachai_onboarding_resources".equals(tool.get("name"))));
-        assertFalse(fixture.service.visibleTools(reader).stream().anyMatch(tool -> "reachai_onboarding_enrollment_request".equals(tool.get("name"))));
+        assertTrue(fixture.catalog(reader).stream().anyMatch(tool -> "reachai_onboarding_resources".equals(tool.get("name"))));
+        assertFalse(fixture.catalog(reader).stream().anyMatch(tool -> "reachai_onboarding_enrollment_request".equals(tool.get("name"))));
         assertTrue(fixture.service.capabilities(actor.session()).stream()
                 .anyMatch(item -> "reachai_onboarding_enrollment_execute".equals(item.name()) && item.approvalRequired()));
         String invocation = "00000000-0000-0000-0000-000000000011";
         doReturn(ResponseEntity.ok(Map.of("status", "PENDING"))).when(enrollment).request(
                 actor, "orders", "订单系统", "https://orders.example.com", "java", invocation);
         doReturn(ResponseEntity.ok(Map.of("taskId", "task"))).when(onboarding).start(actor, "orders", "java", "CODEX");
-        assertTrue(fixture.service.callTool(actor, "reachai_onboarding_enrollment_request",
+        assertTrue(fixture.request(actor, "reachai_onboarding_enrollment_request",
                 Map.of("projectCode", "orders", "name", "订单系统", "baseUrl", "https://orders.example.com",
                         "sdkLanguage", "java", "invocationId", invocation)).success());
-        assertTrue(fixture.service.callTool(actor, "reachai_project_onboarding_start",
+        assertTrue(fixture.write(actor, "reachai_project_onboarding_start",
                 Map.of("projectCode", "orders", "sdkLanguage", "java", "executorProvider", "CODEX")).success());
         verify(enrollment).request(actor, "orders", "订单系统", "https://orders.example.com", "java", invocation);
         verify(onboarding).start(actor, "orders", "java", "CODEX");
@@ -114,18 +120,18 @@ class McpPlatformProtocolServiceTest {
         var changes = Map.<String, Object>of("topK", 9, "splitType", "PARAGRAPH");
         var arguments = Map.<String, Object>of("kbCode", "kb", "baseRevision", "a".repeat(64), "changes", changes,
                 "invocationId", "00000000-0000-0000-0000-000000000011");
-        assertTrue(fixture.service.visibleTools(reader).stream().anyMatch(tool -> "reachai_knowledge_settings_context".equals(tool.get("name"))));
-        assertFalse(fixture.service.visibleTools(reader).stream().anyMatch(tool -> "reachai_knowledge_settings_request_save".equals(tool.get("name"))));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader, "reachai_knowledge_settings_request_save", arguments));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(identity("knowledge:write"), "reachai_knowledge_settings_request_save", arguments));
+        assertTrue(fixture.catalog(reader).stream().anyMatch(tool -> "reachai_knowledge_settings_context".equals(tool.get("name"))));
+        assertFalse(fixture.catalog(reader).stream().anyMatch(tool -> "reachai_knowledge_settings_request_save".equals(tool.get("name"))));
+        assertThrows(McpDomainException.class, () -> fixture.request(reader, "reachai_knowledge_settings_request_save", arguments));
+        assertThrows(McpDomainException.class, () -> fixture.request(identity("knowledge:write"), "reachai_knowledge_settings_request_save", arguments));
         for (var invalid : List.of(Map.<String, Object>of("projectCode", "foreign"), Map.<String, Object>of("actorId", "1"),
                 Map.<String, Object>of("code", "other"), Map.<String, Object>of("topK", 21), Map.<String, Object>of("rerankEnabled", "true"))) {
             var forged = new java.util.LinkedHashMap<>(arguments); forged.put("changes", invalid);
-            assertThrows(McpDomainException.class, () -> fixture.service.callTool(writer, "reachai_knowledge_settings_request_save", forged));
+            assertInvalid(fixture.request(writer, "reachai_knowledge_settings_request_save", forged));
         }
         verifyNoInteractions(settings, approvals);
         doReturn(ResponseEntity.ok(Map.of("status", "PENDING"))).when(approvals).request(eq(writer), eq("kb"), eq("a".repeat(64)), eq(changes), any());
-        assertTrue(fixture.service.callTool(writer, "reachai_knowledge_settings_request_save", arguments).success());
+        assertTrue(fixture.request(writer, "reachai_knowledge_settings_request_save", arguments).success());
         verify(approvals).request(writer, "kb", "a".repeat(64), changes, "00000000-0000-0000-0000-000000000011");
         var capability = fixture.service.capabilities(writer.session()).stream().filter(item -> "reachai_knowledge_settings_request_save".equals(item.name())).findFirst().orElseThrow();
         assertTrue(capability.approvalRequired());
@@ -140,30 +146,30 @@ class McpPlatformProtocolServiceTest {
         var actor = new ConnectionIdentity(19L, "CODEX", new PlatformAuthenticatedSession(base.session().user(), "global",
                 LocalDateTime.now().plusHours(1), List.of(), List.of("knowledge:read"),
                 List.of(new PlatformPermissionGrant("knowledge:read", "GLOBAL", "*"))));
-        var names = fixture.service.visibleTools(actor).stream().map(tool -> tool.get("name")).toList();
+        var names = fixture.catalog(actor).stream().map(tool -> tool.get("name")).toList();
         assertTrue(names.containsAll(List.of("reachai_knowledge_bases_list", "reachai_knowledge_files", "reachai_knowledge_stats",
                 "reachai_knowledge_dashboard", "reachai_knowledge_chunks", "reachai_knowledge_hit_logs", "reachai_knowledge_file_chunks", "reachai_knowledge_dependencies")));
         var scopedSession = new PlatformAuthenticatedSession(actor.session().user(), "scoped", LocalDateTime.now().plusHours(1), List.of(),
                 List.of("knowledge:read"), List.of(new PlatformPermissionGrant("knowledge:read", "PROJECT", "orders")));
         var scoped = new ConnectionIdentity(19L, "CODEX", scopedSession);
-        assertTrue(fixture.service.visibleTools(scoped).stream().anyMatch(tool -> "reachai_knowledge_bases_list".equals(tool.get("name"))));
-        assertFalse(fixture.service.visibleTools(scoped).stream().anyMatch(tool -> "reachai_knowledge_dependencies".equals(tool.get("name"))));
+        assertTrue(fixture.catalog(scoped).stream().anyMatch(tool -> "reachai_knowledge_bases_list".equals(tool.get("name"))));
+        assertFalse(fixture.catalog(scoped).stream().anyMatch(tool -> "reachai_knowledge_dependencies".equals(tool.get("name"))));
         for (var args : List.of(Map.<String, Object>of("kbCode", "orders", "enabled", 2), Map.<String, Object>of("kbCode", "orders", "limit", 501),
                 Map.<String, Object>of("kbCode", "orders", "actorId", "1"))) {
-            assertThrows(McpDomainException.class, () -> fixture.service.callTool(actor, "reachai_knowledge_chunks", args));
+            assertInvalid(fixture.read(actor, "reachai_knowledge_chunks", args));
         }
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(actor, "reachai_knowledge_hit_logs", Map.of("kbCode", "orders", "source", "CUSTOM")));
+        assertInvalid(fixture.read(actor, "reachai_knowledge_hit_logs", Map.of("kbCode", "orders", "source", "CUSTOM")));
         verifyNoInteractions(catalog);
         doReturn(ResponseEntity.ok(List.of(Map.of("code", "visible-1"), Map.of("code", "visible-2")))).when(catalog)
                 .read(actor.session(), com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.Operation.BASES, Map.of());
-        var page = fixture.service.callTool(actor, "reachai_knowledge_bases_list", Map.of("offset", 1, "limit", 1));
+        var page = fixture.read(actor, "reachai_knowledge_bases_list", Map.of("offset", 1, "limit", 1));
         assertTrue(page.success());
         var body = (Map<?, ?>) page.output().get("data");
         assertEquals(2, body.get("total"));
         assertEquals("visible-2", ((com.fasterxml.jackson.databind.JsonNode) body.get("items")).get(0).path("code").asText());
         doReturn(ResponseEntity.ok(List.of())).when(catalog).read(eq(actor.session()),
                 eq(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.Operation.CHUNKS), any());
-        assertTrue(fixture.service.callTool(actor, "reachai_knowledge_chunks", Map.of("kbCode", "orders", "enabled", 0, "keyword", "配置", "limit", 500)).success());
+        assertTrue(fixture.read(actor, "reachai_knowledge_chunks", Map.of("kbCode", "orders", "enabled", 0, "keyword", "配置", "limit", 500)).success());
         verify(catalog).read(actor.session(), com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.Operation.CHUNKS,
                 Map.of("kbCode", "orders", "enabled", 0, "keyword", "配置", "limit", 500));
     }
@@ -176,21 +182,21 @@ class McpPlatformProtocolServiceTest {
                 org.springframework.test.util.ReflectionTestUtils.getField(fixture.service, "skills");
         var reader = identity("model:read", "skill:read");
         var binder = identity("skill:bind");
-        var names = fixture.service.visibleTools(reader).stream().map(tool -> tool.get("name")).toList();
+        var names = fixture.catalog(reader).stream().map(tool -> tool.get("name")).toList();
         assertTrue(names.containsAll(List.of("reachai_models_list", "reachai_model_get", "reachai_skills_list", "reachai_skill_access",
                 "reachai_skill_get", "reachai_skill_version_get", "reachai_skill_reviews", "reachai_skill_file_preview")));
         assertFalse(names.contains("reachai_skill_bindable_versions"));
-        assertTrue(fixture.service.visibleTools(binder).stream().anyMatch(tool -> "reachai_skill_bindable_versions".equals(tool.get("name"))));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader, "reachai_skill_bindable_versions", Map.of()));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(binder, "reachai_skill_get", Map.of("skillId", 1)));
+        assertTrue(fixture.catalog(binder).stream().anyMatch(tool -> "reachai_skill_bindable_versions".equals(tool.get("name"))));
+        assertThrows(McpDomainException.class, () -> fixture.read(reader, "reachai_skill_bindable_versions", Map.of()));
+        assertThrows(McpDomainException.class, () -> fixture.read(binder, "reachai_skill_get", Map.of("skillId", 1)));
         for (String forged : List.of("actorId", "roles", "permission", "url", "connection")) {
-            assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader, "reachai_models_list", Map.of(forged, "forged")));
+            assertInvalid(fixture.read(reader, "reachai_models_list", Map.of(forged, "forged")));
         }
         for (Object invalid : List.of(0, 101, 1.5, "10")) {
-            assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader, "reachai_skills_list", Map.of("limit", invalid)));
+            assertInvalid(fixture.read(reader, "reachai_skills_list", Map.of("limit", invalid)));
         }
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader, "reachai_skill_get", Map.of("skillId", -1)));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader, "reachai_models_list", Map.of("includeArchived", "true")));
+        assertInvalid(fixture.read(reader, "reachai_skill_get", Map.of("skillId", -1)));
+        assertInvalid(fixture.read(reader, "reachai_models_list", Map.of("includeArchived", "true")));
         verifyNoInteractions(models, skills);
         doReturn(ResponseEntity.ok(Map.of("items", List.of(), "total", 0))).when(models).list(reader.session(), "orders", "LLM", null, false, 0, 50);
         doReturn(ResponseEntity.ok(Map.of("id", "m1"))).when(models).get(reader.session(), "m1");
@@ -201,15 +207,15 @@ class McpPlatformProtocolServiceTest {
         doReturn(ResponseEntity.ok(List.of())).when(skills).reviews(reader.session(), 1, 2);
         doReturn(ResponseEntity.ok(Map.of("content", "# Fixture"))).when(skills).file(reader.session(), 1, 2, "SKILL.md");
         doReturn(ResponseEntity.ok(List.of())).when(skills).bindableVersions(binder.session(), null, "orders", 0, 50);
-        assertTrue(fixture.service.callTool(reader, "reachai_models_list", Map.of("projectCode", "orders", "modelType", "LLM")).success());
-        assertTrue(fixture.service.callTool(reader, "reachai_model_get", Map.of("modelId", "m1")).success());
-        assertTrue(fixture.service.callTool(reader, "reachai_skills_list", Map.of()).success());
-        assertTrue(fixture.service.callTool(reader, "reachai_skill_access", Map.of()).success());
-        assertTrue(fixture.service.callTool(reader, "reachai_skill_get", Map.of("skillId", 1)).success());
-        assertTrue(fixture.service.callTool(reader, "reachai_skill_version_get", Map.of("skillId", 1, "versionId", 2)).success());
-        assertTrue(fixture.service.callTool(reader, "reachai_skill_reviews", Map.of("skillId", 1, "versionId", 2)).success());
-        assertTrue(fixture.service.callTool(reader, "reachai_skill_file_preview", Map.of("skillId", 1, "versionId", 2, "path", "SKILL.md")).success());
-        assertTrue(fixture.service.callTool(binder, "reachai_skill_bindable_versions", Map.of("agentProjectCode", "orders")).success());
+        assertTrue(fixture.read(reader, "reachai_models_list", Map.of("projectCode", "orders", "modelType", "LLM")).success());
+        assertTrue(fixture.read(reader, "reachai_model_get", Map.of("modelId", "m1")).success());
+        assertTrue(fixture.read(reader, "reachai_skills_list", Map.of()).success());
+        assertTrue(fixture.read(reader, "reachai_skill_access", Map.of()).success());
+        assertTrue(fixture.read(reader, "reachai_skill_get", Map.of("skillId", 1)).success());
+        assertTrue(fixture.read(reader, "reachai_skill_version_get", Map.of("skillId", 1, "versionId", 2)).success());
+        assertTrue(fixture.read(reader, "reachai_skill_reviews", Map.of("skillId", 1, "versionId", 2)).success());
+        assertTrue(fixture.read(reader, "reachai_skill_file_preview", Map.of("skillId", 1, "versionId", 2, "path", "SKILL.md")).success());
+        assertTrue(fixture.read(binder, "reachai_skill_bindable_versions", Map.of("agentProjectCode", "orders")).success());
         verify(skills).file(reader.session(), 1, 2, "SKILL.md");
         assertEquals(null, fixture.service.recordWriteIntent(reader, "reachai_model_get"));
     }
@@ -220,14 +226,14 @@ class McpPlatformProtocolServiceTest {
         ConnectionIdentity identity = identity("workflow:read", "workflow:debug", "workflow:write", "agent:read", "agent:write", "agent:publish", "platform:read", "capability:invoke");
         var capabilities = fixture.service.capabilities(identity.session());
         List<String> names = capabilities.stream().map(McpPlatformProtocolService.Capability::name).toList();
-        List<String> visible = fixture.service.visibleTools(identity).stream()
+        List<String> visible = fixture.catalog(identity).stream()
                 .map(tool -> String.valueOf(tool.get("name"))).toList();
 
         assertEquals(visible, names);
-        var profile = capabilities.stream().filter(item -> item.name().equals("reachai_platform_profile")).findFirst().orElseThrow();
-        assertTrue(profile.readOnly());
-        assertFalse(profile.approvalRequired());
-        assertEquals(McpPlatformProtocolService.CapabilityExecutionMode.READ, profile.executionMode());
+        var history = capabilities.stream().filter(item -> item.name().equals("reachai_platform_approvals_list")).findFirst().orElseThrow();
+        assertTrue(history.readOnly());
+        assertFalse(history.approvalRequired());
+        assertEquals(McpPlatformProtocolService.CapabilityExecutionMode.READ, history.executionMode());
         capabilities.stream().filter(item -> item.name().endsWith("_request_write"))
                 .forEach(item -> {
                     assertTrue(item.approvalRequired());
@@ -252,15 +258,15 @@ class McpPlatformProtocolServiceTest {
     void exposesOnlyToolsWithinTheUsersPermissionSnapshot() {
         Fixture fixture = fixture();
         ConnectionIdentity identity = identity("workflow:read");
-        List<String> names = fixture.service.visibleTools(identity).stream()
+        List<String> names = fixture.catalog(identity).stream()
                 .map(tool -> String.valueOf(tool.get("name"))).toList();
 
-        assertTrue(names.contains("reachai_platform_profile"));
+        assertTrue(names.contains("reachai_platform_approvals_list"));
         assertTrue(names.contains("reachai_workflow_get"));
         assertFalse(names.contains("reachai_agent_get"));
         assertFalse(names.contains("reachai_run_get"));
         McpDomainException denied = assertThrows(McpDomainException.class,
-                () -> fixture.service.callTool(identity, "reachai_agent_get", Map.of("agentId", "a")));
+                () -> fixture.read(identity, "reachai_agent_get", Map.of("agentId", "a")));
         assertEquals("MCP_TOOL_ACL_DENIED", denied.code());
         verify(fixture.reads, never()).getAgent(any(), any());
     }
@@ -270,16 +276,16 @@ class McpPlatformProtocolServiceTest {
         var args = Map.<String, Object>of("workflowId", "wf-1", "baseRevision", "2026-10-29T10:00:00", "version", "v1",
                 "invocationId", "00000000-0000-0000-0000-000000000001");
         for (var actor : List.of(identity("workflow:read"), identity("workflow:publish"), identity("workflow:write"))) {
-            assertThrows(McpDomainException.class, () -> fixture.service.callTool(actor, "reachai_workflow_request_publish", args));
+            assertThrows(McpDomainException.class, () -> fixture.request(actor, "reachai_workflow_request_publish", args));
         }
         var publisher = identity("workflow:read", "workflow:publish");
         for (String key : List.of("approved", "projectId", "publicationDigest", "definition", "publishedGraph", "publishedBy")) {
             var forged = new java.util.LinkedHashMap<>(args); forged.put(key, "forged");
-            assertThrows(McpDomainException.class, () -> fixture.service.callTool(publisher, "reachai_workflow_request_publish", forged));
+            assertInvalid(fixture.request(publisher, "reachai_workflow_request_publish", forged));
         }
         var releases = (McpPlatformWorkflowReleaseService) org.springframework.test.util.ReflectionTestUtils.getField(fixture.service, "workflowReleases");
         doReturn(ResponseEntity.ok(Map.of("status", "PENDING"))).when(releases).request(eq(publisher), eq("wf-1"), any(), eq("v1"), any(), any());
-        assertTrue(fixture.service.callTool(publisher, "reachai_workflow_request_publish", args).success());
+        assertTrue(fixture.request(publisher, "reachai_workflow_request_publish", args).success());
         verify(releases).request(publisher, "wf-1", "2026-10-29T10:00:00", "v1", null, "00000000-0000-0000-0000-000000000001");
     }
 
@@ -289,15 +295,15 @@ class McpPlatformProtocolServiceTest {
         var args = Map.<String, Object>of("agentId", "agent-1", "configVersionId", 8L, "baseRevision", "a".repeat(64),
                 "invocationId", "00000000-0000-0000-0000-000000000001");
         for (var missing : List.of(identity("agent:read"), identity("agent:publish"), identity("agent:write"))) {
-            assertFalse(fixture.service.visibleTools(missing).stream().anyMatch(tool -> "reachai_agent_request_publish".equals(tool.get("name"))));
-            assertThrows(McpDomainException.class, () -> fixture.service.callTool(missing, "reachai_agent_request_publish", args));
+            assertFalse(fixture.catalog(missing).stream().anyMatch(tool -> "reachai_agent_request_publish".equals(tool.get("name"))));
+            assertThrows(McpDomainException.class, () -> fixture.request(missing, "reachai_agent_request_publish", args));
         }
         for (String field : List.of("approved", "projectCode", "workflowVersions", "snapshot", "publishedBy")) {
             var forged = new java.util.LinkedHashMap<>(args); forged.put(field, "forged");
-            assertThrows(McpDomainException.class, () -> fixture.service.callTool(publisher, "reachai_agent_request_publish", forged));
+            assertInvalid(fixture.request(publisher, "reachai_agent_request_publish", forged));
         }
         var invalidId = new java.util.LinkedHashMap<>(args); invalidId.put("invocationId", "not-a-uuid");
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(publisher, "reachai_agent_request_publish", invalidId));
+        assertInvalid(fixture.request(publisher, "reachai_agent_request_publish", invalidId));
         verify(fixture.agentAuthoring, never()).publicationContext(any(), any(), any(), any());
         verifyNoInteractions(fixture.approvals);
     }
@@ -307,10 +313,10 @@ class McpPlatformProtocolServiceTest {
         var actor = identity("agent:read");
         String requestId = "00000000-0000-0000-0000-000000000001";
         when(fixture.approvals.findRequests(actor, requestId)).thenReturn(List.of());
-        assertTrue(fixture.service.callTool(actor, "reachai_platform_approvals_list", Map.of("invocationId", requestId)).success());
+        assertTrue(fixture.read(actor, "reachai_platform_approvals_list", Map.of("invocationId", requestId)).success());
         verify(fixture.approvals).findRequests(actor, requestId);
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(actor, "reachai_platform_approvals_list", Map.of("invocationId", "invalid")));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(actor, "reachai_platform_approvals_list", Map.of("connectionId", 20)));
+        assertInvalid(fixture.read(actor, "reachai_platform_approvals_list", Map.of("invocationId", "invalid")));
+        assertInvalid(fixture.read(actor, "reachai_platform_approvals_list", Map.of("connectionId", 20)));
     }
 
     @Test
@@ -320,7 +326,7 @@ class McpPlatformProtocolServiceTest {
         doReturn(ResponseEntity.ok(Map.of("id", "wf-1", "projectCode", "orders")))
                 .when(fixture.reads).getWorkflow(identity.session(), "wf-1");
 
-        var result = fixture.service.callTool(identity, "reachai_workflow_get", Map.of("workflowId", "wf-1"));
+        var result = fixture.read(identity, "reachai_workflow_get", Map.of("workflowId", "wf-1"));
 
         assertTrue(result.success());
         assertEquals(Map.of("id", "wf-1", "projectCode", "orders"), result.output().get("data"));
@@ -331,11 +337,11 @@ class McpPlatformProtocolServiceTest {
     void rejectsForgedActorFieldsAndInvalidArgumentsBeforeAnyBackendCall() {
         Fixture fixture = fixture();
         ConnectionIdentity identity = identity("workflow:read");
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(identity, "reachai_workflow_get",
+        assertInvalid(fixture.read(identity, "reachai_workflow_get",
                 Map.of("workflowId", "wf-1", "userId", 99)));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(identity, "reachai_workflow_get",
+        assertInvalid(fixture.read(identity, "reachai_workflow_get",
                 Map.of("workflowId", " ")));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(identity, "reachai_workflows_list",
+        assertInvalid(fixture.read(identity, "reachai_workflows_list",
                 Map.of("projectId", -1)));
         verify(fixture.reads, never()).getWorkflow(any(), any());
         verify(fixture.reads, never()).listWorkflows(any(), any(), any(), any(), any());
@@ -347,12 +353,11 @@ class McpPlatformProtocolServiceTest {
         ConnectionIdentity identity = identity("workflow:read");
         when(fixture.reads.getWorkflow(any(), eq("other-project")))
                 .thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN, "private internal details"));
-        McpDomainException denied = assertThrows(McpDomainException.class, () -> fixture.service.callTool(
-                identity, "reachai_workflow_get", Map.of("workflowId", "other-project")));
+        McpDomainException denied = assertThrows(McpDomainException.class, () -> fixture.read(identity, "reachai_workflow_get", Map.of("workflowId", "other-project")));
         assertEquals("MCP_TOOL_ACL_DENIED", denied.code());
 
         when(fixture.reads.getWorkflow(any(), eq("missing"))).thenReturn(ResponseEntity.notFound().build());
-        var missing = fixture.service.callTool(identity, "reachai_workflow_get", Map.of("workflowId", "missing"));
+        var missing = fixture.read(identity, "reachai_workflow_get", Map.of("workflowId", "missing"));
         assertFalse(missing.success());
         assertEquals("MCP_TOOL_EXECUTION_HTTP_404", missing.errorCode());
     }
@@ -384,10 +389,10 @@ class McpPlatformProtocolServiceTest {
         doReturn(ResponseEntity.ok(Map.of("saved", true))).when(fixture.authoring)
                 .patch(eq(writer.session()), eq("wf-1"), eq(false), any());
 
-        assertTrue(fixture.service.callTool(reader, "reachai_workflow_preview_patch", arguments).success());
+        assertTrue(fixture.read(reader, "reachai_workflow_preview_patch", arguments).success());
         assertThrows(McpDomainException.class,
-                () -> fixture.service.callTool(reader, "reachai_workflow_save_patch", arguments));
-        assertTrue(fixture.service.callTool(writer, "reachai_workflow_save_patch", arguments).success());
+                () -> fixture.write(reader, "reachai_workflow_save_patch", arguments));
+        assertTrue(fixture.write(writer, "reachai_workflow_save_patch", arguments).success());
 
         @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> body = ArgumentCaptor.forClass(Map.class);
         verify(fixture.authoring).patch(eq(writer.session()), eq("wf-1"), eq(false), body.capture());
@@ -401,9 +406,9 @@ class McpPlatformProtocolServiceTest {
     void draftMutationCannotOmitRevisionOrPassUnrecognizedFields() {
         Fixture fixture = fixture();
         ConnectionIdentity writer = identity("workflow:write");
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(writer, "reachai_workflow_save_patch",
+        assertInvalid(fixture.write(writer, "reachai_workflow_save_patch",
                 Map.of("workflowId", "wf-1", "operations", List.of(Map.of("op", "DELETE_NODE", "nodeId", "n")))));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(writer, "reachai_workflow_save_patch",
+        assertInvalid(fixture.write(writer, "reachai_workflow_save_patch",
                 Map.of("workflowId", "wf-1", "baseRevision", "r1", "operations",
                         List.of(Map.of("op", "DELETE_NODE", "nodeId", "n", "userId", 99)))));
         verify(fixture.authoring, never()).patch(any(), any(), eq(false), any());
@@ -419,8 +424,8 @@ class McpPlatformProtocolServiceTest {
         doReturn(ResponseEntity.ok(Map.of("id", "wf-new")))
                 .when(fixture.authoring).createDraft(eq(writer.session()), any());
 
-        assertTrue(fixture.service.callTool(reader, "reachai_workflow_node_types", Map.of()).success());
-        var result = fixture.service.callTool(writer, "reachai_workflow_create_draft", Map.of(
+        assertTrue(fixture.read(reader, "reachai_workflow_node_types", Map.of()).success());
+        var result = fixture.write(writer, "reachai_workflow_create_draft", Map.of(
                 "name", "订单处理", "keySlug", "orders-flow", "projectId", 12, "projectCode", "orders"));
         assertTrue(result.success());
         @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> body = ArgumentCaptor.forClass(Map.class);
@@ -430,8 +435,7 @@ class McpPlatformProtocolServiceTest {
         assertEquals("STUDIO", body.getValue().get("creationChannel"));
         assertEquals(12L, body.getValue().get("projectId"));
         assertTrue(String.valueOf(body.getValue().get("graphSpecJson")).contains("\"nodes\":[]"));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader,
-                "reachai_workflow_create_draft", Map.of("name", "x", "keySlug", "valid-key")));
+        assertThrows(McpDomainException.class, () -> fixture.write(reader, "reachai_workflow_create_draft", Map.of("name", "x", "keySlug", "valid-key")));
     }
 
     @Test
@@ -440,14 +444,32 @@ class McpPlatformProtocolServiceTest {
         ConnectionIdentity reader = identity("workflow:read");
         doReturn(ResponseEntity.ok(Map.of("projects", List.of(), "offset", 5, "hasMore", false)))
                 .when(fixture.projects).listProjects(reader.session(), 5, 20);
-        assertTrue(fixture.service.callTool(reader, "reachai_projects_list", Map.of("offset", 5, "limit", 20)).success());
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader,
-                "reachai_projects_list", Map.of("offset", -1)));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader,
-                "reachai_projects_list", Map.of("limit", 101)));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(identity("workflow:write"),
-                "reachai_projects_list", Map.of()));
+        assertTrue(fixture.read(reader, "reachai_projects_list", Map.of("offset", 5, "limit", 20)).success());
+        assertInvalid(fixture.read(reader, "reachai_projects_list", Map.of("offset", -1)));
+        assertInvalid(fixture.read(reader, "reachai_projects_list", Map.of("limit", 101)));
+        assertThrows(McpDomainException.class, () -> fixture.read(identity("workflow:write"), "reachai_projects_list", Map.of()));
         verify(fixture.projects, times(1)).listProjects(any(), anyInt(), anyInt());
+    }
+
+    @Test
+    void projectReferenceAcceptsOneVisibleCodeOrOneIdAndPreservesPermissionChecks() {
+        Fixture fixture = fixture();
+        var reader = identity("platform:read");
+        when(fixture.projects.resolveProjectId(reader.session(), "orders")).thenReturn(java.util.OptionalLong.of(12L));
+        doReturn(ResponseEntity.ok(Map.of("records", List.of())))
+                .when(fixture.capabilities).listBusinessMethods(reader.session(), 12L, 2, 20, "orders", true);
+        var request = Map.<String, Object>of("projectCode", "orders", "page", 2, "keyword", "orders", "enabled", true);
+        assertTrue(fixture.service.callTool(reader, "reachai_read",
+                Map.of("tool", "reachai_business_methods_list", "arguments", request)).success());
+        assertFalse(request.containsKey("projectId"));
+        for (var invalid : List.of(Map.<String, Object>of("projectCode", "hidden"),
+                Map.<String, Object>of("projectCode", "orders", "projectId", 12L),
+                Map.<String, Object>of("projectCode", "orders", "actorId", 1L))) {
+            assertInvalid(fixture.read(reader, "reachai_business_methods_list", invalid));
+        }
+        assertThrows(McpDomainException.class, () -> fixture.write(identity("workflow:read"), "reachai_business_system_rescan", Map.of("projectCode", "orders")));
+        verify(fixture.projects).resolveProjectId(reader.session(), "orders");
+        verify(fixture.capabilities).listBusinessMethods(reader.session(), 12L, 2, 20, "orders", true);
     }
 
     @Test
@@ -456,14 +478,11 @@ class McpPlatformProtocolServiceTest {
         ConnectionIdentity reader = identity("platform:read");
         doReturn(ResponseEntity.ok(Map.of("records", List.of())))
                 .when(fixture.capabilities).listBusinessMethods(reader.session(), 12L, 2, 20, "orders", true);
-        assertTrue(fixture.service.callTool(reader, "reachai_business_methods_list", Map.of(
+        assertTrue(fixture.read(reader, "reachai_business_methods_list", Map.of(
                 "projectId", 12, "page", 2, "keyword", "orders", "enabled", true)).success());
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader,
-                "reachai_business_methods_list", Map.of("projectId", 12, "enabled", "true")));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader,
-                "reachai_http_apis_list", Map.of("projectId", 12, "size", 101)));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(identity("workflow:read"),
-                "reachai_http_api_get", Map.of("apiId", 1)));
+        assertInvalid(fixture.read(reader, "reachai_business_methods_list", Map.of("projectId", 12, "enabled", "true")));
+        assertInvalid(fixture.read(reader, "reachai_http_apis_list", Map.of("projectId", 12, "size", 101)));
+        assertThrows(McpDomainException.class, () -> fixture.read(identity("workflow:read"), "reachai_http_api_get", Map.of("apiId", 1)));
         verify(fixture.capabilities, times(1)).listBusinessMethods(any(), eq(12L), eq(2), eq(20), eq("orders"), eq(true));
         verify(fixture.capabilities, never()).getHttpApi(any(), anyLong());
     }
@@ -478,21 +497,18 @@ class McpPlatformProtocolServiceTest {
                 "input", Map.of("orderNo", "order-1"));
         doReturn(ResponseEntity.accepted().body(Map.of("status", "UNKNOWN", "queryable", true)))
                 .when(fixture.invocations).invokeReadOnly(eq(actor.session()), eq("orders.lookup"), any());
-        var result = fixture.service.callTool(actor, "reachai_business_method_invoke_read_only", args);
+        var result = fixture.trial(actor, "reachai_business_method_invoke_read_only", args);
         assertTrue(result.success());
         assertEquals("UNKNOWN", ((Map<?, ?>) result.output().get("data")).get("status"));
         @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> body = ArgumentCaptor.forClass(Map.class);
         verify(fixture.invocations).invokeReadOnly(eq(actor.session()), eq("orders.lookup"), body.capture());
         assertEquals(false, body.getValue().get("confirmedSideEffect"));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(actor,
-                "reachai_business_method_invoke_read_only", Map.of("qualifiedName", "orders.lookup",
+        assertInvalid(fixture.trial(actor, "reachai_business_method_invoke_read_only", Map.of("qualifiedName", "orders.lookup",
                         "invocationId", "00000000-0000-0000-0000-000000000001",
                         "expectedContractHash", "a".repeat(64), "expectedExecutionRevision", "b".repeat(64),
                         "input", Map.of(), "confirmedSideEffect", true)));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(identity("platform:read"),
-                "reachai_business_method_invocation_context", Map.of("qualifiedName", "orders.lookup")));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(identity("capability:invoke"),
-                "reachai_business_method_invocation_get", Map.of("invocationId", "x")));
+        assertThrows(McpDomainException.class, () -> fixture.read(identity("platform:read"), "reachai_business_method_invocation_context", Map.of("qualifiedName", "orders.lookup")));
+        assertThrows(McpDomainException.class, () -> fixture.read(identity("capability:invoke"), "reachai_business_method_invocation_get", Map.of("invocationId", "x")));
     }
 
     @Test
@@ -502,7 +518,7 @@ class McpPlatformProtocolServiceTest {
         doReturn(ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of(
                 "code", "CONSOLE_CAPABILITY_CONFIRMATION_REQUIRED", "message", "private detail")))
                 .when(fixture.invocations).context(actor.session(), "orders.lookup");
-        var result = fixture.service.callTool(actor, "reachai_business_method_invocation_context",
+        var result = fixture.read(actor, "reachai_business_method_invocation_context",
                 Map.of("qualifiedName", "orders.lookup"));
         assertFalse(result.success());
         assertEquals("CONSOLE_CAPABILITY_CONFIRMATION_REQUIRED", result.errorCode());
@@ -518,16 +534,14 @@ class McpPlatformProtocolServiceTest {
                 "connectionRevision", 3, "pathParams", Map.of("id", "1"));
         doReturn(ResponseEntity.ok(Map.of("status", "SUCCEEDED")))
                 .when(fixture.invocations).invokeHttpReadOnly(eq(actor.session()), eq(9L), any());
-        assertTrue(fixture.service.callTool(actor, "reachai_http_api_invoke_read_only", args).success());
+        assertTrue(fixture.trial(actor, "reachai_http_api_invoke_read_only", args).success());
         @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> body = ArgumentCaptor.forClass(Map.class);
         verify(fixture.invocations).invokeHttpReadOnly(eq(actor.session()), eq(9L), body.capture());
         assertEquals(false, body.getValue().get("confirmedSideEffect"));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(actor,
-                "reachai_http_api_invoke_read_only", Map.of("apiId", 9, "invocationId", "bad-uuid",
+        assertInvalid(fixture.trial(actor, "reachai_http_api_invoke_read_only", Map.of("apiId", 9, "invocationId", "bad-uuid",
                         "expectedContractHash", "a".repeat(64), "expectedSourceSetRevision", "b".repeat(64),
                         "connectionRevision", 3)));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(actor,
-                "reachai_http_api_invoke_read_only", Map.of("apiId", 9, "invocationId", "00000000-0000-0000-0000-000000000001",
+        assertInvalid(fixture.trial(actor, "reachai_http_api_invoke_read_only", Map.of("apiId", 9, "invocationId", "00000000-0000-0000-0000-000000000001",
                         "expectedContractHash", "a".repeat(64), "expectedSourceSetRevision", "b".repeat(64),
                         "connectionRevision", 3, "confirmedSideEffect", true)));
     }
@@ -536,37 +550,78 @@ class McpPlatformProtocolServiceTest {
     void businessIndexSearchRequiresGlobalKnowledgeReadAndBoundedFilters() {
         Fixture fixture = fixture();
         ConnectionIdentity scoped = identity("knowledge:read");
-        assertFalse(fixture.service.visibleTools(scoped).stream()
+        assertFalse(fixture.catalog(scoped).stream()
                 .anyMatch(tool -> "reachai_business_index_search".equals(tool.get("name"))));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(scoped,
-                "reachai_business_index_search", Map.of("indexCode", "orders", "query", "合同")));
+        assertThrows(McpDomainException.class, () -> fixture.read(scoped, "reachai_business_index_search", Map.of("indexCode", "orders", "query", "合同")));
         var globalSession = new PlatformAuthenticatedSession(scoped.session().user(), "pai_19",
                 scoped.session().expiresAt(), scoped.session().roles(), List.of("knowledge:read"),
                 List.of(new PlatformPermissionGrant("knowledge:read", "GLOBAL", "*")));
         var global = new ConnectionIdentity(19L, "CODEX", globalSession);
         doReturn(ResponseEntity.ok(Map.of("results", List.of())))
                 .when(fixture.knowledge).searchBusinessIndex(eq(globalSession), eq("orders"), any());
-        assertTrue(fixture.service.callTool(global, "reachai_business_index_search", Map.of(
+        assertTrue(fixture.read(global, "reachai_business_index_search", Map.of(
                 "indexCode", "orders", "query", "合同", "topK", 5,
                 "filters", Map.of("biz_type", List.of("purchase")))).success());
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(global,
-                "reachai_business_index_search", Map.of("indexCode", "orders", "query", "合同", "topK", 101)));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(global,
-                "reachai_business_index_search", Map.of("indexCode", "orders", "query", "合同",
+        assertInvalid(fixture.read(global, "reachai_business_index_search", Map.of("indexCode", "orders", "query", "合同", "topK", 101)));
+        assertInvalid(fixture.read(global, "reachai_business_index_search", Map.of("indexCode", "orders", "query", "合同",
                         "filters", Map.of("owner", List.of(123)))));
         verify(fixture.knowledge, times(1)).searchBusinessIndex(eq(globalSession), eq("orders"), any());
     }
 
     @Test
-    void draftCreationRejectsUnpairedProjectsAndUntrustedOwnedFields() {
+    void projectCodeAloneResolvesWithinTheCurrentSessionOrStopsBeforeCreation() {
+        Fixture f = fixture();
+        var writer = identity("workflow:read", "workflow:write", "agent:read", "agent:write");
+        when(f.projects.resolveProjectId(writer.session(), "orders")).thenReturn(java.util.OptionalLong.of(12L));
+        doReturn(ResponseEntity.ok(Map.of("id", "wf"))).when(f.authoring).createDraft(eq(writer.session()), any());
+        doReturn(ResponseEntity.ok(Map.of("id", "agent"))).when(f.agentAuthoring).create(eq(writer.session()), any());
+        var args = Map.<String, Object>of("name", "订单", "keySlug", "orders-assistant", "projectCode", "orders");
+        assertTrue(f.write(writer, "reachai_workflow_create_draft", args).success());
+        var agent = new java.util.LinkedHashMap<>(args);
+        agent.put("agentId", "1234567890abcdef1234567890abcdef");
+        assertTrue(f.write(writer, "reachai_agent_create", agent).success());
+        assertFalse(agent.containsKey("projectId"));
+        agent.put("projectId", null);
+        agent.put("projectCode", " ");
+        assertInvalid(f.write(writer, "reachai_agent_create", agent));
+        agent.remove("projectId");
+        agent.put("projectCode", "hidden");
+        assertInvalid(f.write(writer, "reachai_agent_create", agent));
+        @SuppressWarnings("unchecked") var sent = ArgumentCaptor.forClass(Map.class);
+        verify(f.authoring).createDraft(eq(writer.session()), sent.capture());
+        verify(f.agentAuthoring).create(eq(writer.session()), sent.capture());
+        for (var body : sent.getAllValues()) {
+            assertEquals(12L, body.get("projectId"));
+            assertEquals("orders", body.get("projectCode"));
+        }
+    }
+
+    @Test
+    void resolvesProjectCodeForApiMarketSelectionAndSdkDiagnostics() {
+        Fixture f = fixture();
+        var actor = identity("platform:read", "platform:write", "agent:read");
+        when(f.projects.resolveProjectId(actor.session(), "orders")).thenReturn(java.util.OptionalLong.of(12L));
+        var project = Map.<String, Object>of("projectCode", "orders");
+        doReturn(ResponseEntity.ok(List.of())).when(f.reads).listAgentSdkRegistrationAttempts(actor.session(), 12L, "orders");
+        assertTrue(f.read(actor, "reachai_agent_sdk_registration_attempts", project).success());
+        verify(f.reads).listAgentSdkRegistrationAttempts(actor.session(), 12L, "orders");
+
+        var selection = Map.<String, Object>of("projectCode", "orders", "entryKey", "erp.customer");
+        var body = Map.<String, Object>of("projectId", 12L, "projectCode", "orders");
+        doReturn(ResponseEntity.ok(Map.of("id", 2L))).when(f.service.apiMarket).select(actor, "erp.customer", body);
+        assertTrue(f.write(actor, "reachai_api_market_select", selection).success());
+        assertInvalid(f.write(actor, "reachai_api_market_select",
+                Map.of("projectCode", "hidden", "entryKey", "erp.customer")));
+        verify(f.service.apiMarket).select(actor, "erp.customer", body);
+    }
+
+    @Test
+    void draftCreationRejectsUnresolvedProjectsAndUntrustedOwnedFields() {
         Fixture fixture = fixture();
         ConnectionIdentity writer = identity("workflow:write");
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(writer,
-                "reachai_workflow_create_draft", Map.of("name", "x", "keySlug", "valid-key", "projectCode", "orders")));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(writer,
-                "reachai_workflow_create_draft", Map.of("name", "x", "keySlug", "valid-key", "status", "PUBLISHED")));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(writer,
-                "reachai_workflow_create_draft", Map.of("name", "x", "keySlug", "x")));
+        assertInvalid(fixture.write(writer, "reachai_workflow_create_draft", Map.of("name", "x", "keySlug", "valid-key", "projectCode", "orders")));
+        assertInvalid(fixture.write(writer, "reachai_workflow_create_draft", Map.of("name", "x", "keySlug", "valid-key", "status", "PUBLISHED")));
+        assertInvalid(fixture.write(writer, "reachai_workflow_create_draft", Map.of("name", "x", "keySlug", "x")));
         verify(fixture.authoring, never()).createDraft(any(), any());
     }
 
@@ -592,8 +647,8 @@ class McpPlatformProtocolServiceTest {
                 "projectCode", "orders", "visibility", "PRIVATE", "allowedRoles", List.of("OPERATOR"), "enabled", false);
         doReturn(ResponseEntity.ok(Map.of("id", arguments.get("agentId"))))
                 .when(fixture.agentAuthoring).create(eq(writer.session()), any());
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader, "reachai_agent_create", arguments));
-        assertTrue(fixture.service.callTool(writer, "reachai_agent_create", arguments).success());
+        assertThrows(McpDomainException.class, () -> fixture.write(reader, "reachai_agent_create", arguments));
+        assertTrue(fixture.write(writer, "reachai_agent_create", arguments).success());
         @SuppressWarnings("unchecked") var sent = ArgumentCaptor.forClass(Map.class);
         verify(fixture.agentAuthoring).create(eq(writer.session()), sent.capture());
         assertEquals("1234567890abcdef1234567890abcdef", sent.getValue().get("id"));
@@ -601,10 +656,10 @@ class McpPlatformProtocolServiceTest {
         assertEquals(false, sent.getValue().get("enabled"));
         assertFalse(sent.getValue().containsKey("activeConfigVersionId"));
         var forged = new java.util.LinkedHashMap<>(arguments); forged.put("activeConfigVersionId", 9);
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(writer, "reachai_agent_create", forged));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(writer, "reachai_agent_create",
+        assertInvalid(fixture.write(writer, "reachai_agent_create", forged));
+        assertInvalid(fixture.write(writer, "reachai_agent_create",
                 Map.of("agentId", "bad", "name", "x", "keySlug", "valid-key")));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(writer, "reachai_agent_create",
+        assertInvalid(fixture.write(writer, "reachai_agent_create",
                 Map.of("agentId", "1234567890abcdef1234567890abcdef", "name", "x", "keySlug", "valid-key", "projectCode", "orders")));
         verify(fixture.agentAuthoring, times(1)).create(any(), any());
         assertTrue(fixture.service.recordWriteIntent(writer, "reachai_agent_create") != null);
@@ -616,15 +671,13 @@ class McpPlatformProtocolServiceTest {
         var reader = identity("agent:read");
         doReturn(ResponseEntity.ok(List.of(Map.of("id", 4, "status", "DRAFT"))))
                 .when(fixture.reads).listAgentConfigVersions(reader.session(), "agent-1");
-        assertTrue(fixture.service.callTool(reader, "reachai_agent_config_versions", Map.of("agentId", "agent-1")).success());
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(identity("agent:write"),
-                "reachai_agent_config_versions", Map.of("agentId", "agent-1")));
+        assertTrue(fixture.read(reader, "reachai_agent_config_versions", Map.of("agentId", "agent-1")).success());
+        assertThrows(McpDomainException.class, () -> fixture.read(identity("agent:write"), "reachai_agent_config_versions", Map.of("agentId", "agent-1")));
         verify(fixture.reads).listAgentConfigVersions(reader.session(), "agent-1");
         doReturn(ResponseEntity.ok(Map.of("staleCount", 1)))
                 .when(fixture.reads).getAgentWorkflowFreshness(reader.session(), "agent-1");
-        assertTrue(fixture.service.callTool(reader, "reachai_agent_workflow_freshness", Map.of("agentId", "agent-1")).success());
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(identity("agent:write"),
-                "reachai_agent_workflow_freshness", Map.of("agentId", "agent-1")));
+        assertTrue(fixture.read(reader, "reachai_agent_workflow_freshness", Map.of("agentId", "agent-1")).success());
+        assertThrows(McpDomainException.class, () -> fixture.read(identity("agent:write"), "reachai_agent_workflow_freshness", Map.of("agentId", "agent-1")));
         verify(fixture.reads).getAgentWorkflowFreshness(reader.session(), "agent-1");
     }
 
@@ -634,22 +687,19 @@ class McpPlatformProtocolServiceTest {
         var workflowReader = identity("workflow:read");
         doReturn(ResponseEntity.ok(Map.of("records", List.of()))).when(fixture.reads)
                 .searchWorkflows(workflowReader.session(), 7L, null, null, null, "订单", 1, 20);
-        assertTrue(fixture.service.callTool(workflowReader, "reachai_workflows_search",
+        assertTrue(fixture.read(workflowReader, "reachai_workflows_search",
                 Map.of("projectId", 7, "keyword", "订单")).success());
         doReturn(ResponseEntity.ok(Map.of("references", List.of()))).when(fixture.reads)
                 .listWorkflowAgentReferences(workflowReader.session(), "wf-1");
-        assertTrue(fixture.service.callTool(workflowReader, "reachai_workflow_agent_references", Map.of("workflowId", "wf-1")).success());
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(workflowReader,
-                "reachai_workflow_validate_release", Map.of("workflowId", "wf-1")));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(workflowReader,
-                "reachai_workflows_search", Map.of("size", 101)));
+        assertTrue(fixture.read(workflowReader, "reachai_workflow_agent_references", Map.of("workflowId", "wf-1")).success());
+        assertThrows(McpDomainException.class, () -> fixture.read(workflowReader, "reachai_workflow_validate_release", Map.of("workflowId", "wf-1")));
+        assertInvalid(fixture.read(workflowReader, "reachai_workflows_search", Map.of("size", 101)));
 
         var evaluator = identity("agent:evaluate");
         doReturn(ResponseEntity.ok(Map.of("id", 5))).when(fixture.reads).getEvalExperiment(evaluator.session(), 5L);
-        assertTrue(fixture.service.callTool(evaluator, "reachai_eval_experiment_get", Map.of("experimentId", 5)).success());
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(workflowReader,
-                "reachai_eval_experiment_get", Map.of("experimentId", 5)));
-        assertTrue(fixture.service.visibleTools(evaluator).stream().noneMatch(tool -> "reachai_workflows_search".equals(tool.get("name"))));
+        assertTrue(fixture.read(evaluator, "reachai_eval_experiment_get", Map.of("experimentId", 5)).success());
+        assertThrows(McpDomainException.class, () -> fixture.read(workflowReader, "reachai_eval_experiment_get", Map.of("experimentId", 5)));
+        assertTrue(fixture.catalog(evaluator).stream().noneMatch(tool -> "reachai_workflows_search".equals(tool.get("name"))));
         verify(fixture.reads).getEvalExperiment(evaluator.session(), 5L);
     }
 
@@ -658,40 +708,38 @@ class McpPlatformProtocolServiceTest {
         Fixture fixture = fixture();
         var workflowReader = identity("workflow:read");
         doReturn(ResponseEntity.ok(List.of())).when(fixture.reads).workflowKnowledgeUsage(workflowReader.session(), List.of("kb-orders"));
-        assertTrue(fixture.service.callTool(workflowReader, "reachai_knowledge_usage", Map.of("knowledgeBaseCodes", List.of("kb-orders"))).success());
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(workflowReader,
-                "reachai_knowledge_usage", Map.of("knowledgeBaseCodes", List.of("../x"))));
+        assertTrue(fixture.read(workflowReader, "reachai_knowledge_usage", Map.of("knowledgeBaseCodes", List.of("kb-orders"))).success());
+        assertInvalid(fixture.read(workflowReader, "reachai_knowledge_usage", Map.of("knowledgeBaseCodes", List.of("../x"))));
         var reader = identity("knowledge:read");
-        var names = fixture.service.visibleTools(reader).stream().map(tool -> tool.get("name")).toList();
+        var names = fixture.catalog(reader).stream().map(tool -> tool.get("name")).toList();
         assertTrue(names.contains("reachai_knowledge_import_job_get"));
         assertFalse(names.contains("reachai_knowledge_import_job_retry"));
         assertFalse(names.contains("reachai_knowledge_import_job_request_commit"));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader,
-                "reachai_knowledge_import_job_retry", Map.of("jobId", "dij_1", "expectedStatus", "FAILED")));
+        assertThrows(McpDomainException.class, () -> fixture.write(reader, "reachai_knowledge_import_job_retry", Map.of("jobId", "dij_1", "expectedStatus", "FAILED")));
         var writer = identity("knowledge:read", "knowledge:write");
-        assertTrue(fixture.service.visibleTools(writer).stream().anyMatch(tool -> "reachai_knowledge_import_job_request_cancel".equals(tool.get("name"))));
+        assertTrue(fixture.catalog(writer).stream().anyMatch(tool -> "reachai_knowledge_import_job_request_cancel".equals(tool.get("name"))));
     }
 
     @Test
     void skillGovernanceToolsFollowTheReviewAndPublishPermissions() {
         Fixture fixture = fixture();
         var reviewer = identity("skill:read", "skill:review");
-        var names = fixture.service.visibleTools(reviewer).stream().map(tool -> tool.get("name")).toList();
+        var names = fixture.catalog(reviewer).stream().map(tool -> tool.get("name")).toList();
         assertTrue(names.contains("reachai_skill_version_request_review"));
         assertTrue(names.contains("reachai_skill_version_execute_approved_change"));
         assertFalse(names.contains("reachai_skill_version_request_lifecycle"));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reviewer, "reachai_skill_version_request_review",
+        assertInvalid(fixture.request(reviewer, "reachai_skill_version_request_review",
                 Map.of("skillId", 3, "versionId", 8, "decision", "MAYBE", "invocationId", "00000000-0000-0000-0000-000000000001")));
         var publisher = identity("skill:read", "skill:publish");
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(publisher, "reachai_skill_version_request_lifecycle",
+        assertInvalid(fixture.request(publisher, "reachai_skill_version_request_lifecycle",
                 Map.of("skillId", 3, "versionId", 8, "operation", "DELETE", "invocationId", "00000000-0000-0000-0000-000000000001")));
-        assertTrue(fixture.service.visibleTools(identity("skill:read")).stream()
+        assertTrue(fixture.catalog(identity("skill:read")).stream()
                 .noneMatch(tool -> String.valueOf(tool.get("name")).matches("reachai_skill_version_(request|execute)_.*")));
         var reader = identity("skill:read");
-        var readable = fixture.service.visibleTools(reader).stream().map(tool -> tool.get("name")).toList();
+        var readable = fixture.catalog(reader).stream().map(tool -> tool.get("name")).toList();
         assertTrue(readable.contains("reachai_skill_market_search"));
         assertFalse(readable.contains("reachai_skill_market_import"));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader, "reachai_skill_market_import",
+        assertThrows(McpDomainException.class, () -> fixture.write(reader, "reachai_skill_market_import",
                 Map.of("sourceUrl", "https://github.com/acme/skills", "commitSha", "a".repeat(40), "sourceRoot", "orders",
                         "expectedSelectedSourceSha256", "b".repeat(64), "visibility", "PRIVATE")));
     }
@@ -699,17 +747,17 @@ class McpPlatformProtocolServiceTest {
     @Test
     void fileAndCaptureToolsFollowTheirConsolePermissions() {
         Fixture fixture = fixture();
-        var reader = fixture.service.visibleTools(identity("knowledge:read", "skill:read")).stream().map(tool -> tool.get("name")).toList();
+        var reader = fixture.catalog(identity("knowledge:read", "skill:read")).stream().map(tool -> tool.get("name")).toList();
         assertFalse(reader.contains("reachai_upload_get"));
-        assertTrue(fixture.service.visibleTools(identity("skill:import")).stream().anyMatch(tool -> "reachai_upload_get".equals(tool.get("name"))));
+        assertTrue(fixture.catalog(identity("skill:import")).stream().anyMatch(tool -> "reachai_upload_get".equals(tool.get("name"))));
         assertFalse(reader.contains("reachai_knowledge_import_job_submit"));
         assertFalse(reader.contains("reachai_skill_package_import"));
         assertFalse(reader.contains("reachai_skill_capture_create"));
-        var importer = fixture.service.visibleTools(identity("knowledge:read", "knowledge:write", "skill:import")).stream().map(tool -> tool.get("name")).toList();
+        var importer = fixture.catalog(identity("knowledge:read", "knowledge:write", "skill:import")).stream().map(tool -> tool.get("name")).toList();
         assertTrue(importer.containsAll(List.of("reachai_knowledge_import_job_submit", "reachai_skill_package_discover",
                 "reachai_skill_package_import", "reachai_skill_capture_preview", "reachai_skill_capture_create")));
         var writerOnly = identity("skill:import");
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(writerOnly, "reachai_skill_capture_preview",
+        assertInvalid(fixture.read(writerOnly, "reachai_skill_capture_preview",
                 Map.of("source", "RUN", "callLogIds", List.of(0))));
     }
 
@@ -723,16 +771,16 @@ class McpPlatformProtocolServiceTest {
                 "reachai_business_system_sensitive_scan", "reachai_business_system_sensitive_status",
                 "reachai_business_system_tools", "reachai_business_system_tool_get", "reachai_business_system_sources",
                 "reachai_business_capability_subject");
-        var superVisible = fixture.service.visibleTools(identity("*")).stream().map(tool -> String.valueOf(tool.get("name"))).toList();
+        var superVisible = fixture.catalog(identity("*")).stream().map(tool -> String.valueOf(tool.get("name"))).toList();
         assertTrue(retired.stream().noneMatch(superVisible::contains));
         assertTrue(superVisible.stream().noneMatch(name -> name.startsWith("reachai_api_graph_")
                 || name.startsWith("reachai_business_capability_semantic_")));
-        var readable = fixture.service.visibleTools(identity("platform:read")).stream().map(tool -> tool.get("name")).toList();
+        var readable = fixture.catalog(identity("platform:read")).stream().map(tool -> tool.get("name")).toList();
         assertTrue(readable.contains("reachai_business_system_get"));
         assertTrue(actions.stream().noneMatch(readable::contains));
-        assertTrue(fixture.service.visibleTools(identity("platform:read", "platform:write")).stream()
+        assertTrue(fixture.catalog(identity("platform:read", "platform:write")).stream()
                 .map(tool -> tool.get("name")).toList().containsAll(actions));
-        assertTrue(fixture.service.visibleTools(identity("platform:write")).stream()
+        assertTrue(fixture.catalog(identity("platform:write")).stream()
                 .noneMatch(tool -> String.valueOf(tool.get("name")).startsWith("reachai_business_system_request_")));
     }
 
@@ -744,24 +792,24 @@ class McpPlatformProtocolServiceTest {
                 .when(fixture.agentAuthoring).readDraft(reader.session(), "agent-1");
         doReturn(ResponseEntity.ok(Map.of("revision", "b".repeat(64))))
                 .when(fixture.agentAuthoring).saveDraft(eq(writer.session()), eq("agent-1"), eq("a".repeat(64)), any());
-        assertTrue(fixture.service.callTool(reader, "reachai_agent_draft_context", Map.of("agentId", "agent-1")).success());
-        assertTrue(fixture.service.callTool(writer, "reachai_agent_save_draft", Map.of("agentId", "agent-1",
+        assertTrue(fixture.read(reader, "reachai_agent_draft_context", Map.of("agentId", "agent-1")).success());
+        assertTrue(fixture.write(writer, "reachai_agent_save_draft", Map.of("agentId", "agent-1",
                 "baseRevision", "a".repeat(64), "changes", Map.of("systemPrompt", "新草稿"))).success());
         verify(fixture.agentAuthoring).saveDraft(writer.session(), "agent-1", "a".repeat(64), Map.of("systemPrompt", "新草稿"));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(writer, "reachai_agent_save_draft",
+        assertInvalid(fixture.write(writer, "reachai_agent_save_draft",
                 Map.of("agentId", "agent-1", "baseRevision", "bad", "changes", Map.of("systemPrompt", "x"))));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(writer, "reachai_agent_save_draft",
+        assertInvalid(fixture.write(writer, "reachai_agent_save_draft",
                 Map.of("agentId", "agent-1", "baseRevision", "a".repeat(64), "changes", Map.of("projectCode", "other"))));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader, "reachai_agent_save_draft",
+        assertThrows(McpDomainException.class, () -> fixture.write(reader, "reachai_agent_save_draft",
                 Map.of("agentId", "agent-1", "baseRevision", "a".repeat(64), "changes", Map.of("systemPrompt", "x"))));
         verify(fixture.agentAuthoring, times(1)).saveDraft(any(), any(), any(), any());
         doReturn(ResponseEntity.ok(Map.of("revision", "b".repeat(64))))
                 .when(fixture.agentAuthoring).copyVersionToDraft(writer.session(), "agent-1", 8L, "a".repeat(64));
-        assertTrue(fixture.service.callTool(writer, "reachai_agent_copy_version_to_draft", Map.of(
+        assertTrue(fixture.write(writer, "reachai_agent_copy_version_to_draft", Map.of(
                 "agentId", "agent-1", "configVersionId", 8, "baseRevision", "a".repeat(64))).success());
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(reader, "reachai_agent_copy_version_to_draft", Map.of(
+        assertThrows(McpDomainException.class, () -> fixture.write(reader, "reachai_agent_copy_version_to_draft", Map.of(
                 "agentId", "agent-1", "configVersionId", 8, "baseRevision", "a".repeat(64))));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(writer, "reachai_agent_copy_version_to_draft", Map.of(
+        assertInvalid(fixture.write(writer, "reachai_agent_copy_version_to_draft", Map.of(
                 "agentId", "agent-1", "configVersionId", 0, "baseRevision", "a".repeat(64))));
         verify(fixture.agentAuthoring, times(1)).copyVersionToDraft(any(), any(), any(), any());
     }
@@ -773,7 +821,7 @@ class McpPlatformProtocolServiceTest {
         doReturn(ResponseEntity.ok(writeContext("WRITE", "orders.create")))
                 .when(fixture.invocations).context(actor.session(), "orders.create");
         var arguments = writeArguments();
-        assertTrue(fixture.service.callTool(actor, "reachai_business_method_request_write", arguments).success());
+        assertTrue(fixture.request(actor, "reachai_business_method_request_write", arguments).success());
         @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> frozen = ArgumentCaptor.forClass(Map.class);
         verify(fixture.approvals).prepare(eq(actor), eq(PlatformAiApprovalService.BUSINESS_METHOD_WRITE),
                 eq("orders.create"), frozen.capture());
@@ -783,8 +831,7 @@ class McpPlatformProtocolServiceTest {
         assertFalse(frozen.getValue().containsKey("confirmedSideEffect"));
         var forged = new java.util.LinkedHashMap<>(arguments);
         forged.put("confirmedSideEffect", true);
-        assertThrows(McpDomainException.class,
-                () -> fixture.service.callTool(actor, "reachai_business_method_request_write", forged));
+        assertInvalid(fixture.request(actor, "reachai_business_method_request_write", forged));
         verify(fixture.approvals, times(1)).prepare(any(), any(), any(), any());
     }
 
@@ -798,7 +845,7 @@ class McpPlatformProtocolServiceTest {
                         "orders.create", frozen));
         doReturn(ResponseEntity.ok(writeContext("IRREVERSIBLE", "orders.create")))
                 .when(fixture.invocations).context(actor.session(), "orders.create");
-        var result = fixture.service.callTool(actor, "reachai_business_method_execute_approved", Map.of("approvalId", "approval-1"));
+        var result = fixture.execute(actor, "reachai_business_method_execute_approved", Map.of("approvalId", "approval-1"));
         assertFalse(result.success());
         verify(fixture.invocations, never()).invokeApproved(any(), any(), any());
         verify(fixture.approvals).finish(actor, "approval-1", "FAILED", "PLATFORM_APPROVAL_PRE_DISPATCH_FAILED");
@@ -816,7 +863,7 @@ class McpPlatformProtocolServiceTest {
                 .when(fixture.invocations).context(actor.session(), "orders.create");
         when(fixture.invocations.invokeApproved(eq(actor.session()), eq("orders.create"), any()))
                 .thenThrow(new IllegalStateException("connection lost"));
-        var result = fixture.service.callTool(actor, "reachai_business_method_execute_approved", Map.of("approvalId", "approval-1"));
+        var result = fixture.execute(actor, "reachai_business_method_execute_approved", Map.of("approvalId", "approval-1"));
         assertTrue(result.success());
         @SuppressWarnings("unchecked") var data = (Map<String, Object>) result.output().get("data");
         assertEquals("UNKNOWN", data.get("status"));
@@ -834,7 +881,7 @@ class McpPlatformProtocolServiceTest {
         var actor = identity("platform:read", "capability:invoke");
         doReturn(ResponseEntity.ok(httpWriteContext(3L))).when(fixture.invocations).httpWriteContext(actor.session(), 9L);
         var args = httpWriteArguments();
-        assertTrue(fixture.service.callTool(actor, "reachai_http_api_request_write", args).success());
+        assertTrue(fixture.request(actor, "reachai_http_api_request_write", args).success());
         @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> frozen = ArgumentCaptor.forClass(Map.class);
         verify(fixture.approvals).prepare(eq(actor), eq(PlatformAiApprovalService.HTTP_API_WRITE), eq("HTTP_API:9"), frozen.capture());
         assertEquals(args.get("body"), frozen.getValue().get("body"));
@@ -843,7 +890,7 @@ class McpPlatformProtocolServiceTest {
         assertEquals("orders", frozen.getValue().get("projectCode"));
         assertFalse(frozen.getValue().containsKey("confirmedSideEffect"));
         var forged = new java.util.LinkedHashMap<>(args); forged.put("confirmedSideEffect", true);
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(actor, "reachai_http_api_request_write", forged));
+        assertInvalid(fixture.request(actor, "reachai_http_api_request_write", forged));
     }
 
     @Test
@@ -854,7 +901,7 @@ class McpPlatformProtocolServiceTest {
                 .thenReturn(new PlatformAiApprovalService.Claim("approval-http", PlatformAiApprovalService.HTTP_API_WRITE,
                         "HTTP_API:9", frozenHttpWrite()));
         doReturn(ResponseEntity.ok(httpWriteContext(4L))).when(fixture.invocations).httpWriteContext(actor.session(), 9L);
-        var result = fixture.service.callTool(actor, "reachai_http_api_execute_approved", Map.of("approvalId", "approval-http"));
+        var result = fixture.execute(actor, "reachai_http_api_execute_approved", Map.of("approvalId", "approval-http"));
         assertFalse(result.success());
         verify(fixture.invocations, never()).invokeHttpApproved(any(), anyLong(), any());
         verify(fixture.approvals).finish(actor, "approval-http", "FAILED", "PLATFORM_APPROVAL_PRE_DISPATCH_FAILED");
@@ -871,7 +918,7 @@ class McpPlatformProtocolServiceTest {
         doReturn(ResponseEntity.ok(httpWriteContext(3L))).when(fixture.invocations).httpWriteContext(actor.session(), 9L);
         when(fixture.invocations.invokeHttpApproved(eq(actor.session()), eq(9L), any()))
                 .thenThrow(new IllegalStateException("response lost"));
-        var result = fixture.service.callTool(actor, "reachai_http_api_execute_approved", Map.of("approvalId", "approval-http"));
+        var result = fixture.execute(actor, "reachai_http_api_execute_approved", Map.of("approvalId", "approval-http"));
         assertTrue(result.success());
         @SuppressWarnings("unchecked") var data = (Map<String, Object>) result.output().get("data");
         assertEquals("UNKNOWN", data.get("status")); assertEquals("orders", data.get("projectCode"));
@@ -940,25 +987,25 @@ class McpPlatformProtocolServiceTest {
                 "inputParams", Map.of("orderNo", "订单-7"), "message", "查询订单");
         doReturn(ResponseEntity.ok(Map.of("success", true, "traceId", "mcp-trial-" + "a".repeat(32))))
                 .when(fixture.workflowTrials).run(eq(actor), eq(id), any());
-        assertTrue(fixture.service.callTool(actor, "reachai_workflow_trial_read_only", args).success());
+        assertTrue(fixture.trial(actor, "reachai_workflow_trial_read_only", args).success());
         verify(fixture.workflowTrials).run(actor, id, Map.of("workflowId", "wf-1", "expectedRevision", "saved-r1",
                 "inputParams", Map.of("orderNo", "订单-7"), "message", "查询订单"));
         for (var missing : List.of(identity("workflow:debug"), identity("capability:invoke"), identity("workflow:read"))) {
-            assertThrows(McpDomainException.class, () -> fixture.service.callTool(missing, "reachai_workflow_trial_read_only", args));
-            assertTrue(fixture.service.visibleTools(missing).stream().noneMatch(tool -> "reachai_workflow_trial_read_only".equals(tool.get("name"))));
+            assertThrows(McpDomainException.class, () -> fixture.trial(missing, "reachai_workflow_trial_read_only", args));
+            assertTrue(fixture.catalog(missing).stream().noneMatch(tool -> "reachai_workflow_trial_read_only".equals(tool.get("name"))));
         }
         var forged = new java.util.LinkedHashMap<>(args); forged.put("platformActorId", "1");
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(actor, "reachai_workflow_trial_read_only", forged));
+        assertInvalid(fixture.trial(actor, "reachai_workflow_trial_read_only", forged));
         var invalid = new java.util.LinkedHashMap<>(args); invalid.put("trialId", "not-a-uuid");
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(actor, "reachai_workflow_trial_read_only", invalid));
+        assertInvalid(fixture.trial(actor, "reachai_workflow_trial_read_only", invalid));
         invalid.put("trialId", id); invalid.put("inputParams", Map.of("pageReqVO", Map.of("pageNo", 1, "pageSize", 10)));
-        assertTrue(fixture.service.callTool(actor, "reachai_workflow_trial_read_only", invalid).success());
+        assertTrue(fixture.trial(actor, "reachai_workflow_trial_read_only", invalid).success());
         verify(fixture.workflowTrials).run(actor, id, Map.of("workflowId", "wf-1", "expectedRevision", "saved-r1",
                 "inputParams", Map.of("pageReqVO", Map.of("pageNo", 1, "pageSize", 10)), "message", "查询订单"));
         assertTrue(fixture.service.recordWriteIntent(actor, "reachai_workflow_trial_read_only") != null);
-        var tool = fixture.service.visibleTools(actor).stream().filter(item -> "reachai_workflow_trial_read_only".equals(item.get("name"))).findFirst().orElseThrow();
-        assertEquals(true, ((Map<?, ?>) tool.get("annotations")).get("openWorldHint"));
-        assertEquals(false, ((Map<?, ?>) tool.get("annotations")).get("readOnlyHint"));
+        var tool = fixture.catalog(actor).stream().filter(item -> "reachai_workflow_trial_read_only".equals(item.get("name"))).findFirst().orElseThrow();
+        assertEquals(true, tool.get("openWorldHint"));
+        assertEquals("TRIAL", tool.get("executionMode"));
     }
 
     @Test
@@ -970,7 +1017,7 @@ class McpPlatformProtocolServiceTest {
                 "blockedNodes", List.of(Map.of("nodeId", "page", "nodeName", "打开单据", "nodeType", "PAGE_ACTION",
                         "reason", "可能写入页面", "credential", "private-secret")), "owner", "private-owner")))
                 .when(fixture.workflowTrials).run(any(), any(), any());
-        var result = fixture.service.callTool(actor, "reachai_workflow_trial_read_only", Map.of("workflowId", "wf-1",
+        var result = fixture.trial(actor, "reachai_workflow_trial_read_only", Map.of("workflowId", "wf-1",
                 "trialId", "00000000-0000-0000-0000-000000000007", "expectedRevision", "saved-r1", "inputParams", Map.of()));
         assertFalse(result.success());
         assertEquals("WORKFLOW_TRIAL_GRAPH_UNSUPPORTED", result.errorCode());
@@ -995,23 +1042,22 @@ class McpPlatformProtocolServiceTest {
         // 1. SDK readiness requires agent:read + workflow:read + platform:read
         for (var partial : List.of(identity("agent:read", "workflow:read"), identity("agent:read", "platform:read"),
                 identity("workflow:read", "platform:read"))) {
-            assertTrue(fixture.service.visibleTools(partial).stream()
+            assertTrue(fixture.catalog(partial).stream()
                     .noneMatch(tool -> "reachai_agent_sdk_readiness".equals(tool.get("name"))));
             assertThrows(McpDomainException.class,
-                    () -> fixture.service.callTool(partial, "reachai_agent_sdk_readiness", Map.of("agentId", "agent-1")));
+                    () -> fixture.read(partial, "reachai_agent_sdk_readiness", Map.of("agentId", "agent-1")));
         }
         var sdkActor = identity("agent:read", "workflow:read", "platform:read");
         doReturn(ResponseEntity.ok(Map.of("ready", true))).when(fixture.reads).getAgentSdkReadiness(sdkActor.session(), "agent-1");
-        assertTrue(fixture.service.callTool(sdkActor, "reachai_agent_sdk_readiness", Map.of("agentId", "agent-1")).success());
+        assertTrue(fixture.read(sdkActor, "reachai_agent_sdk_readiness", Map.of("agentId", "agent-1")).success());
         verify(fixture.reads).getAgentSdkReadiness(sdkActor.session(), "agent-1");
 
         // 2. SDK registration attempts requires agent:read + platform:read
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(identity("agent:read"),
-                "reachai_agent_sdk_registration_attempts", Map.of("projectId", 3L, "projectCode", "orders")));
+        assertThrows(McpDomainException.class, () -> fixture.read(identity("agent:read"), "reachai_agent_sdk_registration_attempts", Map.of("projectId", 3L, "projectCode", "orders")));
         var attemptsActor = identity("agent:read", "platform:read");
         doReturn(ResponseEntity.ok(List.of(Map.of("agentKey", "sdk-order-agent"))))
                 .when(fixture.reads).listAgentSdkRegistrationAttempts(attemptsActor.session(), 3L, "orders");
-        assertTrue(fixture.service.callTool(attemptsActor, "reachai_agent_sdk_registration_attempts",
+        assertTrue(fixture.read(attemptsActor, "reachai_agent_sdk_registration_attempts",
                 Map.of("projectId", 3, "projectCode", "orders")).success());
         verify(fixture.reads).listAgentSdkRegistrationAttempts(attemptsActor.session(), 3L, "orders");
 
@@ -1019,28 +1065,28 @@ class McpPlatformProtocolServiceTest {
         var wfReader = identity("workflow:read");
         doReturn(ResponseEntity.ok(Map.of("enabled", true))).when(fixture.reads).getWorkflowExternalApi(wfReader.session(), "wf-1");
         doReturn(ResponseEntity.ok(List.of(Map.of("keyHint", "rk_***1234")))).when(fixture.reads).listWorkflowExternalApiKeys(wfReader.session(), "wf-1");
-        assertTrue(fixture.service.callTool(wfReader, "reachai_workflow_external_api_get", Map.of("workflowId", "wf-1")).success());
-        assertTrue(fixture.service.callTool(wfReader, "reachai_workflow_external_api_keys_list", Map.of("workflowId", "wf-1")).success());
+        assertTrue(fixture.read(wfReader, "reachai_workflow_external_api_get", Map.of("workflowId", "wf-1")).success());
+        assertTrue(fixture.read(wfReader, "reachai_workflow_external_api_keys_list", Map.of("workflowId", "wf-1")).success());
 
         // 5. HTTP egress hosts requires GLOBAL platform:admin (rejects project-scoped platform:admin)
         var projectScopedAdmin = identity("platform:admin");
-        assertTrue(fixture.service.visibleTools(projectScopedAdmin).stream()
+        assertTrue(fixture.catalog(projectScopedAdmin).stream()
                 .noneMatch(tool -> "reachai_http_egress_hosts_list".equals(tool.get("name"))));
         assertThrows(McpDomainException.class,
-                () -> fixture.service.callTool(projectScopedAdmin, "reachai_http_egress_hosts_list", Map.of()));
+                () -> fixture.read(projectScopedAdmin, "reachai_http_egress_hosts_list", Map.of()));
         var globalAdmin = new ConnectionIdentity(19L, "CODEX", new PlatformAuthenticatedSession(
                 projectScopedAdmin.session().user(), "pai_global", LocalDateTime.now().plusHours(1),
                 List.of("ADMIN"), List.of("platform:admin"),
                 List.of(new PlatformPermissionGrant("platform:admin", "GLOBAL", "*"))));
         doReturn(ResponseEntity.ok(List.of(Map.of("hostPattern", "erp.internal"))))
                 .when(fixture.reads).listHttpEgressHosts(globalAdmin.session());
-        assertTrue(fixture.service.callTool(globalAdmin, "reachai_http_egress_hosts_list", Map.of()).success());
+        assertTrue(fixture.read(globalAdmin, "reachai_http_egress_hosts_list", Map.of()).success());
 
         // 6. Project resource grants requires platform:read
         var platformReader = identity("platform:read");
         doReturn(ResponseEntity.ok(Map.of("projectCode", "orders", "modelAliases", List.of("default"))))
                 .when(resourceGrants).getProjectResourceGrants(platformReader.session(), "orders");
-        assertTrue(fixture.service.callTool(platformReader, "reachai_project_resource_grants_get",
+        assertTrue(fixture.read(platformReader, "reachai_project_resource_grants_get",
                 Map.of("projectCode", "orders")).success());
         verify(resourceGrants).getProjectResourceGrants(platformReader.session(), "orders");
 
@@ -1055,23 +1101,23 @@ class McpPlatformProtocolServiceTest {
         doReturn(ResponseEntity.ok(Map.of("totalEvents", 42))).when(activityReads).report(hubReader.session(), 14, "orders");
         doReturn(ResponseEntity.ok(List.of(Map.of("title", "高频查单")))).when(activityReads).insights(hubReader.session(), "orders");
 
-        assertTrue(fixture.service.callTool(hubReader, "reachai_mcp_usage_cost", Map.of("days", 7, "projectCode", "orders")).success());
-        assertTrue(fixture.service.callTool(hubReader, "reachai_mcp_usage_routes", Map.of("days", 7, "projectCode", "orders")).success());
-        assertTrue(fixture.service.callTool(hubReader, "reachai_mcp_employee_access_by_project", Map.of("projectCode", "orders")).success());
-        assertTrue(fixture.service.callTool(hubReader, "reachai_mcp_usage_activity", Map.of("days", 14, "projectCode", "orders")).success());
-        assertTrue(fixture.service.callTool(hubReader, "reachai_mcp_usage_activity_insights", Map.of("projectCode", "orders")).success());
+        assertTrue(fixture.read(hubReader, "reachai_mcp_usage_cost", Map.of("days", 7, "projectCode", "orders")).success());
+        assertTrue(fixture.read(hubReader, "reachai_mcp_usage_routes", Map.of("days", 7, "projectCode", "orders")).success());
+        assertTrue(fixture.read(hubReader, "reachai_mcp_employee_access_by_project", Map.of("projectCode", "orders")).success());
+        assertTrue(fixture.read(hubReader, "reachai_mcp_usage_activity", Map.of("days", 14, "projectCode", "orders")).success());
+        assertTrue(fixture.read(hubReader, "reachai_mcp_usage_activity_insights", Map.of("projectCode", "orders")).success());
 
         // 12. Model price checks project-scoped model access first before reading price
         var modelReader = identity("model:read");
         when(models.get(modelReader.session(), "m-denied"))
                 .thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN, "denied"));
         assertThrows(McpDomainException.class,
-                () -> fixture.service.callTool(modelReader, "reachai_model_price_get", Map.of("modelId", "m-denied")));
+                () -> fixture.read(modelReader, "reachai_model_price_get", Map.of("modelId", "m-denied")));
         verify(modelWrites, never()).price("m-denied");
 
         doReturn(ResponseEntity.ok(Map.of("id", "m-1", "projectCode", "orders"))).when(models).get(modelReader.session(), "m-1");
         doReturn(ResponseEntity.ok(Map.of("modelId", "m-1", "inputPricePer1k", "0.002"))).when(modelWrites).price("m-1");
-        assertTrue(fixture.service.callTool(modelReader, "reachai_model_price_get", Map.of("modelId", "m-1")).success());
+        assertTrue(fixture.read(modelReader, "reachai_model_price_get", Map.of("modelId", "m-1")).success());
         verify(modelWrites).price("m-1");
 
         // All 12 new diagnostic tools are strictly read-only
@@ -1083,9 +1129,9 @@ class McpPlatformProtocolServiceTest {
                 "reachai_mcp_usage_activity", "reachai_mcp_usage_activity_insights",
                 "reachai_mcp_employee_access_by_project", "reachai_model_price_get")) {
             assertNull(fixture.service.recordWriteIntent(superUser, toolName));
-            var descriptor = fixture.service.visibleTools(superUser).stream()
+            var descriptor = fixture.catalog(superUser).stream()
                     .filter(item -> toolName.equals(item.get("name"))).findFirst().orElseThrow();
-            assertEquals(true, ((Map<?, ?>) descriptor.get("annotations")).get("readOnlyHint"));
+            assertEquals("READ", descriptor.get("executionMode"));
         }
     }
 
@@ -1101,31 +1147,29 @@ class McpPlatformProtocolServiceTest {
         var wfReader = identity("workflow:read");
         doReturn(ResponseEntity.ok(Map.of("projectId", 3L, "mode", "PROJECT_SCOPED")))
                 .when(aiCoding).credentialPolicy(wfReader, 3L);
-        assertTrue(fixture.service.callTool(wfReader, "reachai_ai_coding_credential_policy_get", Map.of("projectId", 3)).success());
+        assertTrue(fixture.read(wfReader, "reachai_ai_coding_credential_policy_get", Map.of("projectId", 3)).success());
         verify(aiCoding).credentialPolicy(wfReader, 3L);
 
         // 2. Page action effect review requires embed:read + embed:manage + workflow:publish
         for (var partial : List.of(identity("embed:read", "embed:manage"),
                 identity("embed:read", "workflow:publish"), identity("embed:manage", "workflow:publish"))) {
-            assertTrue(fixture.service.visibleTools(partial).stream()
+            assertTrue(fixture.catalog(partial).stream()
                     .noneMatch(tool -> "reachai_page_action_effect_review_get".equals(tool.get("name"))));
-            assertThrows(McpDomainException.class, () -> fixture.service.callTool(partial,
-                    "reachai_page_action_effect_review_get",
+            assertThrows(McpDomainException.class, () -> fixture.read(partial, "reachai_page_action_effect_review_get",
                     Map.of("projectCode", "orders", "pageKey", "order-list", "actionKey", "fill-filter")));
         }
         var effectActor = identity("embed:read", "embed:manage", "workflow:publish");
         doReturn(ResponseEntity.ok(Map.of("currentRevision", 2L)))
                 .when(embed).pageActionEffectReview(effectActor, "orders", "order-list", "fill-filter");
-        assertTrue(fixture.service.callTool(effectActor, "reachai_page_action_effect_review_get",
+        assertTrue(fixture.read(effectActor, "reachai_page_action_effect_review_get",
                 Map.of("projectCode", "orders", "pageKey", "order-list", "actionKey", "fill-filter")).success());
         verify(embed).pageActionEffectReview(effectActor, "orders", "order-list", "fill-filter");
 
         // 3. Personal memory identity links requires GLOBAL platform:admin AND GLOBAL identity:business-user:manage
         var projectUserManager = identity("platform:admin", "identity:business-user:manage");
-        assertTrue(fixture.service.visibleTools(projectUserManager).stream()
+        assertTrue(fixture.catalog(projectUserManager).stream()
                 .noneMatch(tool -> "reachai_personal_memory_identity_links".equals(tool.get("name"))));
-        assertThrows(McpDomainException.class, () -> fixture.service.callTool(projectUserManager,
-                "reachai_personal_memory_identity_links", Map.of("bindingId", 9)));
+        assertThrows(McpDomainException.class, () -> fixture.read(projectUserManager, "reachai_personal_memory_identity_links", Map.of("bindingId", 9)));
         var globalUserAdmin = new ConnectionIdentity(19L, "CODEX", new PlatformAuthenticatedSession(
                 projectUserManager.session().user(), "pai_global_mem", LocalDateTime.now().plusHours(1),
                 List.of("ADMIN"), List.of("platform:admin", "identity:business-user:manage"),
@@ -1133,7 +1177,7 @@ class McpPlatformProtocolServiceTest {
                         new PlatformPermissionGrant("identity:business-user:manage", "GLOBAL", "*"))));
         doReturn(ResponseEntity.ok(Map.of("items", List.of(), "hasMore", false)))
                 .when(embed).personalMemoryIdentityLinks(globalUserAdmin, 9L, 10);
-        assertTrue(fixture.service.callTool(globalUserAdmin, "reachai_personal_memory_identity_links",
+        assertTrue(fixture.read(globalUserAdmin, "reachai_personal_memory_identity_links",
                 Map.of("bindingId", 9, "offset", 10)).success());
         verify(embed).personalMemoryIdentityLinks(globalUserAdmin, 9L, 10);
 
@@ -1143,17 +1187,17 @@ class McpPlatformProtocolServiceTest {
                 .when(fixture.reads).listAgentLearnedFlows(agentReader.session(), "agent-1", 14);
         doReturn(ResponseEntity.ok(List.of(Map.of("projectCode", "orders"))))
                 .when(fixture.reads).listPendingLearnedFlows(agentReader.session(), "orders", 30);
-        assertTrue(fixture.service.callTool(agentReader, "reachai_agent_learned_flows",
+        assertTrue(fixture.read(agentReader, "reachai_agent_learned_flows",
                 Map.of("agentId", "agent-1", "days", 14)).success());
-        assertTrue(fixture.service.callTool(agentReader, "reachai_learned_flows_pending",
+        assertTrue(fixture.read(agentReader, "reachai_learned_flows_pending",
                 Map.of("projectCode", "orders", "days", 30)).success());
 
         // 6. Evaluator suites requires GLOBAL agent:evaluate
         var scopedEval = identity("agent:evaluate");
-        assertTrue(fixture.service.visibleTools(scopedEval).stream()
+        assertTrue(fixture.catalog(scopedEval).stream()
                 .noneMatch(tool -> "reachai_eval_evaluator_suites".equals(tool.get("name"))));
         assertThrows(McpDomainException.class,
-                () -> fixture.service.callTool(scopedEval, "reachai_eval_evaluator_suites", Map.of()));
+                () -> fixture.read(scopedEval, "reachai_eval_evaluator_suites", Map.of()));
 
         var globalEval = new ConnectionIdentity(19L, "CODEX", new PlatformAuthenticatedSession(
                 scopedEval.session().user(), "pai_global_eval", LocalDateTime.now().plusHours(1),
@@ -1161,7 +1205,7 @@ class McpPlatformProtocolServiceTest {
                 List.of(new PlatformPermissionGrant("agent:evaluate", "GLOBAL", "*"))));
         doReturn(ResponseEntity.ok(List.of(Map.of("suiteKey", "default-judge"))))
                 .when(fixture.reads).listEvalEvaluatorSuites(globalEval.session());
-        assertTrue(fixture.service.callTool(globalEval, "reachai_eval_evaluator_suites", Map.of()).success());
+        assertTrue(fixture.read(globalEval, "reachai_eval_evaluator_suites", Map.of()).success());
 
         var superUser = identity("*");
         for (String toolName : List.of("reachai_ai_coding_credential_policy_get",
@@ -1169,9 +1213,9 @@ class McpPlatformProtocolServiceTest {
                 "reachai_agent_learned_flows", "reachai_learned_flows_pending",
                 "reachai_eval_evaluator_suites")) {
             assertNull(fixture.service.recordWriteIntent(superUser, toolName));
-            var descriptor = fixture.service.visibleTools(superUser).stream()
+            var descriptor = fixture.catalog(superUser).stream()
                     .filter(item -> toolName.equals(item.get("name"))).findFirst().orElseThrow();
-            assertEquals(true, ((Map<?, ?>) descriptor.get("annotations")).get("readOnlyHint"));
+            assertEquals("READ", descriptor.get("executionMode"));
         }
     }
 
@@ -1222,6 +1266,12 @@ class McpPlatformProtocolServiceTest {
         return new ConnectionIdentity(19L, "CODEX", session);
     }
 
+    private static void assertInvalid(McpToolCallResult result) {
+        assertFalse(result.success());
+        assertEquals("MCP_GATEWAY_PARAMS_INVALID", result.errorCode());
+        assertNotNull(result.output().get("inputSchema"));
+    }
+
     private record Fixture(McpPlatformProtocolService service, PlatformAiConnectionService connections,
                            McpPlatformReadPort reads, McpPlatformProjectCatalogPort projects,
                            McpPlatformCapabilityReadPort capabilities, McpPlatformCapabilityInvocationPort invocations,
@@ -1230,5 +1280,41 @@ class McpPlatformProtocolServiceTest {
                            McpPlatformWorkflowTrialPort workflowTrials,
                            McpPlatformAgentAuthoringPort agentAuthoring,
                            com.enterprise.ai.control.identity.PlatformAiApprovalService approvals,
-                           PlatformAuthAuditService audit) { }
+                           PlatformAuthAuditService audit) {
+        List<Map<String, Object>> catalog(ConnectionIdentity actor) {
+            List<Map<String, Object>> result = new java.util.ArrayList<>();
+            int offset = 0;
+            while (true) {
+                var page = service.callTool(actor, "reachai_catalog",
+                        Map.of("module", "all", "limit", 100, "offset", offset, "includeSchemas", false));
+                assertTrue(page.success());
+                @SuppressWarnings("unchecked")
+                var items = (List<Map<String, Object>>) page.output().get("items");
+                result.addAll(items);
+                if (!(page.output().get("nextOffset") instanceof Integer next)) return result;
+                assertTrue(next > offset);
+                offset = next;
+            }
+        }
+
+        McpToolCallResult read(ConnectionIdentity actor, String tool, Map<String, Object> args) {
+            return service.callTool(actor, "reachai_read", Map.of("tool", tool, "arguments", args));
+        }
+
+        McpToolCallResult trial(ConnectionIdentity actor, String tool, Map<String, Object> args) {
+            return service.callTool(actor, "reachai_trial", Map.of("tool", tool, "arguments", args));
+        }
+
+        McpToolCallResult write(ConnectionIdentity actor, String tool, Map<String, Object> args) {
+            return service.callTool(actor, "reachai_write_draft", Map.of("tool", tool, "arguments", args));
+        }
+
+        McpToolCallResult request(ConnectionIdentity actor, String tool, Map<String, Object> args) {
+            return service.callTool(actor, "reachai_approval", Map.of("stage", "REQUEST", "tool", tool, "arguments", args));
+        }
+
+        McpToolCallResult execute(ConnectionIdentity actor, String tool, Map<String, Object> args) {
+            return service.callTool(actor, "reachai_approval", Map.of("stage", "EXECUTE", "tool", tool, "arguments", args));
+        }
+    }
 }

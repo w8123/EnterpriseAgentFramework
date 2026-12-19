@@ -32,7 +32,10 @@ public class KnowledgeContentQuery {
                 new LambdaQueryWrapper<FileInfo>()
                         .eq(FileInfo::getKnowledgeBaseId, kb.getId())
                         .orderByDesc(FileInfo::getCreateTime));
-        return files.stream().map(this::toFileInfoVO).collect(Collectors.toList());
+        if (files.isEmpty()) return List.of();
+        var counts = chunkRepository.countsByFile(kb.getId()).stream().collect(
+                Collectors.toMap(ChunkRepository.FileChunkCounts::fileId, row -> row));
+        return files.stream().map(file -> toFileInfoVO(file, counts.get(file.getFileId()))).toList();
     }
 
     public List<ChunkVO> getChunksByFileId(String fileId) {
@@ -59,9 +62,11 @@ public class KnowledgeContentQuery {
         return chunkRepository.selectList(query).stream().map(KnowledgeChunkProjection::toChunkVO).collect(Collectors.toList());
     }
 
-    private FileInfoVO toFileInfoVO(FileInfo file) {
+    private FileInfoVO toFileInfoVO(FileInfo file, ChunkRepository.FileChunkCounts counts) {
         FileInfoVO vo = new FileInfoVO();
         BeanUtils.copyProperties(file, vo);
+        vo.setChunkCount(counts == null ? 0 : counts.totalCount());
+        vo.setActiveChunkCount(counts == null ? 0 : counts.activeCount());
         return vo;
     }
 

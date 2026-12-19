@@ -17,26 +17,36 @@ public interface RuntimeModelUsageMapper extends BaseMapper<RuntimeModelUsageEnt
      */
     @Select("""
             <script>
-            SELECT DATE(u.created_at) AS day,
+            SELECT CAST(u.created_at AS DATE) AS `day`,
+                   r.tenant_id AS tenantId, r.global_user_id AS globalUserId,
                    r.app_id AS appId, r.external_user_id AS externalUserId, r.user_id AS userId,
                    r.project_code AS projectCode,
                    COALESCE(r.entry_type, u.usage_source) AS entryType,
-                   u.model_instance_id AS modelInstanceId,
-                   COUNT(*) AS calls,
+                   u.model_instance_id AS modelInstanceId, COUNT(*) AS calls,
                    COALESCE(SUM(u.input_tokens), 0) AS inputTokens,
                    COALESCE(SUM(u.output_tokens), 0) AS outputTokens,
-                   COUNT(DISTINCT u.trace_id) AS runs
-            FROM runtime_model_usage u
+                   SUM(CASE WHEN u.trace_id IS NOT NULL AND u.first_run=1 THEN 1 ELSE 0 END) AS runs,
+                   SUM(CASE WHEN u.trace_id IS NOT NULL AND u.first_day=1 THEN 1 ELSE 0 END) AS dayRuns,
+                   SUM(CASE WHEN u.trace_id IS NOT NULL AND u.first_model=1 THEN 1 ELSE 0 END) AS modelRuns
+            FROM (
+              SELECT t.trace_id, t.created_at, t.usage_source, t.model_instance_id, t.input_tokens, t.output_tokens,
+                ROW_NUMBER() OVER (PARTITION BY t.trace_id ORDER BY t.id) AS first_run,
+                ROW_NUMBER() OVER (PARTITION BY t.trace_id, CAST(t.created_at AS DATE) ORDER BY t.id) AS first_day,
+                ROW_NUMBER() OVER (PARTITION BY t.trace_id, t.model_instance_id ORDER BY t.id) AS first_model
+              FROM runtime_model_usage t
+              WHERE t.created_at &gt;= #{since} AND t.created_at &lt; #{until}
+              <if test="projectCode != null">
+                AND EXISTS (SELECT 1 FROM runtime_run p WHERE p.trace_id=t.trace_id AND p.project_code=#{projectCode})
+              </if>
+            ) u
             LEFT JOIN runtime_run r ON r.trace_id = u.trace_id
-            WHERE u.created_at &gt;= #{since}
-              <if test="projectCode != null">AND r.project_code = #{projectCode}</if>
-            GROUP BY DATE(u.created_at), r.app_id, r.external_user_id, r.user_id, r.project_code,
-                     COALESCE(r.entry_type, u.usage_source), u.model_instance_id
-            ORDER BY day DESC
-            LIMIT 20000
+            GROUP BY CAST(u.created_at AS DATE), r.tenant_id, r.global_user_id, r.app_id, r.external_user_id,
+                     r.user_id, r.project_code, COALESCE(r.entry_type, u.usage_source), u.model_instance_id
+            ORDER BY CAST(u.created_at AS DATE) DESC
             </script>
             """)
-    List<RuntimeModelUsageRow> selectUsage(@Param("since") LocalDateTime since, @Param("projectCode") String projectCode);
+    List<RuntimeModelUsageRow> selectUsage(@Param("since") LocalDateTime since,
+            @Param("until") LocalDateTime until, @Param("projectCode") String projectCode);
 
     /**
      * Runs for the audit export (no prompts or answers): who ran what, from which entry, with what result.
@@ -46,19 +56,20 @@ public interface RuntimeModelUsageMapper extends BaseMapper<RuntimeModelUsageEnt
     @Select("""
             <script>
             SELECT r.trace_id AS traceId, r.run_type AS runType, r.entry_type AS entryType, r.status AS status,
-                   r.project_code AS projectCode, r.app_id AS appId, r.external_user_id AS externalUserId,
+                   r.project_code AS projectCode, r.tenant_id AS tenantId, r.global_user_id AS globalUserId,
+                   r.app_id AS appId, r.external_user_id AS externalUserId,
                    r.user_id AS userId, r.agent_name AS agentName, r.workflow_name AS workflowName,
                    r.error_code AS errorCode, r.tool_call_count AS toolCallCount, r.approval_count AS approvalCount,
                    r.token_cost AS tokenCost, r.started_at AS startedAt, r.ended_at AS endedAt
             FROM runtime_run r
-            WHERE r.started_at &gt;= #{since}
+            WHERE r.started_at &gt;= #{since} AND r.started_at &lt; #{until}
               AND r.entry_type IN ('EMBED', 'AUTOMATION', 'API', 'GATEWAY', 'A2A', 'AI_CODING_TASK')
               <if test="projectCode != null">AND r.project_code = #{projectCode}</if>
             ORDER BY r.started_at DESC, r.id DESC
             LIMIT #{limit}
             </script>
             """)
-    List<RuntimeAuditRunRow> selectAuditRuns(@Param("since") LocalDateTime since,
+    List<RuntimeAuditRunRow> selectAuditRuns(@Param("since") LocalDateTime since, @Param("until") LocalDateTime until,
                                              @Param("projectCode") String projectCode,
                                              @Param("limit") int limit);
 
@@ -83,15 +94,16 @@ public interface RuntimeModelUsageMapper extends BaseMapper<RuntimeModelUsageEnt
                      END AS route,
                      r.latency_ms AS latencyMs,
                      (SELECT COALESCE(SUM(u.input_tokens + u.output_tokens), 0) FROM runtime_model_usage u
-                       WHERE u.trace_id = r.trace_id) AS tokens
+                       WHERE u.trace_id = r.trace_id AND u.created_at &lt; #{until}) AS tokens
               FROM runtime_run r
               WHERE r.run_type = 'AGENT' AND r.entry_type = 'EMBED' AND r.status = 'COMPLETED'
-                AND r.started_at &gt;= #{since}
+                AND r.started_at &gt;= #{since} AND r.started_at &lt; #{until}
                 <if test="projectCode != null">AND r.project_code = #{projectCode}</if>
             ) t
             GROUP BY t.route
             </script>
             """)
     List<java.util.Map<String, Object>> selectDecisionRoutes(@Param("since") LocalDateTime since,
+                                                             @Param("until") LocalDateTime until,
                                                              @Param("projectCode") String projectCode);
 }

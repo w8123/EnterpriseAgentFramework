@@ -47,6 +47,7 @@ class AssistantCapabilityServiceTest {
     private final McpCallAuditRepository audit = mock(McpCallAuditRepository.class);
     private final McpWriteApprovalServiceTest.FakeApprovals approvals = new McpWriteApprovalServiceTest.FakeApprovals();
     private AssistantCapabilityService service;
+    private McpEmployeeProtocolService employees;
 
     @BeforeEach
     void setUp() {
@@ -68,9 +69,25 @@ class AssistantCapabilityServiceTest {
                         tool("erpCustomerCreate", "新建客户", "WRITE"),
                         tool("erpCustomerDelete", "删除客户", "IRREVERSIBLE")),
                 null, LocalDateTime.now())));
-        McpEmployeeProtocolService employees = new McpEmployeeProtocolService(connections, access, publications,
+        employees = new McpEmployeeProtocolService(connections, access, publications,
                 sync, acl, gateway, audit, approvals, new ObjectMapper());
         service = new AssistantCapabilityService(employees, new ObjectMapper());
+    }
+
+    @Test
+    void employeePreviewChecksThePublicationAndAclWithoutCreatingAConnection() {
+        var directory = employees.assistantDirectory("yudao-erp").orElseThrow();
+        assertEquals(1100L, directory.revisionId());
+        assertEquals(3, directory.tools().size());
+        when(acl.decideAll(any(), any(), any(), any())).thenReturn(Map.of("yudao-erp.erpSaleOrderPage", "ALLOW"));
+        var preview = employees.previewAssistant("yudao-erp", "1").orElseThrow();
+        var results = service.previewBytes(preview);
+        assertEquals(java.util.Set.of("erpSaleOrderPage"), results.keySet());
+        assertTrue(results.get("erpSaleOrderPage") > 0);
+        assertTrue(employees.previewAssistant("yudao-erp", "999").isEmpty());
+        assertTrue(connections.findByOwner("default", 7L).isEmpty());
+        assertTrue(approvals.rows.isEmpty());
+        verify(gateway, never()).executeAsEmployee(any());
     }
 
     @Test
@@ -83,6 +100,9 @@ class AssistantCapabilityServiceTest {
         var customers = service.search(EMPLOYEE, "客户", null);
         assertEquals(List.of("erpCustomerCreate"), customers.tools().stream().map(tool -> tool.get("name")).toList());
         assertEquals(true, customers.tools().get(0).get("requiresApproval"));
+        String description = String.valueOf(customers.tools().get(0).get("description"));
+        assertTrue(description.contains("提交审批"));
+        assertFalse(description.contains(McpEmployeeProtocolService.APPROVAL_STATUS_TOOL));
     }
 
     @Test
@@ -144,6 +164,7 @@ class AssistantCapabilityServiceTest {
 
         assertTrue(result.success());
         assertTrue(result.approvalPending());
+        assertFalse(result.output().toString().contains(McpEmployeeProtocolService.APPROVAL_STATUS_TOOL));
         assertEquals(1, approvals.rows.size());
         assertEquals("erpCustomerCreate", approvals.rows.get(0).toolName());
         verify(gateway, never()).executeAsEmployee(any());
@@ -180,6 +201,34 @@ class AssistantCapabilityServiceTest {
         assertEquals(0, service.search(EMPLOYEE, "库存", 8).total());
         assertEquals(0, service.readCatalog(EMPLOYEE, 8).total());
         assertEquals("MCP_TOOL_NOT_VISIBLE", service.call(EMPLOYEE, "reachai_page_action_dispatch", Map.of()).errorCode());
+    }
+
+    @Test void fixedScopeLimitsCatalogSearchAndExecutionEvenForAuthorizedEmployees() {
+        var scope = new com.enterprise.ai.common.agent.AgentCapabilityScope("yudao-erp", "CUSTOM", "ALL",
+                Map.of(), java.util.Set.of("CAPABILITY:yudao-erp.erpStockPage"), java.util.Set.of());
+        var caller = new Caller("default", "yudao-erp", "1", false, scope, "1100");
+        var available = service.search(caller, null, 12, null, true);
+        assertEquals(1, available.total());
+        assertEquals("erpStockPage", available.tools().get(0).get("name"));
+        assertEquals(1, service.search(caller, "库存", 8).total());
+        assertEquals(1, service.readCatalog(caller, 5).total());
+        assertEquals("MCP_TOOL_NOT_VISIBLE", service.call(caller, "erpCustomerCreate", Map.of()).errorCode());
+        var stale = new Caller("default", "yudao-erp", "1", false, scope, "999");
+        assertEquals("MCP_TOOL_NOT_VISIBLE", service.call(stale, "erpStockPage", Map.of()).errorCode());
+        assertEquals(0, approvals.rows.size());
+        verify(gateway, never()).executeAsEmployee(any());
+    }
+
+    @Test void countIsCalculatedAfterBothEmployeePermissionsAndScope() {
+        var scope = new com.enterprise.ai.common.agent.AgentCapabilityScope("yudao-erp", "ALL", "READ",
+                Map.of(), java.util.Set.of(), java.util.Set.of());
+        var caller = new Caller("default", "yudao-erp", "1", false, scope, null);
+        assertEquals(2, service.search(caller, null, 1, null, true).total());
+        assertTrue(service.search(caller, null, 1, null, true).tools().isEmpty());
+        when(acl.decideAll(any(), any(), any(), any())).thenReturn(Map.of(
+                "yudao-erp.erpStockPage", "ALLOW", "yudao-erp.erpCustomerCreate", "ALLOW"));
+        assertEquals(1, service.search(caller, null, 1, null, true).tools().size());
+        assertFalse(service.call(caller, "erpCustomerCreate", Map.of()).success());
     }
 
     private static McpToolProjection tool(String name, String description, String risk) {

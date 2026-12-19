@@ -14,6 +14,8 @@ export type AutomationOccurrenceStatus =
   | 'DEAD'
   | 'CANCELLED'
   | 'SKIPPED'
+  | 'REVIEW'
+  | 'REVIEWED'
 
 export interface AutomationTargetCommand {
   type: AutomationTargetType
@@ -32,6 +34,7 @@ export interface AutomationScheduleCommand {
 }
 
 export interface AutomationExecutionPolicyCommand {
+  requireEmployee?: boolean
   concurrencyPolicy: AutomationConcurrencyPolicy
   maxConcurrentRuns: number
   timeoutSeconds: number
@@ -60,6 +63,8 @@ export interface AutomationUpsertCommand {
   projectId?: number
   projectCode: string
   expectedRevision?: number
+  draftVersionId?: number
+  reauthorize?: boolean
   activate: boolean
   target: AutomationTargetCommand
   schedule: AutomationScheduleCommand
@@ -86,6 +91,18 @@ export interface AutomationSummary {
   nextFireAt?: string
   lastFireAt?: string
   updatedAt?: string
+  targetName?: string
+  targetVersion?: string
+  authorizedBy?: string
+  requireEmployee?: boolean
+  draftVersionId?: number
+  lastStatus?: AutomationOccurrenceStatus
+  lastRunAt?: string
+  syncStatus?: string
+  runningCount: number
+  pendingCount: number
+  reviewCount: number
+  needsAttention: boolean
 }
 
 export interface AutomationVersion {
@@ -113,6 +130,8 @@ export interface AutomationVersion {
   principalId: string
   fingerprintSha256: string
   createdBy?: string
+  authorizedBy?: string
+  requireEmployee?: boolean
   createdAt?: string
   webhook?: AutomationWebhookConfigView | null
 }
@@ -122,6 +141,8 @@ export interface AutomationAttempt {
   attemptNo: number
   status: string
   workerId?: string
+  identityMode?: string
+  identityReason?: string
   traceId?: string
   resultSummary?: string
   errorCode?: string
@@ -149,11 +170,17 @@ export interface AutomationOccurrence {
   completedAt?: string
   createdAt: string
   attempts: AutomationAttempt[]
+  retryAllowed?: boolean
+  reviewedBy?: string
+  reviewNote?: string
 }
 
 export interface AutomationDetail {
   automation: AutomationSummary
   currentVersion?: AutomationVersion
+  draftName?: string
+  draftDescription?: string
+  draftVersion?: AutomationVersion
   versions: AutomationVersion[]
   recentOccurrences: AutomationOccurrence[]
   issuedWebhookSecret?: string | null
@@ -167,4 +194,18 @@ export interface AutomationReadiness {
   executionOwnership: string
   timestampMode: string
   message: string
+}
+
+export interface AutomationPreview {
+  actor: string
+  engineReady: boolean
+  identityStatus: string
+  nextFireTimes: string[]
+  target: {
+    name?: string
+    inputFields?: Record<string, string>
+    requiredFields?: string[]
+    fileOutput?: boolean
+    hasInteraction?: boolean
+  }
 }

@@ -37,6 +37,8 @@ import static org.mockito.Mockito.when;
 
 class ControlKnowledgeQaRoutesTest {
 
+    private final com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort catalog =
+            mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.class);
     private final RuntimeProxyClient runtime = mock(RuntimeProxyClient.class);
     private final PlatformRequestAuthorization requestAuthorization = mock(PlatformRequestAuthorization.class);
     private final ControlRuntimePublicController controller = new ControlRuntimePublicController(runtime);
@@ -44,6 +46,11 @@ class ControlKnowledgeQaRoutesTest {
     @BeforeEach
     void setUp() {
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+        controller.setKnowledgeCatalogPort(catalog);
+        org.mockito.Mockito.doReturn(ResponseEntity.ok(com.fasterxml.jackson.databind.node.JsonNodeFactory.instance
+                .objectNode().put("code", "erp_policy").put("id", 17).put("scope", "PROJECT").put("status", 1)
+                .put("workspaceId", "default").put("projectCode", "sales")))
+                .when(catalog).read(any(), any(), any());
         controller.setRuntimeManagementAccess(
                 new RuntimeManagementAccess(requestAuthorization, mock(CapabilityProjectOnboardingClient.class)));
         when(runtime.getAgent("agent-1")).thenReturn(ResponseEntity.ok(Map.of("id", "agent-1", "projectCode", "sales")));
@@ -84,10 +91,23 @@ class ControlKnowledgeQaRoutesTest {
         Map<String, Object> expected = new HashMap<>();
         expected.put("attachToAgent", true);
         expected.put("knowledgeBaseCode", "erp_policy");
+        expected.put("expectedBaseId", 17L);
         expected.put("knowledgeBaseName", "制度");
         expected.put("modelInstanceId", null);
         expected.put("publishedBy", null);
         verify(runtime).attachKnowledgeQaWorkflow("agent-1", expected);
+    }
+
+    @Test
+    void multiProjectOperatorCannotAttachAnUnrelatedLibraryToAnAgent() {
+        grant(new PlatformPermissionGrant(PlatformPermissions.AGENT_PUBLISH, "GLOBAL", null),
+                new PlatformPermissionGrant(PlatformPermissions.WORKFLOW_PUBLISH, "GLOBAL", null),
+                new PlatformPermissionGrant(PlatformPermissions.KNOWLEDGE_READ, "GLOBAL", null));
+        when(runtime.getAgent("agent-1")).thenReturn(ResponseEntity.ok(Map.of("id", "agent-1", "projectCode", "hr")));
+        assertEquals(403, assertThrows(ResponseStatusException.class, () ->
+                controller.attachKnowledgeQaWorkflow("agent-1", Map.of("knowledgeBaseCode", "erp_policy")))
+                .getStatusCode().value());
+        verify(runtime, never()).attachKnowledgeQaWorkflow(anyString(), any());
     }
 
     @Test
@@ -101,6 +121,7 @@ class ControlKnowledgeQaRoutesTest {
         Map<String, Object> expected = new HashMap<>();
         expected.put("attachToAgent", false);
         expected.put("knowledgeBaseCode", "erp_policy");
+        expected.put("expectedBaseId", 17L);
         expected.put("knowledgeBaseName", null);
         expected.put("modelInstanceId", null);
         expected.put("publishedBy", null);

@@ -133,6 +133,21 @@ describe('createEafPageBridge pre-execution confirm', () => {
     expect(result?.status).toBe('SUCCESS')
   })
 
+  it('shows the registered title and exact enum choice alongside the raw value', async () => {
+    const bridge = createEafPageBridge()
+    bridge.registerAction('page.search.applyFilters', async () => ({}), {
+      title: '筛选列表',
+      inputSchema: { properties: { status: { title: '订单状态', enum: [0, 1], 'x-enumLabels': ['待支付', '已支付'] } } },
+    })
+    const pending = bridge.handleEvent(request({ confirm: true, title: 'page.search.applyFilters', args: { status: 0 } }))
+    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!
+    expect(dialog.textContent).toContain('筛选列表')
+    expect(dialog.textContent).toContain('订单状态为待支付')
+    expect(JSON.parse(dialog.querySelector('pre')!.textContent!)).toEqual({ status: 0 })
+    dialog.querySelector('button')!.click()
+    await expect(pending).resolves.toMatchObject({ status: 'USER_CANCELLED' })
+  })
+
   it('uses a non-blocking accessible dialog for the default confirmation', async () => {
     const originalConfirm = Object.getOwnPropertyDescriptor(window, 'confirm')
     const nativeConfirm = vi.fn(() => true)

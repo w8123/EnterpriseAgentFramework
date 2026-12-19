@@ -122,14 +122,14 @@ final class McpPlatformIntegrationCodingTools {
                     PlatformPermissions.PLATFORM_WRITE, Map.of("taskId", text("任务标识"), "claimCode", text("一次性领取码")), List.of("taskId", "claimCode"), false),
             new Tool("reachai_ai_coding_task_context", "读取已领取任务的上下文：目标、范围、必读资源（requiredResources）、协议说明和结果格式。开始改代码前必须先读。",
                     PlatformPermissions.PLATFORM_READ, Map.of("taskId", text("任务标识")), List.of("taskId")),
-            new Tool("reachai_ai_coding_task_heartbeat", "已领取任务的心跳：长时间构建或测试前后、以及至少每 2 分钟调用一次，让 ReachAI 显示连接仍在线。",
+            new Tool("reachai_ai_coding_task_heartbeat", "仅用于仍在执行的已领取任务。读任务上下文、发事件、提问或提交结果时会自动续期。无此类调用的长操作期间，按任务租约补发心跳，不要重复续期。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("taskId", text("任务标识")), List.of("taskId"), false),
             new Tool("reachai_ai_coding_task_events", "读取已领取任务的事件记录，可只取某个事件之后的。",
                     PlatformPermissions.PLATFORM_READ, Map.of("taskId", text("任务标识"), "afterEventId", integer("只返回这个事件之后的")), List.of("taskId")),
             new Tool("reachai_ai_coding_task_event", "给已领取的任务写回进度或结束会话状态：STARTED、PROGRESS、RESUMED、DISCONNECTED、FAILED。停止或暂离本地会话且尚未提交最终结果时，调用 DISCONNECTED 让平台立即显示「已断开」（不撤销凭据，后续可原连接继续）。message 用简体中文写真实进展；同一事件重试时 clientEventId 保持不变。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("taskId", text("任务标识"), "clientEventId", text("本次事件的唯一标识，重试时不变"),
                     "eventType", text("STARTED、PROGRESS、RESUMED、DISCONNECTED 或 FAILED"), "message", text("简体中文的进展说明"),
-                    "payload", Map.of("type", "object", "description", "可选的结构化附加信息")),
+                    "payload", McpPlatformInputSchemas.dynamic("当前事件的可选附加信息，不传凭据")),
                     List.of("taskId", "clientEventId", "eventType", "message"), false),
             new Tool("reachai_ai_coding_task_questions", "读取已领取任务里的问题和用户的回答；还有 OPEN 的问题时不要写 STARTED 或 RESUMED。",
                     PlatformPermissions.PLATFORM_READ, Map.of("taskId", text("任务标识"), "updatedAfter", text("只返回此时间（ISO 本地时间）之后更新的")), List.of("taskId")),
@@ -141,18 +141,14 @@ final class McpPlatformIntegrationCodingTools {
             new Tool("reachai_ai_coding_task_artifact", "提交已领取任务的结果（Artifact），按上下文里的结果格式和 artifactIdempotencyPolicy 填写。返回 ACCEPTANCE_READY 或 COMPLETED 才能告诉用户去验收。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("taskId", text("任务标识"), "clientEventId", text("本次提交的唯一标识，重试时不变"),
                     "artifactKey", text("结果标识；同一内容重试保持不变，修正内容时换新的"),
-                    "contract", Map.of("type", "object", "description", "结果契约：key、version，取自任务上下文"),
-                    "content", Map.of("type", "object", "description", "按结果契约填写的内容")),
+                    "contract", McpPlatformInputSchemas.contract(),
+                    "content", McpPlatformInputSchemas.dynamic("按已领取任务上下文的结果契约填写")),
                     List.of("taskId", "clientEventId", "artifactKey", "contract", "content"), false),
             new Tool("reachai_ai_coding_task_verify", "请 ReachAI 对已领取任务做一项平台校验（例如 SDK_SYNC），verificationKey 取自任务上下文。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("taskId", text("任务标识"), "verificationKey", text("校验项")), List.of("taskId", "verificationKey"), false),
-            new Tool("reachai_integration_guide", "执行平台任务前按需读取操作指引：接入教程、Workflow、Agent、MCP 发布、知识导入和任务交接。省略 topic 获取目录，再按目标读取相关主题；不要求用户挑选技术模板。若用户在新对话中首次提出宽泛需求且未明确提到 ReachAI，调用平台业务或写入工具前先简短确认是否要在 ReachAI 平台处理。地址和项目编码自动填入，读取指引不授予执行权限。",
-                    null, Map.of("topic", Map.of("type", "string", "enum", McpPlatformIntegrationService.GUIDE_TOPICS.keySet().stream().sorted().toList(),
-                            "description", "指引主题；省略时返回目录"),
-                    "projectCode", text("项目编码，可选")), List.of()),
             new Tool("reachai_doctor", "一键体检一个业务系统的 ReachAI 接入：项目权限、SDK 实例是否在线、业务页面、嵌入接入策略、可用模型、MCP 发布和各服务状态；每项给出结果和修法，并附上需要在业务仓库本地检查的清单（localChecks）。新对话中若用户未明确提到 ReachAI，调用前先确认是否查看 ReachAI 接入情况。只读。",
                     PlatformPermissions.PLATFORM_READ, Map.of("projectCode", text("项目编码")), List.of("projectCode")),
-            new Tool("reachai_project_onboarding_start", "接入当前业务仓库：先识别技术栈，用 reachai_projects_list 确认目标项目，为已有项目创建或续接项目接入任务并绑定当前连接。新项目或 sdkRegistrationStatus 为 PENDING 的项目先读取 reachai_integration_guide 和 reachai_onboarding_resources，取得有效令牌并完成 SDK 首次注册后再启动任务。需要签发令牌时，通过 reachai_onboarding_enrollment_request 申请本人审核，批准后调用 reachai_onboarding_enrollment_execute。新建任务时返回 projectAgentProvisioning；状态不是 READY 时告知用户，UNKNOWN 时先核查页面助手，不自动重试。返回任务后读取任务上下文并回报进度。结果未知时先查询任务。",
+            new Tool("reachai_project_onboarding_start", "接入当前业务仓库：先识别技术栈，用 reachai_projects_list 确认目标项目，为已有项目创建或续接项目接入任务并绑定当前连接。新项目或 sdkRegistrationStatus 为 PENDING 的项目先读取 reachai_guide 和 reachai_onboarding_resources，取得有效令牌并完成 SDK 首次注册后再启动任务。需要签发令牌时，通过 reachai_onboarding_enrollment_request 申请本人审核，批准后调用 reachai_onboarding_enrollment_execute。新建任务时返回 projectAgentProvisioning；状态不是 READY 时告知用户，UNKNOWN 时先核查页面助手，不自动重试。返回任务后读取任务上下文并回报进度。结果未知时先查询任务。",
                     PlatformPermissions.PLATFORM_WRITE, Map.of("projectCode", text("已有项目编码"),
                             "sdkLanguage", Map.of("type", "string", "enum", List.of("java", "csharp", "python", "node", "go", "php"), "description", "业务后端 SDK 技术栈"),
                             "executorProvider", Map.of("type", "string", "enum", List.of("CODEX", "CLAUDE_CODE", "CURSOR", "TRAE", "OTHER"), "description", "当前 AI 编程工具，其他 MCP 编程工具用 OTHER")),
@@ -225,9 +221,9 @@ final class McpPlatformIntegrationCodingTools {
                                                     "summary", text("结果摘要"))))),
                             Map.entry("triggerSdkSync", Map.of("type", "boolean", "description", "SDK 项目服务已重启在线时设为 true，保存记录后顺带触发一次签名 SDK 同步并返回实时对账结果"))),
                     List.of("projectCode", "title", "objective", "planSummary"), false),
-            new Tool("reachai_onboarding_checkpoint", "读取项目从连接服务、选择模块、自动接入到确认开放的轻量检查点：当前阶段、已保存的工程目录与验证命令、业务模块勾选范围、敏感接口去留结论、已完成进度与断连续接提示词。新开对话或恢复中断接入前必须先调用，避免重复扫描已完成模块。只读。",
+            new Tool("reachai_onboarding_checkpoint", "读取项目从连接服务、选择模块、自动接入到确认开放的轻量检查点：当前阶段、已保存的工程目录与验证命令、业务模块勾选范围、敏感接口去留结论、已完成进度与断连续接提示词。新开对话或恢复中断接入前必须先调用，核对 coverage 中原始操作缺口、参数与员工发布版本。只读。",
                     PlatformPermissions.PLATFORM_READ, Map.of("projectCode", text("项目编码")), List.of("projectCode")),
-            new Tool("reachai_onboarding_checkpoint_report", "向 ReachAI 汇报或更新项目接入全闭环检查点与活跃心跳（保存当前阶段、轻量仓库上下文、识别出的业务模块与页面 Page Bridge / 后端接口进度、排除的系统接口、需用户确认的敏感写接口及简洁中文工作记录）。禁止提交最终 OPENED 状态（须由人在工作台确认开放），禁止包含任何密钥或令牌。结果未知时先用 reachai_onboarding_checkpoint 查询当前修订。",
+            new Tool("reachai_onboarding_checkpoint_report", "向 ReachAI 汇报或更新项目接入全闭环检查点与活跃心跳（保存当前阶段、轻量仓库上下文、识别出的业务模块与页面 Page Bridge / 后端接口进度、排除的系统接口、需用户确认的敏感写接口及简洁中文工作记录）。所选模块完整盘点 operations，覆盖不足会保留 RETROFITTING。禁止提交最终 OPENED 状态（须由人在工作台确认开放），禁止包含任何密钥或令牌。结果未知时先用 reachai_onboarding_checkpoint 查询当前修订。",
                     PlatformPermissions.PLATFORM_WRITE, Map.ofEntries(
                             Map.entry("projectCode", text("项目编码")),
                             Map.entry("expectedRevision", integer("可选的期望修订号，防止覆盖用户在网页上的并发选择")),
@@ -261,9 +257,23 @@ final class McpPlatformIntegrationCodingTools {
                                                                                             "properties", Map.of(
                                                                                                     "actionKey", text("动作标识"),
                                                                                                     "title", text("动作中文名称"),
+                                                                                                    "targetAlias", text("用户常说的业务目标，如订单。供发布负责人核对只读动作，不授予权限"),
                                                                                                     "riskLevel", Map.of("type", "string", "enum", List.of("READ", "WRITE", "HIGH"), "description", "动作风险等级"),
                                                                                                     "confirmRequired", Map.of("type", "boolean", "description", "执行前是否需用户确认"),
                                                                                                     "submitPolicy", Map.of("type", "string", "enum", List.of("PAGE_CONFIRM", "AUTO", "DRAFT_APPROVAL"), "description", "提交类动作确认策略"))))))))),
+                                                    Map.entry("operations", Map.of("type", "array", "maxItems", 200,
+                                                            "description", "所选模块必须独立盘点全部原操作。按 key 增量合并，遗漏不会删除。逐项映射或写明排除理由，保留全部查询参数。核对 coverage.items 后再开放。",
+                                                            "items", Map.of("type", "object", "additionalProperties", false,
+                                                                    "required", List.of("key", "title", "source"),
+                                                                    "properties", Map.of(
+                                                                            "key", text("稳定操作编码"),
+                                                                            "title", text("原有业务操作名称"),
+                                                                            "source", text("原路由、接口或源码方法，不含数据或密钥"),
+                                                                            "pageKey", text("所属页面，关联页面动作时必填"),
+                                                                            "actionKey", text("页面动作，逐个对应"),
+                                                                            "capability", text("对应本模块业务方法名，缺失时计入缺口"),
+                                                                            "parameters", Map.of("type", "array", "maxItems", 64, "items", text("目标契约必备输入名，含过滤分页排序")),
+                                                                            "excludeReason", text("明确排除的业务或安全原因，不得同时指定能力"))))),
                                                     Map.entry("capabilities", Map.of("type", "array", "description", "该模块下的后端业务能力清单",
                                                             "items", Map.of("type", "object", "required", List.of("name", "title"),
                                                                     "properties", Map.of(
@@ -298,7 +308,8 @@ final class McpPlatformIntegrationCodingTools {
                     List.of("projectCode"), false),
             new Tool("reachai_onboarding_await_decision", "在汇报模块清单（SELECTING_MODULES）或敏感接口问题（AWAITING_RISK_CONFIRM）后短轮询等待用户在 ReachAI 页面上点击确认（最多等待 25 秒，同时刷新在线心跳）；若 decisionReady=true 则直接按用户网页选择继续执行，无需用户再打字。",
                     PlatformPermissions.PLATFORM_READ, Map.of("projectCode", text("项目编码"),
-                            "waitSeconds", integer("最长等待秒数，0–25，默认 15")), List.of("projectCode"))
+                            "waitSeconds", Map.of("type", "integer", "minimum", 0, "maximum", 25, "default", 15,
+                                    "description", "最长等待秒数，0 表示立即查询，默认 15 秒")), List.of("projectCode"))
     );
 
     private static final Set<String> TOOL_NAMES = TOOLS.stream()
@@ -432,7 +443,6 @@ final class McpPlatformIntegrationCodingTools {
                     body.remove("taskId");
                     yield ctx.aiCoding.agent(identity, requiredText(arguments, "taskId"), AI_CODING_AGENT_STEPS.get(name), body);
                 }
-            case "reachai_integration_guide" -> ctx.integration.guide(optionalText(arguments, "topic"), optionalText(arguments, "projectCode"));
             case "reachai_doctor" -> ctx.integration.doctor(identity, projectCode(arguments));
             case "reachai_ai_coding_task_cancel" -> ctx.aiCoding.cancel(identity, requiredText(arguments, "taskId"));
             case "reachai_ai_coding_question_answer" -> ctx.aiCoding.answer(identity, requiredText(arguments, "taskId"),
@@ -473,9 +483,15 @@ final class McpPlatformIntegrationCodingTools {
                             "接入检查点是否已保存未确认，请先调用 reachai_onboarding_checkpoint 读取当前修订后再决定后续操作。");
                 }
             case "reachai_onboarding_await_decision" -> ctx.requireOnboardingCheckpoint()
-                    .awaitDecision(identity, requiredText(arguments, "projectCode"), boundedInt(arguments, "waitSeconds", 15, 25));
+                    .awaitDecision(identity, requiredText(arguments, "projectCode"), decisionWaitSeconds(arguments));
             default -> throw new McpDomainException("MCP_TOOL_NOT_VISIBLE", "unknown platform tool");
         };
+    }
+
+    private static int decisionWaitSeconds(Map<String, Object> arguments) {
+        int seconds = nonNegativeInt(arguments, "waitSeconds", 15);
+        if (seconds > 25) throw new McpDomainException("MCP_PARAMS_INVALID", "waitSeconds exceeds its limit");
+        return seconds;
     }
 
     private static final Map<String, McpPlatformAiCodingPort.Agent> AI_CODING_AGENT_STEPS = Map.of(

@@ -94,6 +94,15 @@ beforeEach(() => {
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; document.body.innerHTML = '' })
 
 describe('Tool ACL project scope', () => {
+  it.each(['新建规则', '批量授权', '权限检查'])('directs %s to the resolved employee MCP reference', async action => {
+    start(); await flushPromises()
+    if (action === '权限检查') await openDiagnosis()
+    else { button(action).click(); await flushPromises() }
+    expect(document.body.textContent).toContain('「解析预览」复制调用权限标识')
+    expect(mocks.create).not.toHaveBeenCalled()
+    expect(mocks.batch).not.toHaveBeenCalled()
+  })
+
   it('requires an explicit scope and creates an exact project rule without target wildcards', async () => {
     start(); await flushPromises(); button('新建规则').click(); await flushPromises()
     await fill('业务系统传入的角色编码，如 sales_manager', 'ops')

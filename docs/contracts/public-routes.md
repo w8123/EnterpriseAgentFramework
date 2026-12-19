@@ -2,7 +2,7 @@
 
 ## 路由规则
 
-Control 是浏览器、业务系统和开放协议的公共边界。浏览器不直连 Runtime / Capability，也不直接访问 `/internal/**`。受保护的 Knowledge / Model 管理请求先通过 Control，再进入对应 owner。
+Control 是浏览器、业务系统和开放协议的公共边界。浏览器不直连 Runtime / Capability / Document，也不直接访问 `/internal/**`。受保护的 Knowledge / Model 管理请求先通过 Control，再进入对应 owner。
 
 公共入口按凭证域分别认证，不能靠路径、请求 metadata 或转发字段冒充调用方。运行中的兼容入口由路由检查器约束；新消费者只使用当前规范路径，不增加另一套维护 API。
 
@@ -12,6 +12,9 @@ Model 服务除健康探针外均验证服务间 HMAC，管理入口仅接受 Co
 
 | 业务入口 | 公共路径 | Owner | 凭证 |
 | --- | --- | --- | --- |
+| 个人文档工作台 | `GET /api/me/documents/status`、`POST /api/me/documents/commands` | Control → Document | 登录用户自己的平台空间 |
+| 个人文档通用对话 | `POST /api/me/documents/execute` | Control → Document、Runtime | 登录用户自己的草稿，校验归属和版本。只转发 message、workspace 和可选 sessionId，不接受模型或权限配置 |
+| 业务系统文档工作台 | `POST /api/embed/chat/sessions/{sessionId}/documents/commands` | Control → Document | 嵌入令牌及匹配的活动会话，限当前租户、用户和项目 |
 | 沙箱环境选择 | `GET /api/sandbox/options` | Control 从 Runtime 概览提取环境、已安装的组件 ID、支持语言、匹配规则和可用状态 | 平台登录会话及平台、Agent、Workflow 或 Skill 对应读取权限。指定环境、批准脚本、授权自主编程分别判断，响应不含 Worker 地址、操作人或任务历史 |
 | 沙箱管理 | `GET /api/sandbox/overview`、`POST /api/sandbox/check`、`POST /api/sandbox/probe-image`、`PUT /api/sandbox/policy`、`POST /api/sandbox/environments`、`DELETE /api/sandbox/environments/{environmentId}` | Control，委托 Runtime | 平台登录会话和全局 `platform:admin`，由服务端确定操作人 |
 | 执行器选项 | `GET /api/sandbox/executor-options` | Control 返回提供方、当前版本、可用状态、环境名和原因 | 平台登录会话，提交任务时另行校验项目与用户身份 |
@@ -27,13 +30,14 @@ Model 服务除健康探针外均验证服务间 HMAC，管理入口仅接受 Co
 | Java Workflow 草稿登记 | `POST /api/registry/projects/{projectCode}/agent-graphs/sync` | Runtime 校验代码来源与修订 | 项目精确正文签名 |
 | JVM Workflow 运行记录 | `POST /api/registry/projects/{projectCode}/workflow-run-events` | Runtime 保存宿主上报的运行与节点状态 | 项目精确正文签名 |
 | 业务方法与 API | `/api/business-methods/**`、`/api/apis/**`、`/api/business-capabilities/**` | Capability / Runtime | 平台权限、项目范围与调用 ACL |
+| Agent 业务能力目录 | `POST /api/agents/business-catalog` | Control 汇总已对员工开放的接口、页面和动作，只读且禁止缓存 | 所属项目 `agent:read`，查看流程引用另需项目 `workflow:read`，预览员工另需项目 `agent:debug` 和全局 `identity:business-user:read` |
 | Agent 配置 | `/api/agents/**` | Runtime | 平台会话 / 项目授权 |
 | 代码 Agent 接入状态 | `GET /api/agents/{agentId}/sdk-readiness` | Control 聚合 Runtime 的代码依赖、Capability 的接纳进度和项目模型授权 | 平台会话须同时具备所属项目的 `agent:read`、`workflow:read`、`platform:read` |
 | Agent 执行 | `/api/runtime/agents/execute/**` | Runtime | 当前入口的可信执行身份 |
 | Workflow 与 Studio | `/api/workflows/**` | Runtime | 平台会话；AI Coding 子资源使用项目 Key |
 | 运行与交互 | `/api/runops/**`（含 `/api/runops/workflow-executions/{executionId}/**` 步级检查点、时间旅行状态修补/分叉、断点续跑、OTLP Span 与人工评估反馈）、`/api/traces/**`、`/api/runtime/interactions/**` | Runtime；对话与控制台代理签名由 Control 编排 | 平台会话与项目资源授权 |
 | 流程进化 | `GET /api/flow-evolution/overview`、`POST /api/flow-evolution/crystallize`、`PUT /api/flow-evolution/projects/{projectCode}/auto-enable` | Control → Runtime | 平台会话与项目范围权限：读取需 `agent:read` 并按项目过滤；结晶自动启用需 `agent:publish` + `workflow:publish`（服务端证明 `publishedBy`），仅生成草稿需 `agent:write` + `workflow:write`；切换项目自动结晶需 `agent:evaluate` |
-| 评测与自动化 | `/api/runtime/evals/**`（支持 `AGENT` 与 `WORKFLOW` 目标、`LLM_JUDGE` 裁判套件及 `POST /api/runtime/evals/v2/datasets/{datasetId}/versions/from-feedback` 执行反馈一键沉淀评测集版本）、`/api/automations/**`（含 `:rotate-webhook-secret`） | Runtime | 目标版本、平台权限与项目范围 |
+| 评测与自动化 | `/api/runtime/evals/**`（支持 `AGENT` 与 `WORKFLOW` 目标、`LLM_JUDGE` 裁判套件及 `POST /api/runtime/evals/v2/datasets/{datasetId}/versions/from-feedback` 执行反馈一键沉淀评测集版本）、`/api/automations/**`（含分页、预览、`:review`、`:rotate-webhook-secret`） | Control → Runtime | 读取、维护与操作权限分开校验项目范围。预览需要维护权限，核对需要操作权限 |
 | 自动化入站 Webhook | `POST /api/v1/webhooks/automations/{automationKey}` | Control → Runtime | 独立协议入口；由自动化固定版本校验 Bearer Token（`Authorization: Bearer` / `X-Webhook-Secret`）或 HMAC-SHA256（`X-ReachAI-Signature` + `X-ReachAI-Timestamp` ±300s 防重放），支持 `X-Delivery-Id`/`X-Idempotency-Key` 幂等去重与 JSON Payload 映射 |
 | 外部 IM 审批回调 Webhook | `POST /api/v1/webhooks/approvals/{interactionId}` | Control → Runtime | 独立协议入口；由 Runtime 按该审批会话加密存储的回调密钥校验时间戳 HMAC-SHA256 签名（`X-ReachAI-Timestamp` ±300s + `X-ReachAI-Signature: sha256=...`），兼容飞书交互卡片/钉钉/企业微信/标准 JSON 审批载荷并幂等记录批准或拒绝决定 |
 | 知识与模型 | `/api/knowledge/**`、受保护 `/model/**` | Knowledge / Model（经 Control 鉴权与签名转发） | Control 平台会话与资源范围权限，后端均强制服务间 HMAC 与持久化 nonce 防重放 |
@@ -73,3 +77,15 @@ Model 服务除健康探针外均验证服务间 HMAC，管理入口仅接受 Co
 员工个人页工作流应用由 `/api/employee-portal/workflows`（列表）及 `/api/employee-portal/workflows/{workflowId}/{parameters,run,files/upload}` 提供；服务端校验当前员工会话，并仅放行员工有权接入的业务系统中已开启对外应用且存在已发布 `ACTIVE` 版本的工作流，单员工限流并记录审计，执行经 Control 签名转发至 Runtime，文件上传经 Knowledge 对象存储返回 `reachai-file://` 引用。
 
 精确路径、方法、代理与授权由 `check-physical-service-route-contracts.mjs`、`check-frontend-public-api-routes.mjs`、`check-internal-api-contracts.mjs` 以及 Control 路由策略验证。详细服务间清单见[内部 API](internal-apis.md)，凭证语义见[安全](../security.md)。
+
+## 企业目录同步
+
+平台管理入口 `/api/platform/personnel/**` 要求全局 `platform:admin`。人员详情的权限检查与平台会话共用实际授权计算。项目成员入口 `/api/platform/project-members` 返回可管理项目，`GET /detail` 和 `POST /change` 在该前缀下对项目编码执行 `project:member:manage` 校验，写入时同时核对修订号、目标人员和可委派角色。
+
+企业 IAM 可通过 HTTPS 向 Control 的 `POST /api/iam/personnel/preview` 推送目录。默认关闭。为可信的目录同步服务配置独立随机令牌，至少 32 个字符，在 Control 环境设置该令牌 UTF-8 字节的 SHA-256 十六进制摘要 `REACHAI_IAM_SYNC_TOKEN_SHA256`。原令牌仅由同步端保管，请求携带 `Authorization: Bearer <同步令牌>`。目录任职能触发项目授权，只允许受信任的人事目录使用此接口。
+
+```json
+{"rows":[{"employeeNo":"000217","name":"陈琳","orgPath":"运营中心/一部","position":"工程师","team":"质量改进"}]}
+```
+
+响应 `rows[].action` 为 `CREATE`、`UPDATE`、`SKIP` 或 `ERROR`，另有 `revision`。检查无误后将原 `rows` 与返回的 `revision` 一起提交到 `POST /api/iam/personnel/confirm`。每批最多 500 行，异常或过期时整批拒绝。工号是单一企业的唯一人员键，IAM 不接管其他来源的既有工号。缺失行不触发离职，单独在目录处理停用。此入口只同步档案，无法创建本地登录凭据或指定角色。

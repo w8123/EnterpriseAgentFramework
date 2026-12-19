@@ -34,6 +34,7 @@ public class McpCallLogController {
     @GetMapping
     public McpCallLogReader.Page list(
             HttpServletRequest request,
+            @RequestParam(required = false) String projectCode,
             @RequestParam(required = false) String direction,
             @RequestParam(required = false) Long publicationId,
             @RequestParam(required = false) Long clientId,
@@ -45,9 +46,9 @@ public class McpCallLogController {
             @RequestParam(required = false) Integer days,
             @RequestParam(required = false) Integer limit,
             @RequestParam(required = false) Integer offset) {
-        access.require(request, McpHubManagementAccess.READ);
+        var projects = McpHubManagementAccess.readableProjects(access.require(request, McpHubManagementAccess.READ), projectCode);
         int safeLimit = Math.min(Math.max(limit == null ? 50 : limit, 1), 500);
-        McpCallLogReader.Page page = callLogReader.page(direction, publicationId, clientId, connectionId, method,
+        McpCallLogReader.Page page = callLogReader.page(projects, direction, publicationId, clientId, connectionId, method,
                 toolName, success, errorCategory, days, safeLimit,
                 Math.max(offset == null ? 0 : offset, 0));
         return new McpCallLogReader.Page(
@@ -64,6 +65,7 @@ public class McpCallLogController {
         if (entry == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "call log not found: " + id);
         }
+        McpHubManagementAccess.checkProject(session, McpHubManagementAccess.READ_PAYLOAD, entry.projectCode());
         auditService.record(session, "MCP_CALL_PAYLOAD_READ", "MCP_CALL_LOG",
                 String.valueOf(id), Map.of("direction", entry.direction(),
                         "hasRequestBody", entry.requestBody() != null,

@@ -47,7 +47,7 @@
     destroy-on-close
   >
     <div class="knowledge-picker" v-loading="knowledgeOptionsLoading">
-      <p class="knowledge-picker__intro">选择后会准备好对应的知识问答 Workflow，并加入当前草稿。</p>
+      <p class="knowledge-picker__intro">选择后将创建或复用知识问答 Workflow，必要时先发布该 Workflow。Agent 配置只加入草稿，发布后生效。</p>
       <div
         v-if="!knowledgeOptionsLoading && knowledgeLoadError"
         class="knowledge-empty-state is-compact"

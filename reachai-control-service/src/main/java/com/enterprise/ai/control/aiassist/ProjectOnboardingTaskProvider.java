@@ -105,6 +105,8 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
                 .add("Do not print, persist or return credentials, activation codes or task tokens.")
                 .add("Do not claim runtime or E2E success without observed evidence.");
         scope.putArray("requiredChecks")
+                .add("For every selected module report a full source operation inventory in modules[].operations, including filters, pagination, sorting and explicit exclusions. Check coverage.items, employee permissions and real outcomes.")
+                .add("For every selected module implement all applicable page actions on the real host including visible filters, sorting, paging, detail views and safe drafts. Register pages[].actions including targetAlias. Declare metadata.implementationRef, schema titles and paired enum/x-enumLabels. Keep writes protected. Have a publisher review read actions in the workbench. Enable businessDiscovery.actions and pages in the project copilot, without replacing custom settings.")
                 .add("Run focused backend/frontend tests for every changed module.")
                 .add("Start or restart the business service and verify ReachAI instance heartbeat.")
                 .add("Exercise the authorized Token Broker, Embed proxy, session and message path through a real business page or reachai-doctor with business-supplied test authorization.")

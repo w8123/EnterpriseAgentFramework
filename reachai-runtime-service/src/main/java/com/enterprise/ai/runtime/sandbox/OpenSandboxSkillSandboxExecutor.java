@@ -160,6 +160,11 @@ public final class OpenSandboxSkillSandboxExecutor implements SkillSandboxExecut
      * to verify network reachability and {@code OPEN-SANDBOX-API-KEY} validity without booting containers.
      */
     public ControlPlaneProbe probeControlPlane(boolean activeCheck) {
+        // Retry only the read-only preflight, never a provisioning or execution request.
+        return probeControlPlaneOnce(activeCheck, true);
+    }
+
+    private ControlPlaneProbe probeControlPlaneOnce(boolean activeCheck, boolean retry) {
         if (!available()) {
             return new ControlPlaneProbe(false, "OpenSandbox 服务地址未配置");
         }
@@ -190,13 +195,22 @@ public final class OpenSandboxSkillSandboxExecutor implements SkillSandboxExecut
             if (code == 401 || code == 403) {
                 return new ControlPlaneProbe(false, "OpenSandbox API Key 鉴权失败（HTTP " + code + "）");
             }
+            if (retry && (code == 502 || code == 503 || code == 504)) {
+                return probeControlPlaneOnce(activeCheck, false);
+            }
             return new ControlPlaneProbe(false, "OpenSandbox 控制面返回异常状态（HTTP " + code + "）");
         } catch (HttpTimeoutException timeout) {
+            if (retry) return probeControlPlaneOnce(activeCheck, false);
             return new ControlPlaneProbe(false, "OpenSandbox 控制面连接超时");
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return new ControlPlaneProbe(false, "OpenSandbox 控制面探测被中断");
         } catch (Exception ex) {
+            if (retry && ex instanceof IOException && !(ex instanceof javax.net.ssl.SSLException)
+                    && !(ex instanceof com.fasterxml.jackson.core.JsonProcessingException)
+                    && !Thread.currentThread().isInterrupted()) {
+                return probeControlPlaneOnce(activeCheck, false);
+            }
             return new ControlPlaneProbe(false, "OpenSandbox 控制面不可达或尚未启动");
         }
     }

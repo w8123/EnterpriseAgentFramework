@@ -8,7 +8,6 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -97,7 +96,7 @@ class PlatformAuthorizationServiceTest {
         when(permissionMapper.selectBatchIds(any())).thenReturn(List.of(permission));
 
         PlatformAuthenticatedSession authenticated = service.authenticatedSession(user(7L), session("pls_7", 7L));
-        assertDoesNotThrow(() -> service.requirePermission(authenticated, "platform:admin"));
+        assertThrows(ResponseStatusException.class, () -> service.requirePermission(authenticated, "platform:admin"));
         ResponseStatusException error = assertThrows(
                 ResponseStatusException.class,
                 () -> service.requireGlobalPermission(authenticated, "platform:admin"));

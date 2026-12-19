@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Attests Agent bindings and sandbox privileges before draft saves, copies, publication and project migration. */
+@org.springframework.stereotype.Component
 final class RuntimeAgentBindingGuard {
 
     private static final String SCRIPT_APPROVE_PERMISSION = "skill:script:approve";
@@ -51,6 +52,7 @@ final class RuntimeAgentBindingGuard {
         this.agentSkillBindingSnapshotAssembler = agentSkillBindingSnapshotAssembler;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
     void setA2aRemoteBindingSnapshotAssembler(A2aRemoteBindingSnapshotAssembler assembler) {
         this.a2aRemoteBindingSnapshotAssembler = assembler;
     }
@@ -179,21 +181,14 @@ final class RuntimeAgentBindingGuard {
                 && a2aRemoteBindingSnapshotAssembler == null) {
             return;
         }
-        ResponseEntity<Object> response = runtimeProxyClient.listAgentConfigVersions(agentId);
+        var response = runtimeProxyClient.agentVersion(agentId, configVersionId);
         if (response == null || !response.getStatusCode().is2xxSuccessful()
-                || !(response.getBody() instanceof Collection<?> versions)) {
-            throw new ResponseStatusException(
-                    HttpStatus.SERVICE_UNAVAILABLE,
+                || !(response.getBody() instanceof Map<?, ?> value)
+                || !sameId(value.get("id"), configVersionId) || !agentId.equals(value.get("agentId"))) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "Agent config could not be revalidated before publishing");
         }
-        Map<String, Object> target = versions.stream()
-                .filter(Map.class::isInstance)
-                .map(Map.class::cast)
-                .filter(candidate -> sameId(candidate.get("id"), configVersionId))
-                .findFirst()
-                .map(this::stringKeyMap)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND, "Agent config version not found: " + configVersionId));
+        var target = stringKeyMap(value);
         attestSandbox(request, target);
         if (agentSkillBindingSnapshotAssembler != null && target.containsKey("skills")) {
             Object rawSkills = target.get("skills");

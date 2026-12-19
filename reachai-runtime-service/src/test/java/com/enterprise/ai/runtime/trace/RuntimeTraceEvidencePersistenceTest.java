@@ -247,7 +247,7 @@ class RuntimeTraceEvidencePersistenceTest {
 
     private RuntimeAgentView agent() {
         return new RuntimeAgentView("agent-1", 7L, "项目一", "test-agent", "测试 Agent", "description",
-                "PROJECT", null, true, 41L, 41L, 2, "ACTIVE", "AGENTSCOPE", 0, null, null);
+                "PROJECT", null, true, 41L, 41L, 2, "ACTIVE", "AGENTSCOPE", 0, null, null, null, null, null, null, null);
     }
 
     private RuntimeAgentConfigSnapshot config() {

@@ -131,7 +131,11 @@ public class ChunkStep implements PipelineStep {
     private static void appendElementChunks(ChunkStrategy strategy, PipelineContext context,
                                             List<String> chunks, List<DocumentChunkSource> sources,
                                             ParsedDocumentElement element) {
-        List<String> elementChunks = strategy.split(element.getText(), context.getChunkSize(), context.getChunkOverlap());
+        // Preserve significant table whitespace and the original parser locator.
+        String text = element.getType() != null && NON_MERGEABLE_TYPES.contains(element.getType())
+                ? element.getText() : TextCleanStep.clean(element.getText());
+        if (text.isBlank()) return;
+        List<String> elementChunks = strategy.split(text, context.getChunkSize(), context.getChunkOverlap());
         for (String elementChunk : elementChunks) {
             if (elementChunk == null || elementChunk.isBlank()) {
                 continue;

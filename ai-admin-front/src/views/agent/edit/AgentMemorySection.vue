@@ -21,12 +21,6 @@
         <el-select v-model="memoryPolicy.personalMemoryWrite" aria-label="写入个人记忆" class="memory-policy-form__select">
           <el-option label="关闭" value="OFF" />
           <el-option label="仅用户明确要求（如“记住……”）" value="EXPLICIT" />
-          <!-- 旧版本的「明确要求 + 自动候选」：候选已取消，效果等同于仅明确要求。 -->
-          <el-option
-            v-if="memoryPolicy.personalMemoryWrite === 'EXPLICIT_AND_CANDIDATE'"
-            label="仅用户明确要求（旧设置）"
-            value="EXPLICIT_AND_CANDIDATE"
-          />
         </el-select>
       </AgentSetting>
     </div>

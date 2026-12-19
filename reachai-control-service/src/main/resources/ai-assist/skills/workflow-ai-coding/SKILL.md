@@ -14,14 +14,14 @@ Treat the ReachAI platform repository and live API responses as the source of tr
 Core mental model:
 
 - `GraphSpec` is runtime semantics; `canvas_json` is layout only.
-- Create projects and lays out canvas from GraphSpec; patch defaults `layout.autoLayout=true`. The `layered` policy uses LR flow, 88px inter-layer boundary gaps, 56px same-layer gaps, and cycle-safe component packing. Before reporting back, confirm `canvas_json.nodes[].position` is non-overlapping and aligned; do not patch GraphSpec only and skip canvas synchronization.
+- Inspect the returned canvas after creation or patching. Check that the layout corresponds to the saved graph and that nodes do not overlap. Keep positioning details out of GraphSpec.
 - `START` and `END` are Studio-only virtual canvas nodes. They never appear in GraphSpec nodes or edges.
 - Every workflow must set `graphSpec.entryNodeId` to a real node id and list every terminal node in `graphSpec.exitNodeIds`.
 - Workflow AI Coding updates the **Working Copy** until an explicit publish request is made.
 - Workflow AI Coding may publish a validated Working Copy through `POST /api/workflows/{workflowId}/ai-coding/publish`; publish still runs release validation and creates an ACTIVE `runtime_workflow_version`.
 - Always read `GET .../context` before patching or publishing. Use the latest `workflow.updatedAt` as `baseRevision` when saving and publishing.
 - First-class resource bindings may be replaced only while the Workflow is `DRAFT`, through `PUT .../resource-bindings` with the latest `baseRevision`. They are immutable after the first publish.
-- Node openness can be variant-specific. Read `nodeTypes[].enabledVariants`; for `INTERACTION`, only `PRESENT_OUTPUT` is currently open. Do not infer that `COLLECT_INPUT`, `USER_CHOICE`, `CONFIRM_ACTION` or other pause/resume variants are available merely because the `INTERACTION` type appears in the catalog.
+- Check the node capability catalog and the target execution channel before using an interaction. Project REST context lists node metadata and may omit capability flags. Use the checks in `references/graphspec.md` and validate the exact graph before saving.
 - Default patch behavior is `dryRun=true`. Only set `dryRun=false` after validation passes.
 
 Authentication: Workflow AI Coding endpoints use **aiCodingKey only** (no platform Bearer). Obtain the project-level key from ReachAI **项目详情 → AI Coding 接入秘钥**. Send it on every request as header `X-ReachAI-AiCoding-Key`; do not put the key in generated URLs, scripts, logs, or browser runtime code. Missing key returns `401`; invalid or disabled key returns `403`. API base URL depends on deployment; use the base URL in the current project or task handoff context.

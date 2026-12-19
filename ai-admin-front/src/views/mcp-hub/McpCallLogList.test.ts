@@ -156,13 +156,13 @@ describe('MCP 调用流水', () => {
   })
 
   it('从员工连接跳来时只看该连接的调用，可一键看全部', async () => {
-    mocks.routeQuery = { connectionId: '5' }
+    mocks.routeQuery = { connectionId: '5', days: '30' }
     mocks.listMcpCallLogs.mockResolvedValue({ data: { items: [], total: 0, limit: 50, offset: 0 } })
 
     const wrapper = mountCallLogs()
     await flushPromises()
 
-    expect(mocks.listMcpCallLogs).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: 5 }))
+    expect(mocks.listMcpCallLogs).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: 5, days: 30 }))
     expect(wrapper.text()).toContain('只看员工连接 #5 的调用')
   })
 

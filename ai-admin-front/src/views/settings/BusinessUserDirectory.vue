@@ -5,7 +5,7 @@
       presentation="plain"
       action-presentation="inline"
       domain="platform"
-      title="业务用户目录"
+      title="业务身份关联"
       description="查看业务用户、外部身份映射与角色绑定。"
     >
       <template v-if="loaded" #tags>
@@ -39,13 +39,6 @@
             aria-label="搜索业务用户"
             :prefix-icon="Search"
           />
-          <LiquidGlassInput
-            v-model="filters.tenantId"
-            class="business-user-filter__tenant"
-            clearable
-            placeholder="租户，如 default"
-            aria-label="租户"
-          />
           <LiquidGlassSelect v-model="filters.status" class="business-user-filter__status" clearable placeholder="状态" dropdown-title="用户状态" aria-label="用户状态">
             <el-option
               v-for="item in BUSINESS_USER_STATUS_SELECT_OPTIONS"
@@ -78,7 +71,6 @@
           <span v-else class="muted">未绑定</span>
         </template>
       </el-table-column>
-      <el-table-column prop="tenantId" label="租户" width="110" />
       <el-table-column prop="status" label="状态" width="110">
         <template #default="{ row }">
           <CommonStatusTag :status="row.status" />
@@ -157,7 +149,7 @@
       <template v-if="selectedUser">
         <div class="drawer-user">
           <strong>{{ selectedUser.displayName || selectedUser.globalUserId }}</strong>
-          <span>{{ selectedUser.tenantId }} / {{ selectedUser.globalUserId }}</span>
+          <span>{{ selectedUser.globalUserId }}</span>
         </div>
 
         <el-table :data="identities" v-loading="identityLoading" size="small" stripe>
@@ -282,7 +274,6 @@ const canManageBusinessUsers = computed(() => hasPlatformPermission(
 
 const filters = reactive({
   keyword: '',
-  tenantId: 'default',
   status: '',
 })
 const pagination = reactive({ current: 1, size: 20, total: 0 })
@@ -305,7 +296,6 @@ async function reload() {
       current: pagination.current,
       size: pagination.size,
       keyword: filters.keyword || undefined,
-      tenantId: filters.tenantId || undefined,
       status: filters.status || undefined,
     })
     users.value = data?.records ?? []
@@ -322,7 +312,7 @@ function search() {
 }
 
 function resetFilters() {
-  Object.assign(filters, { keyword: '', tenantId: 'default', status: '' })
+  Object.assign(filters, { keyword: '', status: '' })
   search()
 }
 
@@ -436,8 +426,6 @@ onMounted(reload)
 </script>
 
 <style scoped lang="scss">
-// 租户和状态是短值，筛选条里收窄，把宽度留给关键词。
-.business-user-list :deep(.filter-bar__fields > .liquid-glass-control.business-user-filter__tenant),
 .business-user-list :deep(.filter-bar__fields > .liquid-glass-control.business-user-filter__status) {
   flex: 1 1 150px;
   max-width: 190px;

@@ -3,7 +3,7 @@
 #
 #   reachai status                 各服务是否正常
 #   reachai doctor                 体检：Docker、端口、磁盘、内存、各服务、数据库，给出怎么修
-#   reachai logs [服务] [-f]        看日志；服务：model knowledge capability runtime control web sandbox mysql milvus redis
+#   reachai logs [服务] [-f]        看日志；服务：model knowledge capability runtime document control web sandbox mysql milvus redis
 #   reachai restart [服务]          重启全部或某个服务（改了 reachai.env 后用它生效）
 #   reachai stop / start           停止 / 启动
 #   reachai backup                 备份数据库、密钥和配置到 backups/
@@ -47,9 +47,9 @@ compose() { (cd "$DIR" && docker compose --env-file reachai.env "$@"); }
 service_name() {
   case "${1:-}" in
     "") echo "" ;;
-    model|knowledge|capability|runtime|control|web|sandbox) echo "reachai-$1" ;;
+    model|knowledge|capability|runtime|document|control|web|sandbox) echo "reachai-$1" ;;
     mysql|milvus|redis|reachai-*) echo "$1" ;;
-    *) fail "不认识的服务：$1（可选：model knowledge capability runtime control web sandbox mysql milvus redis）" ;;
+    *) fail "不认识的服务：$1（可选：model knowledge capability runtime document control web sandbox mysql milvus redis）" ;;
   esac
 }
 
@@ -78,10 +78,11 @@ cmd_doctor() {
   say ""
   say "服务"
   local service state health
-  for service in mysql "${SERVICES[@]/#/reachai-}" reachai-web milvus reachai-sandbox; do
+  for service in mysql "${SERVICES[@]/#/reachai-}" reachai-document reachai-web milvus reachai-sandbox; do
     if [ "$service" = mysql ] && ! uses_bundled_mysql; then continue; fi
     if [ "$service" = milvus ] && ! case ",$(get_env COMPOSE_PROFILES)," in *,milvus,*) true ;; *) false ;; esac; then continue; fi
     if [ "$service" = reachai-sandbox ] && ! case ",$(get_env COMPOSE_PROFILES)," in *,sandbox,*) true ;; *) false ;; esac; then continue; fi
+    if [ "$service" = reachai-document ] && ! case ",$(get_env COMPOSE_PROFILES)," in *,document,*) true ;; *) false ;; esac; then continue; fi
     state="$(compose ps -a --format '{{.State}} {{.Health}}' "$service" 2>/dev/null | head -n1)"
     health="${state#* }"; state="${state%% *}"
     if [ -z "$state" ]; then bad "$service 没有创建：运行 reachai start"
@@ -166,7 +167,11 @@ cmd_restore() {
   fi
   work="$(mktemp -d)"
   tar -xzf "$archive" -C "$work"
-  compose stop "${SERVICES[@]/#/reachai-}" reachai-web
+  if case ",$(get_env COMPOSE_PROFILES)," in *,document,*) true ;; *) false ;; esac; then
+    compose stop "${SERVICES[@]/#/reachai-}" reachai-document reachai-web
+  else
+    compose stop "${SERVICES[@]/#/reachai-}" reachai-web
+  fi
   [ -f "$work/secrets.properties" ] && mkdir -p "$DIR/data" && cp "$work/secrets.properties" "$DIR/data/secrets.properties"
   [ -d "$work/data" ] && cp -R "$work/data/." "$DIR/data/"
   if [ -f "$work/reach_ai.sql" ] && uses_bundled_mysql; then
@@ -277,8 +282,8 @@ remove_images() {
 stop_and_remove_containers() {
   local project; project="$(project_name)"
   if [ -f "$ENV_FILE" ] && [ -f "$DIR/docker-compose.yml" ]; then
-    # 打开所有可选组件，确保 Milvus / Redis / Sandbox 也一起停掉
-    (cd "$DIR" && COMPOSE_PROFILES=mysql,milvus,redis,sandbox docker compose --env-file reachai.env down --remove-orphans --volumes --timeout 30) >/dev/null 2>&1 || true
+    # 打开所有可选组件，确保 Milvus / Redis / Sandbox / Document 也一起停掉
+    (cd "$DIR" && COMPOSE_PROFILES=mysql,milvus,redis,sandbox,document docker compose --env-file reachai.env down --remove-orphans --volumes --timeout 30) >/dev/null 2>&1 || true
   fi
   # 兜底：按项目标签清理，配置文件丢了或 compose 失败时也能删干净
   local ids

@@ -14,7 +14,7 @@ Before patching, read:
 
 Use these fields:
 
-- `nodeTypes`: supported node types
+- `nodeTypes` identifies node types, canvas mappings, families and retry defaults.
 - `availableModels`: pick `modelInstanceId` for LLM nodes and workflow default model
 - `availableTools`: pick `toolName` / `qualifiedName` for TOOL nodes
 - `validation`: current draft errors
@@ -24,24 +24,13 @@ Never invent model ids or tool names when context lists are available.
 
 ## Node Types
 
-Read the schema catalog from context `nodeTypes` (`AgentGraphNodeType.catalog()`), then treat `runtimeExecutable`, `publishable`, `studioEnabled`, `aiAuthoringEnabled` and `enabledVariants` as the product-capability authority. A type can be visible while only one variant is open.
+Use the catalog available to the current task. A node name alone cannot establish whether the caller can author, publish or run it.
 
-Current Runtime-executable node families:
+- A project REST context uses `AgentGraphNodeType.catalog()` for `nodeTypes`. These descriptors do not include authorization or variant flags. Keep the project credential in its own API scope. Check the proposed changes through validation and a dry-run patch.
+- A page workbench task may supply `workflowAuthoring.nodeTypes`. A separately authorized platform MCP session can discover the capability catalog via `reachai_workflow_node_types`. Do not switch identities to obtain missing access.
+- When a capability descriptor is available, check `aiAuthoringEnabled`, `runtimeExecutable` and `publishable` for the intended operation. Check `studioEnabled` for Studio editing. Respect `enabledVariants` and the target channel's restrictions. If support is unclear, report the missing evidence before saving or publishing.
 
-- Entry/input: `USER_INPUT`
-- LLM/reasoning: `LLM`
-- Branching: `IF_ELSE`, `INTENT_CLASSIFIER`
-- Structured extraction: `PARAMETER_EXTRACT`
-- Output: `ANSWER`
-- Integrations: `TOOL`
-- Page automation: `PAGE_ACTION` (PAGE_ASSISTANT only)
-- Structured display: `INTERACTION`, currently restricted to `enabledVariants=["PRESENT_OUTPUT"]`
-- Knowledge: `KNOWLEDGE_RETRIEVAL`, `KNOWLEDGE_WRITE` (write)
-- Computation: `CODE`, `LIST_OPERATOR`, `VARIABLE_AGGREGATOR`
-- Control flow: `LOOP`, `PARALLEL`, `SUB_WORKFLOW`
-- Confirmation: `HUMAN_APPROVAL` (the person running the workflow confirms; routes `route:approved` / `route:rejected`)
-
-Do not rely on a hard-coded list of open node types. Use the live context flags and never use a variant absent from `enabledVariants`. In particular, blocking interaction variants remain closed even though `INTERACTION/PRESENT_OUTPUT` is executable and publishable.
+`INTERACTION/PRESENT_OUTPUT` displays a result. A workflow waiting for input, a choice, confirmation or an edited value needs a supported blocking variant and a caller that can resume it. The variants are `COLLECT_INPUT`, `USER_CHOICE`, `CONFIRM_ACTION` and `REVIEW_EDIT`. Use only variants supported by the deployment. Avoid blocking interactions for automation, MCP execution, external Workflow API calls and evaluations. Keep structured page results on the display path described in `page-assistant.md`.
 
 ## Graph Boundaries
 
@@ -289,7 +278,7 @@ Rules:
 - List/page results use `list_card`; single objects use `output_card`, `card` or `detail`.
 - Prefer `dataExpression=nodeOutput.<producerNodeId>` over `lastOutput`; the explicit source is required by business-page AI Coding acceptance.
 - Use `card_only` to avoid duplicate Markdown plus card, or `text_and_card` when a short explanation is useful.
-- Do not author `COLLECT_INPUT`, `USER_CHOICE`, `CONFIRM_ACTION`, `REVIEW_EDIT` or other pause/resume variants until the live node catalog explicitly lists them in `enabledVariants`.
+- For a display card use `PRESENT_OUTPUT` with non-blocking behavior. Keep any separate request for user input on a supported interaction path and verify its resume behavior.
 - A successful debug node is not browser proof. Final acceptance must capture `ui.requested`, the visible card DOM, and the actual business result.
 
 Preferred expression form:

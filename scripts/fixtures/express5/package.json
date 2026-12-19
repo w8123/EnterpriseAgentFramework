@@ -1,0 +1,12 @@
+{
+  "name": "reachai-express5-consumer",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@reachai/node-sdk": "file:./sdk.tgz",
+    "@types/express": "5",
+    "@types/node": "20",
+    "express": "5",
+    "typescript": "5.7.3"
+  }
+}

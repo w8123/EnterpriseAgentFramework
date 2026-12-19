@@ -9,11 +9,13 @@ import java.time.LocalDateTime;
 @Value
 @Builder(toBuilder = true)
 public class RuntimeAgentConfigSnapshot {
+    /** Trace and evaluation engine identity, independent of editable configuration. */
+    public static final String ENGINE = "AGENTSCOPE";
+
     Long id;
     String agentId;
     Integer versionNo;
     String status;
-    String runtimeType;
     String systemPrompt;
     String modelInstanceId;
     Integer maxPlanSteps;
@@ -42,7 +44,6 @@ public class RuntimeAgentConfigSnapshot {
                 .agentId(entity.getAgentId())
                 .versionNo(entity.getVersionNo())
                 .status(entity.getStatus())
-                .runtimeType(entity.getRuntimeType())
                 .systemPrompt(entity.getSystemPrompt())
                 .modelInstanceId(entity.getModelInstanceId())
                 .maxPlanSteps(entity.getMaxPlanSteps())

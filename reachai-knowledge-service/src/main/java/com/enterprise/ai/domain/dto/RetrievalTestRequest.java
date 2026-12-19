@@ -55,6 +55,9 @@ public class RetrievalTestRequest {
     /** Optional Parent-Document / neighbor section window expansion (0..3 adjacent chunks). */
     private Integer contextWindowChunks;
 
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private com.enterprise.ai.common.knowledge.WorkflowKnowledgeScope workflowScope;
+
     /** Optional pinned knowledge base row IDs enforced by server-side project bindings. */
     @JsonIgnore
     private Set<Long> allowedKnowledgeBaseIds;

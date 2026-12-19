@@ -75,6 +75,9 @@ public class RuntimeAgentExecutionInternalController {
                     "metadata", Map.of("code", "RUNTIME_AGENT_BODY_REQUIRED")));
         }
         Map<String, Object> rawBody = new LinkedHashMap<>(request.body());
+        if (!rawBody.containsKey("workspace") && request.workspace() != null) {
+            rawBody.put("workspace", request.workspace());
+        }
         // Extract only after HMAC/nonce/identity verification above succeeded.
         TrustedControlTiming controlTiming = TrustedControlTiming.extractAndRemoveFromBody(rawBody);
         Long debugConfigVersionId = extractDebugConfigVersionId(rawBody, identity);
@@ -90,6 +93,17 @@ public class RuntimeAgentExecutionInternalController {
                 request.personalMemory(),
                 debugConfigVersionId);
         return responseForAgentResult(result);
+    }
+
+    @PostMapping("/internal/runtime/documents/execute")
+    public ResponseEntity<Map<String, Object>> executeDocument(HttpServletRequest httpRequest,
+                                                               @RequestBody TrustedAgentExecuteRequest request) {
+        WorkflowExecutionIdentity identity = requireVerifiedIdentity(httpRequest, request);
+        if (identity == null || identity.source() != WorkflowExecutionIdentity.Source.AGENT
+                || !StringUtils.hasText(identity.userId())) {
+            return ResponseEntity.status(401).body(Map.of("success", false, "answer", "文档会话无效"));
+        }
+        return responseForAgentResult(agentExecutionService.executeDocument(request.body(), identity));
     }
 
     @DeleteMapping("/internal/runtime/agents/sessions/{sessionId}")
@@ -142,6 +156,9 @@ public class RuntimeAgentExecutionInternalController {
         Map<String, Object> rawBody = new LinkedHashMap<>(request == null || request.body() == null
                 ? Map.of()
                 : request.body());
+        if (!rawBody.containsKey("workspace") && request != null && request.workspace() != null) {
+            rawBody.put("workspace", request.workspace());
+        }
         // Extract only after HMAC/nonce/identity verification above succeeded.
         TrustedControlTiming controlTiming = TrustedControlTiming.extractAndRemoveFromBody(rawBody);
         Long debugConfigVersionId = extractDebugConfigVersionId(rawBody, identity);
@@ -369,12 +386,14 @@ public class RuntimeAgentExecutionInternalController {
         safe.remove("__personalMemory");
         // Timing is extracted separately after auth; never leave forgeable keys on the body.
         safe.remove("controlTiming");
+        safe.remove("workspaceResult");
         safe.keySet().removeIf(key -> key != null && key.startsWith("control."));
         if (safe.get("metadata") instanceof Map<?, ?> rawMeta) {
             Map<String, Object> metadata = new LinkedHashMap<>();
             rawMeta.forEach((k, v) -> {
                 String key = k == null ? null : String.valueOf(k);
-                if (key != null && !key.startsWith("control.") && !"controlTiming".equals(key)) {
+                if (key != null && !key.startsWith("control.") && !"controlTiming".equals(key)
+                        && !"workspaceResult".equals(key)) {
                     metadata.put(key, v);
                 }
             });
@@ -487,11 +506,17 @@ public class RuntimeAgentExecutionInternalController {
             Map<String, Object> body,
             TrustedIdentityPayload identity,
             TrustedPersonalMemoryContext personalMemory,
-            Map<String, Object> embedPage
+            Map<String, Object> embedPage,
+            Object workspace
     ) {
         public TrustedAgentExecuteRequest(Map<String, Object> body, TrustedIdentityPayload identity,
                                           TrustedPersonalMemoryContext personalMemory) {
-            this(body, identity, personalMemory, null);
+            this(body, identity, personalMemory, null, null);
+        }
+        public TrustedAgentExecuteRequest(Map<String, Object> body, TrustedIdentityPayload identity,
+                                          TrustedPersonalMemoryContext personalMemory,
+                                          Map<String, Object> embedPage) {
+            this(body, identity, personalMemory, embedPage, null);
         }
         public TrustedAgentExecuteRequest {
             personalMemory = personalMemory == null ? TrustedPersonalMemoryContext.empty() : personalMemory;

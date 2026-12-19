@@ -23,7 +23,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -49,6 +48,7 @@ public class PlatformIdentityController {
     private final PlatformSessionTokenCodec sessionTokenCodec;
     private final PlatformSessionCookieService sessionCookieService;
     private final PasswordEncoder platformPasswordEncoder;
+    private final PlatformAccountRoleController accounts;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ImIdentityBindingService imIdentityBindingService;
@@ -215,31 +215,10 @@ public class PlatformIdentityController {
             HttpServletRequest request,
             @PathVariable Long userId,
             @RequestBody List<PlatformUserRoleGrantCommand> commands) {
-        PlatformAuthenticatedSession actor = requirePlatformAdmin(request);
-        PlatformUserEntity targetUser = userMapper.selectById(userId);
-        if (targetUser == null || !"ACTIVE".equalsIgnoreCase(targetUser.getStatus())) {
-            throw badRequest("target user must exist and be ACTIVE");
-        }
-        List<NormalizedRoleGrantCommand> normalizedCommands = normalizeRoleGrantCommands(commands);
-        ensureGlobalAdministratorInvariant(targetUser, normalizedCommands);
-        userRoleMapper.delete(new LambdaQueryWrapper<PlatformUserRoleEntity>()
-                .eq(PlatformUserRoleEntity::getUserId, userId));
-        for (NormalizedRoleGrantCommand command : normalizedCommands) {
-            PlatformUserRoleEntity entity = new PlatformUserRoleEntity();
-            entity.setUserId(userId);
-            entity.setRoleId(command.roleId());
-            entity.setScopeType(command.scopeType());
-            entity.setScopeValue(command.scopeValue());
-            entity.setCreatedAt(LocalDateTime.now());
-            userRoleMapper.insert(entity);
-        }
-        authAuditService.record(
-                actor,
-                "PLATFORM_USER_ROLE_GRANTS_REPLACED",
-                "PLATFORM_USER",
-                String.valueOf(userId),
-                Map.of("grantCount", normalizedCommands.size()));
-        return ResponseEntity.ok(roleGrantViews(userId));
+        requirePlatformAdmin(request);
+        if (commands == null || commands.stream().anyMatch(java.util.Objects::isNull)) throw badRequest("invalid grant list");
+        return accounts.saveUserGrants(request, userId, commands.stream()
+                .map(c -> new PlatformAccountRoleController.RoleGrantCommand(c.roleId(), c.scopeType(), c.scopeValue())).toList());
     }
 
     private IssuedPlatformSession createSession(PlatformUserEntity user) {
@@ -299,104 +278,6 @@ public class PlatformIdentityController {
 
     private PlatformAuthenticatedSession requireAuthenticatedSession(HttpServletRequest request) {
         return requestAuthorization.requireAuthenticated(request);
-    }
-
-    private List<NormalizedRoleGrantCommand> normalizeRoleGrantCommands(
-            List<PlatformUserRoleGrantCommand> commands) {
-        List<PlatformUserRoleGrantCommand> requested = commands == null ? List.of() : commands;
-        if (requested.isEmpty()) {
-            return List.of();
-        }
-        if (requested.stream().anyMatch(command -> command == null || command.roleId() == null)) {
-            throw badRequest("each role grant must have a roleId");
-        }
-        Set<Long> roleIds = requested.stream()
-                .map(PlatformUserRoleGrantCommand::roleId)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        Map<Long, PlatformRoleEntity> roles = roleMapper.selectBatchIds(roleIds).stream()
-                .filter(role -> role.getId() != null)
-                .collect(Collectors.toMap(PlatformRoleEntity::getId, role -> role));
-        if (roles.size() != roleIds.size()) {
-            throw badRequest("all roleIds must exist");
-        }
-        List<NormalizedRoleGrantCommand> result = new ArrayList<>();
-        Set<String> grantKeys = new LinkedHashSet<>();
-        for (PlatformUserRoleGrantCommand command : requested) {
-            PlatformRoleEntity role = roles.get(command.roleId());
-            if (!"ACTIVE".equalsIgnoreCase(role.getStatus())) {
-                throw badRequest("role must be ACTIVE: " + role.getRoleCode());
-            }
-            String scopeType = normalizeScopeType(command.scopeType());
-            String scopeValue = normalizeScopeValue(command.scopeValue(), scopeType);
-            if ("PLATFORM_ADMIN".equalsIgnoreCase(role.getRoleCode())
-                    && (!"GLOBAL".equals(scopeType) || !"*".equals(scopeValue))) {
-                throw badRequest("PLATFORM_ADMIN must use GLOBAL/* scope");
-            }
-            String grantKey = command.roleId() + "|" + scopeType + "|" + scopeValue;
-            if (!grantKeys.add(grantKey)) {
-                throw badRequest("duplicate role grant: " + grantKey);
-            }
-            result.add(new NormalizedRoleGrantCommand(command.roleId(), scopeType, scopeValue));
-        }
-        return List.copyOf(result);
-    }
-
-    private void ensureGlobalAdministratorInvariant(
-            PlatformUserEntity targetUser,
-            List<NormalizedRoleGrantCommand> commands) {
-        PlatformRoleEntity administratorRole = roleMapper.selectOne(new LambdaQueryWrapper<PlatformRoleEntity>()
-                .eq(PlatformRoleEntity::getRoleCode, "PLATFORM_ADMIN")
-                .last("limit 1"));
-        if (administratorRole == null || administratorRole.getId() == null
-                || !"ACTIVE".equalsIgnoreCase(administratorRole.getStatus())) {
-            throw new IllegalStateException("ACTIVE PLATFORM_ADMIN role is required");
-        }
-        boolean targetRemainsAdministrator = commands.stream().anyMatch(command ->
-                administratorRole.getId().equals(command.roleId())
-                        && "GLOBAL".equals(command.scopeType())
-                        && "*".equals(command.scopeValue()));
-        if (targetRemainsAdministrator) {
-            return;
-        }
-
-        // Locks every global admin grant until this transaction commits, so two
-        // concurrent role updates cannot both remove the last administrator.
-        List<PlatformUserRoleEntity> existingAdministratorGrants =
-                userRoleMapper.selectGlobalRoleGrantsForUpdate(administratorRole.getId());
-        Set<Long> otherAdministratorIds = existingAdministratorGrants.stream()
-                .map(PlatformUserRoleEntity::getUserId)
-                .filter(id -> id != null && !id.equals(targetUser.getId()))
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        boolean anotherActiveAdministrator = !otherAdministratorIds.isEmpty()
-                && userMapper.selectBatchIds(otherAdministratorIds).stream()
-                .anyMatch(user -> "ACTIVE".equalsIgnoreCase(user.getStatus()));
-        if (!anotherActiveAdministrator) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT,
-                    "cannot remove the final ACTIVE global PLATFORM_ADMIN");
-        }
-    }
-
-    private String normalizeScopeType(String value) {
-        String scopeType = StringUtils.hasText(value) ? value.trim().toUpperCase(java.util.Locale.ROOT) : "GLOBAL";
-        if (!Set.of("GLOBAL", "PROJECT").contains(scopeType)) {
-            throw badRequest("unsupported role scopeType: " + scopeType);
-        }
-        return scopeType;
-    }
-
-    private String normalizeScopeValue(String value, String scopeType) {
-        String scopeValue = StringUtils.hasText(value) ? value.trim() : "*";
-        if ("GLOBAL".equals(scopeType)) {
-            if (!"*".equals(scopeValue)) {
-                throw badRequest("GLOBAL role scopeValue must be *");
-            }
-            return scopeValue;
-        }
-        if (!StringUtils.hasText(scopeValue) || "*".equals(scopeValue)) {
-            throw badRequest("PROJECT role scopeValue is required");
-        }
-        return scopeValue;
     }
 
     private String requireProviderCode(String value, String field) {
@@ -594,13 +475,6 @@ public class PlatformIdentityController {
     }
 
     public record PlatformUserRoleGrantCommand(
-            Long roleId,
-            String scopeType,
-            String scopeValue
-    ) {
-    }
-
-    private record NormalizedRoleGrantCommand(
             Long roleId,
             String scopeType,
             String scopeValue

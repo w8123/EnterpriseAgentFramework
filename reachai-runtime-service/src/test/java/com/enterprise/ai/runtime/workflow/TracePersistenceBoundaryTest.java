@@ -227,12 +227,11 @@ class TracePersistenceBoundaryTest {
         RuntimeAgentConfigSnapshot config = RuntimeAgentConfigSnapshot.builder()
                 .id(1L)
                 .versionNo(1)
-                .runtimeType("AGENTSCOPE")
                 .build();
         var agent = new AgentTarget("agent", "agent", "Agent", 1L, "demo");
 
         lifecycle.beginAgent("agent-trace", "span", java.time.LocalDateTime.now(), agent,
-                new RuntimeRunSnapshots.AgentConfiguration(config.getId(), config.getVersionNo(), config.getRuntimeType(), 0, List.of()),
+                new RuntimeRunSnapshots.AgentConfiguration(config.getId(), config.getVersionNo(), RuntimeAgentConfigSnapshot.ENGINE, 0, List.of()),
                 Map.of("message", metadataSecret, "userId", metadataSecret));
         lifecycle.finishAgent("agent-trace", false, "FAILED", answer,
                 Map.of("uiRequest", Map.of("defaults", metadataSecret), "planCount", 1), null);

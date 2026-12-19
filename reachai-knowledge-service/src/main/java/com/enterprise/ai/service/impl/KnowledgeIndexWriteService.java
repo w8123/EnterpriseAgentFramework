@@ -2,6 +2,9 @@ package com.enterprise.ai.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.enterprise.ai.domain.dto.KnowledgeImportRequest;
+import com.enterprise.ai.domain.dto.ChunkVO;
+import com.enterprise.ai.domain.dto.ChunkUpdateRequest;
+import com.enterprise.ai.domain.entity.Chunk;
 import com.enterprise.ai.domain.entity.FileInfo;
 import com.enterprise.ai.domain.entity.KnowledgeBase;
 import com.enterprise.ai.embedding.EmbeddingService;
@@ -124,20 +127,44 @@ public class KnowledgeIndexWriteService {
             boolean idempotentReplay) {
     }
 
-    public void reembedChunk(Long chunkId) {
-        suspended.executeWithoutResult(status -> {
-            var chunk=chunks.selectById(chunkId);
-            if (chunk==null) throw new IllegalArgumentException("知识片段不存在");
-            var file=files.selectOne(new LambdaQueryWrapper<FileInfo>().eq(FileInfo::getFileId,chunk.getFileId()));
-            if (file==null || !Objects.equals(file.getKnowledgeBaseId(),chunk.getKnowledgeBaseId())) {
-                throw new PipelineException("INDEX_EXECUTION",chunk.getFileId(),"原文件已不存在或归属已变化");
+    public ChunkVO editChunk(Long chunkId, ChunkUpdateRequest request, KnowledgeChunkEditingService metadataEditor) {
+        return suspended.execute(status -> {
+            var chunk = requireChunk(chunkId);
+            KnowledgeChunkEditingService.requireSnapshot(chunk, request);
+            if (Objects.equals(request.getContent(), chunk.getContent())) {
+                return metadataEditor.updateChunk(chunkId, request);
             }
-            var kb=bases.requireById(chunk.getKnowledgeBaseId());
-            var context=context(kb,chunk.getFileId(),file.getFileName(),List.of(chunk.getContent()),"REEMBED");
-            context.setIndexTarget(DocumentIndexTargetSnapshot.from(file,chunk));
-            context.setVectors(List.of(embedding.embed(requireEmbeddingModelInstanceId(kb),chunk.getContent())));
-            writeAndPublish(context,()->executions.publishReplacement(context));
+            return replaceVector(chunk, request);
         });
+    }
+
+    public void reembedChunk(Long chunkId) {
+        suspended.executeWithoutResult(status -> replaceVector(requireChunk(chunkId), null));
+    }
+
+    private Chunk requireChunk(Long chunkId) {
+        var chunk = chunks.selectById(chunkId);
+        if (chunk == null) throw new IllegalArgumentException("知识片段不存在");
+        return chunk;
+    }
+
+    private ChunkVO replaceVector(Chunk chunk, ChunkUpdateRequest edit) {
+        var file = files.selectOne(new LambdaQueryWrapper<FileInfo>().eq(FileInfo::getFileId, chunk.getFileId()));
+        if (file == null || !Objects.equals(file.getKnowledgeBaseId(), chunk.getKnowledgeBaseId())) {
+            throw new PipelineException("INDEX_EXECUTION", chunk.getFileId(), "原文件已不存在或归属已变化");
+        }
+        var kb = bases.requireById(chunk.getKnowledgeBaseId());
+        var target = DocumentIndexTargetSnapshot.from(file, chunk);
+        if (edit != null) target = target.editing(chunk, edit.getContent(), edit.getTitle(), edit.getEnabled());
+        var context = context(kb, chunk.getFileId(), file.getFileName(), List.of(target.indexedContent()), "REEMBED");
+        context.setIndexTarget(target);
+        context.setVectors(List.of(embedding.embed(requireEmbeddingModelInstanceId(kb), target.indexedContent())));
+        var result = new java.util.concurrent.atomic.AtomicReference<ChunkVO>();
+        writeAndPublish(context, () -> {
+            executions.publishReplacement(context);
+            if (edit != null) result.set(KnowledgeChunkProjection.toChunkVO(chunks.lockById(chunk.getId())));
+        });
+        return result.get();
     }
 
     private void writeAndPublish(PipelineContext context,Runnable publish) {

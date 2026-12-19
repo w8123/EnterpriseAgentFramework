@@ -32,6 +32,8 @@ export interface ScanProject {
   authApiKeyValue?: string | null
   /** 列表展示描述，由后端按项目环境、地址等统一生成 */
   description?: string | null
+  /** 项目级共享业务背景（最大 3000 UTF-16 字符），供本项目智能体理解业务上下文 */
+  projectBackground?: string | null
   /** SDK 注册项目最近心跳上报的 SDK 版本，无实例时为后端 fallback */
   sdkVersion?: string | null
   /** 列表展示 API 数量；默认等同 toolCount */
@@ -59,6 +61,8 @@ export interface ScanProjectUpsertRequest {
   specFile?: string | null
   /** OpenAPI 文档内容（JSON 或 YAML），最大 5MB */
   specContent?: string | null
+  /** 项目级共享业务背景（最大 3000 UTF-16 字符；省略保留原值，显式空白字符串清空） */
+  projectBackground?: string | null
 }
 
 /** PATCH /api/scan-projects/:id/registry-credential */

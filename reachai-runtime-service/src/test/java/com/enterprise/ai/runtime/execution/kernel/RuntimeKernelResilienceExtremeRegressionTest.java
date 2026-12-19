@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.execution.kernel;
 
+import com.enterprise.ai.runtime.memory.RuntimeSessionMemoryService;
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory;
 import com.enterprise.ai.common.capability.CapabilityInvocationRequest;
@@ -11,7 +12,6 @@ import com.enterprise.ai.runtime.agent.RuntimeAgentExecutionContextResolver;
 import com.enterprise.ai.runtime.agent.RuntimeAgentExecutionView;
 import com.enterprise.ai.runtime.agent.RuntimeAgentIdentityQuery;
 import com.enterprise.ai.runtime.agent.RuntimeAgentView;
-import com.enterprise.ai.runtime.chat.RuntimeChatMemoryStore;
 import com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient;
 import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient;
@@ -718,9 +718,9 @@ class RuntimeKernelResilienceExtremeRegressionTest {
         // Simulate TOCTOU drift: ag_toctou resolved to projectId=99 / projectCode="hr_system" at execution time
         RuntimeAgentExecutionView driftedExecView = new RuntimeAgentExecutionView(
                 "ag_toctou", 99L, "hr_system", "toctou_bot", "TOCTOU Bot",
-                null, "PROJECT", null, true, 200L, LocalDateTime.now(), LocalDateTime.now());
+                null, "PROJECT", null, true, 200L, LocalDateTime.now(), LocalDateTime.now(), "STUDIO");
         when(contextResolver.resolve("ag_toctou")).thenReturn(Optional.of(new RuntimeAgentExecutionContext(
-                driftedExecView, agentConfig(200L, "ag_toctou", "m-toctou", "{}"), List.of(), List.of(), null)));
+                driftedExecView, agentConfig(200L, "ag_toctou", "m-toctou", "{}"), List.of(), List.of(), List.of(), List.of(), null)));
 
         List<String> capturedToolErrors = Collections.synchronizedList(new ArrayList<>());
         AtomicInteger guardTurn = new AtomicInteger(0);
@@ -865,10 +865,10 @@ class RuntimeKernelResilienceExtremeRegressionTest {
                         mock(RuntimeWorkflowVersionMapper.class)),
                 mock(RuntimeGraphSpecExecutor.class),
                 mock(RuntimeWorkflowInteractionSessionService.class),
-                new RuntimeChatMemoryStore(20),
+                RuntimeSessionMemoryService.transientOnly(),
                 policy,
                 traceService,
-                mapper);
+                mapper, null, null);
         adapter.setBusinessMethodRiskGuard(mock(SupervisorBusinessMethodRiskGuard.class));
         return adapter;
     }
@@ -883,7 +883,7 @@ class RuntimeKernelResilienceExtremeRegressionTest {
                 id, projectId, projectCode, slug, name, name + " specialist",
                 "PROJECT", null, enabled,
                 1L, 1L, 1, "ACTIVE", "AGENTSCOPE", 0,
-                LocalDateTime.now(), LocalDateTime.now());
+                LocalDateTime.now(), LocalDateTime.now(), null, null, null, null, null);
     }
 
     private static RuntimeAgentConfigSnapshot agentConfig(Long configId,
@@ -894,7 +894,6 @@ class RuntimeKernelResilienceExtremeRegressionTest {
                 .id(configId)
                 .agentId(agentId)
                 .versionNo(1)
-                .runtimeType("AGENTSCOPE")
                 .systemPrompt("你是企业专职助手")
                 .modelInstanceId(modelInstanceId)
                 .maxPlanSteps(6)
@@ -914,8 +913,8 @@ class RuntimeKernelResilienceExtremeRegressionTest {
         RuntimeAgentExecutionView execView = new RuntimeAgentExecutionView(
                 view.id(), view.projectId(), view.projectCode(), view.keySlug(), view.name(),
                 view.description(), view.visibility(), view.allowedRolesJson(), view.enabled(),
-                cfg.getId(), LocalDateTime.now(), LocalDateTime.now());
-        return new RuntimeAgentExecutionContext(execView, cfg, List.of(), List.of(), null);
+                cfg.getId(), LocalDateTime.now(), LocalDateTime.now(), "STUDIO");
+        return new RuntimeAgentExecutionContext(execView, cfg, List.of(), List.of(), List.of(), List.of(), null);
     }
 
     private static ModelChatData textData(String content) {

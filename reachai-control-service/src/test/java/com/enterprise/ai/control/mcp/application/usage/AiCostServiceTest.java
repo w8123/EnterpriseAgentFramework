@@ -14,6 +14,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -29,7 +31,7 @@ class AiCostServiceTest {
 
     @Test
     void pricesTokensPerPersonSystemChannelAndModel() {
-        when(source.tokens(null, 30)).thenReturn(List.of(
+        when(source.tokens(eq(null), eq(30), anyLong())).thenReturn(List.of(
                 new TokenRow(DAY, "yudao-erp", "7", "7", "yudao-erp", "EMBED", "flash", 2, 1_000_000, 500_000, 1),
                 new TokenRow(DAY, null, null, null, "yudao-erp", "AUTOMATION", "flash", 1, 2_000_000, 0, 1),
                 new TokenRow(DAY, null, null, null, null, "WORKFLOW_AUTHORING", "pro", 1, 1000, 1000, 0)));
@@ -59,12 +61,12 @@ class AiCostServiceTest {
     void withoutRunPermissionNothingIsRead() {
         AiCostService.CostReport report = service.report(7, "yudao-erp", false);
         assertFalse(report.available());
-        verify(source, never()).tokens(any(), anyInt());
+        verify(source, never()).tokens(any(), anyInt(), anyLong());
     }
 
     @Test
     void missingPricesStillShowTokens() {
-        when(source.tokens("yudao-erp", 90)).thenReturn(List.of(
+        when(source.tokens(eq("yudao-erp"), eq(90), anyLong())).thenReturn(List.of(
                 new TokenRow(DAY, "yudao-erp", "1", "1", "yudao-erp", "MCP", "flash", 1, 10, 5, 1)));
         when(source.prices()).thenThrow(new IllegalStateException("down"));
 
@@ -78,7 +80,7 @@ class AiCostServiceTest {
 
     @Test
     void attributesApiEntryRunsToApiChannelAndProjectSystem() {
-        when(source.tokens("yudao-erp", 30)).thenReturn(List.of(
+        when(source.tokens(eq("yudao-erp"), eq(30), anyLong())).thenReturn(List.of(
                 new TokenRow(DAY, "yudao-erp", null, null, "yudao-erp", "API", "flash", 3, 500_000, 250_000, 2)));
         when(source.prices()).thenReturn(List.of(
                 new PriceRow("flash", "DeepSeek Flash", "deepseek-v4-flash", "ACTIVE",
@@ -93,4 +95,20 @@ class AiCostServiceTest {
         assertEquals(List.of("yudao-erp"), report.systems().stream().map(AiCostService.CostLine::key).toList());
         assertEquals("外部 API 与 SDK 调用", report.people().get(0).name());
     }
+
+    @Test
+    void neverAddsUnlikeCurrenciesAndMarksMissingOutputPrices() {
+        when(source.tokens(eq(null), eq(30), anyLong())).thenReturn(List.of(
+                new TokenRow(DAY, null, null, null, "erp", "EMBED", "a", 1, 1_000_000, 12, 1),
+                new TokenRow(DAY, null, null, null, "erp", "EMBED", "b", 1, 1_000_000, 0, 1)));
+        when(source.prices()).thenReturn(List.of(
+                new PriceRow("a", "A", "A", "ACTIVE", BigDecimal.TEN, null, "CNY"),
+                new PriceRow("b", "B", "B", "ACTIVE", BigDecimal.ONE, BigDecimal.ZERO, "USD")));
+        var report = service.report(30, null, true);
+        assertEquals("MIXED", report.currency());
+        assertNull(report.total().cost());
+        assertNull(report.channels().get(0).cost());
+        assertTrue(report.total().partialCost());
+    }
+
 }

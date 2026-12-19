@@ -1,55 +1,38 @@
 # 开发者从这里开始
 
-> 适合：要把业务系统接入 ReachAI 的开发者。读完你会知道接入要做哪几件事、按什么顺序做、每一步读哪篇。
+先选一件员工确实要办的事，把它走通。以“分析销售额”为例，先确定销售额是否扣除退款、员工能看哪些门店、结果是给本人看还是每天发给团队。这些决定会影响要开放的接口、执行身份、流程和交付方式。
 
-## 做完你会得到什么
+## 从业务目标选路径
 
-一个业务系统接入 ReachAI 后，员工可以：
-
-- 在业务系统右下角的助手里，用一句话查数据、办业务；
-- 在自己的 Codex、Claude Code 里，以本人身份操作这个系统；
-- 让 AI 改数据时，先走确认或审批，每一步都有记录。
-
-你写的代码只有两类：**声明哪些业务方法开放给 AI**，以及**告诉 ReachAI 当前登录的是谁**。其余的（注册、签名、审批、审计、MCP 协议）都由 SDK 和平台处理。
-
-## 接入路线
-
-```text
-① 接入项目          ② 声明业务方法          ③ 接身份桥
-平台建项目、拿令牌 → SDK 扫描并同步方法 → AI 以员工身份执行
-        │
-        ▼
-④ 核对业务能力 → ⑤ 编排 Workflow / 配 Agent → ⑥ 嵌入页面 / 发布 MCP 服务
-```
-
-| 步骤 | 做什么 | 读哪篇 |
+| 我想做什么 | 先做的决定 | 接着看 |
 | --- | --- | --- |
-| ① 接入项目 | 在「项目管理」建项目，拿到 72 小时有效的接入令牌 | [接入第一个业务系统](connect-project.md) |
-| ② 声明业务方法 | Java 用 Starter + `@ReachCapability`（也可[用代码定义 Agent 与 Workflow](java-definitions.md)）；其他语言用对应 SDK；没法改代码就导入接口文档或抓包 | [Java](java-starter.md) / [C#、Python、Node、Go、PHP](other-sdks.md) / [OpenAPI 导入](openapi-import.md) |
-| ③ 接身份桥 | 把平台传来的员工身份还原成业务系统的登录用户 | [业务身份桥](business-identity.md) |
-| ④ 核对业务能力 | 在「业务能力」看平台收到了什么，试调用 | [核对业务能力](capabilities.md) |
-| ⑤ 编排和配置 | 准备模型，管理提示词模板，把业务方法编成 Workflow，交给 Agent | [接入模型](model-setup.md) / [提示词库](prompts.md) / [Workflow](first-workflow.md) / [Agent](agent.md) |
-| ⑥ 交给员工用 | 业务页面嵌入助手；发布 MCP 服务给员工的 AI 工具 | [嵌入助手](embed-chat.md) / [发布 MCP 服务](publish-mcp.md) |
+| 让 ERP 支持 AI 对话和操作 | 查业务数据、填写页面草稿、正式提交分别由谁执行 | [身份桥](business-identity.md) → [嵌入助手](embed-chat.md) → [芋道实战](yudao-example.md) |
+| 让员工用自己的 Codex 办业务 | 哪些能力对哪些员工可见，写操作是否需要审批 | [发布 MCP](publish-mcp.md) → [开通员工使用](../manager/open-to-employees.md) → [连接个人工具](../business/own-ai-tool.md) |
+| 创建分析销售数据的智能体 | 固定指标口径，决定哪些查询步骤允许模型选择 | [核对业务能力](capabilities.md) → [配置 Agent](agent.md) → [运行记录](../manager/run-center.md) |
+| 让 AI 阅读合同并填写业务表单 | 确定可读的文件、可填的字段以及谁确认提交 | [文档工作台](embed-documents.md) → [页面桥与回执](../integration.md#嵌入业务页面) |
+| 每天自动生成经营分析报告 | 选定执行身份、触发时间和报表接收者，处理重复交付 | [编排流程](first-workflow.md) → [报表交付](../workflow.md#文件输入与报表交付) → [自动化](../manager/automations.md) |
+| 给无法改源码的老系统接入 AI | 核对已有 HTTP 接口和员工身份能否用于调用 | [导入接口](openapi-import.md) → [连接与试调用](../workflow.md#试调用与连接) |
+| 把企业已有知识交给 AI 使用 | 划定可见范围和引用要求，约定查不到依据时怎么回答 | [创建知识库](knowledge-base.md) → [检索与证据](../data.md#知识库) |
+| 把员工反复执行的操作固化成流程 | 从运行记录区分固定步骤、例外和人工决定 | [流程进化](../manager/evolution.md) → [编排与发布](../workflow.md#graphspec-与发布) |
 
-第 ⑥ 步两条路可以只走一条：只想让员工在自己的 Codex 里用，不嵌入页面也行。
+## 系统怎么运作
+
+1. **接入与授权**。业务系统声明可供调用的方法或提供 HTTP API。平台接纳契约，验证调用者和目标，原系统保留数据权限和事务。见[一次 ERP 操作](../start/how-it-works.md)和[身份传递](../principles/identity.md)。
+2. **决策与执行**。步骤固定时可以直接用 Workflow。需要理解意图、追问或选择路径时用 Agent。员工个人工具也可以通过 MCP 调用已发布能力。三者按任务组合。
+3. **交付与核对**。读一次运行记录，确认谁调用了哪个版本、从哪里取数、结果去了哪里。至少用一个有权限和一个无权限的账号验证。发生写入时回到原系统核对结果。
+
+服务如何分工见[架构与调用链](../principles/architecture.md)。需要确认配置、签名、重试与版本冲突时，查[系统接入](../integration.md)、[Workflow](../workflow.md)和 [Agent](../agent.md)。
 
 ## 让你的 AI 帮你接
 
-你可以把上面的工作交给自己的 Codex 或 Claude Code。接入业务系统时，按[项目接入工作台的引导](connect-project.md#第-4-步在项目接入工作台里核对)操作。在 Workflow、MCP 服务等页面，可以点 **交给我的 AI** 查看当前功能的交接说明。连好后把真实需求告诉 AI，它会读取平台指引并核对执行结果。见 [交给我的 AI](ai-tool-handoff.md)。
+用[平台 AI 连接](ai-tool-handoff.md)让自己的 AI 读取目标项目、可用工具和参数契约。交代业务目标、允许改动的范围、必须保留的权限和验收样例。让 AI 先说明要调用哪个系统、哪些步骤会产生写入，再核对实际差异与运行记录。
 
-已经接入的系统，想持续开放更多业务能力并留存改造档案，直接在你的 AI 工具中对话改造并沉淀到 [AI 改造记录](retrofit.md)。
+第一次接入可跟随[项目接入工作台](connect-project.md)。已有系统的增量改造见 [AI 改造记录](retrofit.md)。
 
-## 先试一试
+## 自己编写代码或配置
 
-不想从零开始的话，先跑 [一键体验](../start/try-in-10-minutes.md)：芋道 ERP 已经按本篇的步骤接好，你可以对照着看每一步在真实系统里长什么样。完整过程见 [芋道 ERP 接入实战](yudao-example.md)。
+- 接入业务后端可选 [Java / Spring Boot](java-starter.md)、[其他语言 SDK](other-sdks.md) 或 [OpenAPI](openapi-import.md)。SDK 回调需要平台能访问业务后端。
+- 需要从应用代码定义和调用流程时，参考 [Java 定义](java-definitions.md)和[模型与知识资源](java-resources.md)。精确的注册、签名和身份约定见 [SDK 协议](../contracts/sdk-protocol.md)。
+- 需要模型时，先核对项目授权和[模型配置](model-setup.md)。可复用的消息与变量放在[提示词库](prompts.md)。
 
-## 开始前你需要
-
-- 一个 ReachAI 账号，角色是「开发人员」或「平台管理员」。左下角「切换角色」切到 **应用开发**（开发人员）后，左侧会出现「接入与能力」「智能体开发」（含 Agent、Workflow、[提示词库](prompts.md)、Skill、知识库）「开放与互联」与「平台资源」（含模型中心）四组菜单。
-- 业务系统能访问 ReachAI 地址，ReachAI 也能访问业务系统后端（平台要回调业务方法）。
-- 一个可用的大模型（平台管理员可能已经接好）。
-
-## 下一步
-
-- [接入第一个业务系统](connect-project.md)
-- [一句话怎么变成一次 ERP 操作](../start/how-it-works.md)：先理解原理
+想先看一个接好的系统，可从[一键体验](../start/try-in-10-minutes.md)进入芋道 ERP。

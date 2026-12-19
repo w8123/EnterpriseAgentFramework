@@ -39,6 +39,34 @@ class KnowledgeDocumentImportControllerTest {
             gateway, authorization, audit, new ObjectMapper(), "default");
 
     @Test
+    void recentImportsAreReadWithTheSignedActorAndOwnerScope() throws Exception {
+        String path = KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT + "/knowledge-bases/contracts";
+        when(gateway.exchange("GET", path + "/scope", "default", "42", null, null))
+                .thenReturn(json("{\"data\":{\"workspaceId\":\"team\",\"scope\":\"PROJECT\",\"projectCode\":\"orders\"}}"));
+        var assertion = ArgumentCaptor.forClass(byte[].class);
+        when(gateway.exchange(eq("POST"), eq(path + "/recent-jobs"), eq("default"), eq("42"),
+                assertion.capture(), eq("application/json"))).thenReturn(json("{\"data\":[]}"));
+        assertEquals(200, controller.recent(authenticatedRequest(), "contracts").getStatusCode().value());
+        verify(authorization).requireResourcePermission(any(), eq("knowledge:read"), eq("PROJECT"), eq("team"), eq("orders"));
+        var data = new ObjectMapper().readTree(assertion.getValue());
+        assertEquals("orders", data.path("projectCode").asText());
+        assertEquals("team", data.path("workspaceId").asText());
+        assertEquals("PROJECT", data.path("resourceScope").asText());
+    }
+
+    @Test
+    void reparseCannotFallBackToAnOlderServiceThatCommitsAutomatically() {
+        String path = KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT + "/files/f1";
+        when(gateway.exchange("GET", path + "/scope", "default", "42", null, null)).thenReturn(
+                json("{\"data\":{\"workspaceId\":\"team\",\"scope\":\"PROJECT\",\"projectCode\":\"orders\"}}"));
+        when(gateway.exchange(eq("POST"), eq(path + "/reparse-preview"), eq("default"), eq("42"),
+                any(), eq("application/json"))).thenReturn(json("{\"data\":{\"autoCommit\":false}}"));
+        assertEquals(200, controller.reparse(authenticatedRequest(), "f1").getStatusCode().value());
+        verify(authorization).requireResourcePermission(any(), eq("knowledge:write"), eq("PROJECT"), eq("team"), eq("orders"));
+        verify(gateway, never()).exchange(eq("POST"), eq(path + "/reparse"), any(), any(), any(), any());
+    }
+
+    @Test
     void submitResolvesScopeRequiresPermissionAndForwardsSignedAssertion() {
         MockHttpServletRequest request = authenticatedRequest();
         String scopePath = KnowledgeBizIndexGateway.DOCUMENT_IMPORT_INTERNAL_ROOT

@@ -295,12 +295,5 @@ class ControlAiCodingProjectControllerTest {
         verify(runtimeClient, never()).updateAgent(
                 org.mockito.ArgumentMatchers.anyString(),
                 org.mockito.ArgumentMatchers.anyMap());
-        verify(runtimeClient, never()).saveAgentConfigDraft(
-                org.mockito.ArgumentMatchers.anyString(),
-                org.mockito.ArgumentMatchers.anyMap());
-        verify(runtimeClient, never()).publishAgentConfigVersion(
-                org.mockito.ArgumentMatchers.anyString(),
-                org.mockito.ArgumentMatchers.anyLong(),
-                org.mockito.ArgumentMatchers.anyMap());
     }
 }

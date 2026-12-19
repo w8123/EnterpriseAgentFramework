@@ -18,6 +18,7 @@ import java.util.Map;
 public interface RuntimeAgentExecutionInternalClient {
 
     String EXECUTE_PATH = "/internal/runtime/agents/execute";
+    String DOCUMENT_PATH = "/internal/runtime/documents/execute";
     String EXECUTE_STREAM_PATH = "/internal/runtime/agents/execute/stream";
     String SESSION_PATH_PREFIX = "/internal/runtime/agents/sessions/";
 

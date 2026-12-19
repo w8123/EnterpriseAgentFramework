@@ -18,7 +18,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -229,8 +228,7 @@ final class SupervisorTurnFinalizer {
             Mono<ToolResultBlock> action = workflows.isEmpty()
                     ? SupervisorToolFactoryAndDelegationRunner.executeRemoteAgent(state, remoteAgents.get(0), grant.approvedArgs())
                     : SupervisorWorkflowToolRunner.executeWorkflow(state, workflows.get(0).tool(), workflows.get(0), grant.approvedArgs());
-            result = action.block(Duration.ofMillis(Math.max(1_000L,
-                    state.request.config().getWorkflowTimeoutMs() + 1_000L)));
+            result = action.block(state.deadline.cap(state.request.config().getWorkflowTimeoutMs() + 1_000L));
         } finally {
             // The stored approval authorizes this exact attempt, never another model-selected call.
             state.approvalConsumed = true;
@@ -259,6 +257,7 @@ final class SupervisorTurnFinalizer {
 
     /** Route an embedded-page read through the same structured plan and policy checks. */
     static SupervisorResult tryRuleFirstPageQuery(AgentScopeSupervisorRuntimeAdapter adapter, SupervisorRunState state) {
+        if (state.workspace != null) return null;
         if (state.executionPlan.planCount() > 0 || state.confirmationPending()) return null;
         if (asksAboutObservation(state)) return null;
         SupervisorPageQueryRouter.Route route = adapter.pageQueryRouter.resolve(state.request, state.targets(), state.userMessage());
@@ -275,7 +274,7 @@ final class SupervisorTurnFinalizer {
         }
 
         ToolResultBlock result = SupervisorWorkflowToolRunner.executeWorkflow(state, route.target().tool(), route.target(), route.args())
-                .block(Duration.ofMillis(Math.max(1_000L, state.request.config().getWorkflowTimeoutMs() + 1_000L)));
+                .block(state.deadline.cap(state.request.config().getWorkflowTimeoutMs() + 1_000L));
         if (result == null) {
             state.answerPhase.markFailed();
             return finish(adapter, state, false, "SUPERVISOR_RULE_FIRST_EMPTY_RESULT",
@@ -295,18 +294,19 @@ final class SupervisorTurnFinalizer {
                 "contentStreamed", false));
     }
 
-    /**
-     * A question this Agent version already answered through a direct flow runs that flow again
-     * without the model round that only picked the tool. Anything unusual falls back to the model.
-     */
     // A cached or rule-first list query could change filters and lose the selection the user is asking about.
     private static boolean asksAboutObservation(SupervisorRunState state) {
         return !state.request.page().facts().isEmpty() && SupervisorPageQueryPolicy.containsAnyIgnoreCase(
                 state.userMessage(), "这个页面", "当前页面", "本页", "屏幕", "选中", "勾选", "可见", "刚才", "出错",
-                "报错", "弹窗", "表单", "按钮", "this page", "current page", "selected", "on screen", "error", "just now");
+                "报错", "弹窗", "表单", "按钮", "刚刚", "我刚", "操作记录", "这页", "报什么错", "this page", "current page", "selected", "on screen", "error", "just now");
     }
 
+    /**
+     * A question this Agent version already answered through a direct flow runs that flow again
+     * without the model round that only picked the tool. Anything unusual falls back to the model.
+     */
     static SupervisorResult tryRememberedDirectFlow(AgentScopeSupervisorRuntimeAdapter adapter, SupervisorRunState state) {
+        if (state.workspace != null) return null;
         if (asksAboutObservation(state)) return null;
         if (adapter.directFlowRouteMemory == null || state.executionPlan.planCount() > 0 || state.confirmationPending()) {
             return null;
@@ -327,7 +327,7 @@ final class SupervisorTurnFinalizer {
         ToolResultBlock result;
         try {
             result = SupervisorWorkflowToolRunner.executeWorkflow(state, target.tool(), target, Map.of("question", state.userMessage()))
-                    .block(Duration.ofMillis(Math.max(1_000L, state.request.config().getWorkflowTimeoutMs() + 1_000L)));
+                    .block(state.deadline.cap(state.request.config().getWorkflowTimeoutMs() + 1_000L));
         } catch (RuntimeException timeoutOrError) {
             adapter.directFlowRouteMemory.forget(configId, state.userMessage());
             return null;
@@ -419,6 +419,7 @@ final class SupervisorTurnFinalizer {
                                     String code,
                                     String answer,
                                     Map<String, Object> modelMetadata) {
+        if (success) state.deadline.remaining();
         if (state.confirmationPending()) {
             success = false;
             if ("WORKFLOW_INTERACTION".equals(state.pendingInteractionKind)
@@ -479,6 +480,8 @@ final class SupervisorTurnFinalizer {
         metadata.put("capabilityToolboxEnabled", state.capabilities != null);
         metadata.put("capabilityLastCallFailed", state.capabilities != null && state.capabilities.lastCallFailed());
         if (state.capabilities != null) {
+            metadata.put("capabilityLoadingDecision", state.capabilities.loadingDecision());
+            metadata.put("capabilityLoadedCount", state.capabilities.loadedCount());
             metadata.put("capabilitySearchCount", state.capabilities.searchCount());
             metadata.put("capabilityCallCount", state.capabilities.callCount());
             metadata.put("capabilityApprovalPendingCount", state.capabilities.approvalPendingCount());
@@ -529,6 +532,11 @@ final class SupervisorTurnFinalizer {
             copyIfPresent(metadata, modelMetadata, "sandboxCodeExecutionEnabled");
             copyIfPresent(metadata, modelMetadata, "sandboxCodeCallCount");
             copyIfPresent(metadata, modelMetadata, "skillSandboxBackend");
+            copyIfPresent(metadata, modelMetadata, "workspaceEnabled");
+            copyIfPresent(metadata, modelMetadata, "workspaceToolCallCount");
+        }
+        if (state.workspace != null) {
+            metadata.put("workspaceResult", state.workspace.toResultMap());
         }
         Object uiRequest = state.pendingUiRequest != null
                 ? state.pendingUiRequest

@@ -40,6 +40,7 @@ describe('mobileShell', () => {
   it('allows user and manager mobile paths while blocking developer authoring paths', () => {
     expect(isMobileAllowedConsolePath('/me')).toBe(true)
     expect(isMobileAllowedConsolePath('/me/ai-approvals?tab=workflows')).toBe(true)
+    expect(isMobileAllowedConsolePath('/me/documents')).toBe(true)
     expect(isMobileAllowedConsolePath('/me/memories')).toBe(true)
     expect(isMobileAllowedConsolePath('/dashboard')).toBe(true)
     expect(isMobileAllowedConsolePath('/usage')).toBe(true)

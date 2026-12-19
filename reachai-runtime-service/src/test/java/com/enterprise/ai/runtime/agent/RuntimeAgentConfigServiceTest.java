@@ -45,7 +45,6 @@ class RuntimeAgentConfigServiceTest {
         draft.setId(6L);
         draft.setAgentId("agent-1");
         draft.setStatus("DRAFT");
-        draft.setRuntimeType("AGENTSCOPE");
         draft.setSystemPrompt("{{prompt:rules@production}}");
         draft.setModelInstanceId("model-1");
         draft.setToolCatalogMode("ALLOW_LIST");
@@ -111,7 +110,6 @@ class RuntimeAgentConfigServiceTest {
         archived.setAgentId("agent-1");
         archived.setVersionNo(3);
         archived.setStatus("ARCHIVED");
-        archived.setRuntimeType("AGENTSCOPE");
         archived.setSystemPrompt("snapshot prompt");
         archived.setModelInstanceId("model-1");
 
@@ -215,7 +213,6 @@ class RuntimeAgentConfigServiceTest {
         draft.setAgentId("agent-1");
         draft.setVersionNo(2);
         draft.setStatus("DRAFT");
-        draft.setRuntimeType("AGENTSCOPE");
         draft.setSystemPrompt("You are the orders supervisor");
         draft.setModelInstanceId("model-1");
         draft.setToolCatalogMode("ALLOW_LIST");
@@ -294,7 +291,6 @@ class RuntimeAgentConfigServiceTest {
         draft.setId(6L);
         draft.setAgentId("agent-1");
         draft.setStatus("DRAFT");
-        draft.setRuntimeType("AGENTSCOPE");
         draft.setSystemPrompt("You are the orders supervisor");
         draft.setModelInstanceId("model-1");
         draft.setToolCatalogMode("ALLOW_LIST");
@@ -326,7 +322,6 @@ class RuntimeAgentConfigServiceTest {
         draft.setId(6L);
         draft.setAgentId("agent-1");
         draft.setStatus("DRAFT");
-        draft.setRuntimeType("AGENTSCOPE");
         draft.setSystemPrompt("You are the orders supervisor");
         draft.setModelInstanceId("model-1");
         draft.setToolCatalogMode("ALLOW_LIST");
@@ -353,7 +348,6 @@ class RuntimeAgentConfigServiceTest {
     void publishValidatesManagedExecutorProviderAndKeepsTheLegacyDefault() {
         ObjectMapper json = new ObjectMapper();
         RuntimeAgentConfigVersionEntity draft = new RuntimeAgentConfigVersionEntity();
-        draft.setRuntimeType("AGENTSCOPE");
         draft.setSystemPrompt("Analyse orders");
         draft.setModelInstanceId("model-1");
         draft.setToolCatalogMode("ALLOW_LIST");
@@ -534,8 +528,8 @@ class RuntimeAgentConfigServiceTest {
                         true, true, 3, "PUBLIC", null);
 
         service.saveDraft("agent-1", new RuntimeAgentConfigViews.AgentConfigDraftRequest(
-                null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, List.of(skill)));
+                null, null, null, null, null, null, null, null,
+                null, null, null, null, null, List.of(skill), null, null));
 
         ArgumentCaptor<RuntimeAgentSkillBindingEntity> saved =
                 ArgumentCaptor.forClass(RuntimeAgentSkillBindingEntity.class);
@@ -570,7 +564,6 @@ class RuntimeAgentConfigServiceTest {
         draft.setId(12L);
         draft.setAgentId("agent-1");
         draft.setStatus("DRAFT");
-        draft.setRuntimeType("AGENTSCOPE");
         draft.setSystemPrompt("prompt");
         draft.setModelInstanceId("model-1");
         draft.setToolCatalogMode("ALLOW_LIST");
@@ -610,7 +603,6 @@ class RuntimeAgentConfigServiceTest {
         draft.setId(12L);
         draft.setAgentId("agent-1");
         draft.setStatus("DRAFT");
-        draft.setRuntimeType("AGENTSCOPE");
         draft.setSystemPrompt("prompt");
         draft.setModelInstanceId("model-1");
         draft.setToolCatalogMode("ALLOW_LIST");

@@ -68,7 +68,11 @@ public class SandboxConsumerService {
         if (required != null) needed.addAll(required);
         var inspection = workers.currentInspection(env.worker());
         var view = inspection.view();
-        if (!"UP".equals(view.status())) throw SandboxAdminException.unavailable(env.name() + " 执行节点未就绪");
+        if (!"UP".equals(view.status())) {
+            String detail = "opensandbox".equals(workers.baseProperties().backend()) && view.message() != null
+                    ? "（" + view.message() + "）" : "";
+            throw SandboxAdminException.unavailable(env.name() + " 执行节点未就绪" + detail);
+        }
         if ("opensandbox".equals(workers.baseProperties().backend())
                 && env.image() != null && !env.image().isBlank()
                 && !workers.allowsOpenSandboxImage(env.image())) {

@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({ blockers: vi.fn(), delete: vi.fn(), confirm: v
   success: vi.fn(), error: vi.fn(), warning: vi.fn(), update: vi.fn(), push: vi.fn(), clear: vi.fn() }))
 vi.mock('element-plus', () => ({ ElMessage: { success: mocks.success, error: mocks.error, warning: mocks.warning },
   ElMessageBox: { confirm: mocks.confirm, alert: mocks.alert } }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.push }) }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.push, replace: mocks.push }) }))
 vi.mock('@/store/project', () => ({ useProjectStore: () => ({ clearCurrentProject: mocks.clear }) }))
 vi.mock('@/auth/platformSession', async () => ({ platformSessionId: (await import('vue')).ref('session-a') }))
 vi.mock('@/api/scanProject', () => ({ getScanProjectOperationBlockers: mocks.blockers, deleteScanProject: mocks.delete,
@@ -19,14 +19,15 @@ const scopes: ReturnType<typeof effectScope>[] = []
 const project = (id = 7): ScanProject => ({ id, projectCode: id === 7 ? 'orders' : 'other', name: '订单项目' } as ScanProject)
 const empty: ScanProjectBlockers = { blocked: false, tools: [], agents: [], assets: [] }
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done }); return { promise, resolve } }
-function setup() {
+function setup(canWrite = ref(true)) {
   const deps: UseRegistryProjectDetailActionsDeps = { project: ref(project()), projectCode: ref('orders'),
+    canWriteProject: canWrite,
     offlineInstanceCount: ref(0), refresh: vi.fn(), loadInstances: vi.fn(), editDialogVisible: ref(false),
     editSaving: ref(false), deleteLoading: ref(false), purgingOffline: ref(false), editAccessLockedToSdk: ref(false),
     editForm: {} as ScanProjectUpsertRequest, editCredentialForm: { appKey: '', appSecret: '' }, isEditingSdkProject: ref(true) }
   const scope = effectScope(); scopes.push(scope)
   const actions = scope.run(() => useRegistryProjectDetailActions(deps))!
-  return { deps, actions, scope }
+  return { deps, actions, scope, canWrite }
 }
 beforeEach(() => {
   vi.clearAllMocks(); (platformSessionId as Ref<string>).value = 'session-a'
@@ -102,6 +103,21 @@ it('preserves project kind and environment while saving the page address', async
   }))
 })
 
+it('allows a pending project to edit the background without issuing credentials and skips unchanged text', async () => {
+  const { deps, actions } = setup()
+  deps.project.value = { ...project(), projectKind: 'REGISTERED', baseUrl: 'https://api.example.com',
+    sdkRegistrationStatus: 'PENDING', registryCredentialConfigured: false, contextPath: '/erp', projectBackground: '现有说明' }
+  mocks.update.mockResolvedValue({ data: deps.project.value })
+  actions.openEditDialog()
+  await actions.saveEditProject()
+  expect(mocks.update.mock.calls[0][1]).not.toHaveProperty('projectBackground')
+  actions.openEditDialog()
+  deps.editForm.projectBackground = '  采购到付款  '
+  await actions.saveEditProject()
+  expect(mocks.update).toHaveBeenLastCalledWith(7, expect.objectContaining({ projectBackground: '采购到付款', contextPath: '/erp' }))
+  expect(mocks.update.mock.calls[1][1]).not.toHaveProperty('sdkRegistrationStatus')
+})
+
 it('rejects a page address that is not a safe browser URL', async () => {
   const { actions, deps } = setup()
   deps.project.value = { ...project(), baseUrl: 'https://api.example.com', registryCredentialConfigured: true }
@@ -110,4 +126,85 @@ it('rejects a page address that is not a safe browser URL', async () => {
   await actions.saveEditProject()
   expect(mocks.warning).toHaveBeenCalledWith(expect.stringContaining('业务系统页面地址'))
   expect(mocks.update).not.toHaveBeenCalled()
+})
+
+it('omits projectBackground when untouched and unloaded so existing server background is preserved', async () => {
+  const { actions, deps } = setup()
+  deps.project.value = { ...project(), projectKind: 'REGISTERED', baseUrl: 'https://api.example.com', registryCredentialConfigured: true }
+  mocks.update.mockResolvedValue({ data: { projectCode: 'orders' } })
+  actions.openEditDialog()
+  expect(deps.editForm.projectBackground).toBeUndefined()
+  await actions.saveEditProject()
+  expect(mocks.update).toHaveBeenCalledTimes(1)
+  expect('projectBackground' in mocks.update.mock.calls[0][1]).toBe(false)
+})
+
+it('sends explicit empty string when an existing projectBackground is cleared to blank', async () => {
+  const { actions, deps } = setup()
+  deps.project.value = {
+    ...project(),
+    projectKind: 'REGISTERED',
+    baseUrl: 'https://api.example.com',
+    registryCredentialConfigured: true,
+    projectBackground: '原有订单履约系统背景',
+  }
+  mocks.update.mockResolvedValue({ data: { projectCode: 'orders' } })
+  actions.openEditDialog()
+  expect(deps.editForm.projectBackground).toBe('原有订单履约系统背景')
+  deps.editForm.projectBackground = '   \n  '
+  await actions.saveEditProject()
+  expect(mocks.update).toHaveBeenCalledWith(7, expect.objectContaining({
+    projectBackground: '',
+  }))
+})
+
+it('saves 3000 UTF-16 code units and rejects 3001 UTF-16 code units', async () => {
+  const { actions, deps } = setup()
+  deps.project.value = { ...project(), projectKind: 'REGISTERED', baseUrl: 'https://api.example.com', registryCredentialConfigured: true }
+  mocks.update.mockResolvedValue({ data: { projectCode: 'orders' } })
+  actions.openEditDialog()
+
+  // 🚀 is 2 UTF-16 code units; 1499 * '中' + '🚀' + 'A' = 1499 + 2 + 1 = 1502; test exact 3000 boundary with surrogate pair
+  const exactMax = `${'业'.repeat(2998)}🚀`
+  expect(exactMax.length).toBe(3000)
+  deps.editForm.projectBackground = exactMax
+  await actions.saveEditProject()
+  expect(mocks.update).toHaveBeenCalledWith(7, expect.objectContaining({
+    projectBackground: exactMax,
+  }))
+
+  mocks.update.mockClear()
+  actions.openEditDialog()
+  deps.editForm.projectBackground = `${exactMax}超`
+  await actions.saveEditProject()
+  expect(mocks.warning).toHaveBeenCalledWith('项目背景不能超过 3000 个字符')
+  expect(mocks.update).not.toHaveBeenCalled()
+})
+
+it('blocks opening or completing project edits without write permission or after switching projects', async () => {
+  const canWrite = ref(false)
+  const denied = setup(canWrite)
+  denied.deps.project.value = { ...project(), baseUrl: 'https://api.example.com', registryCredentialConfigured: true }
+  denied.actions.openEditDialog()
+  expect(denied.deps.editDialogVisible.value).toBe(false)
+  await denied.actions.saveEditProject()
+  expect(mocks.update).not.toHaveBeenCalled()
+
+  // Start a valid edit, then switch to another project while save request is in flight
+  const pendingSave = deferred<{ data: { projectCode: string } }>()
+  mocks.update.mockReturnValueOnce(pendingSave.promise)
+  const active = setup(ref(true))
+  active.deps.project.value = { ...project(7), baseUrl: 'https://api.example.com', registryCredentialConfigured: true }
+  active.actions.openEditDialog()
+  active.deps.editForm.projectBackground = '订单中心业务背景'
+  const savingWork = active.actions.saveEditProject()
+  expect(mocks.update).toHaveBeenCalledWith(7, expect.objectContaining({ projectBackground: '订单中心业务背景' }))
+
+  // Switch project before response returns
+  active.deps.project.value = { ...project(8), baseUrl: 'https://other.example.com', registryCredentialConfigured: true }
+  expect(active.deps.editDialogVisible.value).toBe(false)
+  pendingSave.resolve({ data: { projectCode: 'orders' } })
+  await savingWork
+  expect(mocks.success).not.toHaveBeenCalled()
+  expect(active.deps.refresh).not.toHaveBeenCalled()
 })

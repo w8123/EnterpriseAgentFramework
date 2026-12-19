@@ -1,53 +1,27 @@
 # ReachAI Agent Rules
 
-进入仓库先读本文件，再从[文档入口](docs/README.md)选择当前任务相关主题。人和 AI 共用一套文档，不另存项目记忆、历史方案或执行提示词。
+先从[文档入口](docs/README.md)选读相关主题。按任务核对当前工作区、代码、SQL、配置、接口和运行结果。文档与实现冲突时，查明原因再决定改哪一边。
 
-## 工作边界
+## 工作范围
 
-- 以当前代码、SQL、配置、接口与实际运行结果为事实源；文档中的目标不等于已实现或已验收。
-- 只修改当前任务相关内容，保留其他未提交工作；常规实现自主推进，改变已确认产品边界时先明确方案与影响。
-- 产品、用户和核心对象以[产品说明](docs/product.md)为准。Capability 是业务资产统称，Tool 是调用投影，Workflow 是 GraphSpec；Skill 仅指标准包或协议字段。
-- 不把文档、旧会话或未启动待办当作执行授权。不因整理代码或文档自动提交、推送、部署、改库或调用真实写业务。
-- 开发库向开源库同步遵守[开源同步规则](docs/development.md#开源同步)：官网仅保留在开发库，使用过滤快照生成开源改动，不直接合并开发库历史。
-- 搜索优先 `rg` / `rg --files`，中文文件使用 UTF-8。
-- 帮用户部署、升级或排障 ReachAI 时，以用户指定的方式和现网结构为准，参考[安装 ReachAI](docs/admin/install.md#让-ai-编程工具帮你部署)和[日常运维](docs/admin/operations.md)选择操作，不限定于手册命令或 `reachai.env`。已明确授权的范围内自主推进，不因采用宝塔 MCP、独立 JAR/systemd 等现网方式重复确认；改库前按实际部署方式备份，保留无关服务和数据。
+- 只改与任务相关的内容，保留其他未提交工作。常规实现自主推进。改变已确认的产品边界前，说明方案和影响。
+- 文档、旧会话、待办和示例都不授予执行权限。整理项目不自动提交、推送、部署、改库或执行真实业务写入。
+- 部署、升级与排障遵循用户指定方式和现网结构。已授权的操作无需重复确认。改库前备份，保留无关服务和数据，执行后回读。参见[安装](docs/admin/install.md#让-ai-编程工具帮你部署)与[运维](docs/admin/operations.md)。
+- 开发库向开源库同步使用[过滤快照](docs/development.md#开源同步)。官网只留在开发库，不直接合并开发库历史。
 
-## 架构与数据
+## 改动前核对
 
-- `reachai-control-service` 是公共 API、身份与治理入口；`reachai-runtime-service` 执行 Agent / Workflow。
-- `reachai-capability-service` 拥有项目来源、业务方法/API；`reachai-knowledge-service` 拥有知识与检索投影；`reachai-model-service` 统一模型调用。
-- 同库不共享表所有权。跨服务通过 internal API、显式 client 或服务自有 read model，不访问对方 Mapper、Entity 或 SQL 表。
-- schema、索引、种子和字段语义变更同步 `sql/initV2.sql`；已有环境需要时新增 upgrade SQL 并更新 `sql/README.md`，执行后回读验证。
-- 精确依据：[架构](docs/architecture.md)、[表归属](docs/contracts/tables.md)、[内部 API](docs/contracts/internal-apis.md)、[公共路由](docs/contracts/public-routes.md)。
+- [产品](docs/product.md)定义角色和核心对象。业务能力改动从开发者接入、编排和维护的任务出发，按 [U1–U4](docs/status.md#业务能力验收) 核对影响。
+- 按[架构](docs/architecture.md)和[表归属](docs/contracts/tables.md)定位责任服务。同库不共享表所有权。跨服务使用[内部 API](docs/contracts/internal-apis.md)、显式客户端或本服务的读模型，不直接访问其他服务的表、Mapper 或 Entity。
+- [公共入口](docs/contracts/public-routes.md)只接受受验证链路提供的调用身份。浏览器和模型不能绕过 ACL、来源契约、版本固定或副作用保护。
+- 数据库结构、索引、种子或字段语义变化同步 `sql/initV2.sql`。已有环境按需补升级脚本和[升级说明](sql/README.md)。
+- [Workflow](docs/workflow.md) 的执行语义由 GraphSpec 定义，Canvas 只保存布局。节点变化同步核对 Handler、发布校验、Studio 和 AI 编辑。
+- 调整品牌文案保留 `eaf.*`、`X-EAF-*`、Java、Maven 和协议标识。内置 Skill 内容变化必须更新[版本与摘要](docs/agent.md#内置包与来源)。
+- 管理端先查路由、MainLayout、共享组件与状态，遵循[管理端设计](ai-admin-front/DESIGN.md)。官网按其模块内的设计规范维护。嵌入 SDK 保持宿主主题、会话与身份隔离。
 
-## 产品实现
+## 验证与交付
 
-- 业务能力改动同时服务 Java 开发者与 Agent / Workflow 实施人员，按[U1–U4 验收](docs/status.md#业务能力验收)关联具体任务。
-- GraphSpec 保存执行语义，Canvas 只保存布局；Handler、发布校验、Studio 与 AI mutation 保持一致。
-- 调用身份只能来自受验证链路；ACL、来源契约、版本 pin 与副作用保护不由浏览器或模型字段绕过。
-- 前端先核对路由、MainLayout、共享组件和状态管理；复用公共 liquid-glass 入口与主题 token，规则见[DESIGN](ai-admin-front/DESIGN.md)。
-- `eaf.*`、`X-EAF-*`、Java/Maven/协议技术身份不随品牌文案顺手改名。
-- 随产品分发的内置 Skill 内容变更必须升级版本和摘要，见[Skill 版本规则](docs/agent.md#内置包与来源)。
-
-## Windows 与 UTF-8
-
-含中文的 Python、Node、JSON、SQL 或请求体优先写入 UTF-8 文件再执行。通过 PowerShell 管道传给原生程序时先设置：
-
-```powershell
-$utf8 = [System.Text.UTF8Encoding]::new($false)
-$OutputEncoding = $utf8
-[Console]::InputEncoding = $utf8
-[Console]::OutputEncoding = $utf8
-```
-
-API 或数据库写入中文后必须回读；出现连续 `?` 视为失败，不继续验收。
-
-## 验证与文档
-
-- 后端运行相关模块的目标测试或编译；前端运行相关行为测试与 `npm run build`，需要时验证真实浏览器。
-- 具体错误须复现或对照同一错误签名后才能声明修复。夹具、构建、制品、运行与业务验收分别说明边界。
-- 文档只保留当前核心内容；同一事实维护一次，重复、过时和历史记录直接删除，不留归档。必要的未验条件统一写入 [status](docs/status.md)。
-- 移动、合并或删除文档同步引用和检查器，运行 `node scripts/check-documentation.mjs`、相关检查器测试与 `git diff --check`。
-- 操作手册（`docs/start`、`business`、`manager`、`admin`、`developer`、`principles`）按角色写给用户，讲「怎么做」。改动页面、菜单、按钮文字或操作流程的 PR，同步更新对应手册文章；界面变了就用 `node scripts/capture-manual-screenshots.mjs <截图名前缀>` 在一键体验环境重拍相关截图。精确规则写在参考文档，手册只链接，不重复。
-
-构建、排错和常用命令见[开发](docs/development.md)，环境操作见[运维](docs/operations.md)。
+- 按[开发验证](docs/development.md#验证)运行相关检查。后端做目标测试或编译，前端做行为测试和 `npm run build`，必要时验证真实浏览器。
+- 声明修复前复现问题或核对同一错误签名。分别说明夹具、构建、制品、运行与真实业务验收的结果和限制。
+- 搜索优先用 `rg`。读写中文使用 UTF-8，Windows 管道按[编码说明](docs/development.md#windows-与-utf-8)设置。API 或数据库写入中文后回读，出现连续 `?` 即停止验收。
+- [文档维护](docs/development.md#文档维护)遵循同一事实只维护一处。清除重复和过时内容，不另存项目记忆、历史方案或执行提示词。界面和流程变化同步对应角色手册，界面变化在一键体验环境重拍相关截图。

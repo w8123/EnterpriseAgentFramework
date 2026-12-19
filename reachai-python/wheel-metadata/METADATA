@@ -1,0 +1,14 @@
+Metadata-Version: 2.4
+Name: reachai-fastapi
+Version: 1.0.0
+Summary: ReachAI business-system integration for FastAPI
+Requires-Python: <3.14,>=3.10
+Requires-Dist: fastapi<1,>=0.115
+Requires-Dist: pydantic<3,>=2.8.2
+Requires-Dist: httpx<1,>=0.27
+Requires-Dist: cryptography<52,>=42
+Provides-Extra: test
+Requires-Dist: pytest<10,>=8; extra == "test"
+Requires-Dist: pytest-asyncio<2,>=0.24; extra == "test"
+Requires-Dist: uvicorn<1,>=0.30; extra == "test"
+Requires-Dist: build<2,>=1; extra == "test"

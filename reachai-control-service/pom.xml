@@ -82,6 +82,33 @@
 
     <build>
         <plugins>
+            <!-- Native builds assemble the verified wheel with the Python standard library.
+                 Docker copies the wheel from its isolated Python builder before Maven runs. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.1.0</version>
+                <executions>
+                    <execution>
+                        <id>assemble-python-sdk</id>
+                        <!-- Run after resources:resources so an ignored local wheel cannot overwrite the verified one. -->
+                        <phase>process-resources</phase>
+                        <goals><goal>run</goal></goals>
+                        <configuration>
+                            <target unless="reachai.python.prebuilt">
+                                <condition property="python.executable" value="python" else="python3">
+                                    <os family="windows"/>
+                                </condition>
+                                <exec executable="${python.executable}" failonerror="true">
+                                    <arg file="${project.basedir}/../scripts/pack-python-sdk-artifacts.py"/>
+                                    <arg value="--assemble"/>
+                                    <arg file="${project.build.outputDirectory}/ai-assist/artifacts/python-sdk"/>
+                                </exec>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <!-- Runtime public-boundary tests consume classes without changing the deployable JAR. -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

@@ -31,6 +31,36 @@ import static org.mockito.Mockito.when;
 
 class RuntimeAgentExecutionServiceTest {
 
+    @Test void isolatesEmbedPageFromExecutionInputAndRefusesForgedOrResumedPageData() {
+        var resolver = mock(RuntimeAgentExecutionContextResolver.class);
+        var supervisor = mock(SupervisorRuntimeAdapter.class);
+        var service = new RuntimeAgentExecutionService(resolver, supervisor, null, null, null, mock(RuntimeRunLifecycleService.class));
+        var resolved = context(agent("agent-1", "orders-bot", "orders"), activeConfig(), List.of());
+        when(resolver.resolve("orders-bot")).thenReturn(Optional.of(resolved));
+        when(supervisor.execute(any())).thenReturn(new SupervisorRuntimeAdapter.SupervisorResult(
+                true, "OK", "answer", "trace-1", List.of(), Map.of(), null));
+        var caller = WorkflowExecutionIdentity.fromEmbedSession("t", null, "orders", "42");
+        var body = new LinkedHashMap<String,Object>(Map.of("agentId", "orders-bot", "entryType", "EMBED",
+                "projectCode", "orders", "message", "why"));
+        var facts = Map.<String,Object>of("title","仅限本轮");
+        body.put("__embedPageObservation", facts);
+        assertTrue(EmbedPageContext.take(body).facts().isEmpty());
+        EmbedPageContext.attach(body, caller, facts);
+        var result = service.execute(body, true, null, null, caller);
+        var captured = ArgumentCaptor.forClass(SupervisorRuntimeAdapter.SupervisorRequest.class);
+        verify(supervisor).execute(captured.capture());
+        assertEquals(facts, captured.getValue().page().facts());
+        assertFalse(captured.getValue().input().containsKey("__embedPageObservation"));
+        assertFalse(result.toString().contains("仅限本轮"));
+        body.put("interactionId", "resume");
+        EmbedPageContext.attach(body, caller, facts);
+        assertTrue(EmbedPageContext.take(body).facts().isEmpty());
+        body.remove("interactionId");
+        body.put("projectCode", "other");
+        EmbedPageContext.attach(body, caller, facts);
+        assertTrue(EmbedPageContext.take(body).facts().isEmpty());
+    }
+
     @Test void sdkAgentChecksCurrentModelAndSandboxGrantsForItsPinnedVersionBeforeDispatch() {
         var resolver = mock(RuntimeAgentExecutionContextResolver.class);
         var supervisor = mock(SupervisorRuntimeAdapter.class);
@@ -166,7 +196,7 @@ class RuntimeAgentExecutionServiceTest {
                 false, RuntimeAgentExecutionEventSink.NOOP,
                 RuntimeAgentExecutionCancellation.NOOP,
                 WorkflowExecutionIdentity.fromAgent("default", null, null, "42"),
-                TrustedControlTiming.empty(), trusted);
+                TrustedControlTiming.empty(), trusted, null);
 
         ArgumentCaptor<SupervisorRuntimeAdapter.SupervisorRequest> request =
                 ArgumentCaptor.forClass(SupervisorRuntimeAdapter.SupervisorRequest.class);
@@ -198,7 +228,7 @@ class RuntimeAgentExecutionServiceTest {
                 false, RuntimeAgentExecutionEventSink.NOOP,
                 RuntimeAgentExecutionCancellation.NOOP,
                 WorkflowExecutionIdentity.fromAgent("default", null, null, "42"),
-                TrustedControlTiming.empty(), trusted);
+                TrustedControlTiming.empty(), trusted, null);
 
         ArgumentCaptor<SupervisorRuntimeAdapter.SupervisorRequest> request =
                 ArgumentCaptor.forClass(SupervisorRuntimeAdapter.SupervisorRequest.class);
@@ -697,7 +727,6 @@ class RuntimeAgentExecutionServiceTest {
                 .agentId("agent-1")
                 .versionNo(4)
                 .status("ARCHIVED")
-                .runtimeType("AGENTSCOPE")
                 .build();
         RuntimeAgentWorkflowToolSnapshot pinnedTool = RuntimeAgentWorkflowToolSnapshot.builder()
                 .agentId("agent-1")
@@ -798,7 +827,7 @@ class RuntimeAgentExecutionServiceTest {
                 RuntimeAgentExecutionEventSink.NOOP,
                 RuntimeAgentExecutionCancellation.NOOP,
                 WorkflowExecutionIdentity.fromEmbedSession(null, null, "user-1"),
-                timing);
+                timing, TrustedPersonalMemoryContext.empty(), null);
         Map<?, ?> metadata = (Map<?, ?>) response.get("metadata");
         assertEquals(12L, ((Number) metadata.get("control.sessionLookupMs")).longValue());
         assertEquals(3L, ((Number) metadata.get("control.userMessageAuditMs")).longValue());
@@ -812,7 +841,6 @@ class RuntimeAgentExecutionServiceTest {
                 .agentId("agent-1")
                 .versionNo(2)
                 .status("ACTIVE")
-                .runtimeType("AGENTSCOPE")
                 .build();
         return config;
     }
@@ -820,13 +848,13 @@ class RuntimeAgentExecutionServiceTest {
     private RuntimeAgentExecutionContext context(RuntimeAgentExecutionView agent,
                                                  RuntimeAgentConfigSnapshot config,
                                                  List<RuntimeAgentWorkflowToolSnapshot> tools) {
-        return new RuntimeAgentExecutionContext(agent, config, tools, List.of(),
-                new RuntimeAgentExecutionContext.ResolveTimings(1L, 2L, 3L, 4L, 10L));
+        return new RuntimeAgentExecutionContext(agent, config, tools, List.of(), List.of(), List.of(),
+                new RuntimeAgentExecutionContext.ResolveTimings(1L, 2L, 3L, 0L, 0L, 4L, 10L));
     }
 
     private RuntimeAgentExecutionView agent(String id, String keySlug, String projectCode) {
         return new RuntimeAgentExecutionView(
                 id, 7L, projectCode, keySlug, "Orders Bot", null, "PROJECT",
-                null, true, 7L, null, null);
+                null, true, 7L, null, null, "STUDIO");
     }
 }

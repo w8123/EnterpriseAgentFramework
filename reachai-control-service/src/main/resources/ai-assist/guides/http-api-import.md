@@ -1,12 +1,6 @@
-# 从代码里整理 HTTP 接口导入 ReachAI
+# 从接口资料或源码导入 HTTP API
 
-> 验证情况：按平台 MCP 工具契约提供操作步骤；实际项目的配置、权限和执行结果仍需逐项核对。
-
-下文“本次用户指定”或“本次页面交接”的值来自当前任务上下文；这些说明文字不是可直接提交的参数。缺少必要信息时先查询授权目录或向用户确认。
-
-把当前业务系统代码仓库里的 HTTP 接口整理好，导入 ReachAI 项目「{{projectCode}}」。
-
-1. 先读路由 / Controller，整理出接口：方法、路径、参数、返回值、中文用途、是否只读。不确定的标出来问我。
-2. 用 reachai_http_apis_upload 上传（一次最多 200 个），再用 reachai_http_apis_list 确认。
-3. 挑我确认过的接口，先 reachai_http_api_get 读来源修订，再 reachai_http_api_accept 接纳。
-4. 对只读接口用 reachai_http_api_invoke_read_only 各试一次，告诉我结果；写接口不要试调用。
+1. 核对目标项目「{{projectCode}}」和允许接入的业务范围。用 `reachai_projects_list` 核对可见项目。没有项目时先完成项目登记。不能修改源码时，优先使用已获授权的 OpenAPI、Postman、脱敏 HAR 或接口说明。没有可用接口或认证方式时先说明缺口，不假设能安装 SDK。
+2. 用 `reachai_http_apis_list` 查重，必要时用 `reachai_http_api_get` 核对已有结构。整理方法、路径、参数、响应和用途。只传结构，排除域名、请求样本、业务数据和凭据。
+3. 用户授权导入后用 `reachai_http_apis_upload` 分批上传，每批最多 200 条。同一方法与路径会覆盖，先核对差异。逐项检查结果并回读。
+4. 接纳与试调用是独立操作。仅对已确认的接口，用 `reachai_http_api_get` 读取当前来源修订，再用 `reachai_http_api_accept` 接纳。核对认证、身份范围和副作用后，按需用 `reachai_http_api_invoke_read_only` 做只读试调用。单独说明哪些接口尚未接纳、未验证或不能以员工身份调用。

@@ -39,6 +39,8 @@ class RuntimeWorkflowDocumentCanonicalizerTest {
                 """);
 
         JsonNode graph = objectMapper.readTree(canonicalJson);
+        assertEquals(graph, objectMapper.readTree(canonicalizer.canonicalizeGraphSpecJson(canonicalJson)),
+                "Saved edges must remain readable on the next validation and trial run");
         assertEquals(2, graph.path("schemaVersion").asInt());
         assertEquals("lookup", graph.path("entryNodeId").asText());
         assertEquals("answer", graph.path("exitNodeIds").get(0).asText());

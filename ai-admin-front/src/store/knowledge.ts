@@ -8,13 +8,22 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
   const currentKnowledge = ref<KnowledgeBase | null>(null)
   const loading = ref(false)
 
+  const loadError = ref(false)
+  let generation = 0
   async function fetchList() {
+    const id = ++generation
+    loadError.value = false
     loading.value = true
     try {
       const { data } = await getKnowledgeList()
-      knowledgeList.value = Array.isArray(data) ? data : []
+      if (id === generation) knowledgeList.value = Array.isArray(data) ? data : []
+    } catch {
+      if (id === generation) {
+        loadError.value = true
+        knowledgeList.value = []
+      }
     } finally {
-      loading.value = false
+      if (id === generation) loading.value = false
     }
   }
 
@@ -30,6 +39,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     knowledgeList,
     currentKnowledge,
     loading,
+    loadError,
     fetchList,
     setCurrent,
     findByCode,

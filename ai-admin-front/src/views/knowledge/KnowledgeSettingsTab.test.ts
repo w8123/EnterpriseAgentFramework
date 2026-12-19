@@ -59,11 +59,9 @@ describe('KnowledgeSettingsTab', () => {
     const wrapper = render(); await flushPromises()
     await wrapper.find('input').setValue(' 新名称 ')
     await wrapper.find('textarea').setValue('新的中文说明')
-    const disabledValues = wrapper.findAll('input')
-      .filter(input => input.attributes('disabled') !== undefined)
-      .map(input => (input.element as HTMLInputElement).value)
-    expect(disabledValues).toContain('kb_test')
-    expect(disabledValues).toContain('embedding（1536 维）')
+    expect(wrapper.find('.identity').text()).toContain('kb_test')
+    expect(wrapper.find('.identity').text()).toContain('embedding（1536 维）')
+    expect(wrapper.find('.identity').find('input').exists()).toBe(false)
     await saveButton(wrapper).trigger('click'); await flushPromises()
     expect(saveKnowledgeSettings).toHaveBeenCalledTimes(1)
     expect(saveKnowledgeSettings).toHaveBeenCalledWith('kb_test', revision, expect.objectContaining({
@@ -104,11 +102,21 @@ describe('KnowledgeSettingsTab', () => {
     // selects: [0] scope, [1] projectCode, [2] rerankModelInstanceId, [3] splitType
     selects[1].vm.$emit('update:modelValue', 'erp')
     selects[2].vm.$emit('update:modelValue', 'new_rerank')
-    wrapper.findAllComponents({ name: 'ElInputNumber' })[0].vm.$emit('update:modelValue', 700)
+    wrapper.findAllComponents({ name: 'ElInputNumber' })[1].vm.$emit('update:modelValue', 700)
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValueOnce('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
     await saveButton(wrapper).trigger('click'); await flushPromises()
     expect(saveKnowledgeSettings).toHaveBeenCalledWith('kb_test', revision, expect.objectContaining({
       scope: 'PROJECT', projectCode: 'erp', rerankModelInstanceId: 'new_rerank', chunkSize: 700,
     }))
+    wrapper.unmount()
+  })
+  it('explains a published reference constraint without discarding the revision', async () => {
+    vi.mocked(saveKnowledgeSettings).mockRejectedValueOnce({ response: { status: 409, data: { message: '变更将影响已发布工作流的检索或写入，请先调整引用' } } })
+    const wrapper = render(); await flushPromises()
+    await wrapper.find('input').setValue('新名称')
+    await saveButton(wrapper).trigger('click'); await flushPromises()
+    expect(wrapper.text()).toContain('请先调整引用')
+    expect(saveButton(wrapper).attributes('disabled')).toBeUndefined()
     wrapper.unmount()
   })
   it('retains inputs after a conflict and requires deliberate reload before another save', async () => {

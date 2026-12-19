@@ -53,7 +53,7 @@ final class McpPlatformExtendedWorkflowOpsTools {
                     PlatformPermissions.BUSINESS_USER_MANAGE,
                     Map.of("businessUserId", integer("业务用户编号"),
                             "tenantId", text("可选，租户标识，默认 default"),
-                            "changes", Map.of("type", "object", "description", "要更新的业务用户资料字段（至少一项）：globalUserId、displayName、email、mobile、status、wecomUserId、feishuUserId"),
+                            "changes", McpPlatformInputSchemas.businessUser(),
                             "invocationId", text("本次申请的小写 UUID")),
                     List.of("businessUserId", "changes", "invocationId"),
                     false),
@@ -68,7 +68,7 @@ final class McpPlatformExtendedWorkflowOpsTools {
                     PlatformPermissions.WORKFLOW_WRITE,
                     Map.of("workflowId", text("代码定义（SDK）Workflow 标识"),
                             "baseRevision", text("从 reachai_workflow_working_copy 读取到的当前 revision"),
-                            "overrides", Map.of("type", "object", "description", "按节点 ID 组织的白名单热调字段映射（如 {\"llm_1\":{\"temperature\":0.3}}；传空对象 {} 恢复全部代码默认值）"),
+                            "overrides", McpPlatformInputSchemas.dynamic("以节点 ID 为键，值为该节点允许调整的字段。空对象恢复全部代码默认值"),
                             "invocationId", text("本次申请的小写 UUID")),
                     List.of("workflowId", "baseRevision", "overrides", "invocationId"),
                     false),
@@ -110,7 +110,7 @@ final class McpPlatformExtendedWorkflowOpsTools {
                     "创建 EvalOps v2 不可变裁判套件新版本（支持 RUNTIME_SUCCESS、DETERMINISTIC_ASSERTIONS、LATENCY_BUDGET 与 LLM_JUDGE 组合，要求全局评测权限）。结果未知时先用 reachai_eval_evaluator_suites 查看套件列表，不重发。",
                     PlatformPermissions.AGENT_EVALUATE,
                     Map.of("name", text("裁判套件名称"),
-                            "config", Map.of("type", "object", "description", "裁判套件配置，含 passThreshold（0–1）与 evaluators 数组")),
+                            "config", McpPlatformInputSchemas.evaluator()),
                     List.of("name", "config"),
                     false)
     );
