@@ -17,7 +17,8 @@ function runFixture(change = () => {}) {
   try {
     write(root, 'scripts/check-documentation.mjs', fs.readFileSync(script, 'utf8'))
     write(root, 'pom.xml', '<project><modules></modules></project>')
-    write(root, 'README.md', '# ReachAI\n')
+    write(root, 'README.md', '# ReachAI\n[English](README.en.md)\n')
+    write(root, 'README.en.md', '# ReachAI\n[中文](README.md)\n')
     write(root, 'docs/README.md', '# 文档\n\n[当前契约](current.md)\n')
     write(root, 'docs/current.md', '# 当前契约\n')
     change(root)
@@ -35,6 +36,11 @@ function runFixture(change = () => {}) {
 test('单一入口可以读取当前核心文档', () => {
   const result = runFixture()
   assert.equal(result.status, 0, result.output)
+})
+test('英文 README 的本地失效链接会被拒绝', () => {
+  const result = runFixture(root => write(root, 'README.en.md', '# ReachAI\n[Example](missing.md)\n'))
+  assert.equal(result.status, 1)
+  assert.match(result.output, /README\.en\.md.*本地链接不存在/)
 })
 test('跨层阅读链接无需每个目录重复索引', () => {
   const result = runFixture(root => {

@@ -55,5 +55,5 @@ ReachAI 是免费开源的项目。
 ## 下一步
 
 - [原理：一句话怎么变成一次 ERP 操作](how-it-works.md)
-- [10 分钟本机体验](try-in-10-minutes.md)
+- [本机体验芋道 ERP](try-in-10-minutes.md)
 - [名词表](glossary.md)
