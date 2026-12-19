@@ -20,6 +20,6 @@ public class ReachAiInvocationExceptionHandler {
         body.put("success", false);
         body.put("code", String.valueOf(HttpStatus.UNAUTHORIZED.value()));
         body.put("message", ex.getMessage());
-        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(body);
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED.value()).body(body);
     }
 }

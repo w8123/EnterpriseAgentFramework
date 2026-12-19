@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 root = Path(__file__).resolve().parents[1]
@@ -25,6 +26,13 @@ with tempfile.TemporaryDirectory(prefix='reachai-java8-') as temp:
             data = (artifacts / name).read_bytes()
             if hashlib.sha256(data).hexdigest() != (artifacts / f'{name}.sha256').read_text().strip():
                 raise ValueError(f'Java SDK digest mismatch: {name}')
+            if extension == 'pom':
+                # The consumer's BOM can mask unwanted dependencies in a startup test.
+                groups = {node.text.strip() for node in ElementTree.fromstring(data).findall(
+                    './/{*}dependency/{*}groupId') if node.text}
+                supplied = groups & {'org.springframework', 'org.springframework.boot', 'org.yaml'}
+                if supplied:
+                    raise ValueError(f'{name} must leave these dependencies to the host: {sorted(supplied)}')
             (destination / name).write_bytes(data)
         with ZipFile(destination / f'{artifact}-{version}.jar') as jar:
             for entry in jar.namelist():

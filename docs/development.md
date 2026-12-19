@@ -89,7 +89,9 @@ Java SDK 跨平台安装器运行 `node --test scripts/install-java-sdk.test.mjs
 
 更新 Java SDK 下载包时，在 JDK 17 下运行 `mvn -pl reachai-spring-boot2-starter,reachai-workflow-jvm -am package`，然后运行 `node scripts/pack-java-sdk-artifacts.mjs`。Starter 及其核心 SDK 继续以 Java 8 字节码分发，内嵌运行器使用 Java 17。
 
-验证 Java 8 接入时，保留 `JAVA_HOME` 指向 JDK 17，另设 `JAVA8_HOME` 指向 JDK 8。打包后运行 `python scripts/check-java8-consumer.py`。它校验下载的 JAR、独立 POM 和字节码，在临时 Maven 仓库解析依赖，用 Java 8 启动 Spring Boot 2.7.18 订单样例并调用一个只读方法。样例仅监听回环地址，关闭平台注册。CI 在 Java SDK 打包后执行同一验证。
+Starter 使用根 POM 管理的 Spring Boot 版本编译和测试。运行时的 Spring 环境由[接入项目](developer/java-starter.md#开始前你需要)提供。修改框架调用时，选择 Spring 5 和 6 都支持的方法签名，确保编译后的 JAR 能在两个版本上运行。
+
+验证 Java 8 接入时，保留 `JAVA_HOME` 指向 JDK 17，另设 `JAVA8_HOME` 指向 JDK 8。打包后运行 `python scripts/check-java8-consumer.py`。它校验下载的 JAR、独立 POM 和字节码，在临时 Maven 仓库解析依赖，再用 Java 8 启动 Spring Boot 2.7.18 订单样例，验证只读方法和 HTTP 错误响应。旧版框架仅用于兼容性测试。样例仅监听回环地址，关闭平台注册。CI 在 Java SDK 打包后执行同一验证。
 
 ```powershell
 node scripts/verify-architecture.mjs

@@ -10,7 +10,8 @@
 
 - 已经在 ReachAI 建好项目，拿到项目编码和接入令牌，见 [接入第一个业务系统](connect-project.md)。
 - Spring Boot 2.7 可使用 Java 8，Spring Boot 3.x 使用 Java 17 及以上。Starter 同时带有 Boot 2 和 Boot 3 的自动配置。
-  - Starter 通过 SLF4J 记录日志。日志实现和版本由业务项目管理，接入时保留项目现有的 Spring Boot 日志配置。
+  - Spring Boot、Spring MVC、YAML 解析器和日志实现由业务项目管理。Starter 通过 SLF4J 记录日志。使用 HTTP 回调或嵌入令牌接口时，启动模块需要提供 Spring MVC，例如引入项目自身版本的 `spring-boot-starter-web`。
+  - 升级 Starter 不会升级业务项目的框架。请按项目的支持渠道安装 Spring Boot 安全补丁，尤其是仍在使用 2.7 的系统。
   - 目前真实项目验证过的是 Spring Boot 2.7（芋道 ERP）；Boot 3 还没有在真实项目上验证过。
   - Spring Boot 2.7 以下的版本不支持。
 

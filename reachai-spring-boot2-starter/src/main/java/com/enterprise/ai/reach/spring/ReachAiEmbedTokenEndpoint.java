@@ -80,7 +80,7 @@ public class ReachAiEmbedTokenEndpoint {
     }
 
     private static ResponseEntity<Map<String, Object>> error(HttpStatus status, String message) {
-        return ResponseEntity.status(status)
+        return ResponseEntity.status(status.value())
                 .body(Collections.<String, Object>singletonMap("message", message));
     }
 

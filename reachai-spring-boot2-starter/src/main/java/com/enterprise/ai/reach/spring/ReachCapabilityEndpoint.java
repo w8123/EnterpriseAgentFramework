@@ -55,14 +55,14 @@ public class ReachCapabilityEndpoint {
             Map<String, Object> error = new LinkedHashMap<String, Object>();
             error.put("success", false);
             error.put("code", "BUSINESS_METHOD_IMPLEMENTATION_REVISION_MISMATCH");
-            return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
+            return ResponseEntity.status(HttpStatus.CONFLICT.value()).body(error);
         }
         if (invoker.requiresBusinessIdentity(capabilityName) && (context == null
                 || !(StringUtils.hasText(context.getExternalUserId()) || StringUtils.hasText(context.getGlobalUserId())))) {
             Map<String, Object> error = new LinkedHashMap<String, Object>();
             error.put("success", false);
             error.put("code", "CAPABILITY_BUSINESS_IDENTITY_REQUIRED");
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(error);
+            return ResponseEntity.status(HttpStatus.FORBIDDEN.value()).body(error);
         }
         try {
             return invokeWithContext(context, capabilityName, arguments);
@@ -76,11 +76,11 @@ public class ReachCapabilityEndpoint {
                     && executionFailure.getCause() instanceof ReachBusinessRefusal) {
                 body.put("code", ReachBusinessRefusal.CODE);
                 body.put("publicMessage", executionFailure.getCause().getMessage());
-                return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(body);
+                return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY.value()).body(body);
             }
             body.put("code", "CAPABILITY_EXECUTION_FAILED");
             body.put("message", "业务方法执行失败");
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR.value()).body(body);
         }
     }
 
