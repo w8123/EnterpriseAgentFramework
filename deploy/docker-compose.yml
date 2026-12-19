@@ -21,7 +21,7 @@
 name: ${REACHAI_PROJECT_NAME:-reachai}
 
 x-server: &server
-  image: ${REACHAI_IMAGE_REGISTRY:-ghcr.io/w8123}/reachai-server:${REACHAI_VERSION:-dev}
+  image: ${REACHAI_IMAGE_REGISTRY:-ghcr.io/w8123}/reachai-server-public:${REACHAI_VERSION:-dev}
   restart: unless-stopped
   env_file:
     - path: reachai.env
@@ -253,7 +253,7 @@ services:
       start_period: 40s
 
   reachai-web:
-    image: ${REACHAI_IMAGE_REGISTRY:-ghcr.io/w8123}/reachai-web:${REACHAI_VERSION:-dev}
+    image: ${REACHAI_IMAGE_REGISTRY:-ghcr.io/w8123}/reachai-web-public:${REACHAI_VERSION:-dev}
     restart: unless-stopped
     volumes:
       - reachai-embed-versions:/var/lib/reachai/embed-versions

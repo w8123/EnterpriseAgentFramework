@@ -23,7 +23,7 @@
 
 ## 选一种安装方式
 
-几种方式装出来的是同一套东西，都只需要一条命令。
+下面几种方式使用同一套服务。公开镜像名为 `reachai-server-public` 和 `reachai-web-public`。使用自建镜像仓库时，请按这两个名称同步镜像。旧安装目录里的 Compose 文件不会随镜像自动更新，切换前请备份目录并同步更新部署文件。
 
 ### 方式一：Linux 服务器（给团队用）
 
@@ -91,10 +91,10 @@ docker compose --env-file reachai.env up -d --wait
 
 ```bash
 # 能上网的机器
-docker pull ghcr.io/w8123/reachai-server:dev
-docker pull ghcr.io/w8123/reachai-web:dev
+docker pull ghcr.io/w8123/reachai-server-public:dev
+docker pull ghcr.io/w8123/reachai-web-public:dev
 docker pull mysql:8.0
-docker save ghcr.io/w8123/reachai-server:dev ghcr.io/w8123/reachai-web:dev mysql:8.0 | gzip > reachai-images.tar.gz
+docker save ghcr.io/w8123/reachai-server-public:dev ghcr.io/w8123/reachai-web-public:dev mysql:8.0 | gzip > reachai-images.tar.gz
 # 服务器（同时把仓库的 deploy 目录拷过去）
 docker load < reachai-images.tar.gz
 sudo bash deploy/install.sh --server --no-pull

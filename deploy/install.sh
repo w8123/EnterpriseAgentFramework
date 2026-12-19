@@ -261,13 +261,13 @@ images() {
     step "用源码构建镜像（第一次需要 10 分钟左右）"
     local repo="${SCRIPT_DIR%/deploy}"
     [ -n "$SCRIPT_DIR" ] && [ -f "$repo/pom.xml" ] || fail "--build 需要在仓库里运行：bash deploy/install.sh --build"
-    docker build -f "$repo/deploy/docker/Dockerfile" --target server -t "${registry:-ghcr.io/w8123}/reachai-server:${version:-dev}" "$repo"
-    docker build -f "$repo/deploy/docker/Dockerfile" --target web -t "${registry:-ghcr.io/w8123}/reachai-web:${version:-dev}" "$repo"
+    docker build -f "$repo/deploy/docker/Dockerfile" --target server -t "${registry:-ghcr.io/w8123}/reachai-server-public:${version:-dev}" "$repo"
+    docker build -f "$repo/deploy/docker/Dockerfile" --target web -t "${registry:-ghcr.io/w8123}/reachai-web-public:${version:-dev}" "$repo"
     return
   fi
   if [ "$NO_PULL" = 1 ]; then
-    docker image inspect "${registry:-ghcr.io/w8123}/reachai-server:${version:-dev}" >/dev/null 2>&1 \
-      || fail "本机没有镜像 ${registry:-ghcr.io/w8123}/reachai-server:${version:-dev}，去掉 --no-pull 让它自动下载"
+    docker image inspect "${registry:-ghcr.io/w8123}/reachai-server-public:${version:-dev}" >/dev/null 2>&1 \
+      || fail "本机没有镜像 ${registry:-ghcr.io/w8123}/reachai-server-public:${version:-dev}，去掉 --no-pull 让它自动下载"
     return
   fi
   step "下载镜像（第一次需要几分钟）"

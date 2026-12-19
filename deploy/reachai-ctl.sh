@@ -204,7 +204,7 @@ cmd_upgrade() {
 cmd_version() {
   say "镜像版本：$(get_env REACHAI_VERSION)"
   docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{.Created}}' \
-    "$(get_env REACHAI_IMAGE_REGISTRY)/reachai-server:$(get_env REACHAI_VERSION)" 2>/dev/null | sed 's/^/镜像构建：/' || true
+    "$(get_env REACHAI_IMAGE_REGISTRY)/reachai-server-public:$(get_env REACHAI_VERSION)" 2>/dev/null | sed 's/^/镜像构建：/' || true
 }
 
 # ---------- 卸载 ----------
@@ -240,7 +240,7 @@ remove_path() {
   [ -e "$path" ] || return 0
   rm -rf "$path" 2>/dev/null && return 0
   local image
-  image="$(docker image ls -q "$(image_registry)/reachai-server" | head -n1)"
+  image="$(docker image ls -q "$(image_registry)/reachai-server-public" | head -n1)"
   [ -n "$image" ] || image="$(docker image ls -q "mysql" | head -n1)"
   if [ -n "$image" ] && [ -d "$path" ]; then
     docker run --rm --user 0:0 --entrypoint sh -v "$path:/target" "$image" -c 'rm -rf /target/* /target/.[!.]* /target/..?*' >/dev/null 2>&1 || true
@@ -260,7 +260,7 @@ remove_command_links() {
 
 remove_images() {
   local purge="$1" ids image
-  ids="$(docker image ls -q "$(image_registry)/reachai-server"; docker image ls -q "$(image_registry)/reachai-web"; docker image ls -q "$(image_registry)/reachai-sandbox"; docker image ls -q "$(image_registry)/reachai-sandbox-office"; docker image ls -q "$(image_registry)/reachai-sandbox-full")"
+  ids="$(docker image ls -q "$(image_registry)/reachai-server-public"; docker image ls -q "$(image_registry)/reachai-web-public"; docker image ls -q "$(image_registry)/reachai-sandbox"; docker image ls -q "$(image_registry)/reachai-sandbox-office"; docker image ls -q "$(image_registry)/reachai-sandbox-full")"
   if [ -n "$ids" ]; then
     # shellcheck disable=SC2086
     docker image rm -f $(echo "$ids" | sort -u) >/dev/null 2>&1 && ok "已删除 ReachAI 镜像" || note "有 ReachAI 镜像没删掉，可以稍后运行 docker image prune"

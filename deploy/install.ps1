@@ -301,7 +301,7 @@ function Version-ReachAI {
     $reg = Get-EnvValue 'REACHAI_IMAGE_REGISTRY'
     if (-not $reg) { $reg = 'ghcr.io/w8123' }
     Say "镜像版本：$ver"
-    $info = & docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{.Created}}' "$reg/reachai-server:$ver" 2>$null
+    $info = & docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{.Created}}' "$reg/reachai-server-public:$ver" 2>$null
     if ($LASTEXITCODE -eq 0 -and $info) { Say "镜像构建：$info" }
 }
 
@@ -363,7 +363,7 @@ function Uninstall-ReachAI {
     $ids = & docker ps -aq --filter "label=com.docker.compose.project=$project"; if ($ids) { & docker rm -f $ids *> $null }
     $ids = & docker network ls -q --filter "label=com.docker.compose.project=$project"; if ($ids) { & docker network rm $ids *> $null }
     Say '  ✓ 已停止并删除所有容器和网络'
-    $ids = @(& docker image ls -q "$registry/reachai-server") + @(& docker image ls -q "$registry/reachai-web") + @(& docker image ls -q "$registry/reachai-sandbox") + @(& docker image ls -q "$registry/reachai-sandbox-office") + @(& docker image ls -q "$registry/reachai-sandbox-full") | Where-Object { $_ } | Sort-Object -Unique
+    $ids = @(& docker image ls -q "$registry/reachai-server-public") + @(& docker image ls -q "$registry/reachai-web-public") + @(& docker image ls -q "$registry/reachai-sandbox") + @(& docker image ls -q "$registry/reachai-sandbox-office") + @(& docker image ls -q "$registry/reachai-sandbox-full") | Where-Object { $_ } | Sort-Object -Unique
     if ($ids) { & docker image rm -f $ids *> $null; Say '  ✓ 已删除 ReachAI 镜像' }
     if ($purgeAll) {
         $profiles = ",$(Get-EnvValue 'COMPOSE_PROFILES'),"

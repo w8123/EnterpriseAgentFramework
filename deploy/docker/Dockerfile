@@ -2,7 +2,7 @@
 # 构建上下文是仓库根目录：
 #   docker build -f deploy/docker/Dockerfile --target server -t reachai-server .
 #   docker build -f deploy/docker/Dockerfile --target web    -t reachai-web .
-# GitHub Actions（.github/workflows/images.yml）用它发布 ghcr.io/w8123/reachai-server 和 reachai-web。
+# GitHub Actions（.github/workflows/images.yml）用它发布 ghcr.io/w8123/reachai-server-public 和 reachai-web-public。
 
 # C# SDK 作为业务系统的 NuGet 下载制品随 Control 发布。
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0.403@sha256:212fe4cb74627d5adf9817a4088906ae3edff1bd853bb27565d4b46731efe61e AS dotnet-sdk
