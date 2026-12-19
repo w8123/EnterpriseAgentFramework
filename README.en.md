@@ -16,14 +16,14 @@ In the [Yudao ERP example](docs/developer/yudao-example.md), customer creation r
 
 ![The approval screen shows who requested the change, the source tool, the ERP operation and its frozen arguments](docs/images/manual/manager-approval-dialog.webp)
 
-| Check | Expected result in the demo |
+| Action in the Yudao demo | Result in the ERP |
 | --- | --- |
 | An employee without access requests the write | ReachAI records a denial. No customer is created. |
 | An authorized employee submits the same request twice while approval is pending | One approval request, no new customer. |
 | A reviewer approves the request and the ERP accepts the operation | One new customer. The requester is recorded as its creator. |
 | A reviewer tries to approve the same request again | The second approval is rejected. There is still one customer. |
 
-The [acceptance script](scripts/verify-yudao-launch-acceptance.py#L208-L278) checks the customer table and compares stock counts with the ERP API. These are expected outcomes. Use the report from your own run to verify them. **The test creates a customer and is intended only for a fresh, disposable demo environment.**
+See the [v0.1.0 results and installation instructions](https://github.com/w8123/EnterpriseAgentFramework/releases/tag/v0.1.0). The [acceptance script](scripts/verify-yudao-launch-acceptance.py#L212-L280) calls MCP as the employee, checks the ERP customer table and compares stock counts with the ERP API. **It creates a test customer. Run it only in a fresh, disposable demo environment.**
 
 ## Try ReachAI
 
