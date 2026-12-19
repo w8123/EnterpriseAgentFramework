@@ -32,7 +32,11 @@ public static class ReachAiServiceExtensions
         services.AddSingleton<CapabilityCatalog>(); services.AddScoped<ReachAiInvocationContextAccessor>();
         services.AddSingleton(sp => new ReachAiRegistryClient(sp.GetRequiredService<ReachAiOptions>(), sp.GetRequiredService<IReachAiCredentialStore>(), sp.GetRequiredService<CapabilityCatalog>(), new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) }));
         services.AddSingleton<ReachAiEmbedClient>(); services.AddSingleton<ReachAiBusinessIndexClient>();
-        services.AddSingleton<ReachAiResources>(); services.AddSingleton<ReachWorkflowClient>();
+        // Use the registry's current credentials, even when the host also provides an HttpClient.
+        services.AddSingleton(sp => new ReachAiResources(
+            sp.GetRequiredService<ReachAiRegistryClient>(), sp.GetRequiredService<ReachAiOptions>()));
+        services.AddSingleton(sp => new ReachWorkflowClient(
+            sp.GetRequiredService<ReachAiRegistryClient>(), sp.GetRequiredService<ReachAiOptions>()));
         services.AddHostedService<RegistryHostedService>();
         return new ReachAiBuilder(services, holder);
     }

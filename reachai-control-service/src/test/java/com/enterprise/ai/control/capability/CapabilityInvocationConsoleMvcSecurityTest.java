@@ -20,6 +20,7 @@ import com.enterprise.ai.control.identity.PlatformRolePermissionMapper;
 import com.enterprise.ai.control.identity.PlatformSessionCookieService;
 import com.enterprise.ai.control.identity.PlatformUserEntity;
 import com.enterprise.ai.control.identity.PlatformUserRoleMapper;
+import com.enterprise.ai.control.identity.ProjectAccessService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.AfterEach;
@@ -268,6 +269,7 @@ class CapabilityInvocationConsoleMvcSecurityTest {
             return new PlatformOptionalSessionAuthInterceptor(interceptor(), cookies());
         }
         @Bean PlatformUserRoleMapper userRoles() { return mock(PlatformUserRoleMapper.class); }
+        @Bean ProjectAccessService projectAccess() { return mock(ProjectAccessService.class); }
         @Bean PlatformRoleMapper roles() { return mock(PlatformRoleMapper.class); }
         @Bean PlatformRolePermissionMapper rolePermissions() { return mock(PlatformRolePermissionMapper.class); }
         @Bean com.enterprise.ai.control.identity.PlatformPermissionMapper permissions() {

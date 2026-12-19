@@ -5,6 +5,11 @@ import { fileURLToPath } from 'node:url'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const repositoryRoot = resolve(scriptDir, '..')
+const checkOnly = process.argv[2] === '--check'
+if (process.argv.length > (checkOnly ? 4 : 2)) {
+  throw new Error('Usage: node scripts/pack-java-sdk-artifacts.mjs [--check [build-directory]]')
+}
+const buildRoot = checkOnly && process.argv[3] ? resolve(process.argv[3]) : repositoryRoot
 const version = '1.0.0-SNAPSHOT'
 const outputDir = resolve(
   repositoryRoot,
@@ -18,29 +23,13 @@ const outputDir = resolve(
 )
 
 const artifacts = [
-  {
-    artifactId: 'reachai-capability-sdk',
-    sourceJar: resolve(
-      repositoryRoot,
-      'reachai-capability-sdk',
-      'target',
-      `reachai-capability-sdk-${version}.jar`,
-    ),
-  },
-  {
-    artifactId: 'reachai-workflow-jvm',
-    sourceJar: resolve(repositoryRoot, 'reachai-workflow-jvm', 'target', `reachai-workflow-jvm-${version}.jar`),
-  },
-  {
-    artifactId: 'reachai-spring-boot2-starter',
-    sourceJar: resolve(
-      repositoryRoot,
-      'reachai-spring-boot2-starter',
-      'target',
-      `reachai-spring-boot2-starter-${version}.jar`,
-    ),
-  },
-]
+  'reachai-capability-sdk',
+  'reachai-workflow-jvm',
+  'reachai-spring-boot2-starter',
+].map(artifactId => ({
+  artifactId,
+  sourceJar: resolve(buildRoot, artifactId, 'target', `${artifactId}-${version}.jar`),
+}))
 
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex')
@@ -58,7 +47,7 @@ async function assertJar(path) {
   return bytes
 }
 
-await mkdir(outputDir, { recursive: true })
+if (!checkOnly) await mkdir(outputDir, { recursive: true })
 
 for (const artifact of artifacts) {
   const jarFileName = `${artifact.artifactId}-${version}.jar`
@@ -68,6 +57,19 @@ for (const artifact of artifacts) {
 
   const sourceBytes = await assertJar(artifact.sourceJar)
   const pomBytes = await readFile(outputPom)
+  if (checkOnly) {
+    // JARs are generated at build time. A clean checkout contains only their digests.
+    for (const [file, bytes] of [[outputJar, sourceBytes], [outputPom, pomBytes]]) {
+      const digest = (await readFile(`${file}.sha256`, 'utf8')).trim()
+      if (sha256(bytes) !== digest) throw new Error(`Java SDK digest is stale: ${file}`)
+    }
+    const localJar = await readFile(outputJar).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (localJar && !localJar.equals(sourceBytes)) throw new Error(`Java SDK download is stale: ${outputJar}`)
+    console.log(`[check-java-sdk-artifacts] ${artifact.artifactId} OK`)
+    continue
+  }
   await copyFile(artifact.sourceJar, outputJar)
   await writeFile(`${outputJar}.sha256`, `${sha256(sourceBytes)}\n`, 'utf8')
   await writeFile(`${outputPom}.sha256`, `${sha256(pomBytes)}\n`, 'utf8')

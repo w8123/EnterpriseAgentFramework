@@ -1,6 +1,8 @@
 package com.enterprise.ai.control.runtime;
 
 import com.enterprise.ai.control.identity.PlatformPrincipal;
+import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
+import com.enterprise.ai.control.identity.PlatformPermissions;
 
 import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
 import com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver;
@@ -946,6 +948,12 @@ class ControlRuntimePublicControllerTest {
     void delegatesAgentCrudToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
         ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        RuntimeManagementAccess access = mock(RuntimeManagementAccess.class);
+        var actor = mock(PlatformAuthenticatedSession.class);
+        when(access.require(PlatformPermissions.AGENT_WRITE)).thenReturn(actor);
+        when(access.require(PlatformPermissions.AGENT_DELETE)).thenReturn(actor);
+        when(access.require(PlatformPermissions.AGENT_READ)).thenReturn(actor);
+        controller.setRuntimeManagementAccess(access);
         Map<String, Object> request = Map.of("id", "agent-1", "keySlug", "orders-agent", "name", "Orders Agent");
         ResponseEntity<Object> list = ResponseEntity.ok(java.util.List.of(request));
         ResponseEntity<Object> statistics = ResponseEntity.ok(Map.of(
@@ -972,7 +980,11 @@ class ControlRuntimePublicControllerTest {
         verify(runtimeProxyClient).listAgents(7L, "orders");
         verify(runtimeProxyClient).getAgentStatistics(7L, "orders");
         verify(runtimeProxyClient).createAgent(request);
-        verify(runtimeProxyClient).getAgent("agent-1");
+        verify(access).requireBodyProject(actor, PlatformPermissions.AGENT_WRITE, request);
+        verify(access).requireResponseProject(actor, PlatformPermissions.AGENT_READ, found);
+        verify(access).requireResponseProject(actor, PlatformPermissions.AGENT_WRITE, found);
+        verify(access).requireResponseProject(actor, PlatformPermissions.AGENT_DELETE, found);
+        verify(runtimeProxyClient, times(3)).getAgent("agent-1");
         verify(runtimeProxyClient).updateAgent("agent-1", request);
         verify(runtimeProxyClient).deleteAgent("agent-1");
     }

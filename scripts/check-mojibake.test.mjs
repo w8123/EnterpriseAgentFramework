@@ -56,14 +56,16 @@ test('falls back to pure Node fs walk when both rg and git are unavailable, skip
   withTempWorkspace((dir) => {
     fs.mkdirSync(path.join(dir, 'docs', 'node_modules', 'pkg'), { recursive: true })
     fs.mkdirSync(path.join(dir, 'docs', 'target'), { recursive: true })
+    fs.mkdirSync(path.join(dir, 'ai-admin-front', 'dist-sdk', 'documents'), { recursive: true })
     fs.writeFileSync(path.join(dir, 'docs', 'ok.md'), '# 正常文档\n一切正常。\n', 'utf8')
     fs.writeFileSync(path.join(dir, 'docs', 'bad.md'), '# 异常\n这里有乱码 閻 字符\n', 'utf8')
     fs.writeFileSync(path.join(dir, 'docs', 'node_modules', 'pkg', 'ignored.md'), '閻\n', 'utf8')
     fs.writeFileSync(path.join(dir, 'docs', 'target', 'ignored.java'), '閻\n', 'utf8')
+    fs.writeFileSync(path.join(dir, 'ai-admin-front', 'dist-sdk', 'documents', 'index.mjs'), '閻\n', 'utf8')
 
     const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
     const result = scanMojibake(dir, {
-      scanRoots: ['docs'],
+      scanRoots: ['docs', 'ai-admin-front'],
       execFileSyncFn() {
         throw enoent
       },

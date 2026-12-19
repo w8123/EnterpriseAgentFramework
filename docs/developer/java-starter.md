@@ -9,7 +9,8 @@
 ## 开始前你需要
 
 - 已经在 ReachAI 建好项目，拿到项目编码和接入令牌，见 [接入第一个业务系统](connect-project.md)。
-- Spring Boot 2.7 或 3.x，Java 8 及以上。Starter 同时带有 Boot 2 和 Boot 3 的自动配置。
+- Spring Boot 2.7 可使用 Java 8，Spring Boot 3.x 使用 Java 17 及以上。Starter 同时带有 Boot 2 和 Boot 3 的自动配置。
+  - Starter 通过 SLF4J 记录日志。日志实现和版本由业务项目管理，接入时保留项目现有的 Spring Boot 日志配置。
   - 目前真实项目验证过的是 Spring Boot 2.7（芋道 ERP）；Boot 3 还没有在真实项目上验证过。
   - Spring Boot 2.7 以下的版本不支持。
 

@@ -82,6 +82,11 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
+          java-version: '8'
+      - run: echo "JAVA8_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
           java-version: '17'
           cache: maven
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -98,6 +103,8 @@ jobs:
         run: |
           mvn -B -q install -Dmaven.test.skip=true -pl reachai-workflow-jvm,reachai-spring-boot2-starter -am
           node scripts/pack-java-sdk-artifacts.mjs
+      - name: 用 Java 8 启动 Spring Boot 2.7 接入项目
+        run: python scripts/check-java8-consumer.py
       - name: 从源码打包 C# SDK 下载产物
         working-directory: reachai-dotnet
         run: |

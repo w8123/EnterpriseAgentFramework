@@ -10,6 +10,26 @@ DROP TABLE IF EXISTS control_page_analysis_finding;
 DROP TABLE IF EXISTS control_page_action;
 DROP TABLE IF EXISTS control_project_page_resource;
 DROP TABLE IF EXISTS control_project_page;
+DROP TABLE IF EXISTS control_project_onboarding_checkpoint;
+
+CREATE TABLE control_project_onboarding_checkpoint (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    project_id BIGINT NOT NULL UNIQUE,
+    project_code VARCHAR(128) NOT NULL UNIQUE,
+    stage VARCHAR(48) NOT NULL DEFAULT 'NOT_STARTED',
+    tool_kind VARCHAR(64),
+    tool_label VARCHAR(128),
+    connection_id BIGINT,
+    last_heartbeat_at TIMESTAMP,
+    checkpoint_json CLOB NOT NULL,
+    revision INT NOT NULL DEFAULT 1,
+    opened_by VARCHAR(128),
+    opened_at TIMESTAMP,
+    created_by VARCHAR(128) NOT NULL,
+    updated_by VARCHAR(128) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
 
 CREATE TABLE control_project_page (
     id BIGINT NOT NULL AUTO_INCREMENT,
@@ -62,6 +82,7 @@ CREATE TABLE control_page_action (
     action_type VARCHAR(32) NOT NULL,
     risk_level VARCHAR(24) NOT NULL,
     confirm_required BOOLEAN NOT NULL,
+    submit_policy VARCHAR(32),
     permission_key VARCHAR(160),
     input_schema_json CLOB,
     output_schema_json CLOB,

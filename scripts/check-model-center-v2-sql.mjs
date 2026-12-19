@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
- * Static checks for the current Model Center SQL baseline. Recent migration
- * definitions are compared with the baseline by check-consolidated-upgrade-sql.mjs.
+ * Static checks for the Model Center baseline and the project scope migration.
  */
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -62,13 +61,20 @@ if (uniqueTemplateIds.size !== 31) {
   pass('initV2.sql has 31 fixed templates')
 }
 
+const instance = createTable(init, 'model_instance', 'initV2.sql')
+const [alignment = '', projectOnly = ''] = readFileSync(join(root, 'sql', 'upgrade-20261213-schema-alignment.sql'), 'utf8')
+  .replace(/\/\*[\s\S]*?\*\/|--[^\n]*/g, ' ')
+  .match(/"ALTER\s+TABLE\s+`model_instance`\s+[^"]+"/gi) ?? []
+for (const [source, ddl] of [['initV2.sql', instance], ['schema alignment', alignment], ['project-only alignment', projectOnly]]) {
+  expect(ddl, /`project_code`\s+VARCHAR\(96\)\s+DEFAULT NULL/i,
+    `${source}: model_instance allows a nullable 96-character project code`)
+}
+for (const [source, ddl] of [['initV2.sql', instance], ['schema alignment', alignment]]) {
+  expect(ddl, /`project_scope_key`\s+VARCHAR\(96\)\s+(?:GENERATED ALWAYS\s+)?AS\s*\(IFNULL\(`project_code`,\s*''\)\)\s*STORED/i,
+    `${source}: model_instance uses a matching STORED generated project_scope_key`)
+}
 expect(
-  init,
-  /`project_scope_key`\s+VARCHAR\(64\)[\s\S]{0,80}?AS\s*\(IFNULL\(`project_code`,\s*''\)\)\s*STORED/i,
-  'model_instance uses a STORED generated project_scope_key',
-)
-expect(
-  init,
+  instance,
   /UNIQUE KEY\s+`uk_model_instance_name_scope`\s*\(`name`,\s*`project_scope_key`\)/i,
   'model_instance keeps its scoped unique identity',
 )
@@ -116,7 +122,7 @@ if (/\bIS_GENERATED\b/i.test(executableCatalog)) {
   pass('baseline Model Catalog SQL avoids IS_GENERATED executable SQL')
 }
 
-expect(createTable(init, 'model_instance', 'initV2.sql'), /`provider_account_id`\s+VARCHAR\(64\)\s+DEFAULT NULL/i,
+expect(instance, /`provider_account_id`\s+VARCHAR\(64\)\s+DEFAULT NULL/i,
   'model instances retain the optional provider account reference')
 expect(createTable(init, 'model_catalog_setting', 'initV2.sql'), /`analyzer_model_instance_id`\s+VARCHAR\(64\)\s+DEFAULT NULL/i,
   'catalog settings retain the optional analyzer model selection')

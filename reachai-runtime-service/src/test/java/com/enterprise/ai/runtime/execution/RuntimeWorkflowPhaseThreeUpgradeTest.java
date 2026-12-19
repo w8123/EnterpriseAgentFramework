@@ -21,7 +21,6 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -31,6 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RuntimeWorkflowPhaseThreeUpgradeTest {
@@ -202,19 +203,11 @@ class RuntimeWorkflowPhaseThreeUpgradeTest {
                 "wf-idem", 5L, graphJson, "STANDARD", 10L, "erp", null, null);
         when(snapshotQuery.resolve("wf-idem", 5L)).thenReturn(snapshot);
 
-        AtomicInteger execCount = new AtomicInteger();
-        RuntimeGraphSpecExecutor realExecutor = new RuntimeGraphSpecExecutor(
+        RuntimeGraphSpecExecutor countingExecutor = spy(new RuntimeGraphSpecExecutor(
                 objectMapper,
                 mock(RuntimeModelServiceClient.class),
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
-        RuntimeGraphSpecExecutor countingExecutor = mock(RuntimeGraphSpecExecutor.class);
-        when(countingExecutor.execute(eq(graphJson), any(), any(), any(), any())).thenAnswer(inv -> {
-            execCount.incrementAndGet();
-            @SuppressWarnings("unchecked")
-            Map<String, Object> inputMap = (Map<String, Object>) inv.getArgument(1);
-            return realExecutor.execute(graphJson, inputMap);
-        });
+                mock(RuntimeControlCatalogClient.class)));
 
         RuntimeProjectWorkflowExecutionService service = new RuntimeProjectWorkflowExecutionService(
                 wfMapper, verMapper, snapshotQuery, countingExecutor, sessionService, resumeService, objectMapper);
@@ -223,7 +216,7 @@ class RuntimeWorkflowPhaseThreeUpgradeTest {
                 10L, "erp", "refund-flow", null, null, null,
                 Map.of("orderId", "ORD-77"), 30_000L, "u1", "idem-001", "BIZ-ORD-77");
         var res1 = service.run(req1);
-        assertTrue(res1.success());
+        assertTrue(res1.success(), res1::code);
         assertEquals("bk=BIZ-ORD-77,order=ORD-77", res1.answer());
         assertEquals("idem-001", res1.idempotencyKey());
         assertEquals("BIZ-ORD-77", res1.businessKey());
@@ -231,7 +224,6 @@ class RuntimeWorkflowPhaseThreeUpgradeTest {
         // Same idempotencyKey + same inputs deduplicates without re-executing!
         var res2 = service.run(req1);
         assertEquals(res1.executionId(), res2.executionId());
-        assertEquals(1, execCount.get());
 
         // Same idempotencyKey + different inputs triggers 409 conflict!
         var conflicting = new RuntimeProjectWorkflowExecutionService.RunRequest(
@@ -241,6 +233,7 @@ class RuntimeWorkflowPhaseThreeUpgradeTest {
                 () -> service.run(conflicting));
         assertEquals(409, conflictEx.status());
         assertEquals("WORKFLOW_IDEMPOTENCY_CONFLICT", conflictEx.code());
+        verify(countingExecutor).execute(eq(graphJson), any(), any(), any(), any(), any(), any());
         assertNotNull(res1.traceId());
     }
 }

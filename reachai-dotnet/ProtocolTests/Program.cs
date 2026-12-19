@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using ReachAI.AspNetCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 var file = args.Length > 0 ? args[0] : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../ai-runtime-contract/src/main/resources/contracts/reachai-sdk-protocol-v1.vectors.json"));
@@ -60,6 +61,20 @@ await using var resolverServiceScope = resolverServices.CreateAsyncScope();
 var resolution = await CapabilityCatalog.InvokeAsync(resolverCatalog.Find("order.resolve")!, resolverServiceScope.ServiceProvider, indexArguments, default);
 ReachBusinessIndexGuard.Validate(indexScope, resolution);
 var options = new ReachAiOptions { RegistryUrl = "https://example.test", ProjectCode = "orders", BaseUrl = "https://orders.example", AppKey = "key", AppSecret = "secret", AllowedOrigins = ["https://orders.example"] };
+var host = new ServiceCollection();
+host.AddSingleton<IReachAiCredentialStore>(new TestStore());
+host.AddHttpClient();
+host.AddReachAI(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+{
+    ["RegistryUrl"] = options.RegistryUrl, ["ProjectCode"] = options.ProjectCode, ["BaseUrl"] = options.BaseUrl
+}).Build());
+await using (var provider = host.BuildServiceProvider())
+{
+    var resources = provider.GetRequiredService<ReachAiResources>();
+    var workflows = provider.GetRequiredService<ReachWorkflowClient>();
+    Assert(ReferenceEquals(resources, provider.GetRequiredService<ReachAiResources>()), "resource client must be a singleton");
+    Assert(ReferenceEquals(workflows, provider.GetRequiredService<ReachWorkflowClient>()), "workflow client must be a singleton");
+}
 foreach (var invalidCode in new[] { "Orders", " orders", "orders ", "orders--test", "-orders", "orders-", "orders.test", "中文", "orders\n" })
 {
     var unissued = new ReachAiOptions { RegistryUrl = "https://example.test", ProjectCode = invalidCode,

@@ -6,6 +6,7 @@ import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutor;
 import com.enterprise.ai.runtime.execution.RuntimeInteractionResumeService;
 import com.enterprise.ai.runtime.execution.RuntimeWorkflowInteractionSessionService;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
+import com.enterprise.ai.runtime.execution.policy.RuntimeEvalExecutionContext;
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.enterprise.ai.runtime.internalauth.VerifiedInternalServiceAuth;
 import com.enterprise.ai.runtime.runops.RuntimeRunLifecycleService;
@@ -25,6 +26,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -32,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -70,7 +73,7 @@ class RuntimeExternalWorkflowExecutionTest {
         when(workflowMapper.selectById("wf_erp_1")).thenReturn(wf);
         RuntimePublishedWorkflowSnapshot snapshot = snapshot("wf_erp_1", 42L, 10L, "erp-demo");
         when(snapshotQuery.resolve("wf_erp_1", 42L)).thenReturn(snapshot);
-        when(graphSpecExecutor.execute(any(), any(), any(), any(), any())).thenReturn(
+        stubExternalExecution(
                 new RuntimeGraphSpecExecutionResult(true, "OK", "库存 120 件", "end", "END", List.of(),
                         Map.of("structuredOutput", Map.of("qty", 120))));
 
@@ -85,7 +88,8 @@ class RuntimeExternalWorkflowExecutionTest {
         assertEquals("库存 120 件", view.answer());
 
         ArgumentCaptor<WorkflowExecutionIdentity> identityCaptor = ArgumentCaptor.forClass(WorkflowExecutionIdentity.class);
-        verify(graphSpecExecutor).execute(any(), any(), any(), any(), identityCaptor.capture());
+        verify(graphSpecExecutor).execute(any(), any(), any(), any(), identityCaptor.capture(),
+                eq(RuntimeEvalExecutionContext.none()), isNull());
         WorkflowExecutionIdentity identity = identityCaptor.getValue();
         assertEquals(WorkflowExecutionIdentity.Source.WORKFLOW_EXTERNAL_API, identity.source());
         assertTrue(identity.projectTrusted());
@@ -116,7 +120,7 @@ class RuntimeExternalWorkflowExecutionTest {
         active.setVersion("v1.2.0");
         when(versionMapper.listActive("wf_erp_obs")).thenReturn(List.of(active));
         when(snapshotQuery.resolve("wf_erp_obs", 42L)).thenReturn(snapshot("wf_erp_obs", 42L, 10L, "erp-demo"));
-        when(graphSpecExecutor.execute(any(), any(), any(), any(), any())).thenReturn(
+        stubExternalExecution(
                 new RuntimeGraphSpecExecutionResult(true, "RUNTIME_GRAPH_EXECUTED", "ok", "llm_1", "LLM", List.of(),
                         Map.of("workflowNodeTraces", List.of(Map.of(
                                 "nodeId", "llm_1",
@@ -158,7 +162,7 @@ class RuntimeExternalWorkflowExecutionTest {
         when(versionMapper.listActive("wf_global_b")).thenReturn(List.of(activeB));
         when(snapshotQuery.resolve("wf_global_b", 202L)).thenReturn(snapshot("wf_global_b", 202L, null, null));
 
-        when(graphSpecExecutor.execute(any(), any(), any(), any(), any())).thenReturn(
+        stubExternalExecution(
                 new RuntimeGraphSpecExecutionResult(true, "OK", "ok", "end", "END", List.of(), Map.of()));
 
         var viewA = service.runExternal("wf_global_a", new RuntimeProjectWorkflowExecutionService.ExternalRunRequest(
@@ -183,7 +187,7 @@ class RuntimeExternalWorkflowExecutionTest {
 
         ArgumentCaptor<WorkflowExecutionIdentity> identityCaptor = ArgumentCaptor.forClass(WorkflowExecutionIdentity.class);
         verify(graphSpecExecutor, org.mockito.Mockito.times(2))
-                .execute(any(), any(), any(), any(), identityCaptor.capture());
+                .execute(any(), any(), any(), any(), identityCaptor.capture(), eq(RuntimeEvalExecutionContext.none()), isNull());
         WorkflowExecutionIdentity globalIdentity = identityCaptor.getAllValues().get(0);
         assertFalse(globalIdentity.projectTrusted());
         assertFalse(globalIdentity.userTrusted());
@@ -210,7 +214,7 @@ class RuntimeExternalWorkflowExecutionTest {
         active.setId(9L);
         when(versionMapper.listActive("wf_approval")).thenReturn(List.of(active));
         when(snapshotQuery.resolve("wf_approval", 9L)).thenReturn(snapshot("wf_approval", 9L, 5L, "erp"));
-        when(graphSpecExecutor.execute(any(), any(), any(), any(), any())).thenReturn(
+        stubExternalExecution(
                 new RuntimeGraphSpecExecutionResult(true, WorkflowInteractionCodes.WAITING, "请确认",
                         "approval_1", "HUMAN_APPROVAL", List.of(), Map.of("interactionId", "int_1"), Map.of()));
 
@@ -244,7 +248,7 @@ class RuntimeExternalWorkflowExecutionTest {
         active.setId(7L);
         when(versionMapper.listActive("wf_1")).thenReturn(List.of(active));
         when(snapshotQuery.resolve("wf_1", 7L)).thenReturn(snapshot("wf_1", 7L, 1L, "erp"));
-        when(graphSpecExecutor.execute(any(), any(), any(), any(), any())).thenReturn(
+        stubExternalExecution(
                 new RuntimeGraphSpecExecutionResult(true, "OK", "done", "end", "END", List.of(), Map.of()));
 
         MockHttpServletRequest okReq = new MockHttpServletRequest();
@@ -255,6 +259,7 @@ class RuntimeExternalWorkflowExecutionTest {
                 "wf-api:wf_1"));
         var ok = controller.run(okReq, "wf_1", null);
         assertEquals(HttpStatus.OK, ok.getStatusCode());
+        assertTrue(assertInstanceOf(RuntimeProjectWorkflowExecutionService.ExecutionView.class, ok.getBody()).success());
     }
 
     @Test
@@ -290,7 +295,7 @@ class RuntimeExternalWorkflowExecutionTest {
                 """;
         when(snapshotQuery.resolve("wf_meta_1", 55L)).thenReturn(new RuntimePublishedWorkflowSnapshot(
                 "wf_meta_1", 55L, graphWithInputs, "STANDARD", 10L, "erp-demo", null, null));
-        when(graphSpecExecutor.execute(any(), any(), any(), any(), any())).thenReturn(
+        stubExternalExecution(
                 new RuntimeGraphSpecExecutionResult(true, "OK", "审阅完成", "end", "ANSWER", List.of(), Map.of()));
 
         MockHttpServletRequest authReq = new MockHttpServletRequest();
@@ -324,6 +329,11 @@ class RuntimeExternalWorkflowExecutionTest {
         assertEquals(execView.executionId(), traceBody.get("executionId"));
         assertEquals("COMPLETED", traceBody.get("status"));
         assertNotNull(traceBody.get("otlp"));
+    }
+
+    private void stubExternalExecution(RuntimeGraphSpecExecutionResult result) {
+        when(graphSpecExecutor.execute(any(), any(), any(), any(), any(),
+                eq(RuntimeEvalExecutionContext.none()), isNull())).thenReturn(result);
     }
 
     private static RuntimeWorkflowDefinitionEntity workflow(String id, Long projectId, String projectCode, String slug) {

@@ -30,7 +30,8 @@ const handlers = [
   ['MCP_CALL', 'mcpNodeHandler', 'executeMcpCall', 'RuntimeMcpClientNodeHandler.java'],
   ['SUB_WORKFLOW', 'integrationNodeHandlers', 'executeSubWorkflow', 'RuntimeIntegrationNodeHandlers.java'],
   ['KNOWLEDGE_WRITE', 'integrationNodeHandlers', 'executeKnowledgeWrite', 'RuntimeIntegrationNodeHandlers.java'],
-  ['HUMAN_APPROVAL', 'actionNodeHandlers', 'executeHumanApproval', 'RuntimeActionNodeHandlers.java']
+  ['HUMAN_APPROVAL', 'actionNodeHandlers', 'executeHumanApproval', 'RuntimeActionNodeHandlers.java'],
+  ['SKILL', 'skillNodeHandler', 'executeSkill', 'RuntimeSkillNodeHandler.java']
 ]
 
 function fixture(extraEngine = '', registrationOverride = null) {

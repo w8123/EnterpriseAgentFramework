@@ -10,6 +10,8 @@ import { useTheme } from '@/composables/useTheme'
 
 vi.mock('@/api/scanProject', () => ({ getScanProjects: vi.fn().mockResolvedValue({ data: [] }) }))
 vi.mock('@/api/platformAuth', () => ({ logoutPlatform: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('@/api/workflowApprovals', () => ({ countWorkflowApprovals: async () => ({ data: { count: 0 } }) }))
+vi.mock('@/api/platformAiApprovals', () => ({ countPlatformAiApprovals: async () => ({ data: { count: 1 } }) }))
 
 const wrappers: VueWrapper[] = []
 function session(permissions = ['*']) {
@@ -48,6 +50,13 @@ async function key(element: HTMLElement, value: string, options: KeyboardEventIn
 }
 const focus = () => document.activeElement as HTMLElement
 
+async function moveThroughPersonalEntries(leaf: (index: string) => HTMLElement) {
+  for (const path of ['/me/ai-connections', '/me/ai-approvals']) {
+    await key(focus(), 'ArrowDown')
+    expect(focus()).toBe(leaf(path))
+  }
+}
+
 describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
   beforeEach(() => { localStorage.clear(); sessionStorage.clear(); session() })
   afterEach(() => {
@@ -63,8 +72,7 @@ describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
     expect(wrapper.element.querySelectorAll('[role="menuitem"][tabindex="0"]')).toHaveLength(1)
     expect(wrapper.get('.el-scrollbar__wrap').attributes('tabindex')).toBe('-1')
     entry()!.focus()
-    await key(focus(), 'ArrowDown')
-    expect(focus()).toBe(leaf('/me/ai-connections'))
+    await moveThroughPersonalEntries(leaf)
     await key(focus(), 'ArrowDown')
     expect(focus()).toBe(leaf('/getting-started'))
     await key(focus(), 'ArrowDown')
@@ -82,7 +90,7 @@ describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
     expect(push).not.toHaveBeenCalled()
   })
 
-  it.each(['/me/ai-connections', '/business-capabilities', '/workflows'])('activates %s once via the existing click route', async target => {
+  it.each(['/me/ai-connections', '/me/ai-approvals', '/business-capabilities', '/workflows'])('activates %s once via the existing click route', async target => {
     const { leaf, entry, push, router } = await setup()
     entry()!.focus()
     for (let step = 0; step < 8 && focus() !== leaf(target); step++) await key(focus(), 'ArrowDown')
@@ -126,8 +134,7 @@ describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
   it('uses real teleported collapsed children and leaves Tab untrapped in both directions', async () => {
     const { wrapper, leaf, group, entry, push } = await setup(true)
     entry()!.focus()
-    await key(focus(), 'ArrowDown')
-    expect(focus()).toBe(leaf('/me/ai-connections'))
+    await moveThroughPersonalEntries(leaf)
     await key(focus(), 'ArrowDown')
     expect(focus()).toBe(leaf('/getting-started'))
     const parent = group('/integration-group')
@@ -243,8 +250,7 @@ describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
     expect(focus().getAttribute('tabindex')).toBe('0')
     expect(focus().textContent).toContain('概览')
     // Project and business-capability entries need platform:read.
-    await key(focus(), 'ArrowDown')
-    expect(focus()).toBe(leaf('/me/ai-connections'))
+    await moveThroughPersonalEntries(leaf)
     await key(focus(), 'ArrowDown')
     expect(focus()).toBe(leaf('/workflows'))
     expect(push).not.toHaveBeenCalled()
@@ -286,8 +292,7 @@ describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
     disabled.setAttribute('aria-disabled', 'true')
     leaf('/getting-started').setAttribute('aria-disabled', 'true')
     entry()!.focus()
-    await key(focus(), 'ArrowDown')
-    expect(focus()).toBe(leaf('/me/ai-connections'))
+    await moveThroughPersonalEntries(leaf)
     await key(focus(), 'ArrowDown')
     expect(focus()).toBe(leaf('/business-capabilities'))
     disabled.focus()

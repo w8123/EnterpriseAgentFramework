@@ -44,7 +44,9 @@ Go SDK 在 `reachai-go/` 单独构建和测试，执行 `go test ./...`；更新
 
 开发库保留官网源码与版本历史；开源库排除 `reachai-website/`。排除目录统一维护在 [open-source-policy.json](../scripts/open-source-policy.json)，开源库的 `.gitignore` 作为防误添加措施。开发库不忽略官网。
 
-先在开发库提交待同步代码及同步规则，再在干净的开源库检出中运行：
+提交前在开发库根目录运行 `python scripts/check-release.py`。准备好 JDK 17、Maven、Python 3、Node.js 和 `ai-admin-front` 的 npm 依赖。脚本核对六种语言的 SDK 制品、SQL 迁移、页面布局、页头与弹层。它在临时目录构建 Java 模块并比较摘要，保留下载目录原样，最后汇总失败项。C# 源码变化时，先用 `reachai-dotnet/global.json` 指定的 .NET SDK 执行 `node scripts/pack-dotnet-sdk-artifacts.mjs`，检查 NuGet 包和两份摘要。
+
+预检查的是当前工作区。通过后在开发库提交待同步代码及同步规则，再在干净的开源库检出中运行：
 
 ```powershell
 node scripts/sync-open-source.mjs --source ../EnterpriseAgentFramework-dev --ref dev
@@ -86,6 +88,8 @@ node --test scripts/open-source-sync.test.mjs
 Java SDK 跨平台安装器运行 `node --test scripts/install-java-sdk.test.mjs` 验证摘要失败阻断；设置 `REACHAI_TEST_REAL_MAVEN` 为 Maven 命令或绝对路径，并先构建 `reachai-capability-sdk`，可额外验证安装到隔离本地仓库。
 
 更新 Java SDK 下载包时，在 JDK 17 下运行 `mvn -pl reachai-spring-boot2-starter,reachai-workflow-jvm -am package`，然后运行 `node scripts/pack-java-sdk-artifacts.mjs`。Starter 及其核心 SDK 继续以 Java 8 字节码分发，内嵌运行器使用 Java 17。
+
+验证 Java 8 接入时，保留 `JAVA_HOME` 指向 JDK 17，另设 `JAVA8_HOME` 指向 JDK 8。打包后运行 `python scripts/check-java8-consumer.py`。它校验下载的 JAR、独立 POM 和字节码，在临时 Maven 仓库解析依赖，用 Java 8 启动 Spring Boot 2.7.18 订单样例并调用一个只读方法。样例仅监听回环地址，关闭平台注册。CI 在 Java SDK 打包后执行同一验证。
 
 ```powershell
 node scripts/verify-architecture.mjs

@@ -382,6 +382,7 @@ class RuntimeWorkflowWaitingPersistenceTest {
         var config = RuntimeAgentConfigSnapshot.builder().id(11L).agentId("agent-a").versionNo(1)
                 .systemPrompt("处理申请").modelInstanceId("model-a")
                 .maxPlanSteps(6).maxWorkflowCalls(4).maxReplans(1).totalTimeoutMs(10_000).workflowTimeoutMs(5_000)
+                .pageBridgeTimeoutMs(2_000)
                 .parallelReadOnly(false).policyProfile("DEV_ALLOW_ALL").toolCatalogMode("ALLOW_LIST")
                 .configJson("{}").build();
         Map<String, Object> input = new LinkedHashMap<>(Map.of("message", "填写申请", "appId", "orders",

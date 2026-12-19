@@ -215,8 +215,13 @@ class AiCodingTaskProtocolHttpTest {
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.set(HttpHeaders.ACCEPT, "application/json, text/event-stream");
         headers.set("MCP-Protocol-Version", "2025-11-25");
+        String executor = switch (tool) {
+            case "reachai_ai_coding_task_context" -> "reachai_read";
+            case "reachai_ai_coding_task_claim", "reachai_ai_coding_task_event" -> "reachai_write_draft";
+            default -> throw new IllegalArgumentException("Unexpected task operation: " + tool);
+        };
         var body = Map.of("jsonrpc", "2.0", "id", 1, "method", "tools/call",
-                "params", Map.of("name", tool, "arguments", arguments));
+                "params", Map.of("name", executor, "arguments", Map.of("tool", tool, "arguments", arguments)));
         return requireBody(rest.exchange("http://localhost:" + port + "/mcp/platform", HttpMethod.POST,
                 new HttpEntity<>(body, headers), JsonNode.class));
     }

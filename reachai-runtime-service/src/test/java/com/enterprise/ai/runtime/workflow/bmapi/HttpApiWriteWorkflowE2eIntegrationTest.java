@@ -234,9 +234,18 @@ class HttpApiWriteWorkflowE2eIntegrationTest {
                 "readOnly", false, "permissionKey", "orders:notes:append", "enabled", true)));
         var draft = request("PUT", "/api/agents/" + agentId + "/config-versions/draft-if-unchanged", Map.of("baseRevision", revision, "changes", config));
         assertEquals(200, draft.statusCode(), "normal Agent draft save");
-        var published = request("POST", "/api/agents/" + agentId + "/config-versions/" + ((Map<?, ?>) body(draft).get("base")).get("id") + "/publish-if-unchanged",
-                Map.of("baseRevision", body(draft).get("revision")));
-        assertEquals(200, published.statusCode(), "normal Agent configuration publish");
+        var saved = body(draft);
+        String versionPath = "/api/agents/" + agentId + "/config-versions/" + ((Map<?, ?>) saved.get("base")).get("id");
+        var preview = request("POST", versionPath + "/publication-context", Map.of("baseRevision", saved.get("revision")));
+        assertEquals(200, preview.statusCode(), "Agent publication review");
+        var review = body(preview);
+        assertEquals(saved.get("revision"), review.get("revision"));
+        var versions = assertInstanceOf(Map.class, review.get("workflowVersions"));
+        assertInstanceOf(Number.class, versions.get(workflowId));
+        var published = request("POST", versionPath + "/publish-if-unchanged",
+                Map.of("baseRevision", saved.get("revision"), "workflowVersions", versions));
+        assertEquals(200, published.statusCode(), "normal Agent configuration publish: " + body(published).get("message"));
+        assertEquals("ACTIVE", ((Map<?, ?>) body(published).get("base")).get("status"));
         return agentId;
     }
 

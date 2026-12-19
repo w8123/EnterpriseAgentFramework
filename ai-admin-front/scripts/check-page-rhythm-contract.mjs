@@ -150,6 +150,7 @@ const STANDARD_PAGE_FILES = new Set([
   'src/views/a2a-hub/A2aHubLayout.vue',
   'src/views/settings/PlatformUserSettings.vue',
   'src/views/settings/BusinessUserDirectory.vue',
+  'src/views/settings/ProjectMembers.vue',
   'src/views/settings/AuthProviderSettings.vue',
   'src/views/settings/ToolAclList.vue',
   'src/views/settings/RuntimeUserMapping.vue',
@@ -189,6 +190,7 @@ const LIST_FILL_PAGE_FILES = new Set([
   'src/views/registry/RegistryProjectList.vue',
   'src/views/settings/PlatformUserSettings.vue',
   'src/views/settings/BusinessUserDirectory.vue',
+  'src/views/settings/ProjectMembers.vue',
   'src/views/settings/AuthProviderSettings.vue',
   'src/views/settings/ToolAclList.vue',
 ])
@@ -222,6 +224,7 @@ const PROJECT_WORKBENCH_DIRECT_COMPONENT_FILES = new Map([])
 
 const EXEMPT_PAGE_FILES = new Set([
   'src/views/agent/AgentDebug.vue',
+  'src/views/me/DocumentWorkspace.vue',
   'src/views/workflow/WorkflowStudio.vue',
   'src/views/model/ModelPlayground.vue',
 ])
@@ -1280,7 +1283,7 @@ function validateContract(fixture) {
 
 
   const listFillPageFiles = fixture.listFillPageFiles ?? LIST_FILL_PAGE_FILES
-  const expectedListFillSize = fixture.expectedListFillSize ?? 23
+  const expectedListFillSize = fixture.expectedListFillSize
   if (listFillPageFiles.size !== expectedListFillSize) {
     failures.push(
       `list-fill source-of-truth count must be ${expectedListFillSize}, found ${listFillPageFiles.size}`,
@@ -2111,8 +2114,8 @@ function createRepositoryFixture() {
     projectWorkbenchDirectComponentFiles: PROJECT_WORKBENCH_DIRECT_COMPONENT_FILES,
     exemptPageFiles: EXEMPT_PAGE_FILES,
     listFillPageFiles: LIST_FILL_PAGE_FILES,
-    expectedSetSizes: { standard: 38, projectWorkbench: 8, exempt: 3 },
-    expectedListFillSize: 15,
+    expectedSetSizes: { standard: 39, projectWorkbench: 8, exempt: 4 },
+    expectedListFillSize: 16,
   }
 }
 

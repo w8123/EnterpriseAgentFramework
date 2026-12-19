@@ -68,6 +68,38 @@ const supersededLater = {
   control_personal_memory_candidate: 'upgrade-20261030-personal-memory-groups.sql',
   control_personal_memory_audit: 'upgrade-20261030-personal-memory-groups.sql',
 }
+// Compare the original table after accounting for the exact guarded ADDs. Column
+// order differs between a fresh install and the incremental ALTER TABLE path.
+const automationMigration = 'upgrade-20261218-automation.sql'
+const automationColumns = {
+  runtime_automation: ['draft_version_id', 'draft_name', 'draft_description'],
+  runtime_automation_attempt: ['identity_mode', 'identity_reason'],
+}
+const automationSql = existsSync(join(directory, automationMigration))
+  ? read(automationMigration).replace(/\/\*[\s\S]*?\*\/|--[^\n]*/g, ' ').replace(/\s+/g, ' ')
+  : ''
+if (!automationSql) fail(`missing sql/${automationMigration}`)
+
+function beforeAutomationUpgrade(table, definition) {
+  for (const column of automationColumns[table] ?? []) {
+    const name = '`' + column + '`'
+    const field = definition.match(new RegExp(', (' + name + ' [^,]+),'))?.[1]
+    if (!field) {
+      fail(`baseline is missing ${table}.${column}`)
+      continue
+    }
+    const statement = 'SET @ddl = IF(EXISTS (SELECT 1 FROM information_schema.columns '
+      + `WHERE table_schema = DATABASE() AND table_name = '${table}' AND column_name = '${column}'), `
+      + `'SELECT 1', 'ALTER TABLE \`${table}\` ADD COLUMN ${field}'); `
+      + 'PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;'
+    if (!automationSql.includes(statement)) {
+      fail(`${automationMigration} is missing a matching guarded ADD COLUMN for ${table}.${column}`)
+      continue
+    }
+    definition = definition.replace(', ' + field + ',', ',')
+  }
+  return definition
+}
 for (const [table, definition] of upgradeTables) {
   if (supersededLater[table]) {
     if (!existsSync(join(directory, supersededLater[table]))) {
@@ -76,7 +108,7 @@ for (const [table, definition] of upgradeTables) {
     continue
   }
   if (!baselineTables.has(table)) fail(`${table} is missing from initV2.sql`)
-  else if (definition !== baselineTables.get(table)) fail(`${table} differs from initV2.sql`)
+  else if (definition !== beforeAutomationUpgrade(table, baselineTables.get(table))) fail(`${table} differs from initV2.sql`)
 }
 
 const columns = {
@@ -114,5 +146,5 @@ for (const table of [
   if (baselineTables.has(table) || upgradeTables.has(table)) fail(`retired table must not be recreated: ${table}`)
 }
 if (!upgrade.includes('2026-10-15') || !upgrade.includes('新库只执行 initV2.sql')) fail('missing migration baseline boundary')
-if (!issues.length) console.log('[consolidated-upgrade-sql] PASS: 10 intact source sections, 11 baseline-matched tables, current columns and indexes')
+if (!issues.length) console.log('[consolidated-upgrade-sql] PASS: 10 intact source sections, 11 original tables, 5 automation additions, current columns and indexes')
 else process.exitCode = 1

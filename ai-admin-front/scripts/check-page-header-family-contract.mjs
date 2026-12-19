@@ -101,7 +101,9 @@ function expectPageHeader(
     failures.push(`${label} PageHeader must not declare compact`)
   }
   if (enriched) {
-    if (!/\sdescription=/.test(tag)) failures.push(`${label} PageHeader must declare description`)
+    if (!/\s(?::|v-bind:)?description\s*=\s*(?:"\s*[^"\s]|'\s*[^'\s])/.test(tag)) {
+      failures.push(`${label} PageHeader must declare description`)
+    }
   }
   if (/\s(?:class|style|:class|:style)=/.test(tag)) {
     failures.push(`${label} must not override PageHeader with class/style`)
@@ -589,7 +591,8 @@ if (process.argv.includes('--self-test')) {
       ['mcp-aria-hidden-header', 'mcpHub', value => value.replace('<PageHeader', '<PageHeader aria-hidden="true"'), 'one reachable direct shared PageHeader'],
       ['mcp-missing-shared-import', 'mcpHub', value => value.replace('import PageHeader from', 'import MissingPageHeader from'), 'one reachable direct shared PageHeader'],
       ['platform-users-wrong-variant', 'platformUsers', value => value.replace('variant="overview"', 'variant="standard"'), 'PlatformUserSettings PageHeader is missing variant="overview"'],
-      ['platform-users-missing-description', 'platformUsers', value => value.replace('description="管理平台账号、角色、项目授权与安全审计。"', ''), 'PlatformUserSettings PageHeader must declare description'],
+      ['platform-users-missing-description', 'platformUsers', value => value.replace(':description="heading.description"', ''), 'PlatformUserSettings PageHeader must declare description'],
+      ['platform-users-empty-description', 'platformUsers', value => value.replace(':description="heading.description"', 'description=" "'), 'PlatformUserSettings PageHeader must declare description'],
       ['platform-users-reload', 'platformUsers', value => value.replace('@click="reload"', '@click="noop"'), 'PlatformUserSettings reload action is missing @click="reload"'],
       ['business-users-wrong-variant', 'businessUsers', value => value.replace('variant="standard"', 'variant="overview"'), 'BusinessUserDirectory PageHeader is missing variant="standard"'],
     ]

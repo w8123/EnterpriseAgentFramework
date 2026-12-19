@@ -35,7 +35,7 @@ export const TEXT_EXTENSIONS = new Set([
 
 export const MOJIBAKE_PATTERN = /[鏁鎺绠椤鍚鐢鍙涓鏆浣璇寮瀵杩缂鑳妯宸鏈閾鐩浜淇搴浼鍏鍒澶瀹綰]|鈥|銆|€\uFFFD|閻|闁|濡|婵|鈹/
 
-const SKIPPED_DIRS = new Set(['.git', 'node_modules', 'target', 'dist', '.venv'])
+const SKIPPED_DIRS = new Set(['.git', 'node_modules', 'target', 'dist', 'dist-sdk', '.venv'])
 
 function walkTextFiles(root, relativeDir) {
   const fullDir = join(root, relativeDir)
