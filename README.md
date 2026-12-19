@@ -74,6 +74,10 @@ Windows PowerShell 用 `Copy-Item .env.example .env` 复制配置。等日志出
 
 接入时要配置身份映射和调用权限，并验证原系统对用户、租户及数据范围的校验。导入接口本身不会完成这些工作。
 
+## 一次请求经过哪些服务？
+
+[Control / Embed Gateway](docs/contracts/public-routes.md) 验证入口身份。接入时，开发者在 **Capability Catalog** 登记允许调用的方法。运行时，**Runtime Host** 负责执行 Agent 和 Workflow，记录每一步调用。需要生成回答或检索资料时，再按配置使用 **Model Gateway** 和 **Knowledge / Retrieval**。原业务系统负责最终的权限校验和事务提交。
+
 ## 开发与交流
 
 - **从源码运行**需要 JDK 17、Maven、Python 3、Node.js 和 npm。可用 Docker 启动本机 MySQL 8。在仓库根目录执行 `./dev.sh up`，Windows 用 `.\dev.ps1 up`。详见[构建与启动](docs/development.md#构建与启动)和[服务架构](docs/architecture.md)。

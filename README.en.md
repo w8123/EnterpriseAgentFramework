@@ -67,6 +67,10 @@ The [backend patch](docs/guides/yudao/yudao-reachai-integration.patch) maps the 
 
 Verify user mapping, tenant isolation and data access in each connected system. Importing an API alone does not establish those checks.
 
+## How a request reaches your application
+
+The [Control / Embed Gateway](docs/contracts/public-routes.md) verifies the caller. Developers register callable operations in the **Capability Catalog**. The **Runtime Host** runs agents and workflows and records each step. **Model Gateway** and **Knowledge / Retrieval** provide inference and retrieval when needed. Your application enforces its own permissions and commits the transaction.
+
 ## Development and support
 
 To run from source, install JDK 17, Maven, Python 3, Node.js and npm. The development script can start MySQL 8 with Docker. From the repository root, run `./dev.sh up` or `.\dev.ps1 up` on Windows. See the [build guide](docs/development.md#构建与启动) and [architecture](docs/architecture.md).
