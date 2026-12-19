@@ -122,6 +122,7 @@ def login_erp(base, username):
 class Employee:
     def __init__(self, admin, yudao, username):
         erp, self.user_id = login_erp(yudao, username)
+        self.external_user_id = f"{erp.headers['tenant-id']}:{self.user_id}"
         token = erp.send("POST", "/reachai/embed/token", body={
             "agentId": "erp-assistant", "pageInstanceId": "launch-" + uuid4().hex, "origin": yudao,
         })["token"]
@@ -223,16 +224,17 @@ def check_stock(project_id, admin, yudao, employee):
     return [("TRACE", trace(result)), ("MCP_CALL", logs[0]["id"])], f"独立芋道库存接口产品 7：{facts}。"
 
 
-def check_denied(args, project_id, admin, employee, name):
+def check_denied(args, project_id, admin, employee, name, tool):
     require(query_customer_rows(args, name) == [], "未授权测试客户已存在")
-    tool = employee.tool("erpCustomerCreate")["name"]
+    require(not any(item["name"].endswith("_erpCustomerCreate") for item in employee.tools),
+            "未授权员工的工具列表中出现了新建客户")
     response = employee.rpc("tools/call", {"name": tool, "arguments": customer_arguments(name)})
     require(response.get("error", {}).get("code") == -32002, "未授权员工没有收到预期的策略拒绝")
     logs = call_log(admin, project_id, employee, tool)
     require(len(logs) == 1 and logs[0].get("success") is False and logs[0].get("errorCategory") == "POLICY"
             and not logs[0].get("traceId"), "拒绝结果与员工 MCP 项目审计不一致")
     require(query_customer_rows(args, name) == [], "未授权请求产生了客户记录")
-    return [("MCP_CALL", logs[0]["id"])], "未授权芋道员工调用新建客户被策略拒绝，芋道回读为 0 条。"
+    return [("MCP_CALL", logs[0]["id"])], "未授权员工的工具列表不含新建客户，调用被策略拒绝，芋道回读为 0 条。"
 
 
 def customer_arguments(name):
@@ -258,7 +260,7 @@ def check_writes(args, project_id, admin, employee, checks, name):
     path = f"/api/mcp/write-approvals/{approval_id}"
     approval = admin.api("POST", path + "/approve", body={"comment": "本机芋道 ERP 联测"})
     require(approval.get("state") == "SUCCEEDED" and approval.get("traceId") and approval.get("executedAt")
-            and approval.get("decidedBy") and str(approval.get("externalUserId")) == employee.user_id,
+            and approval.get("decidedBy") and str(approval.get("externalUserId")) == employee.external_user_id,
             "审批未完成、缺少 Trace 或审批记录中的芋道操作人与请求人不一致")
     rows = query_customer_rows(args, name)
     require(len(rows) == 1 and rows[0][1] == employee.user_id, "客户未创建且仅创建一次，或芋道创建人不符")
@@ -319,7 +321,10 @@ def main():
         try:
             denied = Employee(admin, args.yudao, DENIED)
             employees.append(denied)
-            passed(checks, "ACCESS_DENIED", *check_denied(args, project_id, admin, denied, f"ReachAI-launch-denied-{tag}"))
+            # Only the published name is shared. Both discovery and the call use the denied employee's own connection.
+            tool_name = writer.tool("erpCustomerCreate")["name"]
+            passed(checks, "ACCESS_DENIED", *check_denied(
+                args, project_id, admin, denied, f"ReachAI-launch-denied-{tag}", tool_name))
         except (CheckError, KeyError, TypeError, ValueError) as exc:
             failed(checks, "ACCESS_DENIED", exc)
         try:
