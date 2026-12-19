@@ -122,6 +122,7 @@ def login_erp(base, username):
 class Employee:
     def __init__(self, admin, yudao, username):
         erp, self.user_id = login_erp(yudao, username)
+        self.external_user_id = f"{erp.headers['tenant-id']}:{self.user_id}"
         token = erp.send("POST", "/reachai/embed/token", body={
             "agentId": "erp-assistant", "pageInstanceId": "launch-" + uuid4().hex, "origin": yudao,
         })["token"]
@@ -258,7 +259,7 @@ def check_writes(args, project_id, admin, employee, checks, name):
     path = f"/api/mcp/write-approvals/{approval_id}"
     approval = admin.api("POST", path + "/approve", body={"comment": "本机芋道 ERP 联测"})
     require(approval.get("state") == "SUCCEEDED" and approval.get("traceId") and approval.get("executedAt")
-            and approval.get("decidedBy") and str(approval.get("externalUserId")) == employee.user_id,
+            and approval.get("decidedBy") and str(approval.get("externalUserId")) == employee.external_user_id,
             "审批未完成、缺少 Trace 或审批记录中的芋道操作人与请求人不一致")
     rows = query_customer_rows(args, name)
     require(len(rows) == 1 and rows[0][1] == employee.user_id, "客户未创建且仅创建一次，或芋道创建人不符")

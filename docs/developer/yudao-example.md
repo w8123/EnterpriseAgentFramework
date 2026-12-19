@@ -63,12 +63,14 @@ public CommonResult<PageResult<ErpStockRespVO>> getStockPage(@Valid ErpStockPage
 
 `YudaoReachAiSecurityBridge` 做了这几件事：
 
-1. 从调用身份里取芋道的租户编号和用户编号，缺任何一个就拒绝（返回 403「调用需要有效的芋道用户和租户身份，请通过业务页面发起」）。
-2. 校验租户有效，在目标租户内查用户，用户不存在或被停用就拒绝。
+1. 从已验签的 `externalUserId` 解析芋道租户号和用户号，平台租户必须为 `default`。格式错误或编号缺失时拒绝（返回 403「调用需要有效的芋道用户和租户身份，请通过业务页面发起」）。
+2. 校验租户有效，在该租户内查用户。用户不存在、被停用或租户与用户不匹配时拒绝。
 3. 构造芋道的 `LoginUser`，设置到 Spring Security 上下文和芋道的租户上下文。
 4. 执行业务方法，最后恢复原来的上下文。
 
-`YudaoReachAiEmbedPrincipalResolver` 从芋道当前登录态取用户，返回用户编号、昵称、启用的角色编码，以及租户编号（放在 `attributes.tenantId`）。角色编码会用在 ReachAI 的「调用权限」里。
+`YudaoReachAiEmbedPrincipalResolver` 从已验证的芋道登录态构造跨租户唯一的外部用户标识 `租户号:用户号`，例如 `1:42`。审批单记录这个标识。芋道执行时仍使用本地用户号 `42`，并按租户 `1` 校验其权限。角色编码用于 ReachAI 的「调用权限」。
+
+平台的 `attributes.tenantId` 只接受 `default`，本例省略这个字段。把芋道租户号填进去会导致换令牌返回 403。更新旧示例时应同步更新身份解析器和身份桥，重新登录并生成个人连接。旧版仅包含用户号的身份不能映射到新格式。
 
 ## 前端
 

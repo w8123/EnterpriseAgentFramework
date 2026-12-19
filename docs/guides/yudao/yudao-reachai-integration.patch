@@ -759,10 +759,10 @@ index 0000000..fa47422
 +}
 diff --git a/yudao-server/src/main/java/cn/iocoder/yudao/server/reachai/YudaoReachAiEmbedPrincipalResolver.java b/yudao-server/src/main/java/cn/iocoder/yudao/server/reachai/YudaoReachAiEmbedPrincipalResolver.java
 new file mode 100644
-index 0000000..53b72d8
+index 0000000..352c353
 --- /dev/null
 +++ b/yudao-server/src/main/java/cn/iocoder/yudao/server/reachai/YudaoReachAiEmbedPrincipalResolver.java
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,91 @@
 +package cn.iocoder.yudao.server.reachai;
 +
 +import cn.hutool.core.collection.CollUtil;
@@ -831,12 +831,13 @@ index 0000000..53b72d8
 +                return null;
 +            }
 +            Map<String, Object> attributes = new HashMap<>();
-+            attributes.put("tenantId", String.valueOf(loginUser.getTenantId()));
++            // ReachAI 的平台租户与芋道租户相互独立。业务身份只来自已校验的登录态。
 +            attributes.put("nickname", user.getNickname());
 +            attributes.put("username", user.getUsername());
-+            String userId = String.valueOf(user.getId());
++            if (!loginUser.getTenantId().equals(user.getTenantId())) return null;
++            String userId = loginUser.getTenantId() + ":" + user.getId();
 +            String displayName = StrUtil.isNotBlank(user.getNickname()) ? user.getNickname() : user.getUsername();
-+            return new ReachAiEmbedPrincipal(userId, userId, displayName, roleCodes(user.getId()), attributes,
++            return new ReachAiEmbedPrincipal(userId, "yudao-erp:" + userId, displayName, roleCodes(user.getId()), attributes,
 +                    session.getId(), session.getExpiresAt());
 +        });
 +    }
@@ -941,10 +942,10 @@ index 0000000..c35a891
 +}
 diff --git a/yudao-server/src/main/java/cn/iocoder/yudao/server/reachai/YudaoReachAiSecurityBridge.java b/yudao-server/src/main/java/cn/iocoder/yudao/server/reachai/YudaoReachAiSecurityBridge.java
 new file mode 100644
-index 0000000..eb4d900
+index 0000000..01a0d9f
 --- /dev/null
 +++ b/yudao-server/src/main/java/cn/iocoder/yudao/server/reachai/YudaoReachAiSecurityBridge.java
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,89 @@
 +package cn.iocoder.yudao.server.reachai;
 +
 +import cn.hutool.core.util.NumberUtil;
@@ -972,7 +973,7 @@ index 0000000..eb4d900
 +/**
 + * 把 ReachAI 已验签的调用身份映射为芋道的租户和登录用户，让 {@code @PreAuthorize}、数据权限和多租户插件照常生效。
 + *
-+ * <p>仅使用调用令牌中的芋道租户编号和外部用户编号，缺失或无效时拒绝调用。</p>
++ * <p>从已验签的 externalUserId 恢复芋道租户和用户，不接受浏览器传入的身份。</p>
 + */
 +@Slf4j
 +public class YudaoReachAiSecurityBridge implements ReachAiSecurityContextBridge {
@@ -987,15 +988,21 @@ index 0000000..eb4d900
 +
 +    @Override
 +    public Object runWith(ReachAiInvocationContext context, Invocation invocation) throws Exception {
-+        if (!NumberUtil.isLong(context.getTenantId()) || !NumberUtil.isLong(context.getExternalUserId())) {
++        String id = context.getExternalUserId();
++        String[] parts = id == null ? new String[0] : id.split(":", -1);
++        if (!"default".equals(context.getTenantId()) || parts.length != 2
++                || !NumberUtil.isLong(parts[0]) || !NumberUtil.isLong(parts[1])
++                || !parts[0].matches("[1-9][0-9]*") || !parts[1].matches("[1-9][0-9]*")) {
 +            throw new ServiceException(403, "调用需要有效的芋道用户和租户身份，请通过业务页面发起");
 +        }
-+        Long tenantId = Long.valueOf(context.getTenantId());
++        Long tenantId = Long.valueOf(parts[0]);
++        Long userId = Long.valueOf(parts[1]);
 +        // /reachai/** 不属于芋道的 /admin-api 或 /app-api，须主动执行租户有效性校验。
 +        tenantFrameworkService.validTenant(tenantId);
 +        // 用户查询本身也受多租户约束，所以在目标租户内解析
-+        AdminUserDO user = TenantUtils.execute(tenantId, () -> adminUserService.getUser(Long.valueOf(context.getExternalUserId())));
-+        if (user == null || !CommonStatusEnum.ENABLE.getStatus().equals(user.getStatus())) {
++        AdminUserDO user = TenantUtils.execute(tenantId, () -> adminUserService.getUser(userId));
++        if (user == null || !tenantId.equals(user.getTenantId()) || !userId.equals(user.getId())
++                || !CommonStatusEnum.ENABLE.getStatus().equals(user.getStatus())) {
 +            throw new ServiceException(403, "当前身份无法映射到可用的芋道用户");
 +        }
 +        LoginUser loginUser = new LoginUser().setId(user.getId()).setUserType(UserTypeEnum.ADMIN.getValue())
