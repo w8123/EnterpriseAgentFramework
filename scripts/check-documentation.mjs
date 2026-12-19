@@ -132,7 +132,7 @@ const moduleReadmes = [
 for (const readme of moduleReadmes) {
   if (fs.existsSync(readme)) validateMarkdownFile(readme)
 }
-validateMarkdownFile(path.join(repoRoot, 'README.md'), false)
+for (const name of ['README.md', 'README.en.md']) validateMarkdownFile(path.join(repoRoot, name), false)
 
 // 模块之外的规则、设计、部署和随产品分发的 Skill 同样需要可用的引用。
 const additionalPaths = [

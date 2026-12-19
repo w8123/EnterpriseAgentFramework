@@ -72,6 +72,6 @@ AI 回答时，需要把问题和查到的结果发给你们配置的大模型�
 
 ## 下一步
 
-- 想马上动手试试：[10 分钟本机体验](try-in-10-minutes.md)
+- 想马上动手试试：[本机体验芋道 ERP](try-in-10-minutes.md)
 - 业务人员：[在业务系统里用 AI 助手](../business/use-assistant.md)
 - 开发人员想了解技术细节：[身份怎么一路传到业务系统](../principles/identity.md)
