@@ -102,6 +102,7 @@ class OfflineOfficeFlowTest {
         env.put("REACHAI_SANDBOX_CACHE_DIR", cacheDir.toString());
         env.put("REACHAI_SANDBOX_WORK_DIR", workDir.toString());
         env.put("REACHAI_SANDBOX_ALLOWED_RUNTIMES", "python");
+        env.put("REACHAI_SANDBOX_PYTHON_BIN", pythonCmd);
         env.put("REACHAI_SANDBOX_DEFAULT_TIMEOUT_MS", "30000");
         env.put("REACHAI_SANDBOX_MAX_TIMEOUT_MS", "60000");
 

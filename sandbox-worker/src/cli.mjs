@@ -29,6 +29,7 @@ const { server, runner } = createSandboxServer({
   maxOutputBytes: parsePositiveInt(process.env.REACHAI_SANDBOX_MAX_OUTPUT_BYTES, 262_144),
   memoryLimitMb: parsePositiveInt(process.env.REACHAI_SANDBOX_MEMORY_LIMIT_MB, 256),
   allowedRuntimes,
+  pythonExecutable: process.env.REACHAI_SANDBOX_PYTHON_BIN?.trim(),
   dynamicCode: process.env.REACHAI_SANDBOX_DYNAMIC_CODE === 'true',
   nodeModulesDir: process.env.REACHAI_SANDBOX_NODE_MODULES || '',
   inspectCacheTtlMs: parsePositiveInt(process.env.REACHAI_SANDBOX_INSPECT_CACHE_TTL_MS, 15_000),

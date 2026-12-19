@@ -834,14 +834,16 @@ function detectPython(configured) {
   const candidates = configured ? [configured] : ['python3', 'python'];
   for (const candidate of candidates) {
     try {
-      const res = spawnSync(candidate, ['-I', '-S', '-c', 'import sys; assert sys.version_info[0] >= 3'], {
+      // The isolated child has a different PATH. Preserve the interpreter and its virtual environment.
+      const res = spawnSync(candidate, ['-I', '-S', '-X', 'utf8', '-c',
+        'import sys; assert sys.version_info[0] >= 3; print(sys.executable)'], {
         timeout: 2_000,
         windowsHide: true,
-        stdio: 'ignore',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        encoding: 'utf8',
       });
-      if (res.status === 0) {
-        return candidate;
-      }
+      const executable = res.stdout?.trim();
+      if (res.status === 0 && executable && path.isAbsolute(executable)) return executable;
     } catch {
       // Try next candidate.
     }

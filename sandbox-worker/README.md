@@ -7,6 +7,8 @@
 
 本地安装 `office-requirements.txt` 中的依赖并确保 Node 和 Python 可用后，在仓库根目录设置环境变量 `REACHAI_OFFICE_TEST=1`，运行 `mvn -pl reachai-runtime-service -am -Dtest=OfflineOfficeFlowTest -Dsurefire.failIfNoSpecifiedTests=false test`。测试启动临时 Worker 并回读产物。
 
+机器上有多套 Python 时，可在启动 Worker 前将 `REACHAI_SANDBOX_PYTHON_BIN` 设为装有依赖的 Python 解释器绝对路径。Office 测试会把通过依赖检查的解释器传给临时 Worker。Worker 运行 Skill 脚本时使用启动时探测到的解释器，子进程的 `PATH` 仍保持隔离。
+
 ## 职责与边界
 
 - 为 `reachai-runtime-service` 提供已通过 `SANDBOX_REVIEWED` 审批的 **Agent Skill 脚本**（Python 3、Node.js、POSIX Shell）与 **Workflow `CODE` 节点**（`/v1/code/python`）隔离执行。

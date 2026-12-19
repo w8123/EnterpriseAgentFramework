@@ -316,12 +316,14 @@ test('executes Python Skill script, blocks forbidden env overrides, enforces tim
 test('Python Skill imports a sibling module and preserves script arguments, stdin and working directory', async (context) => {
   await withServer({}, async ({ baseUrl, runner }) => {
     if (!runner.health().runtimes.python) return context.skip('Python is unavailable');
+    assert.ok(path.isAbsolute(runner.pythonExecutable), 'pin the probed interpreter before isolating PATH');
     const script = [
       'import os, sys',
       'from helper import value',
       'assert sys.flags.isolated and __name__ == "__main__"',
       'assert os.path.samefile(sys.argv[0], __file__)',
       'assert os.path.isfile("SKILL.md")',
+      'print(sys.executable)',
       'print(value, sys.argv[1], input())',
     ].join('\n');
     const response = await signedPost(baseUrl, '/v1/skills/execute', {
@@ -336,7 +338,7 @@ test('Python Skill imports a sibling module and preserves script arguments, stdi
       ],
     });
     assert.equal(response.json.ok, true, response.json.stderr);
-    assert.equal(response.json.stdout.trim(), '42 订单 1 完成');
+    assert.deepEqual(response.json.stdout.trim().split(/\r?\n/), [runner.pythonExecutable, '42 订单 1 完成']);
   });
 });
 
