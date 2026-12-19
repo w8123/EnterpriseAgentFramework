@@ -15,7 +15,7 @@ RUN dotnet pack ReachAI.AspNetCore/ReachAI.AspNetCore.csproj -c Release -o /out 
     -p:IncludeSourceRevisionInInformationalVersion=false -p:DebugType=none -p:DebugSymbols=false \
     -p:PathMap=/src/reachai-dotnet/ReachAI.AspNetCore=/_/src
 
-FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS dotnet-sdk-package
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS dotnet-sdk-package
 WORKDIR /package
 COPY scripts/canonicalize-nuget.mjs ./canonicalize-nuget.mjs
 COPY --from=dotnet-sdk /out/ReachAI.AspNetCore.1.0.0.nupkg ./original.nupkg
@@ -30,7 +30,7 @@ COPY reachai-python/wheel-metadata reachai-python/wheel-metadata
 COPY reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/*.sha256 reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/
 RUN python scripts/pack-python-sdk-artifacts.py --assemble reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk
 
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node-sdk-package
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS node-sdk-package
 WORKDIR /src
 COPY reachai-node/package.json reachai-node/package-lock.json reachai-node/tsconfig.json reachai-node/README.md reachai-node/LICENSE reachai-node/
 COPY reachai-node/src reachai-node/src
@@ -82,7 +82,7 @@ RUN --mount=type=cache,target=/root/.m2 \
       cp reachai-$s-service/target/reachai-$s-service-1.0.0-SNAPSHOT.jar /out/reachai-$s-service.jar; \
     done
 
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS frontend
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS frontend
 WORKDIR /src/ai-admin-front
 COPY ai-admin-front/package.json ai-admin-front/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
@@ -119,7 +119,7 @@ RUN chmod +x /docker-entrypoint.d/40-publish-embed-versions.sh
 # nginx 官方镜像启动时把模板里的 ${REACHAI_CONTROL_UPSTREAM} 换成实际地址
 ENV REACHAI_CONTROL_UPSTREAM=reachai-control:18603 NGINX_ENVSUBST_FILTER=^REACHAI_
 
-FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS sandbox-node
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS sandbox-node
 
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS sandbox
 ARG REACHAI_VERSION=dev
