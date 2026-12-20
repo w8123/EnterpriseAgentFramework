@@ -6,7 +6,7 @@ Java 8 兼容的业务能力声明、代码即定义（Agent / Workflow）与签
 <dependency>
   <groupId>com.enterprise.ai</groupId>
   <artifactId>reachai-capability-sdk</artifactId>
-  <version>1.0.0-SNAPSHOT</version>
+  <version>1.1.1</version>
 </dependency>
 ```
 
