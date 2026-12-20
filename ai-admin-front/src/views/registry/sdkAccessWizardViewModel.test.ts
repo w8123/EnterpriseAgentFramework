@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { AiCodingTaskEvent } from '@/types/aiCodingTask'
 import {
@@ -5,8 +7,15 @@ import {
   isClosedLoopInProgress,
   resolveSdkAccessOverview,
   resolveSdkAccessWorkbenchPanels,
+  sdkGuideUrls,
   shouldShowSdkDiagnosticPanels,
 } from './sdkAccessWizardViewModel'
+
+it.each(Object.entries(sdkGuideUrls))('links the %s onboarding guide to its SDK README', (_, url) => {
+  const path = new URL(url).pathname.split('/blob/main/')[1]
+  expect(path).toMatch(/^sdks\/.+\/README\.md$/)
+  expect(existsSync(resolve(process.cwd(), '..', path))).toBe(true)
+})
 
 function taskEvent(id: number, createdAt: string): AiCodingTaskEvent {
   return { id, createdAt, actorType: 'REACHAI', eventType: 'PROGRESS', message: `Task event ${id}` }

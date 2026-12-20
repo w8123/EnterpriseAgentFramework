@@ -135,6 +135,9 @@ const STANDARD_PAGE_FILES = new Set([
   'src/views/prompt/PromptRegistry.vue',
   'src/views/automation/AutomationCenter.vue',
   'src/views/api-market/ApiMarket.vue',
+  'src/views/plugins/PluginCenter.vue',
+  'src/views/plugins/PluginPage.vue',
+  'src/views/plugins/PluginStudio.vue',
   'src/views/capability/BusinessCapabilityWorkbench.vue',
   'src/views/runops/RunOpsList.vue',
   'src/views/runops/RunOpsDetail.vue',
@@ -144,6 +147,8 @@ const STANDARD_PAGE_FILES = new Set([
   'src/views/BizIndexList.vue',
   'src/views/BizIndexDetail.vue',
   'src/views/model/ModelInstances.vue',
+  'src/views/model/ModelOperations.vue',
+  'src/views/model/ModelAccounts.vue',
   'src/views/model/ModelInstanceDetail.vue',
   'src/views/sandbox/SandboxManagement.vue',
   'src/views/mcp-hub/McpHubLayout.vue',
@@ -2114,7 +2119,7 @@ function createRepositoryFixture() {
     projectWorkbenchDirectComponentFiles: PROJECT_WORKBENCH_DIRECT_COMPONENT_FILES,
     exemptPageFiles: EXEMPT_PAGE_FILES,
     listFillPageFiles: LIST_FILL_PAGE_FILES,
-    expectedSetSizes: { standard: 39, projectWorkbench: 8, exempt: 4 },
+    expectedSetSizes: { standard: 44, projectWorkbench: 8, exempt: 4 },
     expectedListFillSize: 16,
   }
 }

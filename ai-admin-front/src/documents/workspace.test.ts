@@ -273,6 +273,54 @@ describe('文档工作台', () => {
     expect(w.replies.value[0].subject).toBe('通用文档助手')
   })
 
+  it('导入 Word 后仅在助手快照转换分页符，分页后的修订仍对应原文', async () => {
+    const run = vi.fn()
+    const { w } = await open({}, { run, defaultAssistant: { name: '通用文档助手' } }, { documentId: 'one' })
+    const doc = w.doc.value!
+    doc.content.format = 'word-v1'
+    doc.content.blocks = [
+      { id: 'wp-1', kind: 'paragraph', text: '\f' },
+      { id: 'wp-2', kind: 'paragraph', text: '📄\f2026年' },
+    ]
+    const replace = vi.fn()
+    w.editor.value = { capture: vi.fn(), replace, locate: vi.fn(), getLayout: vi.fn() }
+    const selection = { blockId: 'wp-2', start: 0, end: 7, quote: '📄\f2026' }
+    w.selected.value = selection
+    const review = { ...selection, quote: '📄\n2026' }
+    const suggestion = { ...anchor(doc, '2026'), replacement: '2027', reason: '更新年度' }
+    run.mockResolvedValue({ success: true, metadata: { workspaceResult: {
+      ...result(doc), suggestions: [suggestion], comments: [{ ...review, text: '核对年份' }],
+    } } })
+    await w.run('更新年度')
+    const sent = run.mock.calls[0][0].workspace
+    expect(sent.documentId).toBe(doc.id)
+    expect(sent.blocks.map((b: { text: string }) => b.text)).toEqual(['\n', '📄\n2026年'])
+    expect(sent.selection).toEqual(review)
+    expect(w.handle.snapshot().selection).toEqual(selection)
+    expect(w.handle.snapshot().blocks).toEqual(doc.content.blocks)
+    expect(w.unresolved.value[0]).toMatchObject(selection)
+    expect(w.pending.value[0]).toMatchObject({ ...suggestion, start: 3, end: 7 })
+    w.apply([w.pending.value[0].id], true)
+    expect(replace).toHaveBeenCalledOnce()
+    expect(w.doc.value!.content.blocks[1].text).toBe('📄\f2027年')
+  })
+
+  it('分页符转换不放宽原文核对，拒绝错误引用和覆盖分页符的修订', () => {
+    const d = fixture()
+    d.content.format = 'word-v1'
+    d.content.blocks[1].text = '甲\f乙'
+    const at = { ...anchor(d, '甲\f乙'), quote: '甲\n乙' }
+    const highlight = { ...result(d), suggestions: [], highlights: [at] }
+    expect(presentation(d, highlight, '助手', true).highlights[0].quote).toBe('甲\f乙')
+    expect(() => presentation(d, highlight, '宿主')).toThrow('原文已变化')
+    expect(() => presentation(d, {
+      ...highlight, highlights: [{ ...at, quote: '甲\n丙' }],
+    }, '助手', true)).toThrow('原文已变化')
+    expect(() => presentation(d, {
+      ...highlight, suggestions: [{ ...at, replacement: '甲乙' }],
+    }, '助手', true)).toThrow('分页符')
+  })
+
   it('个人链接预选指定草稿和智能体，仍可切换文件且不自动执行', async () => {
     const run = vi.fn()
     const { w } = await open({}, {

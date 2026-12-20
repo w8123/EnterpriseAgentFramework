@@ -14,6 +14,7 @@ import type {
   WorkflowWorkingCopyState,
 } from '@/types/workflow'
 import { isSdkDefinition } from '@/utils/studio/values'
+import { defaultPorts } from '@/utils/studio/ports'
 import {
   canvasToDefinition,
   createDefaultNodeData,
@@ -138,13 +139,22 @@ export function createWorkflowCanvasNode(
   kind: CanvasNodeKind,
   position: { x: number; y: number },
   studio: WorkflowWorkingCopyState,
+  existing: readonly CanvasNode[] = [],
 ): CanvasNode {
   const id = `${kind}_${Date.now()}`
+  const data = createDefaultNodeData(kind, kind, workflowStudioToCanvasForm(studio))
+  if (kind === 'code' && data.outputAlias) {
+    const base = data.outputAlias
+    const used = new Set(existing.map(n => n.data.outputAlias?.trim()))
+    let suffix = 2
+    while (used.has(data.outputAlias)) data.outputAlias = `${base}_${suffix++}`
+    data.outputs = defaultPorts(kind, 'output', data.outputAlias)
+  }
   return {
     id,
     type: kind,
     position,
-    data: createDefaultNodeData(kind, kind, workflowStudioToCanvasForm(studio)),
+    data,
   }
 }
 

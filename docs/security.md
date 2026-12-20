@@ -18,7 +18,7 @@
 
 ## 平台登录
 
-同一 Origin 的窗口与标签页共享服务端会话 Cookie，前端启动先请求 `/api/platform/auth/me` 恢复身份；JavaScript 不读取或落盘会话凭据，非只读 Cookie 请求由 [PlatformConsoleAuthInterceptor](../reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformConsoleAuthInterceptor.java) 强制核验 `X-ReachAI-CSRF`。
+同一 Origin 的窗口与标签页共享服务端会话 Cookie，前端启动先请求 `/api/platform/auth/me` 恢复身份；JavaScript 不读取或落盘会话凭据，非只读 Cookie 请求由 [PlatformConsoleAuthInterceptor](../services/reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformConsoleAuthInterceptor.java) 强制核验 `X-ReachAI-CSRF`。
 
 ```text
 初始化 → /me
@@ -44,7 +44,7 @@
 | `PLATFORM_ADMIN`（平台管理员） | 管理平台全局配置、账号与角色、认证源、内网出站白名单与平台级模型目录 |
 | `我的`（全员个人工作台） | 所有登录用户均可进入 `/me`（按系统对话、最近调用与审批）与 `/me/ai-approvals`（「待办与审核」：指派给我的工作流人工确认及本人平台 AI 申请） |
 
-角色只是权限码集合模板；切换工作台仅改变侧栏导航与概览视图，后端始终按 [PlatformPermissions](../reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformPermissions.java) 与 [PlatformConsolePermissionPolicy](../reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformConsolePermissionPolicy.java) 校验精确权限码与项目/全局作用域，并维持“保留最后一个有效全局管理员”不变量。平台管理权限与业务终端用户的 Tool ACL 完全分离：管理端试调用使用项目测试身份，员工调用使用真实业务身份，互不冒充。
+角色只是权限码集合模板；切换工作台仅改变侧栏导航与概览视图，后端始终按 [PlatformPermissions](../services/reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformPermissions.java) 与 [PlatformConsolePermissionPolicy](../services/reachai-control-service/src/main/java/com/enterprise/ai/control/identity/PlatformConsolePermissionPolicy.java) 校验精确权限码与项目/全局作用域，并维持“保留最后一个有效全局管理员”不变量。平台管理权限与业务终端用户的 Tool ACL 完全分离：管理端试调用使用项目测试身份，员工调用使用真实业务身份，互不冒充。
 
 ## 执行保护
 

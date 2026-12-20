@@ -86,6 +86,7 @@ const pathLabel = computed(() => {
   switch (props.draft.modelType) {
     case 'EMBEDDING':
       return 'Embedding 请求路径'
+    case 'OCR': case 'TTS': case 'ASR': return '媒体请求路径'
     case 'RERANKER':
       return 'Rerank 请求路径'
     default:
@@ -216,6 +217,7 @@ function onModelTypeChange(value: ModelInstanceDraft['modelType']) {
     chatPath: undefined,
     embeddingPath: undefined,
     rerankPath: undefined,
+    mediaPath: undefined,
     [pathKeyForType(value)]: defaultPathForType(value),
   }
   const nextOptions = value === 'LLM' ? { ...props.draft.defaultOptions } : {}
@@ -244,6 +246,39 @@ function commitFriendlyOptions() {
 
 function syncFriendlyAndEmitRuntime() {
   commitFriendlyOptions()
+}
+
+const policy = computed(() => {
+  try {
+    const options = JSON.parse(friendly.advancedJson || '{}')
+    return (options.reachai || {}) as Record<string, any>
+  } catch { return null }
+})
+const switches = [
+  ['vision', '图片理解'], ['tools', '工具调用'], ['schema', '结构化输出'],
+  ['stream', '流式输出'], ['reasoning', '深度思考'],
+] as const
+const priceUnit = computed(() => ({ OCR: '页', TTS: '字符', ASR: '次', RERANKER: '文档', EMBEDDING: '次', LLM: 'Token' })[props.draft.modelType])
+function setPolicy(changes: Record<string, unknown>) {
+  if (!policy.value) return
+  const options = JSON.parse(friendly.advancedJson || '{}')
+  const next = { ...policy.value, ...changes }
+  for (const [key, value] of Object.entries(next)) {
+    if (value == null || value === '' || (Array.isArray(value) && !value.length)) delete next[key]
+  }
+  if (Object.keys(next).length) options.reachai = next
+  else delete options.reachai
+  friendly.advancedJson = JSON.stringify(options, null, 2)
+  syncFriendlyAndEmitRuntime()
+}
+function setFeature(feature: string, mode: string) {
+  const changes: Record<string, string[]> = {}
+  for (const scope of ['enable', 'disable']) {
+    const list = policy.value?.[scope]
+    changes[scope] = (Array.isArray(list) ? list : []).filter((item: string) => item !== feature)
+    if (scope === mode) changes[scope].push(feature)
+  }
+  setPolicy(changes)
 }
 
 defineExpose({
@@ -300,6 +335,9 @@ defineExpose({
             <el-option label="大语言模型" value="LLM" />
             <el-option label="向量模型" value="EMBEDDING" />
             <el-option label="重排模型" value="RERANKER" />
+            <el-option label="文字识别 OCR" value="OCR" />
+            <el-option label="语音合成 TTS" value="TTS" />
+            <el-option label="语音识别 ASR" value="ASR" />
           </el-select>
           <div v-if="lockModelType" class="field-hint">模型类型创建后不可改变（{{ modelTypeLabel(draft.modelType) }}）</div>
         </el-form-item>
@@ -503,7 +541,50 @@ defineExpose({
       <header class="model-instance-form__section-header">
         <span>{{ draft.modelType === 'LLM' ? '5' : '4' }}</span>
         <div>
-          <h4>容灾备选链（Fallback Failover）</h4>
+          <h4>{{ draft.modelType === 'LLM' ? '模型能力' : '服务参数与计价' }}</h4>
+          <p>{{ draft.modelType === 'LLM' ? '默认跟随目录声明。可单独声明或禁用能力，实测结果在调试台查看。' : '单价留空时标记为未计价。计费用量按每次调用记录。' }}</p>
+        </div>
+      </header>
+      <div v-if="policy" class="model-instance-form__grid">
+        <template v-if="draft.modelType === 'LLM'">
+          <el-form-item v-for="[key, label] of switches" :key="key" :label="label">
+            <el-select :model-value="policy.disable?.includes?.(key) ? 'disable' : policy.enable?.includes?.(key) ? 'enable' : 'auto'"
+              @change="setFeature(key, $event)">
+              <el-option value="auto" label="跟随目录" />
+              <el-option value="enable" label="声明支持" />
+              <el-option value="disable" label="禁用" />
+            </el-select>
+          </el-form-item>
+        </template>
+        <template v-else>
+          <el-form-item :label="'单价 / ' + priceUnit">
+            <el-input-number :model-value="policy.unitPrice" :min="0" :max="999999" :precision="8"
+              :controls="false" placeholder="未计价" @change="setPolicy({ unitPrice: $event })" />
+          </el-form-item>
+          <el-form-item label="币种">
+            <el-select :model-value="policy.currency || 'CNY'" @change="setPolicy({ currency: $event })">
+              <el-option value="CNY" label="人民币 CNY" /><el-option value="USD" label="美元 USD" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-if="draft.modelType === 'EMBEDDING'" label="向量空间 ID">
+            <el-input :model-value="policy.space" placeholder="仅同空间模型可以互相备选" @change="setPolicy({ space: $event })" />
+          </el-form-item>
+          <el-form-item v-if="draft.modelType === 'TTS'" label="默认音色">
+            <el-input :model-value="policy.voice" placeholder="alloy" @change="setPolicy({ voice: $event })" />
+          </el-form-item>
+          <el-form-item v-if="draft.modelType === 'ASR'" label="默认语言">
+            <el-input :model-value="policy.language" placeholder="留空自动识别" @change="setPolicy({ language: $event })" />
+          </el-form-item>
+        </template>
+      </div>
+      <p v-else class="field-hint">请先修正高级模型参数中的 JSON。</p>
+    </section>
+
+    <section class="model-instance-form__section">
+      <header class="model-instance-form__section-header">
+        <span>{{ draft.modelType === 'LLM' ? '6' : '5' }}</span>
+        <div>
+          <h4>备用模型</h4>
           <p>当主模型遇到限流（429）、超时（408）或上游异常（5xx）时，网关按所选顺序自动切换同类型备选模型。</p>
         </div>
       </header>
@@ -529,14 +610,14 @@ defineExpose({
           />
         </el-select>
         <p class="field-hint">
-          仅对同类型（{{ modelTypeLabel(draft.modelType) }}）启用中的实例生效；流式对话在首字输出前遇到故障会自动无感降级。
+          仅切换到已启用且符合请求要求的同类模型。流式输出开始后不再切换。
         </p>
       </el-form-item>
     </section>
 
     <section class="model-instance-form__section">
       <header class="model-instance-form__section-header">
-        <span>{{ draft.modelType === 'LLM' ? '6' : '5' }}</span>
+        <span>{{ draft.modelType === 'LLM' ? '7' : '6' }}</span>
         <div>
           <h4>高级模型参数（JSON）</h4>
           <p>仅在需要传入供应商特有参数时填写。</p>

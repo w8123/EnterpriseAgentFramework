@@ -53,7 +53,7 @@ async function create() {
   const title = name.value.trim()
   const target = modelName.value.trim()
   if (!sourceId || !title || !target) { ElMessage.warning('请填写实例名称和供应商模型名'); return }
-  if (!result.value?.success) { ElMessage.warning('请先测试当前模型'); return }
+  if (modelType.value !== 'ASR' && !result.value?.success) { ElMessage.warning('请先测试当前模型'); return }
   const attempt = ++generation
   saving.value = true
   try {
@@ -83,6 +83,9 @@ async function create() {
           <el-option label="大语言模型" value="LLM" />
           <el-option label="向量模型" value="EMBEDDING" />
           <el-option label="重排模型" value="RERANKER" />
+            <el-option label="文字识别 OCR" value="OCR" />
+            <el-option label="语音合成 TTS" value="TTS" />
+            <el-option label="语音识别 ASR" value="ASR" />
         </el-select>
       </el-form-item>
       <el-form-item label="供应商模型名" required>
@@ -92,8 +95,9 @@ async function create() {
     <ModelTestResultPanel :result="result" />
     <template #footer>
       <LiquidGlassButton :disabled="testing || saving" @click="open = false">取消</LiquidGlassButton>
-      <LiquidGlassButton :loading="testing" :disabled="saving" @click="test">测试模型</LiquidGlassButton>
-      <LiquidGlassButton type="primary" :loading="saving" :disabled="testing || !result?.success" @click="create">添加模型</LiquidGlassButton>
+      <span v-if="modelType==='ASR'">添加后在调试台上传录音测试</span>
+      <LiquidGlassButton v-else :loading="testing" :disabled="saving" @click="test">测试模型</LiquidGlassButton>
+      <LiquidGlassButton type="primary" :loading="saving" :disabled="testing || (modelType !== 'ASR' && !result?.success)" @click="create">添加模型</LiquidGlassButton>
     </template>
   </AppDialog>
 </template>

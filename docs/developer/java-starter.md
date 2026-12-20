@@ -17,13 +17,15 @@
 
 ## 第 1 步：引入依赖
 
-在业务系统的启动模块引入 Starter：
+安装前查看[版本、依赖和升级说明](sdk-releases.md)。以下示例使用 1.0.0，接入时以安装页的版本为准。核心 SDK、Starter 和可选运行器应使用同一版本。
+
+在业务系统的启动模块引入 Starter。
 
 ```xml
 <dependency>
   <groupId>com.enterprise.ai</groupId>
   <artifactId>reachai-spring-boot2-starter</artifactId>
-  <version>1.0.0-SNAPSHOT</version>
+  <version>1.0.0</version>
 </dependency>
 ```
 
@@ -33,7 +35,7 @@
 <dependency>
   <groupId>com.enterprise.ai</groupId>
   <artifactId>reachai-capability-sdk</artifactId>
-  <version>1.0.0-SNAPSHOT</version>
+  <version>1.0.0</version>
 </dependency>
 ```
 
@@ -152,7 +154,7 @@ reachai:
 
 **调用返回 401 / 403。** 先看 [业务身份桥](business-identity.md) 是否接好，再看 [开发者常见问题](troubleshooting.md)。
 
-参考：[Starter 说明](../../reachai-spring-boot2-starter/README.md)、[Capability SDK 说明](../../reachai-capability-sdk/README.md)、[SDK 接入协议](../contracts/sdk-protocol.md)。
+参考：[Starter 说明](../../sdks/java/reachai-spring-boot2-starter/README.md)、[Capability SDK 说明](../../sdks/java/reachai-capability-sdk/README.md)、[SDK 接入协议](../contracts/sdk-protocol.md)。
 
 ## 下一步
 

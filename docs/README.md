@@ -54,7 +54,7 @@ ReachAI 让员工在业务系统的助手或自己的 AI 工具里查数据、�
 
 1. [开发者从这里开始](developer/overview.md)
 2. [接入第一个业务系统](developer/connect-project.md)
-3. 声明业务方法：[Java / Spring Boot](developer/java-starter.md)、[C#、Python、Node.js、Go、PHP](developer/other-sdks.md)、[没有 SDK：导入 OpenAPI / HAR](developer/openapi-import.md)。Java 项目还可[定义 Agent 和 Workflow](developer/java-definitions.md)、[调用模型与知识库](developer/java-resources.md)。
+3. [选择 SDK 版本与升级](developer/sdk-releases.md)。声明业务方法：[Java / Spring Boot](developer/java-starter.md)、[C#、Python、Node.js、Go、PHP](developer/other-sdks.md)、[没有 SDK：导入 OpenAPI / HAR](developer/openapi-import.md)。Java 项目还可[定义 Agent 和 Workflow](developer/java-definitions.md)、[调用模型与知识库](developer/java-resources.md)。
 4. [业务身份桥：让 AI 以员工本人身份办事](developer/business-identity.md)
 5. [核对业务能力](developer/capabilities.md)
 6. [接入模型](developer/model-setup.md)
@@ -69,6 +69,7 @@ ReachAI 让员工在业务系统的助手或自己的 AI 工具里查数据、�
 15. [芋道 ERP 接入实战](developer/yudao-example.md)
 16. [开发者常见问题](developer/troubleshooting.md)
 17. [嵌入文档工作台](developer/embed-documents.md)
+18. [开发、安装与迁移插件](developer/plugins.md)
 
 ## 深入原理
 
@@ -110,4 +111,4 @@ ReachAI 让员工在业务系统的助手或自己的 AI 工具里查数据、�
 
 ## 截图怎么来的
 
-手册截图由 `scripts/capture-manual-screenshots.mjs` 从本机一键体验环境自动拍摄。界面改了以后重跑一次脚本，截图就会更新。
+手册截图由 `scripts/docs/capture-manual-screenshots.mjs` 从本机一键体验环境自动拍摄。界面改了以后重跑一次脚本，截图就会更新。

@@ -54,7 +54,7 @@ async function create(title: string, file?: File) {
       ? await (await import('@/documents/office/files')).importDocument(file, true)
       : blank(title)
     if (!active) return
-    const doc = await props.client.command({ action: 'CREATE', title, content: checkContent(content) })
+    const doc = await props.client.command({ action: content.format === 'pdf-v1' ? 'PDF_CREATE' : 'CREATE', title, content: checkContent(content) })
     if (active) emit('open', doc.id)
   } catch (error) {
     createError.value = message(error, file ? '文档导入失败' : '新建文档失败')
@@ -86,7 +86,7 @@ function importFile() {
       title="文档工作台"
       show-back
       back-label="返回个人中心"
-      description="从空白文档开始，或导入 Word、Markdown 和纯文本文件。"
+      description="从空白文档开始，或导入 PDF、Word、Markdown 和纯文本文件。"
       @back="emit('back')"
     >
       <template #actions>
@@ -94,7 +94,7 @@ function importFile() {
         <LiquidGlassButton :icon="Plus" type="primary" :disabled="creating" @click="newDocument">新建文档</LiquidGlassButton>
       </template>
     </PageHeader>
-    <input ref="input" type="file" hidden accept=".docx,.md,.txt" @change="importFile" />
+    <input ref="input" type="file" hidden accept=".pdf,.docx,.md,.txt" @change="importFile" />
     <el-alert v-if="createError" type="error" show-icon :title="createError" @close="createError = ''" />
     <p v-if="creating" role="status">正在创建文档…</p>
     <LiquidGlassCard source="wallpaper" class="history" aria-labelledby="documents-history">

@@ -145,7 +145,8 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
       ...graphNodeChrome(node),
       config: {
         ...common,
-        modelInstanceId: llm.modelInstanceId || base.modelInstanceId,
+        modelInstanceId: llm.modelInstanceId || (llm.modelOperation ? undefined : base.modelInstanceId),
+        ...(llm.modelOperation ? { modelOperation: llm.modelOperation, mediaInput: llm.mediaInput, voice: llm.voice } : {}),
         systemPrompt: llm.systemPrompt || base.systemPrompt || '',
         userPrompt: llm.userPrompt || '{{ input }}',
         messages: llm.messages?.length ? llm.messages : defaultLlmMessages(llm.systemPrompt || base.systemPrompt || '', llm.userPrompt || '{{ input }}'),
@@ -279,6 +280,7 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
           executionMode,
           environmentId,
           ...(executionMode === 'LIGHT' && code.timeoutMs ? { timeoutMs: code.timeoutMs } : {}),
+          ...(code.pluginProcess ? { pluginProcess: true } : {}),
         }
       : {
           language: 'expression' as const,
@@ -295,6 +297,7 @@ export function canvasNodeToGraphNode(node: CanvasNode, base: AgentForm): Workfl
         ...common,
         language: normalizedCodeConfig.language,
         code: normalizedCodeConfig.code,
+        ...(code.pluginProcess ? { pluginProcess: true } : {}),
         ...('inputs' in normalizedCodeConfig ? { inputs: normalizedCodeConfig.inputs } : {}),
         outputs: normalizedCodeConfig.outputs,
         ...('executionMode' in normalizedCodeConfig && normalizedCodeConfig.executionMode

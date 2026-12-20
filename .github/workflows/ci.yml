@@ -10,6 +10,12 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      sdk_bundle:
+        description: '验证后导出指定 SDK 离线包'
+        type: choice
+        default: none
+        options: [none, all, java, csharp, python, node, go, php]
 
 permissions:
   contents: read
@@ -43,9 +49,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go }}
-          cache-dependency-path: reachai-go/go.mod
+          cache-dependency-path: sdks/go/go.mod
       - run: go test -race ./...
-        working-directory: reachai-go
+        working-directory: sdks/go
       - run: python ai-admin-front/scripts/check-go-sdk-snippet.py
 
   node-sdk-compatibility:
@@ -68,7 +74,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
-      - run: node scripts/check-node-sdk-consumer.mjs ${{ matrix.express }} --test-sdk
+      - run: node scripts/sdk/check-node-sdk-consumer.mjs ${{ matrix.express }} --test-sdk
 
   backend:
     name: 后端测试（Maven）
@@ -101,59 +107,75 @@ jobs:
       - name: 打包 Java SDK 下载产物
         # Control 对外提供 SDK/starter 下载，jar 不入库，测试前先构建并放进 classpath 资源目录
         run: |
-          mvn -B -q install -Dmaven.test.skip=true -pl reachai-workflow-jvm,reachai-spring-boot2-starter -am
-          node scripts/pack-java-sdk-artifacts.mjs
+          mvn -B -q install -Dmaven.test.skip=true -pl :reachai-workflow-jvm,:reachai-spring-boot2-starter -am
+          node scripts/sdk/pack-java-sdk-artifacts.mjs
       - name: 用 Java 8 启动 Spring Boot 2.7 接入项目
-        run: python scripts/check-java8-consumer.py
+        run: python scripts/sdk/check-java8-consumer.py
+      - name: 用 Java 17 启动 Spring Boot 3 接入项目
+        run: python scripts/sdk/check-java8-consumer.py --boot3
       - name: 从源码打包 C# SDK 下载产物
-        working-directory: reachai-dotnet
+        working-directory: sdks/dotnet
         run: |
-          node ../scripts/pack-dotnet-sdk-artifacts.mjs --check
+          node ../../scripts/sdk/pack-dotnet-sdk-artifacts.mjs --check
           dotnet run --project ProtocolTests/ProtocolTests.csproj -c Release
           dotnet build SampleOrders/SampleOrders.csproj -c Release
           python ProtocolTests/http_fixture_test.py
-          node ../scripts/pack-dotnet-sdk-artifacts.mjs
+          node ../../scripts/sdk/pack-dotnet-sdk-artifacts.mjs
+          python ../../scripts/check-sdk-consumer.py csharp
       - name: 验证 Python SDK 和下载制品
         run: |
-          python -m pip install --require-hashes --only-binary=:all: -r reachai-python/build-requirements.txt -r reachai-python/test-requirements.txt
-          python scripts/pack-python-sdk-artifacts.py --check
-          python scripts/pack-python-sdk-artifacts.py
-          git diff --exit-code -- reachai-python/wheel-metadata reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk
-          sdk=reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk
+          python -m pip install --require-hashes --only-binary=:all: -r sdks/python/build-requirements.txt -r sdks/python/test-requirements.txt
+          python scripts/sdk/pack-python-sdk-artifacts.py --check
+          python scripts/sdk/pack-python-sdk-artifacts.py
+          git diff --exit-code -- sdks/python/wheel-metadata services/reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk
+          sdk=services/reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk
           wheel=("$sdk"/*.whl)
           printf '%s --hash=sha256:%s\n' "$wheel" "$(cat "$wheel.sha256")" > "$RUNNER_TEMP/wheel.txt"
           python -m pip install --no-index --no-deps --require-hashes -r "$RUNNER_TEMP/wheel.txt"
           python -m pip check
-          python -m pytest reachai-python/tests
+          python -m pytest sdks/python/tests
           python ai-admin-front/scripts/check-python-sdk-snippet.py
       - name: 验证 Node SDK 和下载制品
         run: |
-          npm ci --prefix reachai-node --no-audit --no-fund
-          npm test --prefix reachai-node
+          npm ci --prefix sdks/node --no-audit --no-fund
+          npm test --prefix sdks/node
           node ai-admin-front/scripts/check-node-sdk-snippet.cjs
-          node scripts/pack-node-sdk-artifacts.mjs --check
-          node scripts/pack-node-sdk-artifacts.mjs
-          git diff --exit-code -- reachai-control-service/src/main/resources/ai-assist/artifacts/node-sdk
+          node scripts/sdk/pack-node-sdk-artifacts.mjs --check
+          node scripts/sdk/pack-node-sdk-artifacts.mjs
+          git diff --exit-code -- services/reachai-control-service/src/main/resources/ai-assist/artifacts/node-sdk
       - name: 验证 Go SDK 下载制品
         run: |
-          python scripts/pack-go-sdk-artifacts.py --check
-          python scripts/pack-go-sdk-artifacts.py
-          git diff --exit-code -- reachai-control-service/src/main/resources/ai-assist/artifacts/go-sdk
+          python scripts/sdk/pack-go-sdk-artifacts.py --check
+          python scripts/sdk/pack-go-sdk-artifacts.py
+          git diff --exit-code -- services/reachai-control-service/src/main/resources/ai-assist/artifacts/go-sdk
       - name: 验证 PHP SDK 和下载制品
         # ubuntu 运行器自带 PHP，SDK 没有第三方依赖，不需要 Composer
         run: |
           php --version
-          php reachai-php/tests/run.php
-          php ai-admin-front/scripts/check-php-sdk-snippet.php
-          python scripts/pack-php-sdk-artifacts.py --check
-          python scripts/pack-php-sdk-artifacts.py
-          git diff --exit-code -- reachai-control-service/src/main/resources/ai-assist/artifacts/php-sdk
+          python scripts/sdk/pack-php-sdk-artifacts.py --check
+          python scripts/sdk/pack-php-sdk-artifacts.py
+          python scripts/check-sdk-consumer.py php
+          git diff --exit-code -- services/reachai-control-service/src/main/resources/ai-assist/artifacts/php-sdk
+      - name: 核对实际下载包与发布记录
+        run: python scripts/sdk_release.py check --require-files
       - name: 安装办公脚本回读测试依赖
-        run: python -m pip install --require-hashes --only-binary=':all:' -r sandbox-worker/office-requirements.txt
+        run: python -m pip install --require-hashes --only-binary=':all:' -r workers/sandbox-worker/office-requirements.txt
       - name: 运行全部 Maven 模块测试
         env:
           REACHAI_OFFICE_TEST: '1'
         run: mvn -B test -fae
+      - name: 生成经过校验的 SDK 离线包
+        if: github.event_name == 'workflow_dispatch' && inputs.sdk_bundle != 'none'
+        env:
+          SDK_PRODUCT: ${{ inputs.sdk_bundle }}
+        run: python scripts/sdk_release.py bundle "$SDK_PRODUCT" --out sdk-bundles
+      - name: 保存 SDK 离线包
+        if: github.event_name == 'workflow_dispatch' && inputs.sdk_bundle != 'none'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reachai-sdk-${{ inputs.sdk_bundle }}-${{ github.sha }}
+          path: sdk-bundles/*.zip
+          if-no-files-found: error
       - name: 上传测试报告
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -226,6 +248,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
+      - name: 检查 SDK 版本、兼容范围和历史记录
+        env:
+          SDK_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD' }}
+        run: |
+          python scripts/sdk_release.py check --base "$SDK_BASE"
+          python -m unittest discover -s scripts -p 'test_sdk_release.py'
       - name: 开源文件与提交历史检查
         if: github.repository == 'w8123/EnterpriseAgentFramework'
         run: node scripts/check-open-source.mjs
@@ -235,9 +263,9 @@ jobs:
       - name: 架构、接口、文档与 SQL 检查
         run: |
           node scripts/verify-architecture.mjs
-          node scripts/check-consolidated-upgrade-sql.mjs
-          node scripts/check-mcp-hub-sql.mjs
-          node scripts/check-model-center-v2-sql.mjs
+          node scripts/database/check-consolidated-upgrade-sql.mjs
+          node scripts/database/check-mcp-hub-sql.mjs
+          node scripts/database/check-model-center-v2-sql.mjs
       - name: 安装管理端依赖
         # 部分盘点脚本用 ai-admin-front 里的 @vue/compiler-sfc 解析页面
         working-directory: ai-admin-front
@@ -245,12 +273,12 @@ jobs:
       - name: 检查脚本自身的测试
         run: node --test scripts/*.test.mjs
       - name: Managed Executor Worker
-        working-directory: managed-executor-worker
+        working-directory: workers/managed-executor-worker
         run: |
           npm ci --no-audit --no-fund
           npm test
       - name: Sandbox Worker
-        working-directory: sandbox-worker
+        working-directory: workers/sandbox-worker
         run: npm test
       - name: Verify Office image and generated files
-        run: node scripts/check-office-image.mjs
+        run: node scripts/dev/check-office-image.mjs

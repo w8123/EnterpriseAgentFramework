@@ -92,24 +92,24 @@ const loadErrorState = read(
 const api = read('src/api/pageWorkbench.ts')
 const mcpPagePrompt = read('src/components/ai-access/prompts/page-workbench.ts')
 const mcpPageGuide = read(
-  'reachai-control-service/src/main/resources/ai-assist/guides/page-workbench.md',
+  'services/reachai-control-service/src/main/resources/ai-assist/guides/page-workbench.md',
   repositoryRoot,
 )
 const mcpTaskGuide = read(
-  'reachai-control-service/src/main/resources/ai-assist/guides/ai-coding-task.md',
+  'services/reachai-control-service/src/main/resources/ai-assist/guides/ai-coding-task.md',
   repositoryRoot,
 )
 const taskApi = read('src/api/aiCodingTasks.ts')
 const pageMapProvider = read(
-  'reachai-control-service/src/main/java/com/enterprise/ai/control/pageworkbench/application/PageMapScanTaskProvider.java',
+  'services/reachai-control-service/src/main/java/com/enterprise/ai/control/pageworkbench/application/PageMapScanTaskProvider.java',
   repositoryRoot,
 )
 const accessCenterOverviewService = read(
-  'reachai-control-service/src/main/java/com/enterprise/ai/control/pageworkbench/application/PageAccessCenterOverviewApplicationService.java',
+  'services/reachai-control-service/src/main/java/com/enterprise/ai/control/pageworkbench/application/PageAccessCenterOverviewApplicationService.java',
   repositoryRoot,
 )
 const pageWorkbenchController = read(
-  'reachai-control-service/src/main/java/com/enterprise/ai/control/pageworkbench/api/PageWorkbenchConsoleController.java',
+  'services/reachai-control-service/src/main/java/com/enterprise/ai/control/pageworkbench/api/PageWorkbenchConsoleController.java',
   repositoryRoot,
 )
 const taskDetailPanel = read('src/components/ai-coding/AiCodingTaskDetailPanel.vue')

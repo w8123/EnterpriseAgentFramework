@@ -28,7 +28,8 @@ flowchart LR
 
 ## 数据与调用边界
 
-- 各服务共用 MySQL，但每张表只有一个 owner，详见[表所有权](contracts/tables.md)。
+- 同一部署共用 MySQL 8 或达梦 DM8，每张表只有一个 owner，详见[表所有权](contracts/tables.md)。
+- `reachai-database` 负责数据库选择、驱动、版本检查和会话锁。服务按连接元数据选择 MyBatis 方言，通用 SQL 优先，厂商差异收在所属 Mapper 的 `databaseId` 分支。达梦用读已提交作为连接池默认，明确请求可重复读的快照事务映射到串行化。升级入口见[数据库说明](../sql/README.md)。
 - 跨服务使用显式 client、内部 API 或服务自有 read model，不直接访问其他服务的 Mapper、Entity 或表。
 - 内部请求绑定真实身份、目标资源、精确 body、时间窗与 nonce；路径叫 `/internal` 本身不构成认证。
 - 当前接口按[公共路由](contracts/public-routes.md)和[内部 API](contracts/internal-apis.md)维护。Control 应保留下游明确的 4xx/5xx 语义，不用 HTTP 200 包装资源不存在或冲突。
@@ -37,10 +38,12 @@ flowchart LR
 
 AgentScope Supervisor 负责理解、选择与有限重规划。已批核的 Skill 脚本通过独立沙箱服务执行；托管执行器使用按任务创建的 Docker 容器或 Kubernetes Job。两类后端独立配置，支持范围见[当前边界](status.md)。Workflow 执行经过 `RuntimeGraphSpecExecutor`、编译器、不可变 Handler 注册表和类型化 Port。GraphSpec 是唯一执行语义，Canvas 只保存布局。节点能力、AI 编辑和发布校验必须一致，详见[Workflow](workflow.md)。
 
+Control 管理插件草稿校验、企业发布与安装状态。Runtime 通过[插件运行进程](developer/plugins.md#插件运行进程)执行计算工具。已安装的 Agent 扩展由 Runtime 按版本与摘要向 Control 解析，复制进 Workflow 的计算节点由 GraphSpec 固定代码和执行方式。
+
 ## 服务内模块
 
-服务内模块声明和依赖方向只维护在 [internal-module-boundaries.json](../scripts/internal-module-boundaries.json)。模块通过 application port 或不可变 contract 协作，不越过对方持久化边界，不引入循环依赖；基础设施事件通过 port 交给产品模块处理。
+服务内模块声明和依赖方向只维护在 [internal-module-boundaries.json](../scripts/architecture/internal-module-boundaries.json)。模块通过 application port 或不可变 contract 协作，不越过对方持久化边界，不引入循环依赖；基础设施事件通过 port 交给产品模块处理。
 
-Control 的 Agent 配置 HTTP 入口负责请求授权与代理；[RuntimeAgentBindingGuard](../reachai-control-service/src/main/java/com/enterprise/ai/control/runtime/RuntimeAgentBindingGuard.java)集中负责 Skill / A2A 绑定的草稿组装、发布前复核与项目迁移限制。普通发布和更新 Workflow 引用版本共用同一套绑定校验。
+Control 的 Agent 配置 HTTP 入口负责请求授权与代理；[RuntimeAgentBindingGuard](../services/reachai-control-service/src/main/java/com/enterprise/ai/control/runtime/RuntimeAgentBindingGuard.java)集中负责 Skill / A2A 绑定的草稿组装、发布前复核与项目迁移限制。普通发布和更新 Workflow 引用版本共用同一套绑定校验。
 
 SDK 与 Starter 保持 Java 8 兼容；平台服务运行于 Java 17。公共业务索引契约位于 `ai-runtime-contract`，共享基础设施位于 `ai-common`。依赖版本以根目录及模块 `pom.xml` 为准。

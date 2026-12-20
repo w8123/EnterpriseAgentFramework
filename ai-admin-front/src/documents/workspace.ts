@@ -32,6 +32,9 @@ export function checkContent(c: DocContent): DocContent {
     !Array.isArray(c.suggestions)
   )
     throw Error('文档结构不完整')
+  if (c.format === 'pdf-v1' && (!c.originalPdf?.startsWith('JVBERi0') || c.blocks.length > 500 ||
+    c.blocks.some((b, index) => b?.id !== 'pdf-' + (index + 1) || b.kind !== 'paragraph')))
+    throw Error('PDF 分页数据不完整，请重新导入')
   const ids = new Set<string>()
   for (const b of c.blocks) {
     if (
@@ -49,7 +52,11 @@ export function checkContent(c: DocContent): DocContent {
   }
   return c
 }
-export function validAnchor(doc: DocContent, a: Anchor | undefined | null): a is Anchor {
+// Word represents a manual page break as a form feed. The agent contract
+// accepts LF, which occupies the same single UTF-16 position as the break.
+const agentText = (text: string) => text.replace(/\f/g, '\n')
+
+function originalQuote(doc: DocContent, a: Anchor | undefined | null, fromAgent = false) {
   if (
     !a ||
     typeof a.quote !== 'string' ||
@@ -58,9 +65,15 @@ export function validAnchor(doc: DocContent, a: Anchor | undefined | null): a is
     a.start < 0 ||
     a.end <= a.start
   )
-    return false
+    return undefined
   const block = findBlock(doc, a.blockId)
-  return !!block && a.end <= block.text.length && block.text.slice(a.start, a.end) === a.quote
+  if (!block || a.end > block.text.length) return undefined
+  const quote = block.text.slice(a.start, a.end)
+  const expected = fromAgent && doc.format === 'word-v1' ? agentText(quote) : quote
+  return expected === a.quote ? quote : undefined
+}
+export function validAnchor(doc: DocContent, a: Anchor | undefined | null): a is Anchor {
+  return originalQuote(doc, a) !== undefined
 }
 export function snapshot(
   doc: WorkspaceDocument,
@@ -69,7 +82,10 @@ export function snapshot(
   layout?: LayoutInfo,
   destination: 'agent' | 'host' = 'agent',
 ): WorkspaceInput {
-  const blocks = doc.content.blocks.map(({ id, kind, text }) => ({ id, kind, text }))
+  const projectWord = destination === 'agent' && doc.content.format === 'word-v1'
+  const blocks = doc.content.blocks.map(({ id, kind, text }) => ({
+    id, kind, text: projectWord ? agentText(text) : text,
+  }))
   const snap: WorkspaceInput = {
     type: 'document',
     documentId: doc.id,
@@ -77,15 +93,26 @@ export function snapshot(
     title: doc.title,
     blocks,
     mode,
-    selection: validAnchor(doc.content, selection) ? { ...selection } : undefined,
+    selection: validAnchor(doc.content, selection)
+      ? { blockId: selection.blockId, start: selection.start, end: selection.end,
+          quote: projectWord ? agentText(selection.quote) : selection.quote }
+      : undefined,
     layout,
   }
   // Local SDK clients already hold the document. Only the outbound agent
   // context and page bridge need the turn's transport / model limits.
-  if (destination === 'agent') assertAgentBudget(snap)
+  if (destination === 'agent') {
+    // Large PDF turns can be scoped explicitly by selecting text on one page.
+    if (doc.content.format === 'pdf-v1' && snap.selection) {
+      const pageId = snap.selection.blockId
+      snap.blocks = blocks.filter(b => b.id === pageId)
+      if (layout) snap.layout = { ...layout, blocks: layout.blocks.filter(b => b.blockId === pageId) }
+    }
+    assertAgentBudget(snap, doc.content.format === 'pdf-v1' && !snap.selection)
+  }
   return clone(snap)
 }
-export function assertAgentBudget(snap: WorkspaceInput) {
+export function assertAgentBudget(snap: WorkspaceInput, fullPdf = false) {
   const { blocks } = snap
   if (
     blocks.length > 2000 ||
@@ -93,7 +120,9 @@ export function assertAgentBudget(snap: WorkspaceInput) {
     blocks.reduce((sum, b) => sum + b.text.length, 0) > 256000 ||
     new TextEncoder().encode(JSON.stringify(snap)).length > 750 * 1024
   )
-    throw Error('文档超过本轮智能体可读取的范围，请分拆后再处理')
+    throw Error(fullPdf
+      ? 'PDF 全文超过单轮限制。请先查找或拖选文字，再发送问题，AI 将只读取选区所在页。'
+      : '文档超过本轮智能体可读取的范围，请分拆后再处理')
 }
 export interface Presentation {
   suggestions: Suggestion[]
@@ -103,7 +132,7 @@ export interface Presentation {
   artifactId?: string
   content?: string
 }
-export function presentation(doc: WorkspaceDocument, raw: unknown, author: string): Presentation {
+export function presentation(doc: WorkspaceDocument, raw: unknown, author: string, fromAgent = false): Presentation {
   const o = raw as Record<string, unknown>
   if (o?.type !== 'document' || o.documentId !== doc.id || o.revision !== doc.revision)
     throw Error('结果与当前文档版本不符，请重新发起')
@@ -114,8 +143,13 @@ export function presentation(doc: WorkspaceDocument, raw: unknown, author: strin
   function items(key: string): Array<Record<string, unknown> & Anchor> {
     const list = o[key] ?? []
     if (!Array.isArray(list) || list.length > 150) throw Error('文档结果数量超出限制')
-    for (const item of list) if (!validAnchor(doc.content, item)) throw Error('目标原文已变化，请重新生成')
-    return list
+    return list.map(item => {
+      const quote = originalQuote(doc.content, item, fromAgent)
+      if (quote === undefined) throw Error('目标原文已变化，请重新生成')
+      // Restore native anchors for annotations, but never replace a page break as ordinary text.
+      if (key === 'suggestions' && quote !== item.quote) throw Error('修订包含 Word 分页符，请拆分后修改')
+      return { ...item, quote }
+    })
   }
   const anchor = ({ blockId, start, end, quote }: Anchor) => ({ blockId, start, end, quote })
   return {

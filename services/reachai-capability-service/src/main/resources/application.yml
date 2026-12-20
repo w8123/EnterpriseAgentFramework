@@ -1,0 +1,39 @@
+﻿server:
+  port: ${SERVER_PORT:18605}
+
+spring:
+  application:
+    name: reachai-capability-service
+
+  datasource:
+    url: ${AI_MYSQL_URL:jdbc:mysql://${AI_MYSQL_HOST:localhost}:${AI_MYSQL_PORT:3306}/${AI_MYSQL_DATABASE:reach_ai}?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai}
+    username: ${AI_MYSQL_USER:reach_ai}
+    password: ${AI_MYSQL_PASSWORD}
+    hikari:
+      # Internal nonce capacity reads require InnoDB shared next-key locks.
+      transaction-isolation: TRANSACTION_REPEATABLE_READ
+
+services:
+  runtime-service:
+    url: ${RUNTIME_SERVICE_URL:http://localhost:18604}
+  model-service:
+    url: ${MODEL_SERVICE_URL:http://localhost:18601}
+
+reachai:
+  internal:
+    # Shared with Control. Required for trusted Enrollment Token issuance.
+    service-secret: ${REACHAI_INTERNAL_SERVICE_SECRET:}
+    # Also gates dynamic business Capability endpoints before outbound network I/O.
+    transport-mode: ${REACHAI_INTERNAL_TRANSPORT_MODE:DEVELOPMENT_PLAINTEXT}
+    # Verification-only overlap keys for rolling rotation. Never used to sign new requests.
+    accepted-service-secrets: ${REACHAI_INTERNAL_SERVICE_ACCEPTED_SECRETS:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true

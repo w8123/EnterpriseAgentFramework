@@ -27,12 +27,22 @@ const selectedArtifacts = computed(() => props.artifacts.filter((item) => item.l
 const javaArtifacts = computed(() => ['reachai-capability-sdk', 'reachai-spring-boot2-starter'].map(
   (id) => selectedArtifacts.value.find((artifact) => artifact.artifactId === id),
 ).filter((artifact): artifact is SdkArtifact => Boolean(artifact)))
-const javaReady = computed(() => Boolean(props.packageUrl) && javaArtifacts.value.length === 2
-  && javaArtifacts.value.every((item) => item.groupId && item.version && item.downloadUrl && item.pomDownloadUrl
-    && sha256.test(item.integritySha256 || '') && sha256.test(item.pomIntegritySha256 || '')
-    && item.installCommandTemplate))
 const packageArtifact = computed(() => selectedArtifacts.value.find((item) => item.downloadUrl
   && sha256.test(item.integritySha256 || '') && item.installCommandTemplate))
+const installation = computed(() => props.language === 'java' ? javaArtifacts.value[0] : packageArtifact.value)
+const release = computed(() => {
+  const item = installation.value
+  return item?.releases?.find(entry => entry.version === item.version)
+})
+const history = computed(() => {
+  const entries = installation.value?.releases ?? []
+  return release.value ? entries.slice(entries.indexOf(release.value) + 1) : []
+})
+const javaReady = computed(() => Boolean(props.packageUrl) && javaArtifacts.value.length === 2
+  && javaArtifacts.value.every((item) => item.groupId && item.version && item.version === installation.value?.version
+    && item.downloadUrl && item.pomDownloadUrl
+    && sha256.test(item.integritySha256 || '') && sha256.test(item.pomIntegritySha256 || '')
+    && item.installCommandTemplate))
 const javaInstall = computed(() => javaArtifacts.value.map((item) => item.installCommandTemplate).join('\n\n'))
 const javaPom = computed(() => javaArtifacts.value.map((item) => `<!-- ${item.artifactId === 'reachai-capability-sdk' ? '声明注解的业务模块' : 'Spring Boot 启动模块'} -->
 <dependency>
@@ -44,6 +54,40 @@ const javaPom = computed(() => javaArtifacts.value.map((item) => `<!-- ${item.ar
 
 <template>
   <div class="sdk-install-guide">
+    <div v-if="release" :key="language + release.version" class="sdk-install-group sdk-release">
+      <strong>SDK {{ release.version }}</strong>
+      <p>{{ release.runtime }}</p>
+      <p>{{ release.dependencies }}</p>
+      <details>
+        <summary>版本记录与升级说明</summary>
+        <p>{{ release.notes }}</p>
+        <p>{{ release.upgrade }}</p>
+        <details v-if="release.requirements">
+          <summary>查看依赖版本</summary>
+          <dl class="sdk-requirements">
+            <template v-for="(constraint, name) in release.requirements" :key="name">
+              <dt>{{ name }}</dt>
+              <dd><code>{{ constraint }}</code></dd>
+            </template>
+          </dl>
+        </details>
+        <p>接入协议 v{{ release.protocol }}。升级前请保留原安装包、校验值和依赖锁文件。</p>
+        <div v-for="entry in history" :key="entry.version" class="sdk-release-history">
+          <strong>{{ entry.version }}</strong>
+          <p>{{ entry.runtime }} · 接入协议 v{{ entry.protocol }}</p>
+          <p>{{ entry.notes }} {{ entry.upgrade }}</p>
+          <details>
+            <summary>核对 {{ entry.version }} 的文件摘要</summary>
+            <dl>
+              <template v-for="(hash, filename) in entry.sha256" :key="filename">
+                <dt>{{ filename }} · SHA-256</dt>
+                <dd><code>{{ hash }}</code></dd>
+              </template>
+            </dl>
+          </details>
+        </div>
+      </details>
+    </div>
     <template v-if="language === 'java' && javaReady">
       <div class="sdk-install-group">
         <el-link :href="packageUrl" :icon="Download" type="primary" download>下载接入工具包</el-link>
@@ -101,6 +145,36 @@ const javaPom = computed(() => javaArtifacts.value.map((item) => `<!-- ${item.ar
     max-width: 100%;
     color: var(--brand-on-surface);
     overflow-wrap: anywhere;
+  }
+}
+
+.sdk-release {
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+
+  summary {
+    cursor: pointer;
+    width: fit-content;
+    color: var(--brand-on-surface);
+    font-weight: 500;
+  }
+
+  details > p, dt, .sdk-release-history, details details {
+    margin-top: var(--layout-control-gap);
+  }
+
+  .sdk-requirements {
+    display: grid;
+    grid-template-columns: fit-content(55%) minmax(0, 1fr);
+    column-gap: var(--layout-control-gap);
+    align-items: baseline;
+  }
+
+  dl, dd {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 1.6;
   }
 }
 </style>

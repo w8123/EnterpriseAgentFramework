@@ -247,6 +247,9 @@
           <AgentBusinessSection />
           <AgentWorkflowSection />
           <AgentSkillSection />
+          <WorkbenchPanel v-if="activeConfigSection === 'plugins'" id="agent-config-plugins" density="compact">
+            <AgentPluginBindings v-model="entryConfigText" :disabled="!canWriteAgent" />
+          </WorkbenchPanel>
           <AgentKnowledgeSection />
           <AgentCollaborationSection />
           <AgentSandboxSection />
@@ -317,6 +320,7 @@ import AgentVersionsPanel from './edit/AgentVersionsPanel.vue'
 import AgentConfigNav from './edit/AgentConfigNav.vue'
 import AgentRoleInput from './edit/AgentRoleInput.vue'
 import AgentBasicSection from './edit/AgentBasicSection.vue'
+import AgentPluginBindings from '@/views/plugins/AgentPluginBindings.vue'
 import AgentDecisionSection from './edit/AgentDecisionSection.vue'
 import AgentBusinessSection from './edit/AgentBusinessSection.vue'
 import AgentWorkflowSection from './edit/AgentWorkflowSection.vue'

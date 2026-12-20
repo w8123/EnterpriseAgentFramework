@@ -53,6 +53,7 @@ const tabs = computed(() => [
   { key: 'workflows', label: '流程调用', icon: Share, count: generalWorkflowEntries.value.length },
   { key: 'knowledge', label: '知识问答', icon: Reading, count: knowledgeTools.value.length },
   { key: 'skills', label: '技能绑定', icon: Link, count: skillBindings.value.length },
+  { key: 'plugins', label: '插件扩展', icon: Operation },
   { key: 'remote', label: '协作', icon: User, count: remoteAgentBindings.value.length + handoffAgents.value.length },
   { key: 'sandbox', label: '沙箱', icon: Box },
   { key: 'executor', label: '任务委派', icon: Promotion },

@@ -1,6 +1,6 @@
 <template>
   <div class="node-specific-panel">
-    <el-form-item label="执行方式">
+    <el-form-item v-if="!config.pluginProcess" label="执行方式">
       <el-segmented
         :model-value="managed ? 'MANAGED' : 'CODE'"
         :options="[
@@ -26,8 +26,9 @@
       </el-form-item>
       <div class="hint">仅发送上方目标文本，不传递工作流变量。输出为 executionId、status 和 executorProvider。调试和评测时不会提交任务。</div>
     </ConfigSection>
-    <ConfigSection v-else title="代码" description="运行 JavaScript 或 Python，也可用表达式直接拼出输出字段">
-      <el-form-item label="方式">
+    <ConfigSection v-else title="代码" :description="config.pluginProcess ? '在独立进程中运行插件的 JavaScript 计算工具' : '运行 JavaScript 或 Python，也可用表达式直接拼出输出字段'">
+      <div v-if="config.pluginProcess" class="hint">代码已复制到本流程。单次计算最多 1 秒，输入上限 8 KiB，代码上限 12,000 字符。</div>
+      <el-form-item v-else label="方式">
         <el-segmented
           v-model="language"
           :options="[
@@ -38,7 +39,7 @@
         />
       </el-form-item>
       <template v-if="language === 'javascript' || language === 'python'">
-        <el-form-item label="运行模式">
+        <el-form-item v-if="!config.pluginProcess" label="运行模式">
           <div class="execution-mode-field">
             <el-segmented
               v-model="executionMode"
@@ -125,7 +126,7 @@
           </div>
           <div v-else class="hint">
             定义 <code>function main(inputs) { ... }</code> 或 <code>const main = (inputs) =&gt; ({ ... })</code> 并返回对象。
-            支持 <code>console.log(...)</code> 调试输出；不能访问网络、文件和系统，默认限时 3 秒。
+            支持 <code>console.log(...)</code> 调试输出。不能访问网络、文件和系统。<span v-if="!config.pluginProcess">默认限时 3 秒。</span>
           </div>
         </el-form-item>
 
@@ -152,7 +153,7 @@
 
         <el-form-item v-if="executionMode !== 'SANDBOX'" label="运行时限">
           <div class="timeout-row">
-            <el-input-number v-model="timeoutSeconds" :min="0.1" :max="10" :step="0.5" :precision="1" />
+            <el-input-number v-model="timeoutSeconds" :min="0.1" :max="config.pluginProcess ? 1 : 10" :step="0.5" :precision="1" />
             <span class="hint-inline">秒</span>
           </div>
         </el-form-item>
@@ -560,10 +561,11 @@ function removeOutputRow(index: number) {
 }
 
 const timeoutSeconds = computed({
-  get: () => (config.value.timeoutMs || 3000) / 1000,
+  get: () => (config.value.timeoutMs || (config.value.pluginProcess ? 1000 : 3000)) / 1000,
   set: (value: number | undefined) => {
-    const ms = Math.round(Math.max(0.1, Math.min(10, value || 3)) * 1000)
-    if (ms !== (config.value.timeoutMs || 3000)) write({ timeoutMs: ms === 3000 ? undefined : ms })
+    const plugin = config.value.pluginProcess
+    const ms = Math.round(Math.max(0.1, Math.min(plugin ? 1 : 10, value || (plugin ? 1 : 3))) * 1000)
+    if (ms !== (config.value.timeoutMs || (plugin ? 1000 : 3000))) write({ timeoutMs: ms === 3000 ? undefined : ms })
   },
 })
 </script>

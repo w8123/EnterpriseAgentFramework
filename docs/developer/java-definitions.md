@@ -139,7 +139,7 @@ JsonNode latest = agent.getTask(task.get("id").asText());
 
 ## 在业务 JVM 内执行只读 Java 方法链
 
-JDK 17 及以上的业务程序可额外引入 `com.enterprise.ai:reachai-workflow-jvm:1.0.0-SNAPSHOT`，并把同一个 `ReachWorkflow` 交给 `com.enterprise.ai.reach.jvm.ReachJvmWorkflows`。该运行器在当前业务线程上传递实际 Java 对象，适合本地查询和试算。
+JDK 17 及以上的业务程序可额外引入 `com.enterprise.ai:reachai-workflow-jvm:1.0.0`，并把同一个 `ReachWorkflow` 交给 `com.enterprise.ai.reach.jvm.ReachJvmWorkflows`。该运行器在当前业务线程上传递实际 Java 对象，适合本地查询和试算。
 
 打开自建平台的 `/api/ai-assist/artifacts/manifest`，在 `optionalArtifacts` 找到该运行器的安装命令、JAR、POM 及对应的 SHA-256。已有环境升级平台时先按 [SQL 清单](../../sql/README.md) 安装 Agent 来源字段。
 

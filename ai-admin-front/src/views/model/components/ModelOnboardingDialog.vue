@@ -84,6 +84,7 @@ const typeFilter = ref<TypeFilter>('')
 const selected = ref<Record<string, ModelType>>({})
 const manualRows = ref<CandidateRow[]>([])
 const manualName = ref('')
+const mediaJson = ref(false)
 const manualType = ref<ModelType>('LLM')
 const saving = ref(false)
 
@@ -158,6 +159,7 @@ function resetState() {
   selected.value = {}
   manualRows.value = []
   manualName.value = ''
+  mediaJson.value = false
   manualType.value = props.initialModelType || 'LLM'
 }
 
@@ -374,6 +376,11 @@ function isConnected(row: CandidateRow) {
 
 function toggleRow(row: CandidateRow, checked: boolean) {
   const next = { ...selected.value }
+  if (checked && row.inferredType === 'OTHER') {
+    manualName.value = row.id
+    ElMessage.warning('请在下方确认接口类型后手动添加')
+    return
+  }
   if (checked) next[row.id] = rowType(row)
   else delete next[row.id]
   selected.value = next
@@ -409,7 +416,9 @@ async function handleCreate() {
   saving.value = true
   try {
     const { data } = await createProviderAccountInstances(currentAccount.value.id, {
-      models: Object.entries(selected.value).map(([modelName, modelType]) => ({ modelName, modelType })),
+      models: Object.entries(selected.value).map(([modelName, modelType]) => ({
+        modelName, modelType, ...(mediaJson.value && ['OCR','ASR','TTS'].includes(modelType) ? { protocol: 'MEDIA_JSON' as const } : {}),
+      })),
     })
     const result = readModelApiPayload<ProviderAccountInstancesResult>(data)
     if (result.created.length) {
@@ -558,7 +567,7 @@ function handlePrevious() {
         <el-input v-model="keyword" clearable :prefix-icon="Search" placeholder="搜索模型名称" />
         <div class="onboarding-models__pills" role="tablist" aria-label="模型类型">
           <button
-            v-for="item in (['', 'LLM', 'EMBEDDING', 'RERANKER', 'OTHER'] as TypeFilter[])"
+            v-for="item in (['', 'LLM', 'EMBEDDING', 'RERANKER', 'OCR', 'TTS', 'ASR', 'OTHER'] as TypeFilter[])"
             :key="item || 'all'"
             type="button"
             class="onboarding-models__pill"
@@ -600,6 +609,9 @@ function handlePrevious() {
             <el-option label="大语言模型" value="LLM" />
             <el-option label="向量模型" value="EMBEDDING" />
             <el-option label="重排模型" value="RERANKER" />
+            <el-option label="文字识别 OCR" value="OCR" />
+            <el-option label="语音合成 TTS" value="TTS" />
+            <el-option label="语音识别 ASR" value="ASR" />
           </el-select>
           <span v-else class="onboarding-models__type-tag">{{ typeTagLabel(row.inferredType) }}</span>
         </div>
@@ -610,12 +622,19 @@ function handlePrevious() {
         />
       </div>
 
+      <div v-if="Object.values(selected).some(t => ['OCR','ASR','TTS'].includes(t))">
+        <el-checkbox v-model="mediaJson">本批媒体模型使用私有 JSON 协议</el-checkbox>
+        <p>{{ mediaJson ? '使用 /ocr、/tts、/asr，可在实例中调整路径。' : 'OCR 使用视觉对话，语音使用兼容的 Speech 和 Transcriptions 接口。' }}</p>
+      </div>
       <div class="onboarding-models__manual">
         <el-input v-model="manualName" placeholder="列表里没有？手动填写模型名称" @keyup.enter="addManualModel" />
         <el-select v-model="manualType" class="onboarding-models__type">
           <el-option label="大语言模型" value="LLM" />
           <el-option label="向量模型" value="EMBEDDING" />
           <el-option label="重排模型" value="RERANKER" />
+            <el-option label="文字识别 OCR" value="OCR" />
+            <el-option label="语音合成 TTS" value="TTS" />
+            <el-option label="语音识别 ASR" value="ASR" />
         </el-select>
         <el-button :disabled="!manualName.trim()" @click="addManualModel">添加</el-button>
       </div>

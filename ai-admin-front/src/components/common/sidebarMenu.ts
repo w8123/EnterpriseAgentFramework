@@ -122,6 +122,7 @@ export const sidebarMenu: SidebarEntry[] = [
     icon: Share,
     children: [
       { index: '/api-market', label: 'API 市场', requiredPermissions: [PLATFORM_PERMISSION_READ] },
+      { index: '/plugins', label: '插件中心', requiredPermissions: [PLATFORM_PERMISSION_READ] },
       { index: '/mcp-hub', label: 'MCP 开放', requiredPermissions: [PLATFORM_PERMISSION_MCP_HUB_READ] },
       { index: '/a2a-hub', label: 'A2A 互联中心', requiredPermissions: [PLATFORM_PERMISSION_A2A_HUB_READ] },
     ],
@@ -231,6 +232,7 @@ export const sidebarMenu: SidebarEntry[] = [
     icon: Coin,
     children: [
       { index: '/model/instances', label: '模型中心', requiredPermissions: [PLATFORM_PERMISSION_MODEL_READ] },
+      { index: '/model/accounts', label: '厂商账号', requiredPermissions: ['model:manage'] },
       { index: '/model/playground', label: '模型调试台', requiredPermissions: [PLATFORM_PERMISSION_MODEL_READ] },
     ],
   },
@@ -299,11 +301,13 @@ export function resolveActiveMenu(path: string, metaActiveMenu?: unknown): strin
   // 业务索引按项目由 SDK 同步，从「项目管理 → 项目详情」进入。
   if (path.startsWith('/biz-index')) return '/registry/projects'
   if (path.startsWith('/api-market')) return '/api-market'
+  if (path.startsWith('/plugins')) return '/plugins'
   if (path.startsWith('/skill-market')) return '/skills'
   if (path.startsWith('/skills')) return '/skills'
   if (path.startsWith('/workflows')) return '/workflows'
   if (path.startsWith('/agents')) return '/agent'
   if (path.startsWith('/agent')) return '/agent'
+  if (path.startsWith('/model/accounts')) return '/model/accounts'
   if (path.startsWith('/model/playground')) return '/model/playground'
   if (path.startsWith('/model/instances')) return '/model/instances'
   if (path.startsWith('/model')) return '/model/instances'
@@ -331,7 +335,7 @@ export function resolveOpenGroups(path: string): string[] {
   const active = resolveActiveMenu(path)
   const open: string[] = []
 
-  if (active === '/api-market' || active === '/mcp-hub' || active === '/a2a-hub') {
+  if (active === '/api-market' || active === '/plugins' || active === '/mcp-hub' || active === '/a2a-hub') {
     open.push('/integration-group')
   }
 
@@ -352,7 +356,7 @@ export function resolveOpenGroups(path: string): string[] {
     open.push('/compliance-group')
   }
 
-  if (active === '/model/instances' || active === '/model/playground') {
+  if (active === '/model/accounts' || active === '/model/instances' || active === '/model/playground') {
     open.push('/model-group')
   }
 

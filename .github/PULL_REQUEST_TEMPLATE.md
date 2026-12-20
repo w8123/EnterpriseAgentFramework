@@ -12,7 +12,7 @@
 
 - [ ] 后端对应 Maven 模块测试或编译通过（如涉及）
 - [ ] 前端测试与 `npm run build` 通过（如涉及）
-- [ ] 仓库架构 / 文档 / SQL 检查通过（`node scripts/verify-architecture.mjs`、`node scripts/check-documentation.mjs`、`git diff --check`）
+- [ ] 仓库架构 / 文档 / SQL 检查通过（`node scripts/verify-architecture.mjs`、`node scripts/docs/check-documentation.mjs`、`git diff --check`）
 
 ## 边界与安全自检
 

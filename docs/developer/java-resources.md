@@ -4,7 +4,7 @@
 
 ## 让管理员给项目授权
 
-1. 在 ReachAI 查看已经接入的项目编码与数字 ID，在模型中心选择启用的对话（`LLM`）、向量（`EMBEDDING`）或重排（`RERANKER`）模型实例，记下实例 ID。模型可以归属本项目，也可以是平台全局模型。通过 `ReachAiClient` / `ReachAiResources` 生成结构化 JSON、调用工具或流式对话时，选择使用 OpenAI 兼容协议的实例。
+1. 在 ReachAI 查看已经接入的项目编码与数字 ID，在模型中心选择启用的对话（`LLM`）、向量（`EMBEDDING`）、重排（`RERANKER`）、文字识别（`OCR`）、语音合成（`TTS`）或语音识别（`ASR`）模型实例，记下实例 ID。模型可以归属本项目，也可以是平台全局模型。通过 `ReachAiClient` / `ReachAiResources` 生成结构化 JSON、调用工具或流式对话时，选择使用 OpenAI 兼容协议的实例。
 2. 知识库请选择可见范围为当前项目（`PROJECT`）或明确授权工作区共享（`WORKSPACE`）的本地知识库，确认它已启用且文件已经解析。记录知识库的数字 ID。删除后重新用相同编码创建知识库，需要重新授权新的数字 ID。
 3. 在 **Control 服务** 的 Spring Boot 配置中添加别名映射。以下项目、资源 ID 为示例，替换成当前环境的实际值。
 
@@ -32,6 +32,21 @@ reachai:
 此外，业务代码通过统一的 `ReachAiClient`（或其底层 `ReachWorkflowClient`）即可对本项目已发布 Workflow 发起同步 `run` / 强类型 `runWorkflow(ReachWorkflow, input)` / `bindWorkflow(...)`、SSE 流式 `stream`、多轮 `RunOptions.conversationId(...)`、异步 `start` + `awaitCompletion`、有界并发批处理 `runBatch`、`signal`/`approve`/`reject` 与 `cancel`，无需先把 Workflow 发布到 MCP；需要跨系统或携带员工/应用连接身份调用 MCP / A2A 资产时，同样从 `reachAi.publishedToolsAsEmployee(...)`、`reachAi.publishedToolsAsApp(...)` 或 `reachAi.publishedAgent(...)` 获取对应客户端。
 
 代码定义的 Agent、Workflow 会固定发布时使用的模型、知识库或托管执行器绑定。运行需要这些资源时，Runtime 向 Control 复核项目、原别名与实际目标。撤销别名、将别名改指其他资源，或者 Control 暂时不可达，都会阻止后续受该授权保护的调用。更换资源应重新同步并发布。已经发出的供应商请求按原调用完成。
+
+## 调用文字识别和语音服务
+
+使用业务 SDK 1.1.0 或更高版本。先给项目授权三个别名 `scan`、`voice`、`meeting`。以下示例的 `reachAi` 是已配置项目凭据的 `ReachAiClient`。
+
+```java
+JsonNode allowed = reachAi.listAvailableModels();
+String image = reachAi.uploadModelFile("scan", pngBytes, "image/png");
+String text = reachAi.ocr("scan", image).path("text").asText();
+byte[] audio = reachAi.synthesizeSpeech("voice", text, null);
+String recording = reachAi.uploadModelFile("meeting", audio, "audio/mpeg");
+String transcript = reachAi.transcribe("meeting", recording).path("text").asText();
+```
+
+能力查询只返回该项目可用的别名、类型、声明能力和测试结果。文件句柄有效期 15 分钟，绑定数字项目 ID 和模型实例，使用时再次核验别名。给视觉模型上传图片时用该对话模型的别名，将返回的句柄放入用户消息的 `imageUrls`。单个文件最大 8 MiB。请勿把临时句柄作为长期地址保存。
 
 ## 在业务方法里调用
 

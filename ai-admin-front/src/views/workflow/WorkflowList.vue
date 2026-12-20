@@ -24,6 +24,8 @@
           >
             导入
           </LiquidGlassButton>
+          <PluginPicker v-if="scopeCanLoadData && canCreateWorkflowInCurrentScope"
+            :scope="pageProjectScope.requestKey.value" :kinds="['workflow', 'mcp', 'tool']" @select="importWorkflowFile" />
           <input
             ref="importInputRef"
             class="workflow-import-input"
@@ -266,6 +268,7 @@
 
 <script setup lang="ts">
 import AutomationLinks from '@/views/automation/AutomationLinks.vue'
+import PluginPicker from '@/views/plugins/PluginPicker.vue'
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -431,6 +434,7 @@ const {
   createSubmitDisabled,
   selectTemplate,
   handleImportFile,
+  importWorkflowFile,
   handleCreateProjectSelection,
   clearCreateProjectSelection,
   retryCreateCatalog,

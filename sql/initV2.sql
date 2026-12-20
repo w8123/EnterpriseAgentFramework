@@ -2,10 +2,8 @@
 -- 睿池 ReachAI — 首次上线统一初始化脚本
 -- 数据库：reach_ai（五服务第一阶段共用同一库；旧 ai-agent-service module 已删除）
 --
--- 本脚本是当前唯一 SQL 基线，已合并历史服务目录和历史 upgrade 脚本中的表、
--- 补列、补索引、种子数据和必要清理结果。根目录 sql/ 保留 initV2.sql、
--- README.md、upgrade-20261019-consolidated.sql（近期已有库升级）与
--- upgrade-20261019-development-schema-reconcile.sql（已核对旧开发库的补充退场）。
+-- 本脚本是 MySQL 新库基线，也是结构清单和达梦基线的生成来源。
+-- 存量库登记和升级步骤见 sql/README.md。
 -- 2026-10-15 及以前的升级已并入本基线或由当前设计替代，历史脚本从 Git 查阅。
 -- 后续 schema/索引/种子变化仍需同步本基线，并按已有库需要新增当次 upgrade。
 --
@@ -26,6 +24,15 @@ CREATE DATABASE IF NOT EXISTS `reach_ai`
     COLLATE utf8mb4_unicode_ci;
 
 USE `reach_ai`;
+
+-- An empty history after DDL failure must never count as an installed database.
+CREATE TABLE IF NOT EXISTS `control_schema_history` (
+    version_id VARCHAR(32) NOT NULL PRIMARY KEY,
+    script_hash VARCHAR(64) NOT NULL,
+    change_kind VARCHAR(16) NOT NULL,
+    applied_at TIMESTAMP(3) DEFAULT CURRENT_TIMESTAMP(3) NOT NULL
+);
+
 
 -- ----------------------------------------------------------------------------
 -- 共用工具过程：add_col_if_absent / add_idx_if_absent
@@ -106,9 +113,9 @@ CREATE TABLE IF NOT EXISTS `model_template` (
     `id`                        VARCHAR(64)   NOT NULL PRIMARY KEY,
     `name`                      VARCHAR(128)  NOT NULL COMMENT 'Template display name',
     `provider`                  VARCHAR(64)   NOT NULL COMMENT 'Provider key, e.g. openai/tongyi/deepseek',
-    `model_type`                VARCHAR(32)   NOT NULL COMMENT 'LLM / EMBEDDING / RERANKER',
+    `model_type`                VARCHAR(32)   NOT NULL COMMENT 'LLM / EMBEDDING / RERANKER / OCR / TTS / ASR',
     `model_name`                VARCHAR(128)  NOT NULL COMMENT 'Default upstream model name',
-    `protocol`                  VARCHAR(32)   NOT NULL DEFAULT 'OPENAI_COMPATIBLE' COMMENT 'Only OPENAI_COMPATIBLE in V2 phase 1',
+    `protocol`                  VARCHAR(32)   NOT NULL DEFAULT 'OPENAI_COMPATIBLE' COMMENT 'OPENAI_COMPATIBLE or MEDIA_JSON',
     `connection_defaults_json`  MEDIUMTEXT    DEFAULT NULL COMMENT 'Non-secret connection defaults (baseUrl/paths/authHeader/authPrefix)',
     `credential_schema_json`    MEDIUMTEXT    DEFAULT NULL COMMENT 'Credential field schema; never stores real secrets',
     `default_options_json`      MEDIUMTEXT    DEFAULT NULL COMMENT 'Default model options JSON',
@@ -155,9 +162,9 @@ CREATE TABLE IF NOT EXISTS `model_instance` (
     `id`                       VARCHAR(64)   NOT NULL PRIMARY KEY,
     `name`                     VARCHAR(128)  NOT NULL COMMENT 'Human-readable model instance name',
     `provider`                 VARCHAR(64)   NOT NULL COMMENT 'Provider key',
-    `model_type`               VARCHAR(32)   NOT NULL COMMENT 'LLM / EMBEDDING / RERANKER',
+    `model_type`               VARCHAR(32)   NOT NULL COMMENT 'LLM / EMBEDDING / RERANKER / OCR / TTS / ASR',
     `model_name`               VARCHAR(128)  NOT NULL COMMENT 'Upstream model name',
-    `protocol`                 VARCHAR(32)   NOT NULL DEFAULT 'OPENAI_COMPATIBLE' COMMENT 'Only OPENAI_COMPATIBLE in V2 phase 1',
+    `protocol`                 VARCHAR(32)   NOT NULL DEFAULT 'OPENAI_COMPATIBLE' COMMENT 'OPENAI_COMPATIBLE or MEDIA_JSON',
     `project_code`             VARCHAR(96)   DEFAULT NULL COMMENT 'NULL = global; non-null reserved for future project scope',
     `project_scope_key`        VARCHAR(96)   AS (IFNULL(`project_code`, '')) STORED COMMENT 'Generated unique-scope key from project_code',
     `provider_account_id`      VARCHAR(64)   DEFAULT NULL COMMENT 'model_provider_account.id; when set, base URL and credentials come from the account',
@@ -5624,4 +5631,42 @@ WHERE e.entry_key='open-meteo' AND v.version_key='official-930063f12047-scalar-q
   AND NOT EXISTS (SELECT 1 FROM capability_external_api_operation o WHERE o.version_id=v.id AND o.operation_key='forecast-coordinates');
 
 -- END seed: open-meteo-official-version
+CREATE TABLE IF NOT EXISTS model_invocation (
+    id VARCHAR(36) NOT NULL PRIMARY KEY,
+    request_id VARCHAR(64) NOT NULL,
+    instance_id VARCHAR(64) NOT NULL,
+    project_code VARCHAR(96),
+    model_alias VARCHAR(64),
+    call_source VARCHAR(32) NOT NULL,
+    operation_name VARCHAR(32) NOT NULL,
+    started_ms BIGINT NOT NULL,
+    latency_ms BIGINT,
+    call_state VARCHAR(16) NOT NULL,
+    input_units BIGINT,
+    output_units BIGINT,
+    unit_kind VARCHAR(24) NOT NULL,
+    currency VARCHAR(8),
+    estimated_cost DECIMAL(24,10),
+    config_revision VARCHAR(64)
+);
+CREATE INDEX idx_model_call_instance ON model_invocation (instance_id, started_ms);
+CREATE INDEX idx_model_call_project ON model_invocation (project_code, started_ms);
+CREATE INDEX idx_model_call_request ON model_invocation (request_id);
+CREATE TABLE IF NOT EXISTS model_project_limit (
+    project_code VARCHAR(96) NOT NULL PRIMARY KEY,
+    per_minute INT NOT NULL,
+    tokens_per_minute BIGINT NOT NULL,
+    concurrent_calls INT NOT NULL,
+    daily_calls BIGINT NOT NULL,
+    monthly_budget DECIMAL(20,6) NOT NULL,
+    currency VARCHAR(8) NOT NULL,
+    action_mode VARCHAR(12) NOT NULL,
+    updated_ms BIGINT NOT NULL
+);
+
+-- Written only after the complete schema and all seeds.
+INSERT INTO control_schema_history(version_id, script_hash, change_kind)
+VALUES ('20261219.01', '21c2dcb7f36a081b5b64e548fa94ba2d4336a99c765a58c3873fc10560998950', 'BASELINE');
+INSERT INTO control_schema_history(version_id, script_hash, change_kind)
+VALUES ('20261220.01', '252a90a6362f79fcd8fb6dc77e486963d7795af1ccb9837eb27cf802bc831b00', 'BASELINE');
 -- END OF initV2.sql

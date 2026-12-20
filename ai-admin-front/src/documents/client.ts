@@ -8,13 +8,23 @@ import type {
 } from './types'
 import type { EafPageBridge } from '../sdk/eafPageBridge'
 
+import type { PdfEdit, PdfPage, PdfPreview } from './pdf/model'
+
 export type Command =
+  | { action: 'PDF_PAGE'; id: string; revision: number; page: number }
+  | ({ action: 'PDF_PREVIEW' } & PdfEdit)
+  | ({ action: 'PDF_APPLY'; proof: string; comments: DocContent['comments']; suggestions: DocContent['suggestions'] } & PdfEdit)
+  | { action: 'PDF_RESTORE'; id: string; baseRevision: number; revision: number }
   | { action: 'LIST' }
   | { action: 'GET' | 'HISTORY'; id: string }
-  | { action: 'CREATE'; title: string; content: DocContent; externalRef?: string }
+  | { action: 'CREATE' | 'PDF_CREATE'; title: string; content: DocContent; externalRef?: string }
   | { action: 'VERSION'; id: string; revision: number }
   | { action: 'SAVE'; id: string; baseRevision: number; title: string; label?: string; content: DocContent }
-export type ResponseBody<C> = C extends { action: 'LIST' }
+export type ResponseBody<C> = C extends { action: 'PDF_PAGE' }
+  ? PdfPage
+  : C extends { action: 'PDF_PREVIEW' }
+  ? PdfPreview
+  : C extends { action: 'LIST' }
   ? { documents: DocumentSummary[] }
   : C extends { action: 'HISTORY' }
     ? { versions: DocumentSummary[] }

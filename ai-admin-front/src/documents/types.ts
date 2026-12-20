@@ -15,6 +15,9 @@ export interface Block {
   lineHeight?: number
   runs?: TextRun[]
   sourceIndex?: number
+  /** PDF physical page dimensions in points. */
+  width?: number
+  height?: number
 }
 export type TextRun = Pick<
   Block,
@@ -50,7 +53,9 @@ export interface DocContent {
   suggestions: Suggestion[]
   originalDocx?: string
   /** For these drafts originalDocx holds the current Word package, never a template. */
-  format?: 'word-v1'
+  format?: 'word-v1' | 'pdf-v1'
+  /** Current verified bytes, never part of WorkspaceInput. */
+  originalPdf?: string
 }
 export interface LayoutBlock {
   blockId: string

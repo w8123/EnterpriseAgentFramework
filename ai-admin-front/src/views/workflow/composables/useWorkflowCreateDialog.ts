@@ -115,8 +115,15 @@ export function useWorkflowCreateDialog(options: {
     const file = input.files?.[0]
     input.value = ''
     if (!file) return
+    await importWorkflowFile(file)
+  }
+
+  async function importWorkflowFile(file: File) {
+    const scope = pageProjectScope.requestKey.value
+    const session = platformSessionId.value
     try {
       const content = await file.text()
+      if (scope !== pageProjectScope.requestKey.value || session !== platformSessionId.value || isUnmounted()) return
       const foreign = convertForeignWorkflow(content, file.name)
       if (foreign) {
         openCreateDialog({
@@ -573,6 +580,7 @@ export function useWorkflowCreateDialog(options: {
     createSubmitDisabled,
     selectTemplate,
     handleImportFile,
+    importWorkflowFile,
     handleCreateProjectSelection,
     clearCreateProjectSelection,
     retryCreateCatalog,

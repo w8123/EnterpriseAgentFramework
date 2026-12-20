@@ -3,6 +3,7 @@
 #
 #   reachai status                 各服务是否正常
 #   reachai doctor                 体检：Docker、端口、磁盘、内存、各服务、数据库，给出怎么修
+#   reachai db plan / export - / apply <摘要> --backup-confirmed [--adopt-legacy]
 #   reachai logs [服务] [-f]        看日志；服务：model knowledge capability runtime document control web sandbox mysql milvus redis
 #   reachai restart [服务]          重启全部或某个服务（改了 reachai.env 后用它生效）
 #   reachai stop / start           停止 / 启动
@@ -143,12 +144,16 @@ cmd_backup() {
     compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump -uroot --single-transaction --routines --triggers --default-character-set=utf8mb4 --databases "$MYSQL_DATABASE"' >"$work/reach_ai.sql" \
       || { rm -rf "$work"; fail "数据库备份失败：确认 mysql 服务正在运行（reachai status）"; }
   else
-    say "  用的是你自己的 MySQL，请用你平时的方式备份数据库 $(get_env AI_MYSQL_DATABASE)。这里只备份密钥和配置。"
+    say "  外部数据库请由 DBA 另行备份。此备份只包含配置、密钥和本地文件。"
   fi
   cp "$ENV_FILE" "$work/reachai.env"
   [ -f "$DIR/data/secrets.properties" ] && cp "$DIR/data/secrets.properties" "$work/secrets.properties"
-  tar -czf "$archive" -C "$work" . -C "$DIR" data/knowledge-artifacts data/skill-artifacts 2>/dev/null \
-    || tar -czf "$archive" -C "$work" .
+  local -a artifacts=()
+  local artifact
+  for artifact in data/knowledge-artifacts data/skill-artifacts data/plugins; do
+    if [ -d "$DIR/$artifact" ]; then artifacts+=(-C "$DIR" "$artifact"); fi
+  done
+  tar -czf "$archive" -C "$work" . "${artifacts[@]}" || fail "备份失败，请检查制品目录和磁盘空间"
   rm -rf "$work"
   chmod 600 "$archive"
   say "已备份到 $archive"
@@ -405,6 +410,12 @@ cmd_uninstall() {
 case "${1:-help}" in
   status) cmd_status ;;
   doctor) cmd_doctor ;;
+  db)
+    shift
+    compose run --rm --no-deps -T --entrypoint java reachai-control \
+      -Dloader.main=com.enterprise.ai.database.DatabaseCommand -cp /app/reachai-control-service.jar \
+      org.springframework.boot.loader.launch.PropertiesLauncher "$@"
+    ;;
   logs) shift; cmd_logs "$@" ;;
   # 重新创建容器，这样改过的 reachai.env 也会生效
   restart) shift; compose up -d --force-recreate --wait $(service_name "${1:-}") ;;

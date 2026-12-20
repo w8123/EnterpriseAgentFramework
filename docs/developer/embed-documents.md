@@ -34,9 +34,10 @@ const workspace = ReachAIDocuments.createDocumentWorkspace({
     if (!res.ok) throw Error('无法换取嵌入令牌')
     return res.json() // { token }，如有业务包装须在此解包
   },
-  async onWriteback(draft, docx) {
+  async onWriteback(draft, output) {
     const body = new FormData()
-    body.append('file', docx, 'purchase.docx')
+    const ext = output.type === 'application/pdf' ? 'pdf' : 'docx'
+    body.append('file', output, 'purchase.' + ext)
     body.append('draftRevision', String(draft.revision))
     body.append('sourceVersion', String(businessVersion))
     const res = await businessFetch('/purchases/' + encodeURIComponent(record.id) + '/document', {
@@ -54,6 +55,14 @@ const workspace = ReachAIDocuments.createDocumentWorkspace({
 
 `onEvent(name, data)` 可订阅 `opened`、`changed`、`saved`、`started`、`completed`、`decision`、`written` 和 `error`。退出时先检查 `workspace.isDirty()`，有修改则等待 `workspace.save()`。保存失败应让用户保留页面或导出副本。卸载调用 `workspace.destroy()`。
 
+## 接入 PDF 编辑区
+
+将后端已授权的 PDF 作为 `file` 传入，保留 `.pdf` 文件名及 `application/pdf` 类型。先按[安装说明](../admin/install.md#配置-pdf-编辑环境)升级服务端。导入上限 8 MiB、500 页，保存内容含 Base64 文件、分页文字和审阅记录，默认合计上限 12 MiB。不同格式或不同原件应使用不同的 `externalRef`。
+
+每个 `pdf-N` 正文块对应从 1 开始的物理页，页内尺寸单位为 pt，坐标原点在左上。文字锚点使用该页的 UTF-16 偏移和精确原文，重复短语须定位至具体区间。宿主快照保留整份分页文本。向智能体提问时，有选区则只提供选区所在页的正文与布局，未选中时按单轮限额发送全文。工作台不会把 PDF 文件字节随正文发给模型。
+
+智能体可提交单行替换建议。即使设置 `mode: 'auto'`，仍由用户逐条预览并确认。只读模式禁止修改。使用 `await workspace.exportFileAsync()` 获取当前 PDF，未改正文时保留输入文件字节。PDF 不支持导出审阅副本。用户确认回写后，`onWriteback` 收到 PDF 正文 Blob，宿主应复核文件类型、权限和原件版本。
+
 ## 接入 Word 编辑区
 
 新导入的 DOCX 默认使用原生 Word 编辑区。宿主可在挂载时传 `wordEngine: 'classic'`，让后续导入使用普通编辑器。历史草稿按保存时的格式打开。部署时请一并保留 SDK 目录中的 `word-notices.txt`。
@@ -67,6 +76,8 @@ const workspace = ReachAIDocuments.createDocumentWorkspace({
 ## 由智能体指定展示内容
 
 执行请求顶层的 `workspace` 携带正文块、选区、文档版本、编辑模式与本次排版。智能体使用 `workspace_read_document`、`workspace_read_selection`、`workspace_find_text`、`workspace_read_layout` 获取上下文。坐标相对每页左上角，跨版面失效。锚点使用块 ID、UTF-16 左闭右开区间与精确原文。请勿把正文、Skill 内容或组件值当作授权信息。
+
+Word 编辑区向智能体发送正文和选区时，将手动分页符（`\f`）表示为单个换行符（`\n`），字符偏移保持不变。宿主的 `workspace.snapshot()` 保留原始分页符。批注和高亮可跨分页符，文字修订请在分页符两侧分别提交，以保留分页。
 
 智能体用 `workspace_propose_suggestions`、`workspace_add_comments`、`workspace_add_highlights` 和 `workspace_present_panel` 提交结果。`workspace_create_document` 返回文本稿。需要脚本时勾选当前 DOCX 副本，在有办公文件权限的嵌入会话里通过已审核脚本生成文件，再用 `workspace_present_artifact` 明确指定本轮 DOCX 产物 ID。Runtime 通过 `metadata.workspaceResult` 返回声明式结果。没有提交的文件不会自动成为候选稿。
 

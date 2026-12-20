@@ -279,6 +279,9 @@ export function graphConfigToNodeData(
           ? { schemaRepairRetries: Math.max(0, Math.min(2, Math.round(Number(rawRepairRetries)))) }
           : {}),
         outputSchema: schemaValue(merged.outputSchema),
+        modelOperation: (['OCR','TTS','ASR'].includes(String(merged.modelOperation)) ? merged.modelOperation : '') as 'OCR'|'TTS'|'ASR'|'',
+        mediaInput: String(merged.mediaInput || ''),
+        voice: String(merged.voice || ''),
         visionEnabled: merged.visionEnabled === true,
         visionInputs: arrayValue(merged.visionInputs),
         memoryEnabled: merged.memoryEnabled === true,
@@ -446,6 +449,7 @@ export function graphConfigToNodeData(
       codeConfig: {
         language,
         code: stringValue(merged.code),
+        ...(merged.pluginProcess === true ? { pluginProcess: true as const } : {}),
         ...(scripted ? { inputs: stringRecord(merged.inputs) } : {}),
         outputs: stringRecord(merged.outputs),
         ...(scripted && executionMode === 'LIGHT' && timeout > 0 ? { timeoutMs: timeout } : {}),

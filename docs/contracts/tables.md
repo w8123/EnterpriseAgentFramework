@@ -6,6 +6,7 @@
 
 | Table | Owner service | Additional direct access | Notes |
 | --- | --- | --- | --- |
+| `control_schema_history` | `reachai-control-service` | 数据库安装与升级工具 | 结构版本、脚本摘要和成功时间，管理端只读 |
 | `control_page_action_effect_generation` | `reachai-control-service` | - | 页面动作审核失效的单调版本 |
 | `control_project_resource_grant` | `reachai-control-service` | - | Control 动态维护的项目模型/知识库/执行器别名授权（叠加在 YAML 基线之上） |
 | `control_workflow_api_access` | `reachai-control-service` | - | 单个 Workflow 对外暴露 API 的开关、单秘钥 SHA-256 摘要、轮换版本与最近使用时间 |
@@ -92,6 +93,8 @@
 | `runtime_agent_remote_agent_binding` | `reachai-runtime-service` | - | Exact remote Agent revision delegated by a published Agent configuration; Runtime validates through Control internal API |
 | `model_template` | `reachai-model-service` | - | Model Center V2 catalog templates (no secrets) |
 | `model_instance` | `reachai-model-service` | - | Model Center V2 executable instances (stable modelInstanceId) |
+| `model_invocation` | `reachai-model-service` | - | 厂商请求、能力验证、实际计量与当时估价，不含请求内容 |
+| `model_project_limit` | `reachai-model-service` | - | 项目并发、频率、日请求及月预算策略 |
 | `model_instance_price` | `reachai-model-service` | - | Price per million input/output tokens, used only to estimate AI usage cost |
 | `model_internal_auth_nonce` | `reachai-model-service` | - | Model signed-ingress HMAC nonce anti-replay store |
 | `model_provider_account` | `reachai-model-service` | - | Provider base URL and API key stored once and referenced by model instances |

@@ -1,0 +1,110 @@
+{
+  "format": "reachai-plugin",
+  "apiVersion": 1,
+  "id": "example.inventory",
+  "name": "库存助手",
+  "version": "1.0.0",
+  "description": "在盘点前核对商品和仓库，复用库存查询接口及检查流程。示例包不包含连接地址和凭据。",
+  "contributes": [
+    {
+      "id": "stock-check",
+      "kind": "skill",
+      "title": "库存核对指南",
+      "content": {
+        "SKILL.md": "---\nname: stock-check\ndescription: 查库存前核对仓库、商品和时间，区分可用量与实物量。\nmetadata:\n  version: \"1.0.0\"\n---\n\n先核对仓库编码和商品编号，询问用户需要可用数量还是实物数量。仅使用已授权的库存查询能力。报告查询时间、单位和仓库。没有查询结果时说明原因，不把未知数当成零。\n"
+      }
+    },
+    {
+      "id": "stock-api",
+      "kind": "openapi",
+      "title": "库存查询接口",
+      "content": {
+        "openapi": "3.0.3",
+        "info": {
+          "title": "库存查询示例",
+          "version": "1.0.0"
+        },
+        "paths": {
+          "/inventory/{sku}": {
+            "get": {
+              "operationId": "getStock",
+              "summary": "按商品编号查库存",
+              "parameters": [
+                {
+                  "name": "sku",
+                  "in": "path",
+                  "required": true,
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              ],
+              "responses": {
+                "200": {
+                  "description": "库存数量",
+                  "content": {
+                    "application/json": {
+                      "schema": {
+                        "type": "object",
+                        "properties": {
+                          "quantity": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "stock-query",
+      "kind": "mcp",
+      "title": "按仓库查询库存",
+      "content": {
+        "toolName": "inventory.query",
+        "arguments": [
+          "warehouse",
+          "sku"
+        ]
+      }
+    },
+    {
+      "id": "stock-prepare",
+      "kind": "workflow",
+      "title": "盘点前检查",
+      "content": {
+        "format": "reachai-workflow",
+        "version": 1,
+        "workflow": {
+          "name": "盘点前检查",
+          "keySlug": "stock-checklist",
+          "description": "准备盘点所需材料。"
+        },
+        "graphSpec": {
+          "schemaVersion": 2,
+          "entryNodeId": "checklist",
+          "exitNodeIds": [
+            "checklist"
+          ],
+          "nodes": [
+            {
+              "id": "checklist",
+              "type": "ANSWER",
+              "name": "盘点清单",
+              "config": {
+                "template": "请核对仓库、盘点截止时间、商品编号、计量单位与在途库存。",
+                "writeToAnswer": true
+              }
+            }
+          ],
+          "edges": []
+        }
+      }
+    }
+  ]
+}

@@ -77,7 +77,7 @@ async function writeDeliverable(sourceTarball, integritySha256) {
 
   const controlDir = resolve(
     repoRoot,
-    'reachai-control-service',
+    'services/reachai-control-service',
     'src',
     'main',
     'resources',
@@ -121,7 +121,7 @@ async function writeDeliverable(sourceTarball, integritySha256) {
   await writeFile(resolve(controlDir, 'manifest-artifact.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
   const skillArtifactsDir = resolve(
     repoRoot,
-    'reachai-control-service',
+    'services/reachai-control-service',
     'src',
     'main',
     'resources',

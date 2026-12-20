@@ -254,6 +254,11 @@
           <div><span>人工审批</span><strong>{{ pendingApprovals.length }}</strong></div>
         </div>
 
+        <div v-if="pluginSummary" class="plugin-summary">
+          <span>插件计算 {{ pluginSummary.calls }} 次</span>
+          <el-tag v-for="tag of pluginSummary.tags" :key="tag" type="info">{{ tag }}</el-tag>
+          <span v-if="pluginSummary.unavailable">有 {{ pluginSummary.unavailable }} 项扩展不可用，请核对绑定版本</span>
+        </div>
         <LiquidGlassTabs v-model="activeTab" class="detail-tabs" stretch>
           <el-tab-pane name="supervisor">
             <template #label>执行阶段 <b class="tab-count">{{ displaySteps.length }}</b></template>
@@ -592,6 +597,14 @@ const latestTraceId = computed(() => {
 const planCount = computed(() => readOptionalNumber(lastAgentResult.value?.metadata, 'planCount'))
 const replanCount = computed(() => readOptionalNumber(lastAgentResult.value?.metadata, 'replanCount'))
 const workflowCallCount = computed(() => readOptionalNumber(lastAgentResult.value?.metadata, 'workflowCallCount'))
+const pluginSummary = computed(() => {
+  const meta = lastAgentResult.value?.metadata
+  if (!meta || executionPhase.value === 'running' || meta.pluginToolCallCount == null) return null
+  const tags = Array.isArray(meta.pluginEventTags)
+    ? meta.pluginEventTags.filter((value): value is string => typeof value === 'string').slice(0, 12) : []
+  return { calls: readOptionalNumber(meta, 'pluginToolCallCount') ?? 0,
+    unavailable: readOptionalNumber(meta, 'pluginUnavailableCount') ?? 0, tags: [...new Set(tags)] }
+})
 
 /** 仅在有可靠信号时解释「直接回答」；字段缺失不伪装为 0，也不断言「未发生」。 */
 const turnExecutionNote = computed(() => {
@@ -1742,6 +1755,16 @@ onBeforeUnmount(() => {
     outline: 2px solid var(--border-focus);
     outline-offset: 2px;
   }
+}
+
+.plugin-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px;
+  color: var(--text-secondary);
+  font-size: 13px;
 }
 
 .insight-summary {

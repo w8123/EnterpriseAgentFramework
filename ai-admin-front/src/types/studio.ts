@@ -140,6 +140,9 @@ export interface StudioConditionGroup {
 }
 
 export interface LlmNodeConfig {
+  modelOperation?: 'OCR' | 'TTS' | 'ASR' | ''
+  mediaInput?: string
+  voice?: string
   modelInstanceId?: string
   messages?: LlmPromptMessage[]
   systemPrompt?: string
@@ -354,6 +357,8 @@ export interface AnswerNodeConfig {
 export type CodeExecutionMode = 'LIGHT' | 'SANDBOX' | 'MANAGED'
 
 export interface CodeNodeConfig {
+  /** Plugin calculations run in a fresh JS process within the LIGHT contract. */
+  pluginProcess?: true
   /** javascript/python: sandboxed main(inputs); expression: each output is a variable path or template. */
   language: 'javascript' | 'python' | 'expression'
   code?: string

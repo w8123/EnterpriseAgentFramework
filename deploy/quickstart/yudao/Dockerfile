@@ -21,19 +21,20 @@ FROM maven:3.9-eclipse-temurin-17@sha256:1a352420f7aba21f5ad08df31bab55f74c013fb
 ENV LANG=C.UTF-8
 WORKDIR /reachai
 COPY pom.xml ./
-COPY ai-common/pom.xml ai-common/pom.xml
-COPY ai-runtime-contract/pom.xml ai-runtime-contract/pom.xml
-COPY reachai-model-service/pom.xml reachai-model-service/pom.xml
-COPY reachai-knowledge-service/pom.xml reachai-knowledge-service/pom.xml
-COPY reachai-capability-service/pom.xml reachai-capability-service/pom.xml
-COPY reachai-runtime-service/pom.xml reachai-runtime-service/pom.xml
-COPY reachai-document-service/pom.xml reachai-document-service/pom.xml
-COPY reachai-control-service/pom.xml reachai-control-service/pom.xml
-COPY reachai-capability-sdk reachai-capability-sdk
-COPY reachai-workflow-jvm/pom.xml reachai-workflow-jvm/pom.xml
-COPY reachai-spring-boot2-starter reachai-spring-boot2-starter
+COPY shared/reachai-database/pom.xml shared/reachai-database/pom.xml
+COPY shared/ai-common/pom.xml shared/ai-common/pom.xml
+COPY shared/ai-runtime-contract/pom.xml shared/ai-runtime-contract/pom.xml
+COPY services/reachai-model-service/pom.xml services/reachai-model-service/pom.xml
+COPY services/reachai-knowledge-service/pom.xml services/reachai-knowledge-service/pom.xml
+COPY services/reachai-capability-service/pom.xml services/reachai-capability-service/pom.xml
+COPY services/reachai-runtime-service/pom.xml services/reachai-runtime-service/pom.xml
+COPY services/reachai-document-service/pom.xml services/reachai-document-service/pom.xml
+COPY services/reachai-control-service/pom.xml services/reachai-control-service/pom.xml
+COPY sdks/java/reachai-capability-sdk sdks/java/reachai-capability-sdk
+COPY sdks/java/reachai-workflow-jvm/pom.xml sdks/java/reachai-workflow-jvm/pom.xml
+COPY sdks/java/reachai-spring-boot2-starter sdks/java/reachai-spring-boot2-starter
 RUN --mount=type=cache,target=/root/.m2 \
-    mvn -B -q -pl reachai-spring-boot2-starter -am install -DskipTests
+    mvn -B -q -pl :reachai-spring-boot2-starter -am install -DskipTests
 COPY --from=source /yudao /yudao
 WORKDIR /yudao
 RUN --mount=type=cache,target=/root/.m2 \

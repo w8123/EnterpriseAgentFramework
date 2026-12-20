@@ -4,6 +4,12 @@
 
 业务系统通过 Control 公共入口注册和同步能力；Capability 拥有项目、来源、业务方法及其接纳状态。Runtime 使用已接纳的业务方法和固定版本，能力投影再调用业务实例。宿主负责执行自身数据权限和事务校验。语言、类名或框架不改变项目和能力的业务身份。
 
+## 版本兼容
+
+[业务 SDK 版本记录](../developer/sdk-releases.md)使用 `protocol: 1` 标识当前接入协议，与[跨语言测试向量](../../shared/ai-runtime-contract/src/main/resources/contracts/reachai-sdk-protocol-v1.vectors.json)对应。这个数字用于分发清单，不新增握手、签名字段或调用权限。心跳的 `sdkVersion` 描述实际安装的包版本。
+
+同一协议版本内保留现有字段、签名输入、错误语义和旧注册对象的指纹规则。增加可选字段时验证旧客户端与缺省值。需要破坏兼容性时，先确定协议迁移期、旧版回退方式和双方测试，再引入新版本。升级平台时，应在测试项目复验留存 SDK 的注册、心跳和只读调用。
+
 ## 生命周期和来源
 
 | 方向 | 方法和路径 | 内容 |
@@ -25,7 +31,7 @@
 
 首次注册的响应包含 `appKey`、`appSecret`，后续注册使用现有凭据签名。凭据需要受保护的持久存储。首次响应丢失或写入失败时，核实项目状态和凭据存储，并按凭据恢复流程处理。
 
-业务方法清单是项目范围的完整来源快照，扫描失败或清单不完整时不能发送空清单冒充成功。能力稳定名在项目内唯一；每个项目、能力名和来源对应同一个业务方法，不因类或语言变化生成新身份。`metadata.assetType` 明确为 `BUSINESS_METHOD`，具体注册结构以 [RegistryContracts](../../reachai-capability-service/src/main/java/com/enterprise/ai/agent/registry/RegistryContracts.java) 和 [参数定义](../../reachai-capability-service/src/main/java/com/enterprise/ai/agent/capability/catalog/tool/definition/ToolDefinitionParameter.java)为准。能力声明包含读写影响、身份要求及输入参数，`apply` 不赋予 SDK 跳过接纳规则的权限。
+业务方法清单是项目范围的完整来源快照，扫描失败或清单不完整时不能发送空清单冒充成功。能力稳定名在项目内唯一；每个项目、能力名和来源对应同一个业务方法，不因类或语言变化生成新身份。`metadata.assetType` 明确为 `BUSINESS_METHOD`，具体注册结构以 [RegistryContracts](../../services/reachai-capability-service/src/main/java/com/enterprise/ai/agent/registry/RegistryContracts.java) 和 [参数定义](../../services/reachai-capability-service/src/main/java/com/enterprise/ai/agent/capability/catalog/tool/definition/ToolDefinitionParameter.java)为准。能力声明包含读写影响、身份要求及输入参数，`apply` 不赋予 SDK 跳过接纳规则的权限。
 
 当前 Capability 服务对同一项目、来源和内容的重复同步会复用已有快照；响应中的 `syncId` 可能是该快照的原始标识，而不是本次请求的标识。客户端须核验响应的项目、有效快照标识和接收数量，不能把两个标识相等当作成功的必要条件，也不能把旧快照标识当作本次请求的独立回执。
 
@@ -47,7 +53,7 @@ projectCode\ntimestamp\nnonce
 
 ## 正文绑定的项目请求
 
-知识写入与 Embed 交换/撤销使用 `REACHAI_PROJECT_REQUEST_V1`。正文按实际发送的字节计算 SHA-256，转为小写十六进制；签名原文用 LF 连接以下 UTF-8 字段：
+项目资源直调、知识写入与 Embed 交换/撤销使用 `REACHAI_PROJECT_REQUEST_V1`。正文按实际发送的字节计算 SHA-256，转为小写十六进制；签名原文用 LF 连接以下 UTF-8 字段：
 
 ```text
 REACHAI_PROJECT_REQUEST_V1
@@ -62,7 +68,19 @@ bodySha256
 
 `METHOD` 转为大写；路径必须以 `/` 开始，不允许 query、fragment、`..` 或 CR/LF。其余字段去除首尾空白且不得包含 CR/LF。使用 `appSecret` 计算 HMAC-SHA256，输出小写十六进制。签名前只序列化一次，并原样发送签过的 UTF-8 字节，不依赖两种语言产生相同 JSON 字段顺序。
 
-直接的正文签名请求携带 `X-ReachAI-App-Key`、`X-ReachAI-Timestamp`、`X-ReachAI-Nonce`、`X-ReachAI-Body-SHA256`、`X-ReachAI-Signature`。Embed 交换与撤销同时携带上述 Registry 签名头，并将正文签名放在 `X-ReachAI-Body-Signature`；两种签名共用 timestamp 和 nonce。正文验签服务按项目记录 nonce 防重放。详细实现见 [正文签名器](../../reachai-capability-sdk/src/main/java/com/enterprise/ai/reach/sdk/auth/ReachAiProjectRequestSigner.java) 与 [Embed 客户端](../../reachai-spring-boot2-starter/src/main/java/com/enterprise/ai/reach/spring/ReachAiEmbedTokenClient.java)。
+直接的正文签名请求携带 `X-ReachAI-App-Key`、`X-ReachAI-Timestamp`、`X-ReachAI-Nonce`、`X-ReachAI-Body-SHA256`、`X-ReachAI-Signature`。Embed 交换与撤销同时携带上述 Registry 签名头，并将正文签名放在 `X-ReachAI-Body-Signature`；两种签名共用 timestamp 和 nonce。正文验签服务按项目记录 nonce 防重放。详细实现见 [正文签名器](../../sdks/java/reachai-capability-sdk/src/main/java/com/enterprise/ai/reach/sdk/auth/ReachAiProjectRequestSigner.java) 与 [Embed 客户端](../../sdks/java/reachai-spring-boot2-starter/src/main/java/com/enterprise/ai/reach/spring/ReachAiEmbedTokenClient.java)。
+
+### 模型资源直调
+
+SDK 1.1.0 继续使用上述项目签名。所有操作均为 JSON POST，前缀为 `/api/project-resources/{projectCode}/model/`。保持旧版对话、向量和重排协议。下表的结果为成功响应信封中的 `data`。
+
+| 操作 | 请求 | 结果 |
+| --- | --- | --- |
+| `capabilities` | `{}` 或传 `alias` | 数组，每项含 `alias`、`modelType`、`capabilities`、`tests`。仅含项目已获授权且启用的实例 |
+| `files` | `alias`、`mimeType`、`data`（纯 Base64） | `fileRef` 和以秒为单位的 `expiresIn` |
+| `media` | `alias`、`operation`。OCR 和 ASR 传 `fileRef` 或 `data` 加 `mimeType`。TTS 传 `text`，可选 `voice`、`speed`、`format` | OCR 和 ASR 至少返回 `text`，TTS 返回 `mimeType`、`data` |
+
+`operation` 必须与模型类型一致。可选的 `fallbackAliases` 按项目授权解析。临时文件只在同一项目和目标实例有效，普通 `chat` 与 `chat/stream` 的用户消息允许使用图片句柄。文件上限和调用示例见[业务接入手册](../developer/java-resources.md#调用文字识别和语音服务)。
 
 ## 调用身份与响应
 
@@ -76,9 +94,9 @@ Embed broker 的业务用户必须来自宿主已验证登录态；`principal.at
 
 ## 跨语言测试向量
 
-[共享测试向量](../../ai-runtime-contract/src/main/resources/contracts/reachai-sdk-protocol-v1.vectors.json)只包含公开的测试密钥，覆盖 Registry 签名、含中文和空正文的项目请求签名、业务调用 JWT。`body` 字段经 UTF-8 编码后的原始字节是计算依据；`signature`、`bodySha256` 和 `token` 是期望结果。
+[共享测试向量](../../shared/ai-runtime-contract/src/main/resources/contracts/reachai-sdk-protocol-v1.vectors.json)只包含公开的测试密钥，覆盖 Registry 签名、含中文和空正文的项目请求签名、业务调用 JWT。`body` 字段经 UTF-8 编码后的原始字节是计算依据；`signature`、`bodySha256` 和 `token` 是期望结果。
 
-SDK 应读取同一文件验证这些向量，并测试正文变更、错误项目或能力、过期令牌，以及应用密钥不匹配。Java 侧测试为 [ReachAiSharedProtocolVectorsTest](../../reachai-capability-sdk/src/test/java/com/enterprise/ai/reach/sdk/auth/ReachAiSharedProtocolVectorsTest.java)。这些向量验证协议计算，不代替实际服务、业务权限和端到端验收。
+SDK 应读取同一文件验证这些向量，并测试正文变更、错误项目或能力、过期令牌，以及应用密钥不匹配。Java 侧测试为 [ReachAiSharedProtocolVectorsTest](../../sdks/java/reachai-capability-sdk/src/test/java/com/enterprise/ai/reach/sdk/auth/ReachAiSharedProtocolVectorsTest.java)。这些向量验证协议计算，不代替实际服务、业务权限和端到端验收。
 
 
 ## Java 声明的 Workflow

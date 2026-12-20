@@ -32,6 +32,7 @@ import type { ModelInstance, ModelInstanceTestResult, ModelTemplate } from '@/ty
 import ModelInstanceForm from './components/ModelInstanceForm.vue'
 import ModelConnectionReuseDialog from './components/ModelConnectionReuseDialog.vue'
 import ModelProviderIcon from './components/ModelProviderIcon.vue'
+import ModelImpact from './components/ModelImpact.vue'
 import ModelPricePanel from './components/ModelPricePanel.vue'
 import ModelTemplatePicker from './components/ModelTemplatePicker.vue'
 import ModelTestResultPanel from './components/ModelTestResultPanel.vue'
@@ -191,6 +192,10 @@ async function handleDraftTest() {
 
 async function handleSavedTest() {
   if (!instance.value || archived.value) return
+  if (instance.value.modelType === 'ASR') {
+    await router.push({ name: 'ModelPlayground', query: { mode: 'probe', instance: instance.value.id } })
+    return
+  }
   testing.value = true
   try {
     const { data } = await testModelInstance(instance.value.id)
@@ -482,6 +487,7 @@ onBeforeUnmount(() => {
           <pre class="json-block">{{ defaultOptionsJson }}</pre>
         </WorkbenchPanel>
 
+        <ModelImpact :key="instance.id" :instance="instance" />
         <ModelPricePanel
           v-if="instance.modelType === 'LLM'"
           :model-id="instance.id"
@@ -569,7 +575,8 @@ onBeforeUnmount(() => {
         <ModelTestResultPanel :result="draftTestResult" :stale="draftTestStale" />
         <LiquidGlassCard as="div" source="wallpaper" class="model-detail__sticky-actions">
           <LiquidGlassButton @click="cancelEdit">取消编辑</LiquidGlassButton>
-          <LiquidGlassButton :loading="testing" @click="handleDraftTest">测试当前配置</LiquidGlassButton>
+          <span v-if="instance.modelType === 'ASR'">保存后在调试台上传录音测试</span>
+          <LiquidGlassButton v-else :loading="testing" @click="handleDraftTest">测试当前配置</LiquidGlassButton>
           <LiquidGlassButton type="primary" :loading="saving" @click="handleSave">保存更改</LiquidGlassButton>
         </LiquidGlassCard>
       </div>

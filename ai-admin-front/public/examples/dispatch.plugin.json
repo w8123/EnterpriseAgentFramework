@@ -1,0 +1,76 @@
+{
+  "format": "reachai-plugin",
+  "apiVersion": 1,
+  "id": "example.dispatch",
+  "name": "出库复核助手",
+  "version": "1.0.0",
+  "description": "核算整箱和散件的发货总数，在 Agent、工作流和管理端复用相同的计算规则。",
+  "contributes": [
+    {
+      "id": "count",
+      "kind": "tool",
+      "title": "计算出库总件数",
+      "content": {
+        "runtime": "javascript",
+        "example": {
+          "boxes": 4,
+          "units": 12,
+          "loose": 3
+        },
+        "output": "number",
+        "code": "function main(inputs) {\n  var boxes = inputs.boxes, units = inputs.units, loose = inputs.loose;\n  if ([boxes, units, loose].some(function (n) {\n    return typeof n !== 'number' || n < 0 || n > 1000000 || n % 1 !== 0;\n  }) || units === 0) throw Error('Invalid quantity');\n  return { result: boxes * units + loose };\n}"
+      }
+    },
+    {
+      "id": "counter",
+      "kind": "agentTool",
+      "title": "出库计算工具",
+      "content": {
+        "tool": "count",
+        "name": "plugin_dispatch_count",
+        "description": "根据整箱数量 boxes、每箱件数 units 和额外散件 loose 计算出库总件数。缺少任意一项时先询问。"
+      }
+    },
+    {
+      "id": "desk",
+      "kind": "page",
+      "title": "出库数量复核",
+      "content": {
+        "tool": "count",
+        "description": "录入本批次整箱和散件数量。每箱件数至少为 1，所有数量均为不超过 100 万的整数。",
+        "fields": {
+          "boxes": "整箱数量",
+          "units": "每箱件数",
+          "loose": "散件数量"
+        },
+        "resultLabel": "本次出库总件数"
+      }
+    },
+    {
+      "id": "request",
+      "kind": "messageEvent",
+      "title": "标记出库咨询",
+      "content": {
+        "on": "message.received",
+        "containsAny": [
+          "出库",
+          "发货",
+          "装箱"
+        ],
+        "tag": "出库咨询"
+      }
+    },
+    {
+      "id": "answer",
+      "kind": "messageEvent",
+      "title": "标记件数回复",
+      "content": {
+        "on": "message.completed",
+        "containsAny": [
+          "件"
+        ],
+        "tag": "涉及件数"
+      }
+    }
+  ]
+}

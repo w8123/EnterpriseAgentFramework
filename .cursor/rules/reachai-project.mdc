@@ -1,6 +1,0 @@
----
-description: ReachAI project rules for AI coding agents
-alwaysApply: true
----
-
-先读根目录 [AGENTS.md](../../AGENTS.md)，按其中的任务入口和验证要求工作。

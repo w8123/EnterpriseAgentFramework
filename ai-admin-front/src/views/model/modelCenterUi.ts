@@ -11,9 +11,12 @@ import type {
 } from '@/types/model'
 import type { StatusTone } from '@/components/common/glassWorkbench'
 
-export const MODEL_TYPES: ModelType[] = ['LLM', 'EMBEDDING', 'RERANKER']
+export const MODEL_TYPES: ModelType[] = ['LLM', 'EMBEDDING', 'RERANKER', 'OCR', 'TTS', 'ASR']
 
 export const DEFAULT_PATHS: Record<ModelType, { key: keyof ModelConnectionConfig; path: string }> = {
+  OCR: { key: 'mediaPath', path: '/chat/completions' },
+  TTS: { key: 'mediaPath', path: '/audio/speech' },
+  ASR: { key: 'mediaPath', path: '/audio/transcriptions' },
   LLM: { key: 'chatPath', path: '/chat/completions' },
   EMBEDDING: { key: 'embeddingPath', path: '/embeddings' },
   RERANKER: { key: 'rerankPath', path: '/rerank' },
@@ -24,12 +27,14 @@ const CONNECTION_KEYS = [
   'chatPath',
   'embeddingPath',
   'rerankPath',
+  'mediaPath',
   'apiKey',
   'authHeader',
   'authPrefix',
 ] as const
 
 const PROTECTED_BY_TYPE: Record<ModelType, string[]> = {
+  OCR: ['model', 'input', 'data'], TTS: ['model', 'input', 'text'], ASR: ['model', 'input', 'file'],
   LLM: ['model', 'messages', 'stream', 'stream_options', 'tools', 'tool_choice'],
   EMBEDDING: ['model', 'input'],
   RERANKER: ['model', 'query', 'documents', 'top_n'],
@@ -40,6 +45,7 @@ const CONNECTION_PROTECTED = [
   'chatPath',
   'embeddingPath',
   'rerankPath',
+  'mediaPath',
   'apiKey',
   'authHeader',
   'authPrefix',
@@ -91,7 +97,7 @@ export interface ModelInstanceDraft {
   provider: string
   modelType: ModelType
   modelName: string
-  protocol: 'OPENAI_COMPATIBLE'
+  protocol: 'OPENAI_COMPATIBLE' | 'MEDIA_JSON'
   connection: ModelConnectionConfig
   defaultOptions: Record<string, unknown>
   paramsSchema: unknown
@@ -117,6 +123,9 @@ export function isSupportedModelType(value: unknown): value is ModelType {
 
 export function modelTypeLabel(type: ModelType | string): string {
   switch (type) {
+    case 'OCR': return '文字识别'
+    case 'TTS': return '语音合成'
+    case 'ASR': return '语音识别'
     case 'LLM':
       return '大语言模型'
     case 'EMBEDDING':
@@ -456,7 +465,7 @@ export function draftFromInstance(instance: ModelInstance): ModelInstanceDraft {
     provider: instance.provider,
     modelType,
     modelName: instance.modelName,
-    protocol: 'OPENAI_COMPATIBLE',
+    protocol: instance.protocol === 'MEDIA_JSON' ? 'MEDIA_JSON' : 'OPENAI_COMPATIBLE',
     connection,
     defaultOptions: { ...(instance.defaultOptions || {}) },
     paramsSchema: instance.paramsSchema ?? [],
@@ -665,7 +674,7 @@ export function buildDraftTestRequest(
     provider: draft.provider.trim(),
     modelType: draft.modelType,
     modelName: draft.modelName.trim(),
-    protocol: 'OPENAI_COMPATIBLE',
+    protocol: draft.protocol,
     connection,
     defaultOptions: draft.defaultOptions,
   }
@@ -858,4 +867,17 @@ export const EMBEDDING_REPLACE_WARNING =
   '更换向量模型可能导致现有知识库或业务索引中的历史向量维度、分布不兼容。本版本不会自动重建索引，请在更换后重新测试并按实际业务重建相关向量数据。'
 
 export const ARCHIVE_CONFIRM_MESSAGE =
-  '归档后不能编辑、测试、启用或恢复。归档不会改写 Agent、Workflow、Knowledge 等已有 modelInstanceId；若仍有业务引用，后续运行时调用会失败。当前版本不会自动检查引用关系。确定归档吗？'
+  '归档后不能编辑、测试、启用或恢复。归档不会改写 Agent、Workflow、Knowledge 等已有 modelInstanceId；若仍有业务引用，后续运行时调用会失败。请先在详情中检查使用位置和项目授权。确定归档吗？'
+
+export const featureLabels: Record<string, string> = {
+  chat: '文本对话', vision: '图片理解', tools: '工具调用', stream: '流式输出', schema: '结构化输出',
+  reasoning: '深度思考', embedding: '向量化', reranker: '重排', ocr: '文字识别', tts: '语音合成', asr: '语音识别',
+}
+export function instanceFeatures(item: ModelInstance) {
+  const features = new Set(item.capabilities || [])
+  if (item.capabilityTests?.['vision-check'] === 'OK') features.add('vision')
+  return [...features].filter(key => featureLabels[key])
+}
+export function unitLabel(unit: string) {
+  return ({ PAGE: '页', TOKEN: 'Token', CHARACTER: '字符', DOCUMENT: '文档', REQUEST: '次' } as Record<string,string>)[unit] || unit
+}

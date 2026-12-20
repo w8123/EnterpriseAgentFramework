@@ -75,7 +75,15 @@ function Set-ConfigValue([string]$Key, [string]$Value) {
     [System.IO.File]::WriteAllLines($Config, $lines, (New-Object System.Text.UTF8Encoding $false))
 }
 
+function Uses-ExternalDatabase($Values) {
+    foreach ($key in 'TYPE','URL','HOST','PORT','SCHEMA','USER','PASSWORD') {
+        if ($Values["REACHAI_DB_$key"]) { return $true }
+    }
+    return $false
+}
+
 function Uses-BundledMysql($Values) {
+    if (Uses-ExternalDatabase $Values) { return $false }
     $hostName = if ($Values['AI_MYSQL_HOST']) { $Values['AI_MYSQL_HOST'] } else { 'localhost' }
     return $hostName -eq 'localhost' -or $hostName -eq '127.0.0.1'
 }
@@ -92,7 +100,7 @@ function Ensure-Config {
         Say '已为本机 MySQL 生成数据库密码（写在 reachai.env）'
         $values = Read-Config
     }
-    if (-not $values['AI_MYSQL_PASSWORD']) { Fail '请在 reachai.env 里填写 AI_MYSQL_PASSWORD（你自己的 MySQL 的密码）' }
+    if (-not $values['REACHAI_DB_PASSWORD'] -and -not $values['AI_MYSQL_PASSWORD']) { Fail '请在 reachai.env 中填写 REACHAI_DB_PASSWORD 或 MySQL 的 AI_MYSQL_PASSWORD' }
     $dataHome = if ($values['REACHAI_HOME']) { $values['REACHAI_HOME'] } elseif ($env:REACHAI_HOME) { $env:REACHAI_HOME } else { $State }
     $env:REACHAI_HOME = $dataHome
     $env:REACHAI_CONFIG_FILE = $Config
@@ -117,6 +125,10 @@ function Compose {
 }
 
 function Ensure-Mysql($Values) {
+    if (Uses-ExternalDatabase $Values) {
+        Say '使用外部数据库，启动时按连接核对产品和版本'
+        return
+    }
     $port = if ($Values['AI_MYSQL_PORT']) { [int]$Values['AI_MYSQL_PORT'] } else { 3306 }
     if (-not (Uses-BundledMysql $Values)) { Say "使用你配置的 MySQL：$($Values['AI_MYSQL_HOST']):$port"; return }
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
@@ -143,7 +155,7 @@ function Ensure-Mysql($Values) {
     Say 'MySQL 已就绪'
 }
 
-function Jar-Of([string]$Service) { Join-Path $Root "reachai-$Service-service/target/reachai-$Service-service-1.0.0-SNAPSHOT.jar" }
+function Jar-Of([string]$Service) { Join-Path $Root "services/reachai-$Service-service/target/reachai-$Service-service-1.0.0-SNAPSHOT.jar" }
 
 function Ensure-Build {
     $missing = $Services | Where-Object { -not (Test-Path (Jar-Of $_)) }
@@ -174,7 +186,7 @@ function Start-ReachAiService([string]$Service, $Values) {
         # 仅显式启用时，让本项目的数据源配置优先于其他项目留下的用户环境变量。
         if ($Values['REACHAI_DEV_USE_FILE_DATA_SOURCES'] -eq 'true') {
             foreach ($key in $Values.Keys) {
-                if ($key -notmatch '^(AI_MYSQL_(HOST|PORT|DATABASE|USER|PASSWORD|URL)|MILVUS_(HOST|PORT|USERNAME|PASSWORD)|RUNTIME_SESSION_MEMORY_(REDIS_URI|STATE_STORE))$') { continue }
+                if ($key -notmatch '^(REACHAI_DB_(TYPE|HOST|PORT|SCHEMA|USER|PASSWORD|URL)|AI_MYSQL_(HOST|PORT|DATABASE|USER|PASSWORD|URL)|MILVUS_(HOST|PORT|USERNAME|PASSWORD)|RUNTIME_SESSION_MEMORY_(REDIS_URI|STATE_STORE))$') { continue }
                 if (Test-Path -LiteralPath "Env:$key") {
                     $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
                     Remove-Item -LiteralPath "Env:$key"
@@ -225,7 +237,7 @@ function Start-Sandbox($Values) {
     $env:REACHAI_SANDBOX_MAX_CONCURRENCY = if ($Values['REACHAI_SANDBOX_MAX_CONCURRENCY']) { $Values['REACHAI_SANDBOX_MAX_CONCURRENCY'] } else { '8' }
     $env:REACHAI_SANDBOX_CACHE_DIR = $cacheDir
     $env:REACHAI_SANDBOX_WORK_DIR = $workDir
-    $process = Start-Process node -ArgumentList @('src/cli.mjs') -WorkingDirectory (Join-Path $Root 'sandbox-worker') `
+    $process = Start-Process node -ArgumentList @('src/cli.mjs') -WorkingDirectory (Join-Path $Root 'workers/sandbox-worker') `
         -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $Logs 'sandbox.log') -RedirectStandardError (Join-Path $Logs 'sandbox.err.log')
     Set-Content (Pid-File 'sandbox') $process.Id
     $waited = 0

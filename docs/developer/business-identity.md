@@ -113,7 +113,7 @@ public class MySecurityBridge implements ReachAiSecurityContextBridge {
 
 ### 把三种身份写进 Java CI
 
-把 [SignedCapabilityFixture.java](../../reachai-spring-boot2-starter/src/test/java/com/enterprise/ai/reach/spring/testsupport/SignedCapabilityFixture.java) 复制到业务项目的 `src/test/java/com/enterprise/ai/reach/spring/testsupport/`。它用每次测试生成的项目凭据签发回调，经过 Starter 验签并执行测试 Spring 容器中的业务方法和身份桥。准备两个角色相同的有效测试账号，给其中一人创建一条测试订单，在 JUnit 中调用同一个业务方法。
+把 [SignedCapabilityFixture.java](../../sdks/java/reachai-spring-boot2-starter/src/test/java/com/enterprise/ai/reach/spring/testsupport/SignedCapabilityFixture.java) 复制到业务项目的 `src/test/java/com/enterprise/ai/reach/spring/testsupport/`。它用每次测试生成的项目凭据签发回调，经过 Starter 验签并执行测试 Spring 容器中的业务方法和身份桥。准备两个角色相同的有效测试账号，给其中一人创建一条测试订单，在 JUnit 中调用同一个业务方法。
 
 ```java
 SignedCapabilityFixture callbacks = new SignedCapabilityFixture(context, "order-service");
@@ -134,7 +134,7 @@ assertEquals(403, app.getStatusCodeValue());
 assertEquals("CAPABILITY_BUSINESS_IDENTITY_REQUIRED", ((Map<?, ?>) app.getBody()).get("code"));
 ```
 
-把方法名、实现修订、角色和 `OrderStatus` 换成自己的实现。示例的查询方法声明 `businessIdentityRequired = true`，并用 `ReachBusinessRefusal` 表达无法查看订单。若业务还有租户范围，在测试身份中设置相应租户。保留真实的数据归属判断，只为数据访问提供测试库或固定记录。将这些用例随 `mvn test` 运行。可参考 [完整的 JUnit 示例](../../reachai-spring-boot2-starter/src/test/java/com/enterprise/ai/reach/spring/testsupport/CurrentUserReadContractTest.java)。
+把方法名、实现修订、角色和 `OrderStatus` 换成自己的实现。示例的查询方法声明 `businessIdentityRequired = true`，并用 `ReachBusinessRefusal` 表达无法查看订单。若业务还有租户范围，在测试身份中设置相应租户。保留真实的数据归属判断，只为数据访问提供测试库或固定记录。将这些用例随 `mvn test` 运行。可参考 [完整的 JUnit 示例](../../sdks/java/reachai-spring-boot2-starter/src/test/java/com/enterprise/ai/reach/spring/testsupport/CurrentUserReadContractTest.java)。
 
 ### 在业务页面验收
 

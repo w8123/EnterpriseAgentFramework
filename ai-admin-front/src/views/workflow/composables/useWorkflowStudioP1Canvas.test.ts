@@ -10,6 +10,8 @@ import {
   findLoopFrameContainingPoint,
 } from '@/utils/studioLoop'
 import { computeRelatedGraph } from '@/utils/studioUpstream'
+import { availableWorkflowPosition, WORKFLOW_LAYOUT_ROW_GAP } from '@/utils/workflowAutoLayout'
+import { createWorkflowCanvasNode } from '@/utils/workflowStudio'
 import {
   alignCanvasNodes,
   connectionCondition,
@@ -26,6 +28,29 @@ function makeNode(id: string, kind: CanvasNode['data']['kind'], x: number, y: nu
 }
 
 describe('P1 Studio canvas capabilities', () => {
+  it('assigns a free code output alias and matching port when inserting a plugin into an existing flow', () => {
+    const studio = { workflowId: 'fixture', status: 'DRAFT' as const,
+      graphSpecJson: JSON.stringify({ schemaVersion: 2, nodes: [], edges: [], entryNodeId: '', exitNodeIds: [] }) }
+    const position = { x: 320, y: 420 }
+    const first = createWorkflowCanvasNode('code', position, studio)
+    const second = makeNode('a', 'llm', 100, 100, { outputAlias: 'code_output_2' })
+    const next = createWorkflowCanvasNode('code', position, studio, [first, second])
+    expect(first.data.outputAlias).toBe('code_output')
+    expect(next.data.outputAlias).toBe('code_output_3')
+    expect(next.data.outputs?.[0]).toMatchObject({ id: 'code_output_3', name: 'code_output_3' })
+  })
+
+  it('places a plugin code node below occupied rows without moving existing cards or filling unrelated columns', () => {
+    const node = makeNode('plugin', 'code', 340, 250)
+    const cards = [makeNode('second', 'llm', 400, 480), makeNode('input', 'userInput', 320, 220),
+      makeNode('other', 'code', 800, 700)]
+    const before = JSON.stringify(cards)
+    expect(availableWorkflowPosition(node, cards, () => ({ width: 240, height: 185 })))
+      .toEqual({ x: 340, y: 480 + 185 + WORKFLOW_LAYOUT_ROW_GAP })
+    expect(availableWorkflowPosition(node, [cards[2]])).toEqual(node.position)
+    expect(JSON.stringify(cards)).toBe(before)
+  })
+
   it('maps __error__ handle to error condition and normalizes existing error edges to __error__', () => {
     const httpNode = makeNode('http_1', 'http', 100, 100)
     expect(connectionCondition(httpNode, ERROR_BRANCH_HANDLE_ID)).toBe('error')

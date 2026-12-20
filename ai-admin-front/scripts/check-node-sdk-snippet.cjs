@@ -17,9 +17,10 @@ if (snippet.includes('${')) throw new Error('Unexpected template variable')
 const marker = 'const server = app.listen'
 if (!snippet.includes(marker)) throw new Error('Listener marker not found')
 snippet = snippet.slice(0, snippet.indexOf(marker))
+const sdkRoot = process.argv[2] || path.join(root, 'sdks/node')
 const localRequire = (name) => {
-  if (name === '@reachai/node-sdk') return require(path.join(root, 'reachai-node/dist'))
-  if (name === 'express') return require(path.join(root, 'reachai-node/node_modules/express'))
+  if (name === '@reachai/node-sdk') return require(path.join(sdkRoot, 'dist'))
+  if (name === 'express') return require(path.join(sdkRoot, 'node_modules/express'))
   throw new Error('Unexpected import: ' + name)
 }
 const fakeProcess = { env: { REACHAI_ENROLLMENT_TOKEN: 'test-only', REACHAI_BUSINESS_ORIGIN: 'http://127.0.0.1:18810', REACHAI_CREDENTIAL_FILE: path.join(require('node:os').tmpdir(), 'reachai-not-created'), REACHAI_CREDENTIAL_KEY: crypto.randomBytes(32).toString('base64') } }

@@ -6,12 +6,12 @@ const repositoryDocsUrl = 'https://github.com/w8123/EnterpriseAgentFramework/blo
 export const integrationGuideUrl = `${repositoryDocsUrl}/docs/integration.md`
 export const embedGuideUrl = `${repositoryDocsUrl}/docs/developer/embed-chat.md`
 export const sdkGuideUrls = {
-  java: `${repositoryDocsUrl}/reachai-spring-boot2-starter/README.md`,
-  csharp: `${repositoryDocsUrl}/reachai-dotnet/README.md`,
-  python: `${repositoryDocsUrl}/reachai-python/README.md`,
-  node: `${repositoryDocsUrl}/reachai-node/README.md`,
-  go: `${repositoryDocsUrl}/reachai-go/README.md`,
-  php: `${repositoryDocsUrl}/reachai-php/README.md`,
+  java: `${repositoryDocsUrl}/sdks/java/reachai-spring-boot2-starter/README.md`,
+  csharp: `${repositoryDocsUrl}/sdks/dotnet/README.md`,
+  python: `${repositoryDocsUrl}/sdks/python/README.md`,
+  node: `${repositoryDocsUrl}/sdks/node/README.md`,
+  go: `${repositoryDocsUrl}/sdks/go/README.md`,
+  php: `${repositoryDocsUrl}/sdks/php/README.md`,
 }
 
 export type AiOnboardingStepStatus =

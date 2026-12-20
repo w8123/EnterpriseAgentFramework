@@ -1,18 +1,63 @@
 # 数据库
 
-`initV2.sql` 是当前新库 schema、索引和必要种子的唯一基线。核心服务与可选文档服务共用 MySQL，每张表只有一个 [owner](../docs/contracts/tables.md)。
+一次部署使用一个数据库。五个核心服务和可选文档服务共用 MySQL 8 或达梦 DM8。各服务只维护[自己负责的表](../docs/contracts/tables.md)。切换配置不会搬迁业务数据。新装、升级和跨库迁移需要分别验收。
 
 ## 新环境
 
-服务连接到空库时会自动按内置的 `initV2.sql` 建表（多个服务同时启动时用数据库锁保证只执行一次），一般不需要手动执行。需要手动初始化时，确认数据库为空后，在支持文件重定向的 Bash 或 CMD 中执行：
+推荐用专用空库或空模式启动。启用首次初始化时，首个服务获取数据库会话锁、创建结构和种子、写入版本记录并回读。其他服务等待后复核。所有服务共用一份 `REACHAI_HOME` 和同一套数据库配置。已有数据时不会自动重放初始化脚本或升级。
+
+| 引擎 | 连接与准备 | 新库文件 |
+| --- | --- | --- |
+| MySQL 8 | 建好 UTF-8（utf8mb4）空库。兼容原有 `AI_MYSQL_*` 配置，默认库名 `reach_ai`。需要执行基线中的存储过程和 DDL 的权限。 | [initV2.sql](initV2.sql) |
+| 达梦 DM8 | 在应用专用模式验证。已测原生模式 `COMPATIBLE_MODE=0`、UTF-8、区分大小写、保留空串、32 KB 页。模式名采用普通大写标识符。应用用户可读本模式元数据，初始化需要建表、建索引等权限。确认可调用 `DBMS_LOCK.REQUEST/RELEASE` 和 `DBMS_CRYPTO.HASH`（来源契约及发布快照校验）。 | [dm/init.sql](dm/init.sql) |
+
+达梦配置示例见[安装](../docs/admin/install.md#使用达梦-dm8)。服务自带两种驱动。不要给应用配置 DBA 账号。需要 DBA 预建时，先导出目标实例的空库计划并核对，使用对应客户端按顺序执行，遇到错误立即停止。直接用 MySQL 客户端执行 `initV2.sql` 会选择 `reach_ai`。命令行导出已去掉建库和切换库语句。达梦脚本只可执行一次，不要在达梦执行 MySQL 历史脚本。
+
+预建后自行配置并保管全套安装密钥。已有表时服务不会自动补发密钥。若运行账号没有 DDL 权限，可以设置 `REACHAI_BOOTSTRAP_SCHEMA_INIT=false`，保留启动校验。请同时备份数据库、配置、密钥及本地制品。
+
+## 版本检查与升级
+
+在安装目录用**目标版本**的镜像和应用数据库配置执行。管理台「开始使用 → 系统体检 → 服务 → 数据库」只读显示版本和历史。CLI 的 `plan` 和 `export` 不改库。
 
 ```bash
-mysql --default-character-set=utf8mb4 -h localhost -u root -p < sql/initV2.sql
+reachai db plan
+reachai db export - > reviewed.sql
 ```
 
-脚本创建并使用 `reach_ai`。PowerShell 不通过默认编码管道转发 SQL；凭据交互输入或由受保护配置提供，不写进命令历史。
+源码或 JAR 部署可指定受保护的 `REACHAI_CONFIG_FILE`，或通过进程环境传入相同配置。示例从仓库根目录执行。将末尾 `plan` 换成 `export reviewed.sql` 可写入一个新文件。
+
+```bash
+java -Dloader.main=com.enterprise.ai.database.DatabaseCommand \
+  -cp services/reachai-control-service/target/reachai-control-service-1.0.0-SNAPSHOT.jar \
+  org.springframework.boot.loader.launch.PropertiesLauncher plan
+```
+
+| 结果 | 操作 |
+| --- | --- |
+| `EMPTY` | 确认目标，按新环境安装。 |
+| `READY` | 已登记到程序要求的版本，检查关键数据和业务功能。 |
+| `LEGACY` | 未登记，结构符合首个受管版本的检查项。先核对下方历史升级、种子、字段语义和回填结果。 |
+| `PENDING` | 已登记，核对待执行版本及导出的 SQL。 |
+| `DRIFT` | 缺表、列或受检查的唯一键。对照输出和对应版本脚本修复，重新检查。 |
+| `INCOMPLETE`、`CONFLICT` | 安装未完成、历史有缺口、摘要不匹配或程序版本落后。停写，核对备份、实际结构与制品，不要手工伪造成功记录。 |
+
+1. 核对目标实例、模式和账号。检查导出的 SQL，在副本演练。停止相关写入，完成并验证备份。外部库由 DBA 另行备份。
+2. 用相同连接参数重新执行 `plan`，核对版本和 `plan-sha256`。摘要绑定连接目标、账号与脚本文本。仅执行符合当前状态的一条命令。`--backup-confirmed` 只表示操作者已确认备份。
+3. 执行后再次 `plan`，应显示 `READY` 且待处理列表为空。核对版本、索引、关键数据、中文、权限、后台任务和服务健康。发生错误立即停止。DDL 可能已经提交，按执行位置和备份决定修复或整体恢复，不能假定自动回滚。
+
+```bash
+# 将 PLAN_SHA256 设为刚核对的 plan-sha256 值，仅选择适用的一条命令
+# 仅限已经核对完历史升级的旧库首次登记
+reachai db apply "$PLAN_SHA256" --backup-confirmed --adopt-legacy
+# 后续已登记库的版本升级
+reachai db apply "$PLAN_SHA256" --backup-confirmed
+```
+
+后续增量会先写入 `STARTED`，成功后才标记为 `UPGRADE`。执行中断时，工具会阻止重复执行。首个受管版本为 `20261219.01`。登记脚本只建立 `control_schema_history` 并记录版本、脚本摘要、来源与时间。结构检查覆盖表、列、MySQL 唯一键列组合与达梦基线命名的唯一索引。它不能证明字段类型、默认值、授权或历史数据迁移已正确完成。
 
 ## 已有环境
+
+以下为**登记前已有 MySQL 库**的历史清单。已有达梦数据需先在副本上人工核对结构和数据映射。
 
 > **重要：存量库升级必须按文件名日期从旧到新依次执行**（新增脚本同样追加至列表末尾，切勿倒序穿插），避免后续带表存在性判断的条件升级脚本（例如 `20261206` 检查 `20261109` / `20261112` 所建表）因前置建表脚本尚未执行而静默跳过补列。
 
@@ -81,6 +126,19 @@ mysql --default-character-set=utf8mb4 -h localhost -u root -p < sql/initV2.sql
 
 MySQL DDL 可能隐式提交。执行前核对目标与恢复路径；执行后回读表、列、索引、必要种子及中文，确认业务配置保留。升级完成不自动更新发布 pin、重启进程或证明业务验收通过。
 
+## 20261220.01 模型中心
+
+升级或扩容时，所有 Model 副本必须沿用与数据库匹配的 `MODEL_CREDENTIAL_SECRET`。按[运维手册](../docs/admin/operations.md)一起备份数据库和密钥。重启后先确认原有实例和厂商账号可以读取。若日志出现 `Decrypt model credential failed`，先核对密钥来源并恢复匹配的配置，避免覆盖已有连接。
+
+先备份，再使用受管升级添加模型调用明细和项目限额表，随后配套升级 Model、Control、Runtime 和管理端。只对新表建索引，不回填旧费用，不改已有模型与授权。首次启用限额前核对项目编码和币种。回退应用时保留新增表和版本登记，旧版无法调用新增模型类型，回退前请先解除其引用。
+
 ## 修改规则
 
-schema、索引、种子和字段语义变化同步 `initV2.sql`；已有环境需要升级时新增有明确影响说明的幂等 upgrade SQL，核对 MySQL 8.0+ 语法及 owning service。不要为了兼容未知旧数据建立永久双读或双写。
+1. 结构、索引、种子和字段语义变化同步 `initV2.sql`。在 [versions.txt](database/versions.txt) 追加递增版本 `YYYYMMDD.NN`，提供 `database/<版本>.sql`。需要方言时放在 `database/mysql/` 或 `database/dm/`，同版本优先使用方言文件。已发布的迁移和结构清单不可改写。每个版本都要在新库基线末尾登记对应迁移的 SHA-256（UTF-8、LF）。变更必须能解释对已有数据、锁和回退的影响。
+2. 在一次性的 MySQL 8 空库上用受限账号运行生成器，凭据只放在受保护的客户端配置中。安装 PyMySQL 并准备 MySQL 命令行。示例 `python scripts/database/generate-dm-schema.py --defaults-file /secure/client.cnf --database reachai_codegen_release`。生成器执行基线，从实际元数据与种子生成达梦建库脚本和当前版本结构清单。人工复核生成列、空值唯一约束、时间、长文本和种子主键。
+3. 分别验证空库初始化、旧版本升级、二次检查和失败阻断。针对两种真实引擎，在专用隔离库（如 `reachai_test_ci` 或 `RALABCI`）设置进程环境 `REACHAI_DB_*` 和与实际模式完全一致的 `REACHAI_DB_TEST_SCHEMA`，再运行下方命令。未设置测试模式时真实库用例跳过。行级测试写入后回滚，仍可能推进自增序列。调度器测试需要空任务队列，会提交一次性测试任务并校验消费清理。
+
+```bash
+mvn -pl :reachai-control-service,:reachai-runtime-service,:reachai-capability-service,:reachai-model-service -am \
+  "-Dtest=*DatabaseEngineTest,DatabaseSettingsTest" -Dsurefire.failIfNoSpecifiedTests=false test
+```

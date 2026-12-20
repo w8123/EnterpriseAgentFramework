@@ -6,80 +6,101 @@
 
 # C# SDK 作为业务系统的 NuGet 下载制品随 Control 发布。
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0.403@sha256:212fe4cb74627d5adf9817a4088906ae3edff1bd853bb27565d4b46731efe61e AS dotnet-sdk
-WORKDIR /src/reachai-dotnet
-COPY reachai-dotnet/global.json ./global.json
-COPY reachai-dotnet/ReachAI.AspNetCore ReachAI.AspNetCore
+WORKDIR /src/sdks/dotnet
+COPY sdks/dotnet/global.json ./global.json
+COPY sdks/dotnet/ReachAI.AspNetCore ReachAI.AspNetCore
 RUN dotnet pack ReachAI.AspNetCore/ReachAI.AspNetCore.csproj -c Release -o /out \
     -p:Deterministic=true -p:DeterministicTimestamp=2026-01-01T00:00:00Z \
     -p:SuppressImplicitGitSourceLink=true -p:EnableSourceControlManagerQueries=false \
     -p:IncludeSourceRevisionInInformationalVersion=false -p:DebugType=none -p:DebugSymbols=false \
-    -p:PathMap=/src/reachai-dotnet/ReachAI.AspNetCore=/_/src
+    -p:PathMap=/src/sdks/dotnet/ReachAI.AspNetCore=/_/src
 
 FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS dotnet-sdk-package
 WORKDIR /package
-COPY scripts/canonicalize-nuget.mjs ./canonicalize-nuget.mjs
-COPY --from=dotnet-sdk /out/ReachAI.AspNetCore.1.0.0.nupkg ./original.nupkg
-RUN node canonicalize-nuget.mjs original.nupkg ReachAI.AspNetCore.1.0.0.nupkg
+COPY scripts/sdk/canonicalize-nuget.mjs ./canonicalize-nuget.mjs
+COPY --from=dotnet-sdk /out/ReachAI.AspNetCore.*.nupkg /raw/
+RUN set -eu; set -- /raw/ReachAI.AspNetCore.*.nupkg; test "$#" = 1; node canonicalize-nuget.mjs "$1" "$(basename "$1")"
 
 FROM --platform=$BUILDPLATFORM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS python-sdk-package
 WORKDIR /src
-COPY reachai-python/pyproject.toml reachai-python/pyproject.toml
-COPY reachai-python/src reachai-python/src
-COPY scripts/pack-python-sdk-artifacts.py scripts/pack-python-sdk-artifacts.py
-COPY reachai-python/wheel-metadata reachai-python/wheel-metadata
-COPY reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/*.sha256 reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/
-RUN python scripts/pack-python-sdk-artifacts.py --assemble reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk
+COPY sdks/python/pyproject.toml sdks/python/pyproject.toml
+COPY sdks/python/src sdks/python/src
+COPY scripts/sdk/pack-python-sdk-artifacts.py scripts/sdk/pack-python-sdk-artifacts.py
+COPY sdks/python/wheel-metadata sdks/python/wheel-metadata
+COPY services/reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/*.sha256 services/reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/
+RUN python scripts/sdk/pack-python-sdk-artifacts.py --assemble services/reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk
 
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node-sdk-package
 WORKDIR /src
-COPY reachai-node/package.json reachai-node/package-lock.json reachai-node/tsconfig.json reachai-node/README.md reachai-node/LICENSE reachai-node/
-COPY reachai-node/src reachai-node/src
-COPY scripts/pack-node-sdk-artifacts.mjs scripts/pack-node-sdk-artifacts.mjs
-RUN node scripts/pack-node-sdk-artifacts.mjs
+COPY sdks/node/package.json sdks/node/package-lock.json sdks/node/tsconfig.json sdks/node/README.md sdks/node/LICENSE sdks/node/
+COPY sdks/node/src sdks/node/src
+COPY scripts/sdk/pack-node-sdk-artifacts.mjs scripts/sdk/pack-node-sdk-artifacts.mjs
+RUN node scripts/sdk/pack-node-sdk-artifacts.mjs
 
 FROM --platform=$BUILDPLATFORM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS go-sdk-package
 WORKDIR /src
-COPY reachai-go/ reachai-go/
-COPY scripts/pack-go-sdk-artifacts.py scripts/pack-go-sdk-artifacts.py
-RUN python scripts/pack-go-sdk-artifacts.py
+COPY sdks/go/ sdks/go/
+COPY scripts/sdk/pack-go-sdk-artifacts.py scripts/sdk/pack-go-sdk-artifacts.py
+RUN python scripts/sdk/pack-go-sdk-artifacts.py
 
 # jar 和前端静态文件与 CPU 架构无关，在构建机本身的架构上编译，多架构镜像不用模拟编译
-FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-17@sha256:1a352420f7aba21f5ad08df31bab55f74c013fb491f1ae8ab1dd7ff9ed698584 AS backend
+FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-17@sha256:1a352420f7aba21f5ad08df31bab55f74c013fb491f1ae8ab1dd7ff9ed698584 AS backend-build
 WORKDIR /src
 COPY pom.xml ./
-COPY ai-common ai-common
-COPY ai-runtime-contract ai-runtime-contract
-COPY reachai-capability-sdk reachai-capability-sdk
-COPY reachai-workflow-jvm reachai-workflow-jvm
-COPY reachai-spring-boot2-starter reachai-spring-boot2-starter
-COPY reachai-model-service reachai-model-service
-COPY reachai-knowledge-service reachai-knowledge-service
-COPY reachai-capability-service reachai-capability-service
-COPY reachai-runtime-service reachai-runtime-service
-COPY reachai-document-service reachai-document-service
-COPY reachai-control-service reachai-control-service
-COPY --from=dotnet-sdk-package /package/ReachAI.AspNetCore.1.0.0.nupkg reachai-control-service/src/main/resources/ai-assist/artifacts/dotnet-sdk/ReachAI.AspNetCore.1.0.0.nupkg
-COPY --from=python-sdk-package /src/reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/ reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/
-COPY --from=node-sdk-package /src/reachai-control-service/src/main/resources/ai-assist/artifacts/node-sdk/ reachai-control-service/src/main/resources/ai-assist/artifacts/node-sdk/
-COPY --from=go-sdk-package /src/reachai-control-service/src/main/resources/ai-assist/artifacts/go-sdk/ reachai-control-service/src/main/resources/ai-assist/artifacts/go-sdk/
-RUN cd reachai-control-service/src/main/resources/ai-assist/artifacts/dotnet-sdk \
- && sha256sum ReachAI.AspNetCore.1.0.0.nupkg | cut -d ' ' -f 1 > ReachAI.AspNetCore.1.0.0.nupkg.sha256
-# 空库首次启动自动建表用的 SQL，由 ai-common 打进 jar
-COPY sql/initV2.sql sql/initV2.sql
-RUN --mount=type=cache,target=/root/.m2 \
-    set -eu; mvn -B -q -pl reachai-spring-boot2-starter,reachai-workflow-jvm -am package -Dmaven.test.skip=true \
- && dest=reachai-control-service/src/main/resources/ai-assist/artifacts/java-sdk \
- && for module in reachai-capability-sdk reachai-spring-boot2-starter reachai-workflow-jvm; do \
-      name="$module-1.0.0-SNAPSHOT"; \
-      cp "$module/target/$name.jar" "$dest/$name.jar"; \
-      (cd "$dest" && sha256sum "$name.jar" | cut -d ' ' -f 1 > "$name.jar.sha256" \
-                  && sha256sum "$name.pom" | cut -d ' ' -f 1 > "$name.pom.sha256") || exit 1; \
+COPY shared/reachai-database shared/reachai-database
+COPY shared/ai-common shared/ai-common
+COPY shared/ai-runtime-contract shared/ai-runtime-contract
+COPY sdks/java/reachai-capability-sdk sdks/java/reachai-capability-sdk
+COPY sdks/java/reachai-workflow-jvm sdks/java/reachai-workflow-jvm
+COPY sdks/java/reachai-spring-boot2-starter sdks/java/reachai-spring-boot2-starter
+COPY services/reachai-model-service services/reachai-model-service
+COPY services/reachai-knowledge-service services/reachai-knowledge-service
+COPY services/reachai-capability-service services/reachai-capability-service
+COPY services/reachai-runtime-service services/reachai-runtime-service
+COPY services/reachai-document-service services/reachai-document-service
+COPY services/reachai-control-service services/reachai-control-service
+COPY --from=dotnet-sdk-package /package/ReachAI.AspNetCore.*.nupkg services/reachai-control-service/src/main/resources/ai-assist/artifacts/dotnet-sdk/
+COPY --from=python-sdk-package /src/services/reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/ services/reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/
+COPY --from=node-sdk-package /src/services/reachai-control-service/src/main/resources/ai-assist/artifacts/node-sdk/ services/reachai-control-service/src/main/resources/ai-assist/artifacts/node-sdk/
+COPY --from=go-sdk-package /src/services/reachai-control-service/src/main/resources/ai-assist/artifacts/go-sdk/ services/reachai-control-service/src/main/resources/ai-assist/artifacts/go-sdk/
+RUN cd services/reachai-control-service/src/main/resources/ai-assist/artifacts/dotnet-sdk \
+ && for file in ReachAI.AspNetCore.*.nupkg; do \
+      test "$(sha256sum "$file" | cut -d ' ' -f 1)" = "$(tr -d '[:space:]' < "$file.sha256")" || exit 1; \
     done
+# Database resources are packaged once for all services and the offline CLI.
+COPY sql sql
+RUN --mount=type=cache,target=/root/.m2 \
+    set -eu; mvn -B -q -pl :reachai-spring-boot2-starter,:reachai-workflow-jvm -am package -Dmaven.test.skip=true \
+ && mkdir /java-sdk \
+ && version=$(sed -n 's|.*<reachai.sdk.version>\([^<]*\)</reachai.sdk.version>.*|\1|p' pom.xml) \
+ && test -n "$version" \
+ && echo "$version" >/java-sdk/version \
+ && for module in reachai-capability-sdk reachai-spring-boot2-starter reachai-workflow-jvm; do \
+      cp "sdks/java/$module/target/$module-$version.jar" /java-sdk/; \
+    done
+
+FROM python-sdk-package AS java-sdk-package
+COPY scripts/sdk/canonicalize-java-sdk.py scripts/sdk/canonicalize-java-sdk.py
+COPY --from=backend-build /java-sdk /java-sdk
+COPY services/reachai-control-service/src/main/resources/ai-assist/artifacts/java-sdk /published
+RUN set -eu; mkdir /out; version=$(cat /java-sdk/version); \
+    for module in reachai-capability-sdk reachai-spring-boot2-starter reachai-workflow-jvm; do \
+      name="$module-$version"; \
+      python scripts/sdk/canonicalize-java-sdk.py "$module" "$version" <"/java-sdk/$name.jar" >"/out/$name.jar"; \
+      for ext in jar pom; do \
+        file="/published/$name.$ext"; \
+        if [ "$ext" = jar ]; then file="/out/$name.jar"; fi; \
+        test "$(sha256sum "$file" | cut -d ' ' -f 1)" = "$(tr -d '[:space:]' < "/published/$name.$ext.sha256")" || exit 1; \
+      done; \
+    done
+
+FROM backend-build AS backend
+COPY --from=java-sdk-package /out/ services/reachai-control-service/src/main/resources/ai-assist/artifacts/java-sdk/
 RUN --mount=type=cache,target=/root/.m2 \
     mvn -B -q package -DskipTests -Dreachai.python.prebuilt=true \
  && mkdir -p /out \
  && for s in model knowledge capability runtime document control; do \
-      cp reachai-$s-service/target/reachai-$s-service-1.0.0-SNAPSHOT.jar /out/reachai-$s-service.jar; \
+      cp services/reachai-$s-service/target/reachai-$s-service-1.0.0-SNAPSHOT.jar /out/reachai-$s-service.jar; \
     done
 
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS frontend
@@ -88,7 +109,7 @@ COPY ai-admin-front/package.json ai-admin-front/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 COPY ai-admin-front ./
 # SDK 包会带上 Control 里的嵌入对话速查文档
-COPY reachai-control-service/src/main/resources/ai-assist/skills/reachai-onboarding/references /src/reachai-control-service/src/main/resources/ai-assist/skills/reachai-onboarding/references
+COPY services/reachai-control-service/src/main/resources/ai-assist/skills/reachai-onboarding/references /src/services/reachai-control-service/src/main/resources/ai-assist/skills/reachai-onboarding/references
 RUN NODE_OPTIONS=--max-old-space-size=4096 npm run build
 
 FROM eclipse-temurin:17-jre@sha256:d5ba8a33c5ed157816c148ec3010926438430d197cd435324c9ef17fd86df75f AS server
@@ -97,7 +118,13 @@ LABEL org.opencontainers.image.title="ReachAI server" \
       org.opencontainers.image.source="https://github.com/w8123/EnterpriseAgentFramework" \
       org.opencontainers.image.version="${REACHAI_VERSION}"
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+COPY services/reachai-document-service/requirements-pdf.txt /opt/reachai-pdf/requirements.txt
+RUN apt-get update && apt-get install -y --no-install-recommends curl python3-venv poppler-utils fonts-wqy-zenhei \
+ && python3 -m venv /opt/reachai-pdf/venv \
+ && /opt/reachai-pdf/venv/bin/pip install --no-cache-dir --only-binary=:all: -r /opt/reachai-pdf/requirements.txt \
+ && /opt/reachai-pdf/venv/bin/python -I -c "import pdfluent, pypdfium2, PIL, fontTools, pikepdf" \
+ && rm -rf /var/lib/apt/lists/*
+ENV REACHAI_PDF_PYTHON=/opt/reachai-pdf/venv/bin/python
 COPY --from=backend /out/ /app/
 COPY deploy/docker/start-service.sh /app/start-service.sh
 # 各后端服务共用 /app/data：首次启动生成的密钥 secrets.properties、知识库原件、Skill 产物都在这里
@@ -136,8 +163,8 @@ RUN groupadd --gid 65532 reachai \
  && mkdir -p /app /workspace /tmp/reachai-sandbox-cache /tmp/reachai-sandbox-runs \
  && chown -R 65532:65532 /app /workspace /tmp/reachai-sandbox-cache /tmp/reachai-sandbox-runs
 WORKDIR /app
-COPY --chown=65532:65532 sandbox-worker/package.json ./package.json
-COPY --chown=65532:65532 sandbox-worker/src ./src
+COPY --chown=65532:65532 workers/sandbox-worker/package.json ./package.json
+COPY --chown=65532:65532 workers/sandbox-worker/src ./src
 ENV NODE_ENV=production \
     REACHAI_VERSION=${REACHAI_VERSION} \
     REACHAI_SANDBOX_HOST=0.0.0.0 \
@@ -151,7 +178,7 @@ ENTRYPOINT ["node", "/app/src/cli.mjs"]
 
 FROM sandbox AS sandbox-office
 USER root
-COPY sandbox-worker/office-requirements.txt /tmp/office-requirements.txt
+COPY workers/sandbox-worker/office-requirements.txt /tmp/office-requirements.txt
 RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk \
  && rm -rf /var/lib/apt/lists/* \
  && python3 -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/office-requirements.txt \
@@ -161,13 +188,13 @@ USER 65532:65532
 
 FROM sandbox-node AS sandbox-full-node-deps
 WORKDIR /opt/reachai-node
-COPY sandbox-worker/full-node/package.json sandbox-worker/full-node/package-lock.json ./
+COPY workers/sandbox-worker/full-node/package.json workers/sandbox-worker/full-node/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund \
  && npm cache clean --force
 
 FROM sandbox-office AS sandbox-full
 USER root
-COPY sandbox-worker/full-requirements.txt /tmp/full-requirements.txt
+COPY workers/sandbox-worker/full-requirements.txt /tmp/full-requirements.txt
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui \
     ffmpeg chromium tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng \

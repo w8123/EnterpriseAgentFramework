@@ -1,20 +1,20 @@
 import { spawnSync } from 'node:child_process'
 
 const checks = [
-  'scripts/check-backend-domain-dependencies.mjs',
-  'scripts/check-internal-module-boundaries.mjs',
-  'scripts/check-runtime-kernel-structure.mjs',
-  'scripts/check-backend-core-structure.mjs',
-  'scripts/check-service-table-ownership.mjs',
-  'scripts/check-internal-api-contracts.mjs',
-  'scripts/check-physical-service-route-contracts.mjs',
-  'scripts/check-frontend-public-api-routes.mjs',
-  'scripts/check-workflow-studio-structure.mjs',
-  'scripts/check-backend-boundary-naming.mjs',
-  'scripts/check-documentation.mjs',
-  'scripts/check-legacy-skill-contract.mjs',
-  'scripts/check-ai-coding-secret-hygiene.mjs',
-  'scripts/check-mojibake.mjs'
+  'scripts/architecture/check-backend-domain-dependencies.mjs',
+  'scripts/architecture/check-internal-module-boundaries.mjs',
+  'scripts/architecture/check-runtime-kernel-structure.mjs',
+  'scripts/architecture/check-backend-core-structure.mjs',
+  'scripts/architecture/check-service-table-ownership.mjs',
+  'scripts/architecture/check-internal-api-contracts.mjs',
+  'scripts/architecture/check-physical-service-route-contracts.mjs',
+  'scripts/architecture/check-frontend-public-api-routes.mjs',
+  'scripts/architecture/check-workflow-studio-structure.mjs',
+  'scripts/architecture/check-backend-boundary-naming.mjs',
+  'scripts/docs/check-documentation.mjs',
+  'scripts/architecture/check-legacy-skill-contract.mjs',
+  'scripts/architecture/check-ai-coding-secret-hygiene.mjs',
+  'scripts/docs/check-mojibake.mjs'
 ]
 
 for (const check of checks) {

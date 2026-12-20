@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type LocationQuery } from 'vue-router'
 import DocumentHome from './DocumentHome.vue'
 import { controlRequest } from '@/api/request'
@@ -14,8 +14,21 @@ function initialSelection(query: LocationQuery) {
   return { documentId: id(query.documentId), agentId: id(query.agentId) }
 }
 const initial = computed(() => initialSelection(route.query))
-const selectionKey = computed(() => JSON.stringify(initial.value))
-const workspace = ref<{ dirty: boolean }>()
+const workspace = ref<{ dirty: boolean; documentId?: string }>()
+const selectionKey = ref(0)
+// The file menu already loaded this draft. Reflect it in the URL without
+// remounting the editor, fetching the file twice or resetting the assistant.
+watch(() => workspace.value?.documentId, (id) => {
+  if (id && initial.value.documentId && id !== initial.value.documentId)
+    void router.replace({ query: { ...route.query, documentId: id }, hash: route.hash })
+})
+function needsReload(next: typeof initial.value, previous: typeof initial.value) {
+  return next.agentId !== previous.agentId ||
+    (next.documentId !== previous.documentId && (!next.documentId || next.documentId !== workspace.value?.documentId))
+}
+watch(initial, (next, previous) => {
+  if (needsReload(next, previous)) selectionKey.value++
+})
 function open(id: string) {
   void router.push({ name: 'DocumentWorkspace', query: { ...route.query, documentId: id } })
 }
@@ -24,7 +37,7 @@ function back() {
 }
 const canLeave = () => !workspace.value?.dirty || window.confirm('仍有未保存的更改，确认离开？')
 onBeforeRouteLeave(canLeave)
-onBeforeRouteUpdate((to) => JSON.stringify(initialSelection(to.query)) === selectionKey.value || canLeave())
+onBeforeRouteUpdate((to) => !needsReload(initialSelection(to.query), initial.value) || canLeave())
 const client: WorkspaceClient = {
   defaultAssistant: {
     name: '通用文档助手',

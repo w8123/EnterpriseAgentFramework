@@ -10,13 +10,15 @@
 
 ## 选哪个 SDK
 
+安装前在接入向导核对[当前版本、依赖范围和升级方法](sdk-releases.md)。
+
 | 语言 / 框架 | SDK | 版本要求 | 详细说明 |
 | --- | --- | --- | --- |
-| C# / ASP.NET Core | `ReachAI.AspNetCore`（NuGet） | .NET 10 | [C# SDK](../../reachai-dotnet/README.md) |
-| Python / FastAPI | `reachai-fastapi`（wheel） | Python 3.10–3.13，FastAPI 0.115+ | [Python SDK](../../reachai-python/README.md) |
-| Node.js / Express | `@reachai/node-sdk`（npm 包） | Node.js 20+，Express 4.18–5.x | [Node.js SDK](../../reachai-node/README.md) |
-| Go / net/http | `reachai-go`（源码包） | Go 1.22+ | [Go SDK](../../reachai-go/README.md) |
-| PHP / 原生、Laravel、ThinkPHP | `reachai/php-sdk`（Composer 制品包） | PHP 7.4–8.4 | [PHP SDK](../../reachai-php/README.md) |
+| C# / ASP.NET Core | `ReachAI.AspNetCore`（NuGet） | .NET 10 | [C# SDK](../../sdks/dotnet/README.md) |
+| Python / FastAPI | `reachai-fastapi`（wheel） | Python 3.10–3.13，FastAPI 0.115+ | [Python SDK](../../sdks/python/README.md) |
+| Node.js / Express | `@reachai/node-sdk`（npm 包） | Node.js 20+，Express 4.18–5.x | [Node.js SDK](../../sdks/node/README.md) |
+| Go / net/http | `reachai-go`（源码包） | Go 1.22+ | [Go SDK](../../sdks/go/README.md) |
+| PHP / 原生、Laravel、ThinkPHP | `reachai/php-sdk`（Composer 制品包） | PHP 7.4–8.4 | [PHP SDK](../../sdks/php/README.md) |
 
 > 这些 SDK 都还没有发布到公共仓库，安装包在项目接入工作台下载，下载后先核对页面给出的 SHA-256。它们有完整的协议测试，但**还没有连真实 ReachAI 在生产业务系统上验收过**（PHP SDK 已在 ThinkPHP 8、Laravel 13 和原生 PHP 上用模拟平台跑通全流程），第一次接入时请预留联调时间。
 
@@ -120,6 +122,10 @@ Python（`reachai-fastapi`）与 Node.js（`@reachai/node-sdk`）除上述服务
 - 一次性令牌只能用一次。多个进程或副本时，先让**一个**实例完成注册，其他实例共用同一份受保护的凭据。
 - 签名回调的防重放默认只在单进程内有效。多进程、多副本时，按各 SDK 文档注入共享的 nonce 存储。
 - 业务系统用户退出时，调用 SDK 的「撤销业务会话」接口，失败要可靠重试。
+
+## 文字识别和语音
+
+1.1.0 起各语言 SDK 均可直调已授权服务，调用顺序和临时文件约束见[示例](java-resources.md#调用文字识别和语音服务)。Node 和 PHP 使用 `listAvailableModels`、`uploadModelFile`、`ocr`、`synthesizeSpeech`、`transcribe`。Python 使用相应的蛇形异步方法。Go 在 Resources 上调用，C# 使用 Async 方法。
 
 ## 核对结果
 

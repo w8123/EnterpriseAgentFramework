@@ -4,7 +4,7 @@
 
 ## 环境与数据库
 
-先明确目标环境、制品、配置、数据库与数据归属。新库可以执行 [sql/initV2.sql](../sql/initV2.sql)，也可以让服务首次启动时自动建表（连接到空库时按内置的 initV2.sql 初始化，`REACHAI_BOOTSTRAP_SCHEMA_INIT=false` 关闭）；已有库按 [SQL 说明](../sql/README.md)选择适用升级；不在已有库重跑初始化。结构变更需核对备份、DDL 隐式提交和恢复路径，执行后回读表、列、索引、种子与中文。
+先明确目标环境、制品、配置、数据库与数据归属。新库可由服务首次启动时按数据库类型初始化。已有库按 [SQL 说明](../sql/README.md)核对版本和实施升级，禁止重放初始化。结构变更需核对备份、DDL 隐式提交和恢复路径，执行后回读表、列、索引、种子与中文。
 
 配置写在 `reachai.env`（本地源码开发模板见仓库根目录 [reachai.env.example](../reachai.env.example)，容器化生产部署模板见 [deploy/reachai.env.example](../deploy/reachai.env.example)）或同名环境变量。非 Kubernetes 环境首次在空库上启动时，会在 `REACHAI_HOME`（默认 `reachai.env` 旁边的 `.reachai`，否则 `~/.reachai`）生成 `secrets.properties`，使用同一套自动生成密钥的服务必须读同一个目录，并且要和数据库一起备份；Kubernetes 不会自动生成，必须从 Secret 注入。禁用正式环境不需要的本地登录与 bootstrap。内部签名、模型凭据、工作流凭据、存储身份和会话策略分别管理；不把开发专用值投入生产。
 
@@ -13,14 +13,14 @@
 ## 部署顺序
 
 1. 构建与验证对应制品，记录版本和配置；命令见[开发](development.md)。
-2. 准备 MySQL 及按需开启的依赖（Milvus 用于知识库向量检索，Docling 用于文档解析，Redis 用于 Runtime 生产多实例会话状态，对象存储用于多实例知识库制品），完成本环境适用升级。
+2. 准备 MySQL 或 DM8 及按需开启的依赖（Milvus 用于知识库向量检索，Docling 用于文档解析，Redis 用于 Runtime 生产多实例会话状态，对象存储用于多实例知识库制品），完成本环境适用升级。
 3. 启动 Model、Knowledge、Capability、Runtime、Control，核对进程归属、端口、制品新鲜度与健康。
 4. 发布前端，代理管理端 `/api/**`、受保护 `/ai/**` 和 `/model/**` 到 Control，不暴露内部服务。浏览器 Embed SDK 的 `sdk/embed-chat/versions/<摘要>/` 是按构建内容固定的资源，升级时先将新版本目录完整发布，再切换管理端；必须保留旧版本目录供已嵌入的业务页面使用，不要以删除目标多余文件的方式同步该目录。默认 Docker Compose 使用 `reachai-embed-versions` 卷保留各版本，升级和迁移时不要删除该卷；自建容器需把 `/var/lib/reachai/embed-versions` 接到持久存储。旧版固定路径继续提供兼容，但脚本与样式应一起升级；自建静态服务器应让固定路径和 `manifest.json` 每次重新验证缓存，只有版本目录可配置长期不可变缓存。
 5. 用真实角色、业务系统和外部客户端执行验收，再决定具体能力是否开启。
 
 ```powershell
-node scripts/check-local-service-artifact-freshness.mjs
-node scripts/check-physical-service-smoke.mjs
+node scripts/dev/check-local-service-artifact-freshness.mjs
+node scripts/dev/check-physical-service-smoke.mjs
 ```
 
 ## 业务验收
@@ -34,7 +34,7 @@ node scripts/check-physical-service-smoke.mjs
 | MCP / A2A | 实际协议客户端、固定发布、作用域拒绝、吊销、暂停、信任、取消与审计；不能只测管理接口 |
 | 评测 | 同一目标版本、数据集版本、评分、发布门禁及 Trace；夹具与真实执行分别说明 |
 
-内嵌助手有一套可重复执行的走查评测：`node scripts/assistant-eval.mjs` 会登录业务系统，在各业务页面向助手提出 [assistant-walkthrough-v1.json](evals/assistant-walkthrough-v1.json) 里的问题，按预期词和禁用词判定回答，并记录每个任务的耗时，报告写到 `eval-reports/`。地址和账号用 `EVAL_BASE_URL`、`EVAL_USERNAME`、`EVAL_PASSWORD` 指定。每个任务都会真实调用模型；发版后跑一次并和上一次报告对比通过率与耗时，token 用量在「AI 使用情况 → 费用 → 推理与流程」查看。
+内嵌助手有一套可重复执行的走查评测：`node scripts/evaluation/assistant-eval.mjs` 会登录业务系统，在各业务页面向助手提出 [assistant-walkthrough-v1.json](evals/assistant-walkthrough-v1.json) 里的问题，按预期词和禁用词判定回答，并记录每个任务的耗时，报告写到 `eval-reports/`。地址和账号用 `EVAL_BASE_URL`、`EVAL_USERNAME`、`EVAL_PASSWORD` 指定。每个任务都会真实调用模型；发版后跑一次并和上一次报告对比通过率与耗时，token 用量在「AI 使用情况 → 费用 → 推理与流程」查看。
 
 开启 Java Starter 或 PHP SDK 的主动感知（`reachai.activity.enabled`）前需执行 [upgrade-20261109-activity-perception.sql](../sql/upgrade-20261109-activity-perception.sql) 与 [upgrade-20261206-audit-hardening.sql](../sql/upgrade-20261206-audit-hardening.sql)，核对敏感查询参数脱敏与租户隔离。
 
@@ -50,7 +50,7 @@ node scripts/check-physical-service-smoke.mjs
 | 自动化 | 固定已发布目标、时区/DST、双实例租约、防重复触发、取消、恢复、有限重试及 RunOps 关联 |
 | Managed Executor | 固定镜像、Kubernetes 资源、网络与凭据隔离、跨租户攻击、容量、Artifact 上限、超时、回收和事故恢复 |
 
-仓库提供 `scripts/check-agent-skill-production-readiness.mjs`、`check-personal-memory-*-readiness.mjs` 与对应测试辅助核对；其输出仅证明实际检查范围。真实服务、用户身份和外部依赖仍需本环境验证。
+仓库提供 `scripts/evaluation/check-agent-skill-production-readiness.mjs`、`scripts/memory/check-personal-memory-*-readiness.mjs` 与对应测试辅助核对；其输出仅证明实际检查范围。真实服务、用户身份和外部依赖仍需本环境验证。
 
 ## 自动化、评测与托管执行开关
 
@@ -68,7 +68,7 @@ Skill 脚本与 Workflow 轻量 Python 分别选择执行后端，启用 Compose
 - 仅全局平台管理员可导入。每个 Control 实例同时处理一个单镜像归档，文件上限 4 GiB。预留临时磁盘空间，按需调整外层代理的请求体上限和超时。Skopeo 复制超时为 10 分钟。导入通过唯一标签写入仓库并返回目标摘要，平台不构建镜像，不需要 Docker 套接字。中断后先检查仓库，再决定是否重试。
 - 镜像要支持 `tail`、POSIX Shell 和基本命令，提供可写的 `/workspace`。在[沙箱管理](admin/operations.md#在管理台管理沙箱)中检测。失败时检查拉取权限、平台架构和 execd 连通性。
 
-Agent 自主编写代码和 Workflow 独立代码执行共用 [动态代码环境](../sandbox-worker/README.md#独立代码执行)。该能力默认关闭。Worker 就绪且允许执行已审核的 Skill 脚本，不代表它可以执行动态代码。
+Agent 自主编写代码和 Workflow 独立代码执行共用 [动态代码环境](../workers/sandbox-worker/README.md#独立代码执行)。该能力默认关闭。Worker 就绪且允许执行已审核的 Skill 脚本，不代表它可以执行动态代码。
 
 ### 执行器版本与托管任务
 
@@ -80,7 +80,7 @@ Control 和 Runtime 指向同一受保护的本机目录 `REACHAI_EXECUTOR_HOME`
 
 支持 `CODEX`、`OPENCODE`、`DEEPSEEK_HARNESS` 和 `ANTIGRAVITY` 的独立单文件版本。将不超过 512 MiB 的文件放到 `inbox/<sha256>`，或使用[管理台离线导入](admin/operations.md#独立升级执行器)。检查更新只刷新清单。Control 需要收件目录写权限，可信清单由运维管理。保留要回滚的版本和对应文件。检测使用临时禁网沙箱和固定到摘要的镜像，依赖 POSIX Shell、sha256sum 和可执行的临时目录。安装、启用和停用都不会重建镜像。
 
-独立版本调度仅供 `REACHAI_MANAGED_EXECUTOR_SANDBOX_BACKEND=opensandbox`。使用默认 OpenSandbox Worker，并把审核过的完整镜像引用（含摘要）加入 `REACHAI_MANAGED_EXECUTOR_APPROVED_IMAGES`。镜像需预装 Node.js 20、Git、CA 证书及编译好的 [Worker](../managed-executor-worker/README.md)，入口文件为 `/app/dist/src/remote-cli.js`。普通 Python 或 Node 镜像仅用于版本测试。Runtime 在任务入队时锁定版本，启动时复查文件和环境。停用、移除可信清单条目或变更环境会阻止旧任务使用失效的版本。
+独立版本调度仅供 `REACHAI_MANAGED_EXECUTOR_SANDBOX_BACKEND=opensandbox`。使用默认 OpenSandbox Worker，并把审核过的完整镜像引用（含摘要）加入 `REACHAI_MANAGED_EXECUTOR_APPROVED_IMAGES`。镜像需预装 Node.js 20、Git、CA 证书及编译好的 [Worker](../workers/managed-executor-worker/README.md)，入口文件为 `/app/dist/src/remote-cli.js`。普通 Python 或 Node 镜像仅用于版本测试。Runtime 在任务入队时锁定版本，启动时复查文件和环境。停用、移除可信清单条目或变更环境会阻止旧任务使用失效的版本。
 
 仅为已授权项目配置 `REACHAI_MANAGED_EXECUTOR_ALLOWED_PROJECTS`、规格、允许的执行器、非零并发、产物存储、固定提交的 HTTPS 仓库和验收命令。此后端不注入私有仓库凭据。使用 `REACHAI_MANAGED_EXECUTOR_RUNTIME_BASE_URL` 和 `REACHAI_MANAGED_EXECUTOR_MODEL_RELAY_BASE_URL` 配置 HTTPS 地址，并在 `REACHAI_MANAGED_EXECUTOR_EGRESS` 逐一列出仓库、Runtime 和模型代理的主机名（逗号分隔）。须由沙箱网关支持对应出站策略。禁网环境只做离线检测，保持托管调度关闭。个人登录态不进入共享镜像。
 
@@ -92,11 +92,11 @@ Runtime 的 `REACHAI_AUTOMATION_ENABLED`、`REACHAI_EVAL_WORKER_ENABLED`、`REAC
 
 ## 办公文件存储与验证
 
-[办公脚本](agent.md#办公文件)使用 Runtime 管理的文件副本。按 `deploy/reachai.env.example` 开启 sandbox profile、sidecar 和共享密钥，选择 `REACHAI_SANDBOX_IMAGE_SUFFIX=-office`，将 `REACHAI_OFFICE_WORKSPACE_ROOT` 指向 Runtime 可写的专用持久目录。留空关闭文件存储。镜像构建目标为 `sandbox-office`，依赖见 `sandbox-worker/office-requirements.txt`。默认的 `REACHAI_OFFICE_STORAGE=local` 仅适用于单实例 Runtime。目录内含原文件数据，应限制访问并按业务要求配置卷加密。不要让多个进程共享该目录。
+[办公脚本](agent.md#办公文件)使用 Runtime 管理的文件副本。按 `deploy/reachai.env.example` 开启 sandbox profile、sidecar 和共享密钥，选择 `REACHAI_SANDBOX_IMAGE_SUFFIX=-office`，将 `REACHAI_OFFICE_WORKSPACE_ROOT` 指向 Runtime 可写的专用持久目录。留空关闭文件存储。镜像构建目标为 `sandbox-office`，依赖见 `workers/sandbox-worker/office-requirements.txt`。默认的 `REACHAI_OFFICE_STORAGE=local` 仅适用于单实例 Runtime。目录内含原文件数据，应限制访问并按业务要求配置卷加密。不要让多个进程共享该目录。
 
 多实例使用 `REACHAI_OFFICE_STORAGE=s3`，此时不使用本地目录。为各副本配置同一专用桶和 `REACHAI_OFFICE_S3_ENDPOINT`、`REACHAI_OFFICE_S3_BUCKET`、`REACHAI_OFFICE_S3_REGION`。仅向 Runtime 注入 `REACHAI_OFFICE_S3_ACCESS_KEY` 和 `REACHAI_OFFICE_S3_SECRET_KEY`，Compose 可从启动进程的环境传入，避免写进共享环境文件。服务端必须支持单次 PUT 的 `If-None-Match: *` 与 `If-Match` 条件写入。对 `reachai-office/v1/` 配置加密和一天过期规则，启用版本控制的桶还需清理非当前版本。应用按文件过期时间过滤，桶的物理删除按对象最近写入时间和存储端调度执行。切换后端不会搬迁旧文件。
 
-可用 `node scripts/check-office-image.mjs` 构建并验证临时镜像。验证已发布助手时，仅使用独立测试环境，提供以 `/api/embed` 结尾的 `REACHAI_OFFICE_ACCEPT_URL`、助手 ID `REACHAI_OFFICE_ACCEPT_AGENT`、短期 Embed Token `REACHAI_OFFICE_ACCEPT_TOKEN` 及其签发时的页面实例 ID `REACHAI_OFFICE_ACCEPT_PAGE_INSTANCE`。测试令牌的页面标识为 `office-acceptance`，路由为 `/office-acceptance`。本机 Python 需要安装 openpyxl。设置 `REACHAI_OFFICE_ACCEPT_CONFIRM=yes` 后运行 `node scripts/check-office-published-agent.mjs`。脚本会新建会话、上传合成数据、触发两轮模型调用，校验汇总金额、图表、Word 附录、旧版本和幻灯片。脚本删除下载到本机的临时文件，测试站保留会话与执行记录。
+可用 `node scripts/dev/check-office-image.mjs` 构建并验证临时镜像。验证已发布助手时，仅使用独立测试环境，提供以 `/api/embed` 结尾的 `REACHAI_OFFICE_ACCEPT_URL`、助手 ID `REACHAI_OFFICE_ACCEPT_AGENT`、短期 Embed Token `REACHAI_OFFICE_ACCEPT_TOKEN` 及其签发时的页面实例 ID `REACHAI_OFFICE_ACCEPT_PAGE_INSTANCE`。测试令牌的页面标识为 `office-acceptance`，路由为 `/office-acceptance`。本机 Python 需要安装 openpyxl。设置 `REACHAI_OFFICE_ACCEPT_CONFIRM=yes` 后运行 `node scripts/dev/check-office-published-agent.mjs`。脚本会新建会话、上传合成数据、触发两轮模型调用，校验汇总金额、图表、Word 附录、旧版本和幻灯片。脚本删除下载到本机的临时文件，测试站保留会话与执行记录。
 
 ## 故障与恢复
 

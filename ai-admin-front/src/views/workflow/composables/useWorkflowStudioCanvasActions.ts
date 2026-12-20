@@ -593,7 +593,7 @@ export function useWorkflowStudioCanvasActions({
     edges.value.push(edge)
   }
 
-  function insertNodeBetweenEdge(edgeId: string, newNode: CanvasNode) {
+  function insertNodeBetweenEdge(edgeId: string, newNode: CanvasNode, place?: (node: CanvasNode) => CanvasNode['position']) {
     if (studioReadOnly.value) return false
     const existing = edges.value.find((edge) => edge.id === edgeId)
     if (!existing) return false
@@ -606,6 +606,7 @@ export function useWorkflowStudioCanvasActions({
       }
     }
     const stamp = Date.now()
+    if (place) newNode.position = place(newNode)
     const firstCondition = existing.condition || 'always'
     const firstEdge = decorateWorkflowEdge({
       id: `e-${existing.source}-${newNode.id}-${stamp}`,

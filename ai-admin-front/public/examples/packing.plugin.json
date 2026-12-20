@@ -1,0 +1,25 @@
+{
+  "format": "reachai-plugin",
+  "apiVersion": 1,
+  "id": "example.packing",
+  "name": "装箱计算器",
+  "version": "1.0.0",
+  "description": "根据整箱数量、每箱件数和散件数量计算总件数。可直接试运行，也可导入工作流。",
+  "contributes": [
+    {
+      "id": "count",
+      "kind": "tool",
+      "title": "计算库存件数",
+      "content": {
+        "runtime": "javascript",
+        "example": {
+          "boxes": 4,
+          "units": 12,
+          "loose": 3
+        },
+        "output": "number",
+        "code": "function main(inputs) {\n  var boxes = inputs.boxes, units = inputs.units, loose = inputs.loose;\n  if ([boxes, units, loose].some(function (n) {\n    return typeof n !== 'number' || n < 0 || n % 1 !== 0;\n  }) || units === 0) throw Error('Invalid quantity');\n  return { result: boxes * units + loose };\n}"
+      }
+    }
+  ]
+}

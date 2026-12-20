@@ -34,11 +34,13 @@ class OrdersApplicationTest {
     }
 
     @Test
-    void loadsDistributedStarterOnJava8() {
-        assertEquals("1.8", System.getProperty("java.specification.version"));
+    void loadsDistributedStarterInTheSelectedHost() {
+        assertEquals(System.getProperty("consumer.java"), System.getProperty("java.specification.version"));
         try (ConfigurableApplicationContext context = SpringApplication.run(OrdersApplication.class,
                 "--server.address=127.0.0.1", "--server.port=0", "--reachai.registry.enabled=false")) {
             assertTrue(LoggerFactory.getILoggerFactory() instanceof LoggerContext);
+            assertEquals(System.getProperty("reachai.sdk.version"),
+                    ReachCapabilityInvoker.class.getPackage().getImplementationVersion());
             assertEquals("order-42", context.getBean(ReachCapabilityInvoker.class)
                     .invoke("orders.lookup", Collections.singletonMap("id", "42")));
 
@@ -47,7 +49,7 @@ class OrdersApplicationTest {
                     + "/reachai/embed/token";
             HttpClientErrorException error = assertThrows(HttpClientErrorException.class,
                     () -> new RestTemplate().postForObject(url, Collections.emptyMap(), String.class));
-            assertEquals(400, error.getRawStatusCode());
+            assertEquals(400, error.getStatusCode().value());
             assertTrue(error.getResponseBodyAsString().contains("agentId and pageInstanceId are required"));
         }
     }

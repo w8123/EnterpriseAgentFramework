@@ -216,7 +216,7 @@ function Backup-ReachAI {
     Copy-Item $EnvFile (Join-Path $work 'reachai.env')
     $secrets = Join-Path $Dir 'data\secrets.properties'
     if (Test-Path $secrets) { Copy-Item $secrets (Join-Path $work 'secrets.properties') }
-    foreach ($artifactDir in @('knowledge-artifacts', 'skill-artifacts')) {
+    foreach ($artifactDir in @('knowledge-artifacts', 'skill-artifacts', 'plugins')) {
         $srcDir = Join-Path $Dir "data\$artifactDir"
         if (Test-Path -LiteralPath $srcDir) {
             $dstParent = Join-Path $work 'data'
@@ -261,7 +261,7 @@ function Restore-ReachAI {
         if ($extractedSecrets) {
             Copy-Item -LiteralPath $extractedSecrets -Destination (Join-Path $dataDir 'secrets.properties') -Force
         }
-        foreach ($artifactDir in @('knowledge-artifacts', 'skill-artifacts')) {
+        foreach ($artifactDir in @('knowledge-artifacts', 'skill-artifacts', 'plugins')) {
             $srcDir = Join-Path $work "data\$artifactDir"
             if (Test-Path -LiteralPath $srcDir) {
                 $dstDir = Join-Path $dataDir $artifactDir

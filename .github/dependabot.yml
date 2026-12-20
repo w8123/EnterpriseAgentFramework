@@ -70,7 +70,7 @@ updates:
           - "patch"
 
   - package-ecosystem: "npm"
-    directory: "/reachai-node"
+    directory: "/sdks/node"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -87,7 +87,7 @@ updates:
           - "patch"
 
   - package-ecosystem: "npm"
-    directory: "/managed-executor-worker"
+    directory: "/workers/managed-executor-worker"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -106,7 +106,7 @@ updates:
           - "patch"
 
   - package-ecosystem: "gomod"
-    directory: "/reachai-go"
+    directory: "/sdks/go"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -120,7 +120,7 @@ updates:
           - "patch"
 
   - package-ecosystem: "pip"
-    directory: "/reachai-python"
+    directory: "/sdks/python"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -134,7 +134,7 @@ updates:
           - "patch"
 
   - package-ecosystem: "nuget"
-    directory: "/reachai-dotnet/ReachAI.AspNetCore"
+    directory: "/sdks/dotnet/ReachAI.AspNetCore"
     schedule:
       interval: "weekly"
       day: "monday"

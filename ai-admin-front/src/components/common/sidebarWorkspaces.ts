@@ -100,6 +100,7 @@ export const sidebarWorkspaces: SidebarWorkspace[] = [
       entry('/knowledge'),
       group('开放与互联'),
       entry('/api-market'),
+      entry('/plugins'),
       entry('/mcp-hub'),
       entry('/a2a-hub'),
       group('平台资源'),

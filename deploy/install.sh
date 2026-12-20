@@ -13,6 +13,7 @@
 #   --port <端口>         访问端口（默认 8080）
 #   --url <地址>          浏览器访问 ReachAI 的地址，配了域名就写域名（默认 http://<本机>:<端口>）
 #   --with-milvus         同时安装 Milvus（知识库向量检索，多占约 1.5G 内存）
+#   --dm                  使用外部达梦 DM8（独立的空模式）
 #   --external-db         使用自己的 MySQL（安装时会问地址和账号）
 #   --version <版本>      镜像版本（默认 dev）
 #   --registry <地址>     镜像仓库（默认 ghcr.io/w8123，国内慢时可换成加速地址）
@@ -77,6 +78,7 @@ parse_args() {
       --url) PUBLIC_URL="${2%/}"; shift ;;
       --with-milvus) WITH_MILVUS=1 ;;
       --external-db) EXTERNAL_DB=1 ;;
+      --dm) EXTERNAL_DB=dm ;;
       --version) VERSION="$2"; shift ;;
       --registry) REGISTRY="${2%/}"; shift ;;
       --build) BUILD=1 ;;
@@ -179,8 +181,10 @@ configure() {
   url="${PUBLIC_URL:-http://$(default_host):$PORT}"
   admin_password="$(random_secret | cut -c1-16)"
   set_env REACHAI_BOOTSTRAP_ADMIN_PASSWORD "$admin_password"
-  set_env AI_MYSQL_PASSWORD "$(random_secret)"
-  set_env REACHAI_MYSQL_ROOT_PASSWORD "$(random_secret)"
+  if [ "$EXTERNAL_DB" = 0 ]; then
+    set_env AI_MYSQL_PASSWORD "$(random_secret)"
+    set_env REACHAI_MYSQL_ROOT_PASSWORD "$(random_secret)"
+  fi
   set_env REACHAI_PUBLIC_URL "$url"
   set_env REACHAI_PORT "$PORT"
   set_env REACHAI_VERSION "$VERSION"
@@ -195,7 +199,25 @@ configure() {
   fi
 
   local profiles=mysql
-  if [ "$EXTERNAL_DB" = 1 ]; then
+  if [ "$EXTERNAL_DB" = dm ]; then
+    profiles=""
+    say "请使用达梦 DM8 的独立应用模式。已有库须先核对升级。"
+    set_env REACHAI_DB_TYPE dm
+    set_env REACHAI_DB_HOST "$(ask "  达梦地址" "${REACHAI_DB_HOST:-host.docker.internal}")"
+    set_env REACHAI_DB_PORT "$(ask "  端口" "${REACHAI_DB_PORT:-5236}")"
+    local dm_user dm_password
+    dm_user="$(ask "  应用用户名" "${REACHAI_DB_USER:-REACHAI}")"
+    set_env REACHAI_DB_USER "$dm_user"
+    set_env REACHAI_DB_SCHEMA "$(ask "  模式名" "${REACHAI_DB_SCHEMA:-$dm_user}")"
+    dm_password="${REACHAI_DB_PASSWORD:-}"
+    if [ -z "$dm_password" ] && [ "$ASSUME_YES" = 0 ]; then
+      read -r -s -p "  达梦应用用户密码 " dm_password </dev/tty
+      echo >&2
+    fi
+    [ -n "$dm_password" ] || fail "请指定 REACHAI_DB_PASSWORD"
+    [[ "$dm_password" != *"'"* && "$dm_password" != *$'\n'* ]] || fail "请使用手动配置安装"
+    set_env REACHAI_DB_PASSWORD "'$dm_password'"
+  elif [ "$EXTERNAL_DB" = 1 ]; then
     profiles=""
     say "使用你自己的 MySQL（库要提前建好，空库即可，表会自动建）："
     set_env AI_MYSQL_HOST "$(ask "  MySQL 地址（同一台机器上的 MySQL 填 host.docker.internal）" "host.docker.internal")"
@@ -330,7 +352,7 @@ summary() {
     say "对外使用前：给 ReachAI 配好域名和 HTTPS（Nginx / 宝塔反向代理到 127.0.0.1:$(get_env REACHAI_PORT)），"
     say "并把 reachai.env 里的 REACHAI_PUBLIC_URL 改成 https 地址后运行 $REACHAI_CMD restart。"
   fi
-  say "数据都在 $INSTALL_DIR（data/ 是密钥和文件，mysql/ 是数据库），请定期运行 backup。"
+  say "定期备份 $INSTALL_DIR 下的配置、密钥和本地数据。外部数据库需另行备份。"
 }
 
 # 卸载交给安装目录里的 reachai 命令，这里只负责找到安装目录

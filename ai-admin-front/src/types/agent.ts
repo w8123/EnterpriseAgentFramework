@@ -85,6 +85,7 @@ export interface AgentMemoryPolicy {
 
 /** Agent sandbox consumption & workspace authorization policy, published with the config version. */
 export interface AgentSandboxConfig {
+  visionEnabled?: boolean
   enabled: boolean
   environmentId: string
   python: boolean

@@ -185,6 +185,25 @@ function fallbackMeasurement(node: CanvasNode): WorkflowNodeMeasurement {
   }
 }
 
+/** Keep the suggested column and leave the user's existing canvas untouched. */
+export function availableWorkflowPosition(
+  node: CanvasNode,
+  occupied: CanvasNode[],
+  measure?: (id: string) => WorkflowNodeMeasurement | undefined,
+): CanvasNode['position'] {
+  const { x, y } = node.position
+  const size = fallbackMeasurement(node)
+  let top = y
+  for (const other of [...occupied].sort((a, b) => a.position.y - b.position.y)) {
+    if (other.position.y >= top + size.height + WORKFLOW_LAYOUT_ROW_GAP) break
+    if (other.position.x >= x + size.width + WORKFLOW_LAYOUT_COLUMN_GAP) continue
+    const bounds = measure?.(other.id) ?? fallbackMeasurement(other)
+    if (other.position.x + bounds.width + WORKFLOW_LAYOUT_COLUMN_GAP <= x) continue
+    top = Math.max(top, other.position.y + bounds.height + WORKFLOW_LAYOUT_ROW_GAP)
+  }
+  return { x, y: top }
+}
+
 function validMeasurement(
   node: CanvasNode,
   measurements: Record<string, WorkflowNodeMeasurement>,

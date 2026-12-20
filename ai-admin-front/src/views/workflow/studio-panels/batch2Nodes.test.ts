@@ -90,6 +90,21 @@ describe('batch 2 workflow nodes', () => {
     expect(JSON.stringify(codeData)).toBe(codeBefore)
   })
 
+  it('keeps the independent plugin process when a workflow is reopened and saved', () => {
+    const item = node('code')
+    const config = { language: 'javascript', code: 'function main(x){return {result:x.n}}',
+      executionMode: 'LIGHT', pluginProcess: true, timeoutMs: 500, inputs: { n: '{{ params.n }}' }, outputs: { result: 'number' } }
+    item.data = graphConfigToNodeData('code', '运费', config, base)
+    const wrapper = mount(CodeConfigPanel, { props: { data: item.data }, global: { plugins: [ElementPlus] } })
+    expect(wrapper.text()).toContain('最多 1 秒')
+    expect(wrapper.text()).not.toContain('默认限时 3 秒')
+    expect(wrapper.find('[data-testid="code-execution-mode"]').exists()).toBe(false)
+    const saved = canvasNodeToGraphNode(item, base)
+    expect(saved.config).toMatchObject({ ...config, codeConfig: config })
+    expect(canvasNodeToGraphNode(node('code'), base).config).not.toHaveProperty('pluginProcess')
+    wrapper.unmount()
+  })
+
   it('lists the new comparison operators', () => {
     const values = CONDITION_OPERATORS.map((item) => item.value)
     expect(values).toEqual(expect.arrayContaining(['starts_with', 'ends_with', 'in', 'not_in', 'regex', 'is_number', 'is_list']))

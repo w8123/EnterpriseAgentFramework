@@ -3,5 +3,5 @@
 **/dist
 .git
 deploy/k8s
-managed-executor-worker
+workers/managed-executor-worker
 **/*.log

@@ -13,6 +13,7 @@
 ##
 ## 可选组件（在 reachai.env 的 COMPOSE_PROFILES 里开启，逗号分隔）：
 ##   mysql    自带 MySQL（默认开启；用自己的 MySQL 时去掉，并填写 AI_MYSQL_HOST 等）
+##            外部达梦无需开启 profile，移除 mysql，按 reachai.env.example 设置 REACHAI_DB_*。
 ##   milvus   知识库向量检索（多占约 1.5G 内存）
 ##   redis    Runtime 会话状态存 Redis（多实例部署时才需要）
 ##   sandbox  独立零特权代码与 Agent Skill 脚本沙箱（无外网隔离网络，约占 40M 内存）
@@ -45,7 +46,7 @@ x-server-env: &server-env
   AI_MYSQL_PORT: ${AI_MYSQL_PORT:-3306}
   AI_MYSQL_DATABASE: ${AI_MYSQL_DATABASE:-reach_ai}
   AI_MYSQL_USER: ${AI_MYSQL_USER:-reach_ai}
-  AI_MYSQL_PASSWORD: ${AI_MYSQL_PASSWORD:?请在 reachai.env 填写 AI_MYSQL_PASSWORD}
+  AI_MYSQL_PASSWORD: ${AI_MYSQL_PASSWORD:-}
   MODEL_SERVICE_URL: http://reachai-model:18601
   KNOWLEDGE_SERVICE_URL: http://reachai-knowledge:18602
   CONTROL_SERVICE_URL: http://reachai-control:18603
@@ -67,10 +68,10 @@ services:
     image: mysql:8.0
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${REACHAI_MYSQL_ROOT_PASSWORD:?请在 reachai.env 填写 REACHAI_MYSQL_ROOT_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${REACHAI_MYSQL_ROOT_PASSWORD:-}
       MYSQL_DATABASE: ${AI_MYSQL_DATABASE:-reach_ai}
       MYSQL_USER: ${AI_MYSQL_USER:-reach_ai}
-      MYSQL_PASSWORD: ${AI_MYSQL_PASSWORD:?请在 reachai.env 填写 AI_MYSQL_PASSWORD}
+      MYSQL_PASSWORD: ${AI_MYSQL_PASSWORD:-}
       TZ: ${TZ:-Asia/Shanghai}
     command: >-
       --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
@@ -243,6 +244,8 @@ services:
     environment:
       <<: *server-env
       JAVA_OPTS: ${REACHAI_JAVA_OPTS_CONTROL:--Xms128m -Xmx640m -XX:+UseSerialGC}
+      REACHAI_PLUGIN_MARKET_URL: ${REACHAI_PLUGIN_MARKET_URL:-}
+      REACHAI_PLUGIN_MARKET_PUBLIC_KEY: ${REACHAI_PLUGIN_MARKET_PUBLIC_KEY:-}
       REACHAI_DOCUMENT_ENABLED: ${REACHAI_DOCUMENT_ENABLED:-false}
       REACHAI_DOCUMENT_SERVICE_URL: ${REACHAI_DOCUMENT_SERVICE_URL:-http://reachai-document:18609}
     healthcheck:

@@ -427,6 +427,18 @@ export const routes: RouteRecordRaw[] = [
         },
       },
       {
+        path: 'model/operations',
+        name: 'ModelOperations',
+        component: () => import('@/views/model/ModelOperations.vue'),
+        meta: { breadcrumb: [{title:'平台资源'},{title:'用量与限额'}], layoutMode: 'standard', title: '用量与限额', activeMenu: '/model/instances', requiredPermissions: ['model:manage'] },
+      },
+      {
+        path: 'model/accounts',
+        name: 'ModelAccounts',
+        component: () => import('@/views/model/ModelAccounts.vue'),
+        meta: { breadcrumb: [{title:'平台资源'},{title:'厂商账号'}], layoutMode: 'standard', title: '厂商账号', activeMenu: '/model/accounts', requiredPermissions: ['model:manage'] },
+      },
+      {
         path: 'model/playground',
         name: 'ModelPlayground',
         component: () => import('@/views/model/ModelPlayground.vue'),
@@ -446,6 +458,27 @@ export const routes: RouteRecordRaw[] = [
       },
 
       // ── 外部 API 市场 ──
+      {
+        path: 'plugins',
+        name: 'PluginCenter',
+        component: () => import('@/views/plugins/PluginCenter.vue'),
+        meta: { breadcrumb: [{ title: '集成与开放' }, { title: '插件中心' }],
+          title: '插件中心', layoutMode: 'standard', requiredPermissions: [PLATFORM_PERMISSION_READ] },
+      },
+      {
+        path: 'plugins/studio',
+        name: 'PluginStudio',
+        component: () => import('@/views/plugins/PluginStudio.vue'),
+        meta: { breadcrumb: [{ title: '集成与开放' }, { title: '插件中心', to: { path: '/plugins' } }, { title: '开发插件' }],
+          title: '插件开发工作台', layoutMode: 'standard', requiredPermissions: [PLATFORM_PERMISSION_READ] },
+      },
+      {
+        path: 'plugins/:pluginId/pages/:pageId',
+        name: 'PluginPage',
+        component: () => import('@/views/plugins/PluginPage.vue'),
+        meta: { breadcrumb: [{ title: '集成与开放' }, { title: '插件中心' }, { title: '插件页面' }],
+          title: '插件页面', layoutMode: 'standard', requiredPermissions: [PLATFORM_PERMISSION_ADMIN] },
+      },
       {
         path: 'api-market',
         name: 'ApiMarket',

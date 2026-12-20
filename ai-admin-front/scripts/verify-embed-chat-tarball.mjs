@@ -27,7 +27,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const repoRoot = resolve(root, '..')
 const controlArtifactDir = resolve(
   repoRoot,
-  'reachai-control-service',
+  'services/reachai-control-service',
   'src',
   'main',
   'resources',
@@ -39,7 +39,7 @@ const controlTarballPath = resolve(controlArtifactDir, 'reachai-embed-chat-1.0.0
 const controlManifestPath = resolve(controlArtifactDir, 'manifest-artifact.json')
 const controlInstallerPath = resolve(
   repoRoot,
-  'reachai-control-service',
+  'services/reachai-control-service',
   'src',
   'main',
   'resources',
@@ -455,7 +455,7 @@ bridge.destroy()
   const readme = await readFile(resolve(pkgRoot, 'README.md'), 'utf8')
   const quickReference = await readFile(resolve(
     repoRoot,
-    'reachai-control-service',
+    'services/reachai-control-service',
     'src',
     'main',
     'resources',

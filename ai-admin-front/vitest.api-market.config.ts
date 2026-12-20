@@ -11,7 +11,7 @@ export default defineConfig({
   },
   test: {
     environment: 'happy-dom',
-    include: ['src/views/api-market/**/*.test.ts'],
+    include: ['src/views/api-market/**/*.test.ts', 'src/views/plugins/**/*.test.ts'],
     css: false,
   },
 })

@@ -107,7 +107,20 @@ export interface SdkAccessCheckResponse {
   checks: SdkAccessCheckItem[]
 }
 
+export interface SdkRelease {
+  version: string
+  protocol: number
+  runtime: string
+  dependencies: string
+  notes: string
+  upgrade: string
+  requirements: Record<string, string>
+  sha256: Record<string, string>
+}
+
 export interface SdkArtifact {
+  /** Matching version first. Older Control servers omit release history. */
+  releases?: SdkRelease[]
   type: 'maven' | 'npm' | string
   language: 'java' | 'browser' | string
   coordinates: string

@@ -6,11 +6,19 @@
       action-presentation="inline"
       domain="platform"
       title="模型调试台"
-      description="选择模型，调试对话、工具调用并查看用量。"
+      description="验证对话、图片、文字识别、语音和检索效果。"
       compact
-    />
+    >
+      <template #actions>
+        <el-radio-group v-model="mode" :disabled="streaming || sending" aria-label="调试方式">
+          <el-radio-button value="chat">多轮对话</el-radio-button>
+          <el-radio-button value="probe">能力测试与对比</el-radio-button>
+        </el-radio-group>
+      </template>
+    </PageHeader>
+    <ModelLab v-if="mode === 'probe'" :initial="String(route.query.instance || '')" />
 
-    <div class="playground-body">
+    <div v-show="mode === 'chat'" class="playground-body">
       <LiquidGlassCard source="wallpaper" class="config-panel" aria-label="调试配置">
         <section class="config-section">
           <h2 class="config-section__title">模型配置</h2>
@@ -201,6 +209,10 @@ import { useModelStream } from './useModelStream'
 import PageHeader from '@/components/common/PageHeader.vue'
 import { LiquidGlassButton, LiquidGlassCard } from '@/components/common/liquid-glass'
 
+import { useRoute } from 'vue-router'
+import ModelLab from './components/ModelLab.vue'
+const route = useRoute()
+const mode = ref(route.query.mode === 'probe' ? 'probe' : 'chat')
 const llmInstances = ref<ModelInstance[]>([])
 const llmInstancesLoading = ref(false)
 const llmInstancesLoadError = ref(false)

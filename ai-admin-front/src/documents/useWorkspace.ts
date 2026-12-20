@@ -19,6 +19,7 @@ import {
   uid,
   validAnchor,
 } from './workspace'
+import { pdfAgentMessage, planPdf, type PendingPdf } from './pdf/model'
 import { registerDocumentActions } from './bridge'
 import { exportCurrent, exportDocument, importDocument } from './office/files'
 import { readSkill, type SkillContext } from './skill'
@@ -42,6 +43,7 @@ export interface EditorApi {
   replace?: (items: DocContent['suggestions'], expected: DocContent['blocks']) => void
 }
 interface Candidate {
+  revision?: number
   content: DocContent
   title: string
   label: string
@@ -97,7 +99,8 @@ export function useWorkspace(
     conflict = ref(false)
   const undoStack = shallowRef<DocContent[]>([]),
     redoStack = shallowRef<DocContent[]>([])
-  const canEdit = computed(() => mode.value !== 'read' && !busy.value && !candidate.value)
+  const pdfProof = shallowRef<PendingPdf>()
+  const canEdit = computed(() => !pdfProof.value && !options.readOnly && mode.value !== 'read' && !busy.value && !candidate.value)
   const agentId = ref(options.agentId || ''),
     agents = ref<AgentOption[]>([]),
     message = ref('')
@@ -210,7 +213,7 @@ export function useWorkspace(
       report(e)
     } finally {
       busy.value = false
-      if (openedId && doc.value?.id === openedId && doc.value.content.format !== 'word-v1') {
+      if (openedId && doc.value?.id === openedId && !doc.value.content.format) {
         openedId = undefined
         await nextTick()
         if (doc.value) event('opened', { id: doc.value.id, revision: doc.value.revision })
@@ -236,6 +239,9 @@ export function useWorkspace(
     documentEpoch++
     tick++
     doc.value = d
+    pdfProof.value = undefined
+    attachCopy.value = false
+    if (d.content.format === 'pdf-v1' && mode.value === 'auto') mode.value = 'suggest'
     editorEpoch.value++
     wordPending = false
     undoStack.value = []
@@ -268,7 +274,7 @@ export function useWorkspace(
   async function create(title: string, content = blank(title), externalRef?: string) {
     if (fixed || options.readOnly || !loseChanges()) return
     await lock(async () => {
-      open(await client.command({ action: 'CREATE', title, content: checkContent(content), externalRef }))
+      open(await client.command({ action: content.format === 'pdf-v1' ? 'PDF_CREATE' : 'CREATE', title, content: checkContent(content), externalRef }))
       await refresh()
     })
   }
@@ -289,7 +295,7 @@ export function useWorkspace(
       else if (options.file || options.externalRef) {
         const title = options.title || options.file?.name.replace(/\.[^.]+$/, '') || '未命名文档'
         const content = options.file ? await readFile(options.file) : blank(title)
-        open(await client.command({ action: 'CREATE', title, content, externalRef: options.externalRef }))
+        open(await client.command({ action: content.format === 'pdf-v1' ? 'PDF_CREATE' : 'CREATE', title, content, externalRef: options.externalRef }))
       }
       // Personal links preselect a draft. Only an embed binding locks the file menu.
       if (!fixed && initial?.documentId) open(await client.command({ action: 'GET', id: initial.documentId }))
@@ -299,7 +305,7 @@ export function useWorkspace(
       await list
     })
   }
-  function wordReady() {
+  function editorReady() {
     if (openedId && doc.value?.id === openedId) {
       openedId = undefined
       event('opened', { id: doc.value.id, revision: doc.value.revision })
@@ -440,19 +446,115 @@ export function useWorkspace(
   }
   async function version(revision: number) {
     await lock(async () => {
+      if (current().content.format === 'pdf-v1' && dirty.value) await save()
       const d = await client.command({ action: 'VERSION', id: current().id, revision })
       preview(d.content, d.title, '版本 V' + revision)
+      if (candidate.value) candidate.value.revision = d.revision
     })
   }
   async function latest() {
     await lock(async () => {
       const d = await client.command({ action: 'GET', id: current().id })
       preview(d.content, d.title, '服务器最新版本 V' + d.revision)
+      if (candidate.value) candidate.value.revision = d.revision
+    })
+  }
+  function pdfFailure(ex: unknown) {
+    const err = ex as { status?: number; response?: { status?: number } }
+    if (err.status === 409 || err.response?.status === 409) conflict.value = true
+    throw ex
+  }
+  async function previewPdf(anchor: Anchor, replacement: string, proposalId?: string) {
+    if (!canEdit.value || conflict.value || running.value) return
+    const { blockId, start, end, quote } = anchor
+    const selectedText = { blockId, start, end, quote }
+    await lock(async () => {
+      const epoch = documentEpoch
+      await save('PDF 修改前保存')
+      if (epoch !== documentEpoch) return
+      const d = current(), issued = tick
+      planPdf(d.content, selectedText, replacement, proposalId)
+      const edit = {
+        id: d.id, baseRevision: d.revision, anchor: selectedText, replacement,
+        page: d.content.blocks.findIndex(b => b.id === blockId) + 1,
+      }
+      editor.value?.locate(selectedText)
+      try {
+        const verified = await client.command({ action: 'PDF_PREVIEW', ...edit })
+        if (epoch === documentEpoch && tick === issued && current().revision === edit.baseRevision)
+          pdfProof.value = { edit, proposalId, preview: verified, tick: issued }
+      } catch (err) {
+        if (epoch === documentEpoch) pdfFailure(err)
+      }
+    })
+  }
+  function pdfSaved(fresh: WorkspaceDocument) {
+    const { content: _, ...summary } = fresh
+    doc.value = fresh
+    summaries.value = [summary, ...summaries.value.filter(d => d.id !== fresh.id)]
+    versions.value = []
+    undoStack.value = []
+    redoStack.value = []
+    tick++
+    selected.value = undefined
+    temporary.value = []
+    reviewId.value = ''
+    dirty.value = false
+    clearTimeout(timer)
+    event('changed', { id: fresh.id, revision: fresh.revision })
+    event('saved', { id: fresh.id, revision: fresh.revision })
+    toast('已核验并保存 PDF · V' + fresh.revision)
+  }
+  async function commitPdf() {
+    const proof = pdfProof.value
+    if (!proof || busy.value || conflict.value || candidate.value || running.value || mode.value === 'read' || options.readOnly) return
+    await lock(async () => {
+      const epoch = documentEpoch
+      const { edit, preview, proposalId } = proof
+      try {
+        const d = current()
+        if (proof.tick !== tick || d.id !== edit.id || d.revision !== edit.baseRevision)
+          throw Error('草稿已变化，请重新预览')
+        const reviews = planPdf(d.content, edit.anchor, edit.replacement, proposalId)
+        const fresh = await client.command({ action: 'PDF_APPLY', ...edit, proof: preview.proof, ...reviews })
+        if (epoch !== documentEpoch) return
+        pdfSaved(fresh)
+        if (proposalId) event('decision', { id: fresh.id, ids: [proposalId], accept: true })
+        await nextTick()
+        editor.value?.locate({ ...edit.anchor, end: edit.anchor.start + edit.replacement.length, quote: edit.replacement })
+      } catch (err) {
+        if (epoch === documentEpoch) pdfFailure(err)
+      } finally {
+        pdfProof.value = undefined
+      }
+    })
+  }
+  async function restorePdf(previous: Candidate) {
+    if (!previous.revision || running.value || dirty.value || busy.value || options.readOnly || mode.value === 'read') return
+    if (!window.confirm('将所选 PDF 历史版本恢复为一个新版本？现有版本会保留。')) return
+    const revision = previous.revision
+    await lock(async () => {
+      const d = current(), epoch = documentEpoch
+      try {
+        const fresh = await client.command({ action: 'PDF_RESTORE', id: d.id, baseRevision: d.revision, revision })
+        if (epoch !== documentEpoch) return
+        candidate.value = undefined
+        pdfSaved(fresh)
+        editorEpoch.value++
+      } catch (err) {
+        if (epoch === documentEpoch) pdfFailure(err)
+      }
     })
   }
   const adopt = () => {
     const p = candidate.value
     if (!p || mode.value === 'read' || p.edit !== tick || p.docId !== current().id || conflict.value) return
+    if (current().content.format === 'pdf-v1') {
+      if (p.content.format === 'pdf-v1' && p.revision) void restorePdf(p)
+      else report(Error('请将候选文件另存为独立草稿'))
+      return
+    }
+    if (p.content.format === 'pdf-v1') return report(Error('请将 PDF 另存为独立草稿'))
     if (wordPending) return report(Error('请先退出对比并保存 Word 更改'))
     if (!window.confirm('用候选内容替换当前草稿？业务系统里的原件不变。')) return
     candidate.value = undefined
@@ -471,7 +573,7 @@ export function useWorkspace(
     if (!content) return
     if (!keepMine && dirty.value) await saveBeforePreview()
     await lock(async () => {
-      open(await client.command({ action: 'CREATE', title, content }))
+      open(await client.command({ action: content.format === 'pdf-v1' ? 'PDF_CREATE' : 'CREATE', title, content }))
       await refresh()
     })
   }
@@ -493,6 +595,7 @@ export function useWorkspace(
     editable()
     editor.value?.flush?.()
     if (current().content.blocks !== content.blocks) throw Error('正文已编辑，请先核对原文')
+    if (accept && content.format === 'pdf-v1') throw Error('PDF 修改需要逐处核验')
     const result = decide(content, ids, accept)
     if (accept && content.format === 'word-v1') {
       if (!editor.value?.replace) throw Error('Word 编辑器尚未就绪')
@@ -502,6 +605,11 @@ export function useWorkspace(
     return result
   }
   function apply(ids: string[], accept: boolean) {
+    if (accept && doc.value?.content.format === 'pdf-v1') {
+      const item = current().content.suggestions.find(s => s.id === ids[0] && s.status === 'pending')
+      if (ids.length !== 1 || !item) return report(Error('PDF 修订需逐条预览和采纳'))
+      return void previewPdf(item, item.replacement, item.id)
+    }
     act(() => {
       changed(resolveEdits(current().content, ids, accept))
       event('decision', { id: current().id, ids, accept })
@@ -564,12 +672,13 @@ export function useWorkspace(
     editor.value?.flush?.()
     const d = current()
     if (d.content.format === 'word-v1' && !editor.value?.capture) throw Error('请等待 Word 编辑器就绪')
+    if (destination === 'agent' && d.content.format === 'pdf-v1' && !d.content.blocks.some(b => b.text.trim()))
+      throw Error('此 PDF 没有可读取的文字，扫描图像暂不支持 AI 审阅')
     return snapshot(d, mode.value, selected.value, editor.value?.getLayout() || layout.value, destination)
   }
 
-  function show(raw: unknown, author: string, external = false) {
-    const d = current(),
-      result = presentation(d, raw, author)
+  function show(result: ReturnType<typeof presentation>, external = false) {
+    const d = current()
     if (mode.value === 'read' && (result.suggestions.length || result.comments.length))
       throw Error('只读模式不可添加修订或批注')
     if ((result.suggestions.length || result.comments.length) && mode.value !== 'read') {
@@ -610,7 +719,7 @@ export function useWorkspace(
     if (external && (skill.value || files.value.length || attachCopy.value))
       throw Error('页面助手不能代为发送你选择的本地材料')
     if (!client.run || !agent.value) throw Error('请先选择可用的已发布智能体')
-    if (!q.trim() || running.value || busy.value || candidate.value || conflict.value)
+    if (!q.trim() || running.value || busy.value || pdfProof.value || candidate.value || conflict.value)
       throw Error('请先完成当前任务或返回编辑视图')
     const token = new AbortController(),
       id = agentId.value,
@@ -636,6 +745,8 @@ export function useWorkspace(
     clearTimeout(timer)
     try {
       if (inFlight) await inFlight
+      if (client.upload && attachCopy.value && current().content.format === 'pdf-v1')
+        throw Error('PDF 仅发送正文与选区，请取消附加副本')
       if (client.upload && attachCopy.value) await materialize()
       if (turn !== generation || token.signal.aborted) return
       const workspace = snapshotNow(),
@@ -653,7 +764,9 @@ export function useWorkspace(
           : [...files.value]
       event('started', { documentId: d.id, agentId: id, revision: d.revision })
       const res = await client.run(
-        { message: payload, workspace, agentId: id, sessionId: conversation.sessionId, files: attachments },
+        { message: d.content.format === 'pdf-v1'
+            ? pdfAgentMessage(payload, workspace.selection)
+            : payload, workspace, agentId: id, sessionId: conversation.sessionId, files: attachments },
         token.signal,
       )
       if (turn !== generation || token.signal.aborted) return
@@ -673,7 +786,7 @@ export function useWorkspace(
       reply.status = 'answered'
       if (invalid()) throw Error('执行期间文档或模式已改变，已保留回复，请重新发起修改')
       if (ui) {
-        const parsed = presentation(d, ui, agentName)
+        const parsed = presentation(d, ui, agentName, true)
         if (!parsed.content && parsed.artifactId && !client.artifact)
           throw Error('当前工作台没有可用的办公文件通道')
         const candidateFile =
@@ -692,7 +805,7 @@ export function useWorkspace(
             parsed,
           )
         } else {
-          const shown = show(ui, agentName, external)
+          const shown = show(parsed, external)
           reply.ui = shown.components
           reply.issues = [...shown.suggestions, ...shown.comments].map((issue) => issue.id)
         }
@@ -735,6 +848,8 @@ export function useWorkspace(
       const c = checkContent(await (action === 'classic' ? importDocument(file) : readFile(file)))
       if (id !== doc.value?.id || base !== tick) throw Error('文档已变更，请重新导入')
       const title = file.name.replace(/\.[^.]+$/, '')
+      if (action === 'compare' && (c.format === 'pdf-v1' || doc.value?.content.format === 'pdf-v1'))
+        throw Error('PDF 请通过版本历史进行对照')
       if (action === 'compare') preview(c, title, '导入对照文件')
       else await create(title, c)
     } catch (e) {
@@ -746,7 +861,7 @@ export function useWorkspace(
     const blob = await exportCurrent(d.content, review)
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
-    a.download = d.title + (review ? '（审阅版）' : '') + '.docx'
+    a.download = d.title + (d.content.format === 'pdf-v1' ? '.pdf' : (review ? '（审阅版）' : '') + '.docx')
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 5000)
   }
@@ -777,10 +892,10 @@ export function useWorkspace(
     save: () => save(),
     present: (value) => {
       editor.value?.flush?.()
-      if (busy.value || running.value || candidate.value || conflict.value) throw Error('请先完成当前操作')
+      if (busy.value || running.value || pdfProof.value || candidate.value || conflict.value) throw Error('请先完成当前操作')
       if ((value as { draftRevision?: number })?.draftRevision !== tick)
         throw Error('草稿已变化，请重新获取快照')
-      const p = show(value, '页面助手', true)
+      const p = show(presentation(current(), value, '页面助手'), true)
       const issues = [...p.suggestions, ...p.comments].map((issue) => issue.id)
       if (issues.length || p.components.length) {
         const chat = chatForTurn()
@@ -862,8 +977,11 @@ export function useWorkspace(
     unresolved,
     editor,
     editorEpoch,
-    wordReady,
+    editorReady,
     wordChange,
+    pdfProof,
+    previewPdf,
+    commitPdf,
     report,
     stop,
     act,

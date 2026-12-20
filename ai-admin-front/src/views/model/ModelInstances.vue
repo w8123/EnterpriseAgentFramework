@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  Microphone, Document, Headset, List,
   ChatDotRound,
   Connection,
   Cpu,
@@ -38,7 +39,7 @@ import ModelCatalogSettingsDialog from './components/ModelCatalogSettingsDialog.
 import ModelOnboardingDialog from './components/ModelOnboardingDialog.vue'
 import {
   buildStatusUpdateRequest,
-  filterModelInstances,
+  featureLabels, instanceFeatures, filterModelInstances,
   modelTestFailureHint,
   normalizeListPayload,
   providerDisplayName,
@@ -85,6 +86,13 @@ const {
 })
 
 
+const feature = ref('')
+const account = ref('')
+const compact = ref(false)
+const accounts = computed(() => [...new Set(instances.value.map(i => i.providerAccountName).filter(Boolean))] as string[])
+const matched = computed(() => instances.value.filter(i =>
+  (!feature.value || instanceFeatures(i).includes(feature.value)) &&
+  (!account.value || account.value === i.providerAccountName)))
 const providerOptions = computed(() => uniqueProviders(instances.value))
 
 const typeFilters = computed(() => {
@@ -93,10 +101,13 @@ const typeFilters = computed(() => {
     { value: 'LLM' as ModelType, label: '大语言模型', icon: ChatDotRound },
     { value: 'EMBEDDING' as ModelType, label: '向量模型', icon: Connection },
     { value: 'RERANKER' as ModelType, label: '重排模型', icon: Cpu },
+    { value: 'OCR' as ModelType, label: '文字识别', icon: Document },
+    { value: 'TTS' as ModelType, label: '语音合成', icon: Headset },
+    { value: 'ASR' as ModelType, label: '语音识别', icon: Microphone },
   ]
   return base.map((item) => ({
     ...item,
-    count: filterModelInstances(instances.value, {
+    count: filterModelInstances(matched.value, {
       modelType: item.value,
       runtimeStatus: filters.runtimeStatus,
       provider: filters.provider,
@@ -107,7 +118,7 @@ const typeFilters = computed(() => {
 })
 
 const filteredInstances = computed(() =>
-  filterModelInstances(instances.value, {
+  filterModelInstances(matched.value, {
     keyword: filters.keyword,
     provider: filters.provider,
     modelType: filters.modelType,
@@ -150,6 +161,8 @@ function applyFilters() {
 }
 
 function resetFilters() {
+  feature.value = ''
+  account.value = ''
   filterDraft.keyword = ''
   filterDraft.provider = ''
   filterDraft.runtimeStatus = 'current'
@@ -185,11 +198,15 @@ function consumeModelCreationRoute() {
   void router.replace({ query })
 }
 
+function debug(instance: ModelInstance) {
+  void router.push({ name: 'ModelPlayground', query: { instance: instance.id, mode: 'probe' } })
+}
 function openDetail(instance: ModelInstance) {
   router.push({ name: 'ModelInstanceDetail', params: { id: instance.id } })
 }
 
 async function handleTest(instance: ModelInstance) {
+  if (instance.modelType === 'ASR') return debug(instance)
   testingId.value = instance.id
   try {
     const { data } = await testModelInstance(instance.id)
@@ -252,12 +269,13 @@ onMounted(loadInstances)
         action-presentation="inline"
         domain="platform"
         title="模型中心"
-        description="接入和验证模型，配置对话、向量检索与重排服务。"
+        description="管理对话、检索、文字识别和语音服务，验证每个实例的可用能力。"
         :collapsed="isModelHeaderCollapsed"
       >
         <template #actions>
           <LiquidGlassButton source="wallpaper" :icon="Refresh" :loading="loading" @click="loadInstances">刷新</LiquidGlassButton>
           <LiquidGlassButton v-if="canManageModels" source="wallpaper" :icon="Setting" @click="catalogSettingsVisible = true">目录设置</LiquidGlassButton>
+          <LiquidGlassButton v-if="canManageModels" source="wallpaper" @click="router.push('/model/operations')">用量与限额</LiquidGlassButton>
           <AiHandoffButton v-if="canManageModels" scenario="model-manage" />
           <LiquidGlassButton v-if="canManageModels" source="wallpaper" type="primary" :icon="Plus" @click="openOnboarding()">接入模型</LiquidGlassButton>
         </template>
@@ -290,6 +308,12 @@ onMounted(loadInstances)
                 :value="provider"
               />
             </LiquidGlassSelect>
+            <LiquidGlassSelect v-model="feature" class="model-filter" clearable placeholder="模型能力" aria-label="模型能力">
+              <el-option v-for="(name,key) in featureLabels" :key="key" :value="key" :label="name" />
+            </LiquidGlassSelect>
+            <LiquidGlassSelect v-if="accounts.length" v-model="account" class="model-filter" clearable placeholder="厂商账号" aria-label="厂商账号">
+              <el-option v-for="name in accounts" :key="name" :value="name" :label="name" />
+            </LiquidGlassSelect>
             <LiquidGlassSelect v-model="filterDraft.runtimeStatus" class="model-filter" placeholder="运行状态" dropdown-title="运行状态" aria-label="运行状态">
               <el-option label="当前模型" value="current" />
               <el-option label="启用" value="ACTIVE" />
@@ -304,6 +328,7 @@ onMounted(loadInstances)
             </LiquidGlassSelect>
           </LiquidGlassFilterBar>
 
+          <div class="view-switch">
           <LiquidGlassNav class="model-center__type-tabs" aria-label="模型类型">
             <button
               v-for="item in typeFilters"
@@ -317,14 +342,19 @@ onMounted(loadInstances)
               <em>{{ item.count }}</em>
             </button>
           </LiquidGlassNav>
+          <LiquidGlassButton class="view-toggle" :icon="compact ? Grid : List" @click="compact = !compact">{{ compact ? '卡片' : '列表' }}</LiquidGlassButton>
+          </div>
         </div>
       </template>
 
-      <div v-if="!showEmptySystem && !showEmptyFilter" class="model-center__grid">
+      <div v-if="!showEmptySystem && !showEmptyFilter" class="model-center__grid" :class="{ compact }">
         <ModelInstanceCard
           v-for="item in filteredInstances"
           :key="item.id"
           :instance="item"
+          :compact="compact"
+          :editable="canManageModels"
+          @debug="debug"
           :testing="testingId === item.id"
           :toggling="togglingId === item.id"
           @manage="openDetail"
@@ -371,6 +401,32 @@ onMounted(loadInstances)
 
 .model-center__type-tabs {
   justify-self: start;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.model-center__type-tabs :deep(.liquid-glass-nav__items) {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scroll-snap-type: x proximity;
+}
+.model-center__type-tabs :deep(.liquid-glass-nav__items button) {
+  flex: 0 0 auto;
+  scroll-snap-align: start;
+}
+.view-switch .view-toggle { flex: none; }
+.view-switch {
+  display:flex;
+  justify-content:space-between;
+  gap: 12px;
+  align-items:center;
+  min-width:0;
+}
+.model-center__grid.compact {
+  grid-template-columns: minmax(0,1fr);
+  gap: 6px;
 }
 
 .model-center__type-tabs em {
@@ -392,6 +448,9 @@ onMounted(loadInstances)
 }
 
 @media (max-width: 860px) {
+  .view-switch .view-toggle { display: none; }
+  .model-center__type-tabs { width: 100%; }
+  .model-center__type-tabs :deep(.liquid-glass-nav__items) { scrollbar-width: none; }
   .model-center__grid {
     grid-template-columns: 1fr;
   }

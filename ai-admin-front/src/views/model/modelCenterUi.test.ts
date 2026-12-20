@@ -73,8 +73,9 @@ function sampleInstance(partial?: Partial<ModelInstance>): ModelInstance {
 }
 
 describe('modelCenterUi V2 contract helpers', () => {
-  it('only supports three model types', () => {
-    expect(MODEL_TYPES).toEqual(['LLM', 'EMBEDDING', 'RERANKER'])
+  it('keeps vision as a capability and exposes six operations', () => {
+    expect(MODEL_TYPES).toEqual(['LLM', 'EMBEDDING', 'RERANKER', 'OCR', 'TTS', 'ASR'])
+    expect(isSupportedModelType('VISION')).toBe(false)
     expect(isSupportedModelType('LLM')).toBe(true)
     expect(isSupportedModelType('STT')).toBe(false)
     expect(isSupportedModelType('IMAGE')).toBe(false)

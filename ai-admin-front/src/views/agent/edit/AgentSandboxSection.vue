@@ -91,6 +91,13 @@
 
           <label class="sandbox-toggle-item" :class="{ 'is-disabled': !canEditFileFlags }">
             <div class="sandbox-toggle-item__copy">
+              <strong>图片理解</strong>
+              <p>把本轮勾选的 PNG 原图发送给主模型。请先在模型中心验证视觉能力。</p>
+            </div>
+            <el-switch v-model="sandboxConfig.visionEnabled" :disabled="!canEditFileFlags || !sandboxConfig.readFiles" aria-label="图片理解" />
+          </label>
+          <label class="sandbox-toggle-item" :class="{ 'is-disabled': !canEditFileFlags }">
+            <div class="sandbox-toggle-item__copy">
               <strong>产出交付文件</strong>
               <p>允许沙箱回传生成的报表、Office 文档或图表供对话下载。</p>
             </div>

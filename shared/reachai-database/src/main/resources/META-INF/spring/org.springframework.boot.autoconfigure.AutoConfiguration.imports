@@ -1,0 +1,2 @@
+com.enterprise.ai.database.DatabaseAutoConfiguration
+com.enterprise.ai.database.DmTransactionConfiguration

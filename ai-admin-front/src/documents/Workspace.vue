@@ -28,8 +28,11 @@ import DocumentEditor from './editor/DocumentEditor.vue'
 import ControlledPanel from '../interaction/ControlledPanel.vue'
 import { useWorkspace, type NativeReview, type PanelTab, type EditorApi } from './useWorkspace'
 import { validAnchor } from './workspace'
+import { pageDifference } from './pdf/model'
 import type { DocumentOptions, WorkspaceClient } from './client'
 import type { Anchor, DocumentMode, ReviewIssue } from './types'
+const PdfEditor = defineAsyncComponent(() => import('./pdf/PdfEditor.vue'))
+const PdfConfirm = defineAsyncComponent(() => import('./pdf/PdfConfirm.vue'))
 const WordEditor = defineAsyncComponent(() => import('./word/WordEditor.vue'))
 const props = defineProps<{
   client: WorkspaceClient
@@ -79,7 +82,10 @@ const {
   unresolved,
   editor,
   editorEpoch,
-  wordReady,
+  pdfProof,
+  previewPdf,
+  commitPdf,
+  editorReady,
   wordChange,
   report,
   stop,
@@ -106,7 +112,7 @@ const {
   writeback,
   handle,
 } = state
-defineExpose({ handle, dirty })
+defineExpose({ handle, dirty, documentId: computed(() => doc.value?.id) })
 const right = shallowRef<EditorApi>()
 const fixed = !!(props.options.documentId || props.options.file || props.options.externalRef)
 const wordToolbar = ref<HTMLElement>()
@@ -117,12 +123,15 @@ const menu = ref(''),
   stream = ref<HTMLElement>()
 const fileMode = ref<'import' | 'classic' | 'compare' | 'skill' | 'reference'>('import')
 const formats = '.docx,.txt,.md'
+const isPdf = computed(() => doc.value?.content.format === 'pdf-v1')
+const exportingPdf = computed(() => (candidate.value || doc.value)?.content.format === 'pdf-v1')
 function pick(action: typeof fileMode.value) {
   menu.value = ''
   fileMode.value = action
   const el = input.value!
   el.accept =
-    action === 'skill' ? '.zip,.md' : action === 'reference' ? '.docx,.pdf,.xlsx,.pptx,.txt,.md' : formats
+    action === 'skill' ? '.zip,.md' : action === 'reference' ? '.docx,.pdf,.xlsx,.pptx,.txt,.md'
+      : action === 'classic' ? '.docx' : action === 'import' ? '.pdf,' + formats : formats
   el.value = ''
   el.click()
 }
@@ -198,6 +207,7 @@ function reveal(item: ReviewIssue, move = true) {
   if (!linked(item)) return report(Error('原文已变化，请核对后再操作'))
   showRevisions.value = true
   focusIssue(item.id)
+  if (isPdf.value && !inReview.value) openTab('status' in item ? 'reviews' : 'comments')
   if (move) act(() => locate(item))
   void nextTick(() => {
     const entries = reviewList.value?.querySelectorAll<HTMLElement>('[data-review-id]') || []
@@ -278,17 +288,32 @@ function align(i: number) {
   const item = diff.value[i]
   if (!item) return
   mapIndex.value = i
+  if (isPdf.value && candidate.value?.content.format === 'pdf-v1' && item.before && item.after) {
+    editor.value?.locate(pageDifference(item.before, item.after))
+    right.value?.locate(pageDifference(item.after, item.before))
+    return
+  }
   if (item.before) locate(item.before.id)
   if (item.after) right.value?.locate(item.after.id)
 }
+watch([right, candidate], ([other, peer]) => {
+  if (other && peer?.content.format === 'pdf-v1' && isPdf.value) void nextTick(() => align(0))
+}, { flush: 'post' })
+const excerpt = computed(() => {
+  const row = diff.value[mapIndex.value]
+  if (isPdf.value && row?.before && row?.after && candidate.value?.content.format === 'pdf-v1')
+    return [pageDifference(row.before, row.after).quote, pageDifference(row.after, row.before).quote]
+  return [row?.before?.text, row?.after?.text]
+})
 function position(id: string) {
   const page = layout.value?.blocks.find((b) => b.blockId === id)?.page
   const i = doc.value?.content.blocks.findIndex((b) => b.id === id) ?? -1
+  if (isPdf.value && i >= 0) return '第 ' + (i + 1) + ' 页'
   return i < 0 ? '原位置已变化' : (page ? '第 ' + page + ' 页 · ' : '') + '第 ' + (i + 1) + ' 段'
 }
 const modes = { suggest: '建议模式', auto: '自动修改', read: '只读模式' } as const
 async function setMode(next: DocumentMode) {
-  if (props.options.readOnly || running.value || next === mode.value) return
+  if (props.options.readOnly || running.value || next === mode.value || (isPdf.value && next === 'auto')) return
   if (
     next === 'auto' &&
     !window.confirm('允许 AI 的有效文字修订直接进入草稿？仍可撤销，业务回写需要另行确认。')
@@ -312,6 +337,7 @@ async function setMode(next: DocumentMode) {
     @keydown.ctrl.s.prevent="save().catch(report)"
     @keydown.meta.s.prevent="save().catch(report)"
   >
+    <PdfConfirm v-if="pdfProof" :pending="pdfProof" :busy="busy" @cancel="pdfProof = undefined" @confirm="commitPdf" />
     <input
       hidden
       type="file"
@@ -337,7 +363,7 @@ async function setMode(next: DocumentMode) {
         ><p>打开一份文档，或从空白页开始。可以随时邀请智能体协助。</p>
         <div class="rd-row">
           <button class="rd-primary" @click="newDoc"><Plus /> 新建文档</button
-          ><button @click="pick('import')"><FolderOpened /> 导入 Word 或文本</button>
+          ><button @click="pick('import')"><FolderOpened /> 导入 PDF、Word 或文本</button>
         </div></template
       >
       <button v-else-if="!busy" @click="start"><RefreshLeft /> 重新加载</button>
@@ -348,23 +374,23 @@ async function setMode(next: DocumentMode) {
         <small
           v-if="diff[mapIndex]"
           class="rd-excerpt"
-          :title="(diff[mapIndex].before?.text || '') + ' → ' + (diff[mapIndex].after?.text || '')"
+          :title="(excerpt[0] || '') + ' → ' + (excerpt[1] || '')"
         >
-          <del>{{ diff[mapIndex].before?.text?.slice(0, 12) || '新增' }}</del> →
-          <ins>{{ diff[mapIndex].after?.text?.slice(0, 12) || '删除' }}</ins>
+          <del>{{ excerpt[0]?.slice(0, 12) || '新增' }}</del> →
+          <ins>{{ excerpt[1]?.slice(0, 12) || '删除' }}</ins>
         </small>
         <button :disabled="!mapIndex" @click="align(mapIndex - 1)">上一处</button>
         <button :disabled="!diff.length" @click="align(mapIndex)">
           {{ diff.length ? mapIndex + 1 : 0 }} / {{ diff.length }} 处
         </button>
         <button :disabled="mapIndex >= diff.length - 1" @click="align(mapIndex + 1)">下一处</button>
-        <small>段落对照</small>
+        <small>{{ isPdf ? '按页对照' : '段落对照' }}</small>
         <div class="rd-spacer" />
         <button v-if="!fixed && !options.readOnly" @click="asNew().catch(report)">另存为</button>
-        <button v-if="mode !== 'read'" class="rd-primary" :disabled="conflict" @click="adopt">
-          采用候选稿
+        <button v-if="mode !== 'read' && (!isPdf || !!candidate.revision)" class="rd-primary" :disabled="conflict || busy" @click="adopt">
+          {{ isPdf ? '恢复为新版本' : '采用候选稿' }}
         </button>
-        <button title="退出对比" @click="candidate = undefined"><Close /></button>
+        <button :disabled="busy" title="退出对比" @click="candidate = undefined"><Close /></button>
       </div>
       <div v-if="candidate && previewNotes.length" class="rd-annotations">
         <details>
@@ -454,7 +480,7 @@ async function setMode(next: DocumentMode) {
               </span>
               <small>{{ v.revision === doc.revision && !dirty ? '当前版本' : '对比' }}</small>
             </button>
-            <button :disabled="busy" @click="pick('compare')"><FolderOpened />与本地文件对比</button>
+            <button v-if="!isPdf" :disabled="busy" @click="pick('compare')"><FolderOpened />与本地文件对比</button>
           </div>
           <div v-else-if="menu === 'actions'" class="rd-popup rd-actions">
             <b class="rd-menu-title">{{ doc.title }}</b>
@@ -466,7 +492,8 @@ async function setMode(next: DocumentMode) {
                 v-for="(name, key) in modes"
                 :key="key"
                 :aria-pressed="key === mode"
-                :disabled="options.readOnly || busy || running || !!candidate"
+                :disabled="options.readOnly || busy || running || !!candidate || (isPdf && key === 'auto')"
+                :title="isPdf && key === 'auto' ? 'PDF 需要逐处预览确认' : undefined"
                 @click="setMode(key)"
               >
                 {{ name }}
@@ -477,10 +504,13 @@ async function setMode(next: DocumentMode) {
             </button>
             <small>版本对比</small>
             <button :disabled="busy || !!candidate" @click.stop="versionsMenu"><Clock />选择历史版本</button>
-            <button :disabled="busy || !!candidate" @click="pick('compare')"><FolderOpened />与本地文件对比</button>
+            <button v-if="!isPdf" :disabled="busy || !!candidate" @click="pick('compare')"><FolderOpened />与本地文件对比</button>
             <small>导出{{ candidate ? '候选稿' : '' }}</small>
-            <button @click="download().catch(report)"><Download />正文版 DOCX</button>
-            <button @click="download(true).catch(report)"><Download />审阅版 DOCX</button>
+            <button v-if="exportingPdf" @click="download().catch(report)"><Download />下载 PDF 正文</button>
+            <template v-else>
+              <button @click="download().catch(report)"><Download />正文版 DOCX</button>
+              <button @click="download(true).catch(report)"><Download />审阅版 DOCX</button>
+            </template>
           </div>
           <div v-if="reviewing && !candidate" class="rd-review-tools rd-row" role="toolbar" aria-label="审阅工具" @mousedown.prevent>
             <button :aria-pressed="showRevisions" @click="showRevisions = !showRevisions">
@@ -507,8 +537,31 @@ async function setMode(next: DocumentMode) {
               </button>
             </template>
           </div>
+          <PdfEditor
+            v-if="isPdf"
+            ref="editor"
+            :key="doc.id + '-' + editorEpoch"
+            :id="doc.id"
+            :revision="doc.revision"
+            :content="doc.content"
+            :client="client"
+            :read-only="!canEdit || conflict || running"
+            :working="busy"
+            :comparing="!!candidate"
+            :show-revisions="showRevisions"
+            :highlights="candidate?.annotations?.highlights ?? temporary"
+            :selected="selected"
+            @ready="editorReady"
+            @layout="layout = $event"
+            @selection="selected = $event"
+            @preview="previewPdf"
+            @comment="comment"
+            @issue="openResult([$event])"
+            @ask="ask"
+            @download="download().catch(report)"
+          />
           <WordEditor
-            v-if="doc.content.format === 'word-v1'"
+            v-else-if="doc.content.format === 'word-v1'"
             ref="editor"
             :key="editorEpoch"
             :toolbar-target="wordToolbar"
@@ -523,7 +576,7 @@ async function setMode(next: DocumentMode) {
             :show-revisions="showRevisions"
             :highlights="candidate?.annotations?.highlights ?? temporary"
             @edit="wordChange"
-            @ready="wordReady"
+            @ready="editorReady"
             @selection="selected = $event"
             @layout="layout = $event"
             @ask="ask"
@@ -550,7 +603,7 @@ async function setMode(next: DocumentMode) {
             @redo="history(true)"
           />
           <ReviewMargin
-            v-if="!candidate && layout && showRevisions && openIssues.length"
+            v-if="!isPdf && !candidate && layout && showRevisions && openIssues.length"
             :key="editorEpoch"
             :editor="editor"
             :items="openIssues"
@@ -572,8 +625,19 @@ async function setMode(next: DocumentMode) {
           </ReviewMargin>
         </main>
         <section class="rd-canvas" v-if="candidate">
+          <header v-if="candidate.content.format === 'pdf-v1'" class="rd-bar"><b>{{ candidate.label }}</b></header>
+          <PdfEditor
+            v-if="candidate.content.format === 'pdf-v1' && candidate.revision"
+            ref="right"
+            :id="doc.id"
+            :revision="candidate.revision"
+            :content="candidate.content"
+            :client="client"
+            read-only
+            comparing
+          />
           <WordEditor
-            v-if="candidate.content.format === 'word-v1'"
+            v-else-if="candidate.content.format === 'word-v1'"
             ref="right"
             :word-fonts="options.wordFonts"
             :content="candidate.content"
@@ -646,7 +710,7 @@ async function setMode(next: DocumentMode) {
                 </button>
                 <div class="rd-spacer" />
                 <template v-if="pending.length && canEdit && suggestionFilter === 'pending'">
-                  <button
+                  <button v-if="!isPdf"
                     @click="
                       decideReview(
                         pending.map((p) => p.id),
@@ -709,6 +773,7 @@ async function setMode(next: DocumentMode) {
                 <h3>{{ agent ? '一起处理这份文档' : '编辑与批注' }}</h3>
                 <p>
                   {{
+                    (isPdf && agent ? '选中文字后，AI 只读取所在页的文字。未选中时发送可读取的全文。图片不会随正文发送。修订需逐条预览确认。' : '') ||
                     agent?.description ||
                     (agent
                       ? '我可以读取当前正文、选区和排版。提出任务后，修改建议与批注会定位到原文。'
@@ -759,7 +824,7 @@ async function setMode(next: DocumentMode) {
             <div class="rd-chips">
               <button v-if="selected" @click="compose('请润色选区并说明修改原因')">选区润色</button>
               <button v-else @click="compose('概括文档要点并标出对应段落')">提取要点</button>
-              <button v-if="!selected && !replies.length && canEdit" @click="compose('请润色全文并逐处提出修改建议')">润色全文</button>
+              <button v-if="!isPdf && !selected && !replies.length && canEdit" @click="compose('请润色全文并逐处提出修改建议')">润色全文</button>
               <button v-if="!selected && !replies.length" @click="compose('请检查文档中的错误，逐项说明并标注原文')">检查错误</button>
               <button v-if="skill" :disabled="running" title="移除 Skill" @click="skill = undefined">
                 {{ skill.name }} <Close />
@@ -767,13 +832,13 @@ async function setMode(next: DocumentMode) {
             </div>
             <div v-if="menu === 'attach'" class="rd-popup rd-up">
               <button @click="pick('reference')">添加参考文件</button
-              ><button @click="attachCopy = !attachCopy">
+              ><button v-if="!isPdf" @click="attachCopy = !attachCopy">
                 {{ attachCopy ? '取消发送' : '同时发送' }} DOCX 副本
               </button>
             </div>
             <div class="rd-box">
               <button class="rd-chip" v-if="selected" @click="selected = undefined">
-                选区 · {{ selected.quote.slice(0, 26) }} ×
+                {{ isPdf ? '第 ' + selected.blockId.slice(4) + ' 页选区' : '选区' }} · {{ selected.quote.slice(0, 26) }} ×
               </button>
               <button class="rd-chip" v-if="attachCopy" @click="attachCopy = false">当前 DOCX ×</button>
               <button

@@ -73,11 +73,14 @@ ensure_config() {
     say "已为本机 MySQL 生成数据库密码（写在 reachai.env）"
     set -a; . "$CONFIG"; set +a
   fi
-  [ -n "${AI_MYSQL_PASSWORD:-}" ] || fail "请在 reachai.env 里填写 AI_MYSQL_PASSWORD（你自己的 MySQL 的密码）"
+  [ -n "${REACHAI_DB_PASSWORD:-}${AI_MYSQL_PASSWORD:-}" ] || fail "请在 reachai.env 中填写 REACHAI_DB_PASSWORD 或 MySQL 的 AI_MYSQL_PASSWORD"
   export REACHAI_HOME="${REACHAI_HOME:-$STATE}" REACHAI_CONFIG_FILE="$CONFIG"
 }
 
+uses_external_database() { [ -n "${REACHAI_DB_TYPE:-}${REACHAI_DB_URL:-}${REACHAI_DB_HOST:-}${REACHAI_DB_PORT:-}${REACHAI_DB_SCHEMA:-}${REACHAI_DB_USER:-}${REACHAI_DB_PASSWORD:-}" ]; }
+
 uses_bundled_mysql() {
+  if uses_external_database; then return 1; fi
   case "${AI_MYSQL_HOST:-localhost}" in localhost|127.0.0.1) return 0 ;; *) return 1 ;; esac
 }
 
@@ -86,6 +89,10 @@ port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 compose() { docker compose --env-file "$CONFIG" -f "$ROOT/deploy/docker-compose.infra.yml" "$@"; }
 
 ensure_mysql() {
+  if uses_external_database; then
+    say "使用外部数据库，启动时按连接核对产品和版本"
+    return
+  fi
   local port="${AI_MYSQL_PORT:-3306}"
   if ! uses_bundled_mysql; then
     say "使用你配置的 MySQL：${AI_MYSQL_HOST}:${port}"
@@ -106,7 +113,7 @@ ensure_mysql() {
   say "MySQL 已就绪"
 }
 
-jar_of() { echo "$ROOT/reachai-$1-service/target/reachai-$1-service-1.0.0-SNAPSHOT.jar"; }
+jar_of() { echo "$ROOT/services/reachai-$1-service/target/reachai-$1-service-1.0.0-SNAPSHOT.jar"; }
 
 ensure_build() {
   local missing=0
@@ -150,7 +157,7 @@ start_sandbox() {
   fi
   if port_open "$port"; then say "  sandbox 端口 ${port} 已有服务监听，直接复用"; return 0; fi
   mkdir -p "$STATE/sandbox-cache" "$STATE/sandbox-runs"
-  (cd "$ROOT/sandbox-worker" || exit 1
+  (cd "$ROOT/workers/sandbox-worker" || exit 1
    REACHAI_SANDBOX_HOST=127.0.0.1 \
    REACHAI_SANDBOX_PORT="$port" \
    REACHAI_SANDBOX_SECRET="${REACHAI_SANDBOX_SECRET:-${REACHAI_SKILL_SANDBOX_SECRET:-}}" \

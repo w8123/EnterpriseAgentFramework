@@ -96,14 +96,14 @@ Section A:
 客户端接入 SDK 目录、页面桥接前端 SDK 及接入示例独立适用第三部分的宽松 MIT 许可证，不受
 上述 A 节商业附加条款约束：
 
-- reachai-capability-sdk/
-- reachai-spring-boot2-starter/
-- reachai-workflow-jvm/
-- reachai-dotnet/
-- reachai-python/
-- reachai-node/
-- reachai-go/
-- reachai-php/
+- sdks/java/reachai-capability-sdk/
+- sdks/java/reachai-spring-boot2-starter/
+- sdks/java/reachai-workflow-jvm/
+- sdks/dotnet/
+- sdks/python/
+- sdks/node/
+- sdks/go/
+- sdks/php/
 - ai-admin-front/src/sdk/
 - examples/
 

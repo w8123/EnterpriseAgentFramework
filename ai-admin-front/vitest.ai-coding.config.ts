@@ -23,6 +23,7 @@ export default defineConfig({
       'src/views/registry/components/page-workbench/PageWorkbenchPageDetail.test.ts',
       'src/views/registry/components/page-workbench/PageActionEffectReviewDialog.test.ts',
       'src/views/registry/components/SdkBusinessHeartbeatSignal.test.ts',
+      'src/views/registry/components/SdkArtifactInstall.test.ts',
       'src/views/registry/components/ProjectCodeAgentNotice.test.ts',
       'src/views/registry/components/SdkAgentReadinessPanel.test.ts',
       'src/views/registry/components/OnboardingModuleClosedLoopPanel.test.ts',

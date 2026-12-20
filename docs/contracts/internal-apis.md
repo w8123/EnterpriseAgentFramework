@@ -9,7 +9,7 @@
 | `POST /internal/document/commands` | `reachai-document-service` | `reachai-control-service` | No。仅接收 Control 签名的身份、项目与文档命令。读写按所有者限制，版本冲突返回 409 |
 | `POST /internal/runtime/documents/execute` | `reachai-runtime-service` | `reachai-control-service` | No。Control 签名校验精确请求体与用户身份。仅处理有效文档工作区，使用[通用文档助手](../agent.md) |
 | `POST /internal/control/sdk-resource-grants/check` | `reachai-control-service` | `reachai-runtime-service` | No；仅接收 Runtime 对正文的精确签名，按项目 ID、编码、已发布资源别名和固定目标校验现行授权 |
-| `POST /internal/model/project-generation`, `POST /internal/model/project-chat`, `POST /internal/model/project-chat/stream`, `POST /internal/model/project-embedding`, `POST /internal/model/project-rerank` | `reachai-model-service` | `reachai-control-service` | No；Control 精确签名，Model 核对实例状态、归属和模型类型 |
+| `POST /internal/model/project-generation`, `POST /internal/model/project-chat`, `POST /internal/model/project-chat/stream`, `POST /internal/model/project-embedding`, `POST /internal/model/project-rerank`, `POST /internal/model/project-media` | `reachai-model-service` | `reachai-control-service` | No；Control 精确签名，Model 核对实例状态、归属和模型类型 |
 | `POST /internal/knowledge/project-ingress/projects/{project}/knowledge/search` | `reachai-knowledge-service` | `reachai-control-service` | No；Control 使用已验证项目身份签名，Knowledge 按授权的知识库数字 ID、项目或工作区可见范围释放证据（支持 `queries` 多查询 RRF 融合与 `contextWindowChunks` 相邻段落父上下文扩展） |
 | `POST /internal/knowledge/project-ingress/projects/{project}/knowledge/resolve` | `reachai-knowledge-service` | `reachai-control-service` | No；Knowledge 核对实际库的项目、工作区与可读范围后返回数字 ID 和编码，供代码 Workflow 固定引用 |
 | `POST /internal/runtime/workflow-releases/context`, `POST /internal/runtime/workflow-releases/publish` | `reachai-runtime-service` | `reachai-control-service` | No；签名的平台身份、匹配项目及完整发布快照摘要；Control 负责个人审批的一次消费 |
@@ -28,6 +28,7 @@
 | `POST /internal/control/page-bridge/execute` | `reachai-control-service` | `reachai-runtime-service` | No |
 | `POST /internal/control/page-bridge/resolve-context` | `reachai-control-service` | `reachai-runtime-service` | No |
 | `POST /internal/control/prompts/resolve` | `reachai-control-service` | `reachai-runtime-service` | No。Runtime 对请求正文签名。按可信项目 ID 批量解析固定版本或 production 静态片段，供 Agent 工作要求和 GraphSpec LLM 节点发布校验与执行使用 |
+| `POST /internal/control/agent-plugins/resolve` | `reachai-control-service` | `reachai-runtime-service` | No。仅接受 Runtime 签名的引用列表，核对已启用的插件标识、版本、SHA-256 和扩展项，仅返回匹配的 Agent 工具和消息事件声明。请求中不传会话、提问、回答或工具参数 |
 | `POST /internal/control/automation-run-as/resolve` | `reachai-control-service` | `reachai-runtime-service` | No；按版本的执行授权人核实项目员工身份。预览时核验当前用户，运行时重新核验。要求员工账号时禁止回退 |
 | `POST /internal/control/employee-business-tokens/resolve`, `POST /internal/control/employee-business-tokens/expired` | `reachai-control-service` | `reachai-runtime-service` | No；「用员工自己的令牌调用」：Runtime 每次为员工调用业务系统前（含令牌被拒后的重试）都问 Control 当前策略与令牌（员工登录时业务系统给的令牌经 AES-GCM 加密持久化至 `control_employee_business_token`，最长 7 天，退出登录或业务系统 401 拒绝时跨实例立即吊销）；答复不在 Runtime 缓存，不写日志；查询不可用时拒绝业务调用 |
 | `POST /internal/runtime/workflows/ai-coding/page-assistant/smoke-test` | `reachai-runtime-service` | `reachai-control-service` | No；Control 验证页面令牌及 Workflow 项目权限后签名用户与请求体；Runtime 复核项目和会话，真实页面动作逐项确认 |
@@ -124,7 +125,7 @@
 | `POST /internal/runtime/projects/{projectId}/agent-supervisor/workflow-tools/attach` | `reachai-runtime-service` | `reachai-control-service` | No；精确 body HMAC 与项目 Key 派生身份，路径项目和签名租户参与校验；发布审计身份由 Runtime 派生 |
 | `POST /internal/runtime/workflows/{id}/page-assistant/context`, `POST /internal/runtime/workflows/{id}/page-assistant/attach` | `reachai-runtime-service` | `reachai-control-service` | No；精确 body HMAC 与签名平台会话身份，签名租户须等于 Control 从 Workflow 推导的项目；同步须携带页面副驾驶修订或 `createTarget`（仅目标不存在时），发布者由签名用户派生 |
 | `POST /internal/runtime/mcp/tool-executions` | `reachai-runtime-service` | `reachai-control-service` | No |
-| `POST /internal/runtime/sandbox/admin` | `reachai-runtime-service` | `reachai-control-service` | No，仅 Control 签名的 PLATFORM_SESSION。OVERVIEW / CHECK / PROBE_IMAGE / POLICY / ENVIRONMENT / DELETE_ENVIRONMENT / EXECUTORS / EXECUTOR_CHANGE / EXECUTOR_OPTIONS 的操作人与签名用户一致，配置写入必须匹配当前修订。 |
+| `POST /internal/runtime/sandbox/admin` | `reachai-runtime-service` | `reachai-control-service` | No，仅 Control 签名的 PLATFORM_SESSION。OVERVIEW / CHECK / PROBE_IMAGE / POLICY / ENVIRONMENT / DELETE_ENVIRONMENT / EXECUTORS / EXECUTOR_CHANGE / EXECUTOR_OPTIONS / PLUGIN_TOOL_TEST / PLUGIN_DRAFT_TEST 的操作人与签名用户一致，配置写入必须匹配当前修订。两种插件调用只接收 Control 核对过的代码、输入和结果类型，在独立子进程中计算。已安装工具仅返回 `result`，草稿调试另返回 `runtime=PROCESS`、`elapsedMs` 和有长度限制的 `logs`。 |
 | `POST /internal/runtime/office-files` | `reachai-runtime-service` | `reachai-control-service` | No，签名 EMBED_SESSION 的用户、租户及已验证会话的项目、助手、会话 ID、上下文代次共同限定 LIST / UPLOAD / DOWNLOAD / DELETE 及分享、收件箱和报表操作。接收时复制到当前会话，收件箱与报表归属见[办公文件](../agent.md#办公文件)。该端点的请求体上限为 6 MiB |
 | `POST /internal/runtime/agents/execute` | `reachai-runtime-service` | `reachai-control-service` | No；嵌入身份的签名 body 必须携带 Control 从可信业务会话派生的 `identity.projectCode`，缺失或与目标 Agent 项目不一致时拒绝 |
 | `POST /internal/runtime/agents/execute/stream` | `reachai-runtime-service` | `reachai-control-service` | No；嵌入身份的签名 body 必须携带 Control 从可信业务会话派生的 `identity.projectCode`，缺失或与目标 Agent 项目不一致时拒绝 |
@@ -137,6 +138,9 @@
 | `POST /internal/runtime/session-retention/tenants/{tenantId}/sessions/{sessionId}/erase` | `reachai-runtime-service` | `reachai-control-service` | No |
 | `POST /internal/runtime/session-retention/tenants/{tenantId}/owner-erasure` | `reachai-runtime-service` | `reachai-control-service` | No |
 | `GET /internal/model/instances`, `GET /internal/model/instances/{id}` | `reachai-model-service` | `reachai-runtime-service`, `reachai-control-service` | No；Model 验证精确 body、原始路径和查询参数的服务 HMAC，持久化 nonce 防重放；Runtime 仅读列表，管理限 Control |
+| `POST /model/media` | `reachai-model-service` | `reachai-runtime-service` | No，Workflow 媒体节点。服务签名绑定项目、操作和实例 |
+| `POST /model/chat/probe` | `reachai-model-service` | `reachai-control-service` | No，Control 校验实例读取权限后发送测试样本 |
+| `GET /model/catalog/governance`, `PUT /model/catalog/governance` | `reachai-model-service` | `reachai-control-service` | No，全局模型治理和项目限额 |
 | `GET /internal/model/instance-prices` | `reachai-model-service` | `reachai-control-service` | No；服务 HMAC；只返回每百万 Token 输入/输出价格和币种，供 /usage 费用估算 |
 | `POST /model/chat`, `POST /model/chat/stream/events` | `reachai-model-service` | `reachai-runtime-service`, `reachai-control-service` | No；服务间 HMAC 签名的统一对话与流式事件推理入口 |
 | `POST /model/embedding`, `POST /model/rerank` | `reachai-model-service` | `reachai-knowledge-service`, `reachai-runtime-service` | No；服务间 HMAC 签名的统一向量化与重排入口 |

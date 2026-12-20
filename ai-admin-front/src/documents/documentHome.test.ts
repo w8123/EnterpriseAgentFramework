@@ -11,7 +11,16 @@ vi.mock('@/documents/Workspace.vue', () => ({
   __esModule: true,
   default: {
     props: ['initial'],
-    template: '<button class="editor" @click="$emit(\'back\')">{{ initial.documentId }} {{ initial.agentId }}</button>',
+    data(this: { initial: { documentId: string } }) {
+      return { documentId: this.initial.documentId, dirty: false }
+    },
+    template: `
+      <div>
+        <button class="editor" @click="$emit('back')">{{ documentId }} {{ initial.agentId }}</button>
+        <button class="import" @click="documentId = 'imported'">导入</button>
+        <button class="edit" @click="dirty = true">编辑</button>
+      </div>
+    `,
   },
 }))
 
@@ -34,9 +43,22 @@ async function visit(path = '/me/documents') {
 afterEach(() => {
   unmount?.()
   vi.resetAllMocks()
+  vi.unstubAllGlobals()
 })
 
 describe('个人文档首页', () => {
+  it('PDF 从首页以专用命令导入，成功后打开正确草稿', async () => {
+    post.mockResolvedValueOnce({ data: { documents: [] } }).mockResolvedValueOnce({ data: { id: 'pdf-one' } })
+    const { page, router } = await visit()
+    const picker = page.get('input[type="file"]')
+    expect(picker.attributes('accept')).toContain('.pdf')
+    Object.defineProperty(picker.element, 'files', { value: [new File(['%PDF-1.4\n'], '合同.pdf')] })
+    await picker.trigger('change')
+    await vi.waitFor(() => expect(router.currentRoute.value.query.documentId).toBe('pdf-one'), { timeout: 3000 })
+    expect(post.mock.calls[1][1]).toMatchObject({
+      action: 'PDF_CREATE', title: '合同', content: { format: 'pdf-v1', originalPdf: expect.stringMatching(/^JVBERi0/) },
+    })
+  })
   it('有历史文档时只读取列表，搜索并点选后才打开，返回后仍显示首页', async () => {
     post.mockResolvedValue({ data: { documents } })
     const { page, router } = await visit()
@@ -72,5 +94,25 @@ describe('个人文档首页', () => {
     const { page } = await visit('/me/documents?documentId=demo&agentId=a')
     await vi.waitFor(() => expect(page.get('.editor').text()).toBe('demo a'))
     expect(post).not.toHaveBeenCalled()
+  })
+
+  it('空白稿里导入文件同步地址且不重建编辑器，离开时仍保护未保存修改', async () => {
+    const { page, router } = await visit('/me/documents?documentId=blank&agentId=a&mobile=0')
+    await vi.waitFor(() => expect(page.get('.editor').text()).toBe('blank a'))
+    const editor = page.get('.editor').element
+    await page.get('.import').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ documentId: 'imported', agentId: 'a', mobile: '0' })
+    expect(page.get('.editor').element).toBe(editor)
+    const confirm = vi.fn().mockReturnValue(false)
+    vi.stubGlobal('confirm', confirm)
+    await page.get('.edit').trigger('click')
+    await router.push('/me/documents?documentId=blank&agentId=a')
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(router.currentRoute.value.query.documentId).toBe('imported')
+    confirm.mockReturnValue(true)
+    await router.push('/me/documents?documentId=blank&agentId=a')
+    expect(page.get('.editor').text()).toBe('blank a')
+    expect(page.get('.editor').element).not.toBe(editor)
   })
 })

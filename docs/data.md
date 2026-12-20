@@ -39,7 +39,7 @@ Knowledge 服务拥有知识库、文件、切片段落、解析工件与检索�
 - 集合、文件和 S3/MinIO 工件退场保留持久化回收意图：按准确物理身份与对象 key 清理未完成分片、版本正文和删除标记，不扫描全桶，仍被已发布内容引用时自动退避。
 - 未知远端写入持续复查，不因单次查询为空或固定等待时间认定迟到写入已结束。
 
-具体实现从 [KnowledgeBaseLifecycleService](../reachai-knowledge-service/src/main/java/com/enterprise/ai/service/impl/KnowledgeBaseLifecycleService.java) 和 [DocumentIndexExecutionStore](../reachai-knowledge-service/src/main/java/com/enterprise/ai/pipeline/document/job/DocumentIndexExecutionStore.java) 进入。
+具体实现从 [KnowledgeBaseLifecycleService](../services/reachai-knowledge-service/src/main/java/com/enterprise/ai/service/impl/KnowledgeBaseLifecycleService.java) 和 [DocumentIndexExecutionStore](../services/reachai-knowledge-service/src/main/java/com/enterprise/ai/pipeline/document/job/DocumentIndexExecutionStore.java) 进入。
 
 ## 个人记忆
 
@@ -51,12 +51,14 @@ Control 的个人记忆、双层分组（个人层 / 项目层）与 outbox 是�
 
 ## 业务索引
 
-业务系统通过六语言 SDK 签名推送结构化业务对象摘要（`indexUpsert` / `indexBatch` / `indexDelete`，统一走受项目凭证保护的 `/api/knowledge-ingress/projects/{projectCode}/biz-index/{indexCode}/**`）。业务索引支持绑定所属项目（`projectCode`），并在已有同步记录后锁定向量模型以保证集合维度一致。**索引文本仅用于发现候选对象，绝不作为数据授权依据**：Runtime 消费前必须携带当前已验证员工身份回调业务系统的 `businessIndexResolver` 实时回源读取真实记录，由宿主校验租户与行级权限并返回授权作用域；回源失败、版本失效或无权访问时绝不以历史索引文本兜底。公共契约维护在 [ai-runtime-contract](../ai-runtime-contract/) 与各语言 SDK 的业务索引模块中。
+业务系统通过六语言 SDK 签名推送结构化业务对象摘要（`indexUpsert` / `indexBatch` / `indexDelete`，统一走受项目凭证保护的 `/api/knowledge-ingress/projects/{projectCode}/biz-index/{indexCode}/**`）。业务索引支持绑定所属项目（`projectCode`），并在已有同步记录后锁定向量模型以保证集合维度一致。**索引文本仅用于发现候选对象，绝不作为数据授权依据**：Runtime 消费前必须携带当前已验证员工身份回调业务系统的 `businessIndexResolver` 实时回源读取真实记录，由宿主校验租户与行级权限并返回授权作用域；回源失败、版本失效或无权访问时绝不以历史索引文本兜底。公共契约维护在 [ai-runtime-contract](../shared/ai-runtime-contract) 与各语言 SDK 的业务索引模块中。
 
 ## 模型
 
 Model Gateway 以 `model_template`（发布目录与创建模板）、提供商账号（平台级受保护凭据，支持实时探测供应商模型列表与批量接入）和 `model_instance`（稳定运行实例 ID，区分全局与项目作用域）为核心。
 
 - 官方目录同步先生成快照与候选，校验通过后再更新模板目录；抓取异常保留可解释状态，不用残缺数据覆盖有效目录。
-- Chat、流式对话、Vision 多模态（`image_url`）、Embedding 与 Rerank 统一经过带请求体签名与防重放的 Model Gateway。Workflow 与 Agent 发布时固定模型实例引用，实例停用或缺失时明确报错；读取接口对密钥一律掩码，上游 HTTP 报错只返回安全诊断分类，不回显供应商原始错误正文。
-- **Token 用量与费用核算**：Runtime 记录每次模型调用的 Prompt / Completion Token 及执行路由类型（模型推理、直达固定流程、普通对话），结合模型单价配置在「AI 使用情况 · 费用」按项目、助手与路由统计成本与推理/流程耗时对比；主动感知等后台归纳调用不计入业务对话费用。接口与实现详见 [Model 服务](../reachai-model-service/README.md)。
+- Chat、流式对话、Vision 多模态（`image_url`）、Embedding、Rerank、OCR、TTS 和 ASR 统一经过带请求体签名与防重放的 Model Gateway。Workflow 与 Agent 发布时固定模型实例引用，实例停用或缺失时明确报错；读取接口对密钥一律掩码，上游 HTTP 报错只返回安全诊断分类，不回显供应商原始错误正文。
+- **Token 用量与费用核算**：Runtime 记录每次模型调用的 Prompt / Completion Token 及执行路由类型（模型推理、直达固定流程、普通对话），结合模型单价配置在「AI 使用情况 · 费用」按项目、助手与路由统计成本与推理/流程耗时对比；主动感知等后台归纳调用不计入业务对话费用。接口与实现详见 [Model 服务](../services/reachai-model-service/README.md)。
+- Model 服务在 `model_invocation` 逐次记录实例、请求分组、来源、计量单位与估算费用，不保存请求正文和媒体文件。`model_project_limit` 保存项目限额。使用方法见[模型中心](developer/model-setup.md#用量与限额)。
+- Control 使用 `reachai.media.directory` 保存 SDK 临时文件，默认目录为 `./data/project-media`，多副本需使用专用共享卷。15 分钟后拒绝读取，清理任务每五分钟回收过期文件。不要将该目录公开托管。

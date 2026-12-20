@@ -10,6 +10,10 @@ Agent 是稳定身份。模型、提示词、策略、记忆及可调用 Workflo
 
 发布前读取 `{configVersionId}/publication-context`，核对已保存草稿与 Workflow 版本，再用 `publish-if-unchanged` 提交原修订和完整的 `workflowVersions`。仅更新线上流程时提交线上配置 ID 和发生变化的 Workflow 目标版本 ID，原草稿保持独立。版本发生变化需重新审阅。发布人取自已验证身份。版本记录使用 `history?page=1&size=10`，每页最多 50 条。项目级外部客户端遵循 [Agent AI Coding](ai-coding.md#agent-api)。
 
+### 插件扩展
+
+在 **插件扩展** 中为当前 Agent 单独选择计算工具和消息事件，保存后先调试，再发布。计算工具沿用角色工具限制。消息规则只为本轮轨迹添加标签。调试摘要显示插件调用次数、命中的标签及不可用项数。工具与规则按插件版本和摘要固定，升级时要重新选择并发布。参见[出库复核示例和版本行为](developer/plugins.md#用出库复核助手验证四个扩展点)。
+
 ### 每一轮怎么选工具
 
 AgentScope Supervisor 理解请求，从绑定的 Workflow 和本轮可用工具中选择执行路径，在配置上限内重规划。新建 Agent 默认 `STANDARD`。研发模式仍执行身份、风险和来源校验。规划步数、调用次数和超时不能由客户端提高。Workflow、A2A、托管执行器和 Agent 移交共用计划调用上限，审批续跑保留已用次数。单轮主回答、执行、压缩和补答共用总超时，等待人工交互后重新开始一轮。Agent 调用 Workflow 时，原始文本使用 `userInput` 或 `message`，结构化参数使用 `params`。仅显式开启沙箱并完成审核的脚本可执行。
@@ -22,7 +26,7 @@ AgentScope Supervisor 理解请求，从绑定的 Workflow 和本轮可用工具
 | 需要交给专职助手 | `handoffAgents` 把同项目已发布的 `ACTIVE` Agent 暴露为 `handoff_to_<slug>`，发出 `agent.handoff`。传递已验证的执行身份、个人记忆上下文和取消信号，排除循环，最大深度为 3。跨项目协作走 A2A Hub |
 | 需要独立执行环境完成任务 | 检查[托管任务委派](#托管任务委派)的版本配置、平台开关和本轮请求 |
 
-[运行时注册工具](../reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/supervisor/AgentScopeSupervisorRuntimeAdapter.java)后，平台根据本轮实际注册结果[组装系统提示](../reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/supervisor/SupervisorPromptSupport.java)。Workflow、A2A、托管任务和 Agent 交接进入执行计划范围。按需查找的业务能力、页面工具、工作区和沙箱工具不填入 `workflowToolNames`。只读文档只注册读取、查找和受控面板工具。配置说明和历史结果不能增加权限。
+[运行时注册工具](../services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/supervisor/AgentScopeSupervisorRuntimeAdapter.java)后，平台根据本轮实际注册结果[组装系统提示](../services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/supervisor/SupervisorPromptSupport.java)。Workflow、A2A、托管任务和 Agent 交接进入执行计划范围。按需查找的业务能力、页面工具、工作区和沙箱工具不填入 `workflowToolNames`。只读文档只注册读取、查找和受控面板工具。配置说明和历史结果不能增加权限。
 
 只读调用可按策略并行。写操作串行，按目标契约和当前策略执行确认或审批。页面动作需要明确的页面意图。Agent 复用业务方法与 API 的契约，不能另行定义调用权限。
 
@@ -38,7 +42,7 @@ Java、Python、Node.js 的 `ReachAgent.define(...)` 和平台配置 JSON 通过
 
 在「能力管理」选择「项目全部」或「自定义」时使用 `toolCatalogMode=PROJECT_CAPABILITIES`。关闭时使用 `ALLOW_LIST`，不注册项目发现工具。两种模式都沿用现有 Skill 和绑定 Workflow 的加载机制。
 
-[运行时工具入口](../reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/supervisor/SupervisorProjectCapabilityToolbox.java)区分业务对话和评测。业务对话要求有效的嵌入会话及可信员工身份。控制台调试、自动化、A2A 不继承这组员工工具。评测走单独的只读入口。
+[运行时工具入口](../services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/supervisor/SupervisorProjectCapabilityToolbox.java)区分业务对话和评测。业务对话要求有效的嵌入会话及可信员工身份。控制台调试、自动化、A2A 不继承这组员工工具。评测走单独的只读入口。
 
 `configJson.businessDiscovery` 控制业务接口（`interfaces`）、页面导航（`pages`）、页面操作（`actions`）、混合检索（`hybrid`）和单次候选数（`limit`，1–8，默认 8）。编辑器新建时四项均开启。项目接入时新建的默认助手显式启用接口、页面导航和页面操作。已发布助手不自动改版。未配置的旧版本只启用接口入口，页面须显式开启。评测只可使用已启用的只读接口。
 
@@ -159,10 +163,10 @@ Skill 包可在 `SKILL.md` 同级提供 [reachai-sandbox.json 示例](../example
 
 ## 内置包与来源
 
-内置包随 Control 发布，使用 `BuiltinAgentSkillSource` 和版本摘要清单维护同版本同字节。修改说明、参考文档、脚本或内嵌资源必须升版本并更新 [builtin-agent-skill-releases.json](../reachai-control-service/src/test/resources/builtin-agent-skill-releases.json)，不能覆盖已有版本或绑定。
+内置包随 Control 发布，使用 `BuiltinAgentSkillSource` 和版本摘要清单维护同版本同字节。修改说明、参考文档、脚本或内嵌资源必须升版本并更新 [builtin-agent-skill-releases.json](../services/reachai-control-service/src/test/resources/builtin-agent-skill-releases.json)，不能覆盖已有版本或绑定。
 
 外部 Skill 市场引入固定来源与不可变版本，仍走相同的范围、校验和审核链。标准 Skill 与业务能力、MCP Tool 的职责不合并。
 
-运行记录沉淀由 [AgentSkillRunCaptureService](../reachai-control-service/src/main/java/com/enterprise/ai/control/agentskill/AgentSkillRunCaptureService.java)确定性生成草稿。只描述工具、字段与调用顺序，不带真实业务参数值。保存进入 REVIEW_PENDING，再经原审核发布流程。员工按项目权限下载已发布包，不自动发布或推送到其 AI 工具。
+运行记录沉淀由 [AgentSkillRunCaptureService](../services/reachai-control-service/src/main/java/com/enterprise/ai/control/agentskill/AgentSkillRunCaptureService.java)确定性生成草稿。只描述工具、字段与调用顺序，不带真实业务参数值。保存进入 REVIEW_PENDING，再经原审核发布流程。员工按项目权限下载已发布包，不自动发布或推送到其 AI 工具。
 
 控制台可在不改动版本字节的前提下在线更新 Skill 显示名称与简介（`PATCH /api/skills/{skillId}`）。对非内置 Skill，支持在线新建（`POST /api/skills/author`）以及在线修改或新增包内文本文件生成不可变新版本（`POST /api/skills/{skillId}/versions/{versionId}/edit`），旧版本与已有 Agent 绑定保持不变。含脚本版本须经审核。无脚本且操作人同时具备审核与发布权限时可直接发布。详情页通过内部接口展示已精确锁定该 Skill 的活跃 Agent 与版本，有权成员可在详情页直接下载指定版本 ZIP 包（`GET /api/skills/{skillId}/versions/{versionId}/package`）。

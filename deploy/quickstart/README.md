@@ -36,7 +36,7 @@ Agent 初始化使用[共同修订协议](../../docs/protocols.md)：先读取�
 在仓库根目录执行。若启动时加了 `-p`，给脚本同时传入对应的 `--compose-project`。使用自定义本机端口时传入 `--reachai` 和 `--yudao`。
 
 ```bash
-python scripts/verify-yudao-launch-acceptance.py --confirm-disposable-demo --out yudao-integration-report.json
+python scripts/dev/verify-yudao-launch-acceptance.py --confirm-disposable-demo --out yudao-integration-report.json
 ```
 
 脚本直接使用员工 MCP，无需配置聊天模型。它比较库存查询和独立芋道接口的结果，检查审批前后及权限拒绝后的客户表，再用同一审批单验证重复请求。成功会保留一条带唯一测试名称的演示客户记录。JSON 报告包含项目、四项结果和平台证据编号，通过 `--out` 保存。

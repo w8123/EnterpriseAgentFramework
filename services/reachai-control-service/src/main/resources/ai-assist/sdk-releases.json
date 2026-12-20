@@ -1,0 +1,244 @@
+{
+  "java": [
+    {
+      "version": "1.1.0",
+      "protocol": 1,
+      "runtime": "Java 8+ · Spring Boot 2.7 / 3.x",
+      "dependencies": "Boot 3 和可选的 Workflow JVM 需 Java 17+。业务项目提供 Spring MVC、日志实现和 YAML 解析器。",
+      "notes": "新增已授权模型查询、临时文件上传、OCR、语音合成与语音识别。保留已有直调接口。",
+      "upgrade": "使用新增接口前，先升级平台服务并授权模型别名。Java 核心包、Starter 与可选运行器同步升级。",
+      "requirements": {
+        "SDK / Starter": "Java 8+",
+        "jackson-databind": "2.21.10",
+        "slf4j-api": "1.7.36",
+        "Workflow JVM": "Java 17+"
+      },
+      "sha256": {
+        "reachai-capability-sdk-1.1.0.jar": "7c8add3668e1a887395c623aa496baf3912edcbf813e67f3643250a556bfd2fd",
+        "reachai-capability-sdk-1.1.0.pom": "a05943b39eee40533f9f57b21ccd5e6794d350272c186a192aff982483dbc422",
+        "reachai-spring-boot2-starter-1.1.0.jar": "7df11741e7c8b36fc7cd7590981248c503ab5373ba2eab2b6aa1ba327d22e0e0",
+        "reachai-spring-boot2-starter-1.1.0.pom": "b24b3d05d8866bed576e0341b28313156fd80bab8c123369ac655b54a598401d",
+        "reachai-workflow-jvm-1.1.0.jar": "47179fe88256fcd67b614dbcef10d9cddd6bce8bf44e987b8b8cb18d64133baa",
+        "reachai-workflow-jvm-1.1.0.pom": "a07409fbfc8484706a4ffdedf0bb90e199b52118fe20bd2ab1a343a6c929fbc4"
+      }
+    },
+    {
+      "version": "1.0.0",
+      "protocol": 1,
+      "runtime": "Java 8+ · Spring Boot 2.7 / 3.x",
+      "dependencies": "Boot 3 和可选的 Workflow JVM 需 Java 17+。业务项目提供 Spring MVC、日志实现和 YAML 解析器。",
+      "notes": "核心包、Starter 和可选运行器首次采用独立版本，Starter 心跳上报实际包版本。",
+      "upgrade": "从快照迁移时同步更新所有 ReachAI Maven 依赖，保留业务项目的框架版本。升级后验证注册、心跳和回调。",
+      "requirements": {
+        "SDK / Starter": "Java 8+",
+        "jackson-databind": "2.21.10",
+        "slf4j-api": "1.7.36",
+        "Workflow JVM": "Java 17+"
+      },
+      "sha256": {
+        "reachai-capability-sdk-1.0.0.jar": "e925db28fa916c00adc635da98a8c03ad6e627bae6bc1f7c012b24c933a8e7d9",
+        "reachai-capability-sdk-1.0.0.pom": "81918a878330d6e45c034901cd814a243189b4f0e99a2137c241b640a56a848b",
+        "reachai-spring-boot2-starter-1.0.0.jar": "8a5c50633c5f4cbc6f64be8e8ca79755b1e640a15adc5bbd4f450b3e64b6570a",
+        "reachai-spring-boot2-starter-1.0.0.pom": "3e1406b4e87abd5c5908b2f8ae05d5fb578d3f10c828df373940711a83434303",
+        "reachai-workflow-jvm-1.0.0.jar": "419baad516a6d57147cd470061f0d91243e1ac93f8076039dd85faa3d4fe1763",
+        "reachai-workflow-jvm-1.0.0.pom": "55952b16e36b3be9be5cb0afd126ff15644551966a79c607d5e05dc74cf5c3da"
+      }
+    },
+    {
+      "version": "1.0.0-SNAPSHOT",
+      "protocol": 1,
+      "runtime": "Java 8+ · Spring Boot 2.7 / 3.x",
+      "dependencies": "Boot 3 和可选的 Workflow JVM 需 Java 17+。业务项目提供 Spring MVC、日志实现和 YAML 解析器。",
+      "notes": "最后一次开发快照，仅用于核对旧项目的安装文件。",
+      "upgrade": "快照曾多次更新。回退前先核对原始摘要，避免混用不同构建。",
+      "requirements": {
+        "SDK / Starter": "Java 8+",
+        "jackson-databind": "2.21.10",
+        "slf4j-api": "1.7.36",
+        "Workflow JVM": "Java 17+"
+      },
+      "sha256": {
+        "reachai-capability-sdk-1.0.0-SNAPSHOT.jar": "53b0fdbea51f8c37045e24ef0344825f7e41259b3ad2bddf8a12377f4c0afabc",
+        "reachai-capability-sdk-1.0.0-SNAPSHOT.pom": "11d08ddad48de82b33e687c63176e8bedb9c1114ed17ec154ae81cd81146d387",
+        "reachai-spring-boot2-starter-1.0.0-SNAPSHOT.jar": "8da7c2e5046d3f41452cc5a628ef923c9d4a3d2734e08149fd85ba879ebe8e98",
+        "reachai-spring-boot2-starter-1.0.0-SNAPSHOT.pom": "7f22384ceb60ccf6e12ff709f979adf72ffe3b299bce4c04724a41f6b3dadc8a",
+        "reachai-workflow-jvm-1.0.0-SNAPSHOT.jar": "c27c234495c0085eb922c340318b4b79befef43e0e025e5e473c14f24b358385",
+        "reachai-workflow-jvm-1.0.0-SNAPSHOT.pom": "a38bdef0124d88bef1b7a1ccde54dfa79545b2c9cf21593c8c8f7d08fb6becab"
+      }
+    }
+  ],
+  "csharp": [
+    {
+      "version": "1.1.0",
+      "protocol": 1,
+      "runtime": ".NET 10 · ASP.NET Core 10",
+      "dependencies": "启动项目提供 ASP.NET Core 共享框架。",
+      "notes": "新增已授权模型查询、临时文件上传、OCR、语音合成与语音识别。保留已有直调接口。",
+      "upgrade": "使用新增接口前，先升级平台服务并授权模型别名。现有接入配置可继续使用。",
+      "requirements": {
+        "TargetFramework": "net10.0",
+        "Microsoft.AspNetCore.App": "shared"
+      },
+      "sha256": {
+        "ReachAI.AspNetCore.1.1.0.nupkg": "1382beb3a6eaabaef9da172b901d62751467dc3f3c15c12c72c167acc1be26e6"
+      }
+    },
+    {
+      "version": "1.0.0",
+      "protocol": 1,
+      "runtime": ".NET 10 · ASP.NET Core 10",
+      "dependencies": "启动项目提供 ASP.NET Core 共享框架。",
+      "notes": "收录现有 NuGet 包，保留业务能力注册和回调接口。",
+      "upgrade": "核对目标框架，将包放入项目的本地 NuGet 源。还原依赖后验证注册和回调。",
+      "requirements": {
+        "TargetFramework": "net10.0",
+        "Microsoft.AspNetCore.App": "shared"
+      },
+      "sha256": {
+        "ReachAI.AspNetCore.1.0.0.nupkg": "2ca6ddee63a6f2ed38ea10a8bf30bd3b9a55384fc8a33ba4dc5e77f3c9b6daa6"
+      }
+    }
+  ],
+  "python": [
+    {
+      "version": "1.1.0",
+      "protocol": 1,
+      "runtime": "Python 3.10–3.13 · FastAPI 0.115+（低于 1.0）",
+      "dependencies": "使用 Pydantic 2 和 httpx。在业务虚拟环境内检查依赖约束。",
+      "notes": "新增已授权模型查询、临时文件上传、OCR、语音合成与语音识别。保留已有直调接口。",
+      "upgrade": "使用新增接口前，先升级平台服务并授权模型别名。现有接入配置可继续使用。",
+      "requirements": {
+        "Python": "<3.14,>=3.10",
+        "fastapi": "<1,>=0.115",
+        "pydantic": "<3,>=2.8.2",
+        "httpx": "<1,>=0.27",
+        "cryptography": "<52,>=42"
+      },
+      "sha256": {
+        "reachai_fastapi-1.1.0-py3-none-any.whl": "e96822b9b93b3b7730ad946dafc6406f73f71180a7ead0a28ccd58963bde9684"
+      }
+    },
+    {
+      "version": "1.0.0",
+      "protocol": 1,
+      "runtime": "Python 3.10–3.13 · FastAPI 0.115+（低于 1.0）",
+      "dependencies": "使用 Pydantic 2 和 httpx。在业务虚拟环境内检查依赖约束。",
+      "notes": "收录现有 FastAPI wheel，保留路由和注册接口。",
+      "upgrade": "在独立环境试装并执行 pip check，核对路由后再更新项目锁文件。",
+      "requirements": {
+        "Python": "<3.14,>=3.10",
+        "fastapi": "<1,>=0.115",
+        "pydantic": "<3,>=2.8.2",
+        "httpx": "<1,>=0.27",
+        "cryptography": "<52,>=42"
+      },
+      "sha256": {
+        "reachai_fastapi-1.0.0-py3-none-any.whl": "4193b95c3f6b02055e1c353c394a5704876cdf04bf5fa77504c084fca83ade26"
+      }
+    }
+  ],
+  "node": [
+    {
+      "version": "1.1.0",
+      "protocol": 1,
+      "runtime": "Node.js 20+ · Express 4.18–5.x",
+      "dependencies": "由宿主提供 Express，TypeScript 项目使用匹配的 @types/express。",
+      "notes": "新增已授权模型查询、临时文件上传、OCR、语音合成与语音识别。保留已有直调接口。",
+      "upgrade": "使用新增接口前，先升级平台服务并授权模型别名。现有接入配置可继续使用。",
+      "requirements": {
+        "node": ">=20",
+        "express": ">=4.18 <6",
+        "@types/express": ">=4.17.21 <6",
+        "ajv": "^8.17.1",
+        "ajv-formats": "^3.0.1"
+      },
+      "sha256": {
+        "reachai-node-sdk-1.1.0.tgz": "d72e538cbc9a5a79249c63276ff13b25a3dd823ce10eb106eda829d75c2ccd99"
+      }
+    },
+    {
+      "version": "1.0.0",
+      "protocol": 1,
+      "runtime": "Node.js 20+ · Express 4.18–5.x",
+      "dependencies": "由宿主提供 Express，TypeScript 项目使用匹配的 @types/express。",
+      "notes": "收录现有 npm 包，支持 Express 4 和 5。",
+      "upgrade": "安装本地压缩包后核对锁文件，编译并验证回调路由。",
+      "requirements": {
+        "node": ">=20",
+        "express": ">=4.18 <6",
+        "@types/express": ">=4.17.21 <6",
+        "ajv": "^8.17.1",
+        "ajv-formats": "^3.0.1"
+      },
+      "sha256": {
+        "reachai-node-sdk-1.0.0.tgz": "9207085ca939f306a9ec9d22ff34005a09a5399924769260a529486c7314f006"
+      }
+    }
+  ],
+  "go": [
+    {
+      "version": "1.1.0",
+      "protocol": 1,
+      "runtime": "Go 1.22+ · net/http",
+      "dependencies": "使用 Go 标准库，业务项目通过本地 replace 引用解压目录。",
+      "notes": "新增已授权模型查询、临时文件上传、OCR、语音合成与语音识别。保留已有直调接口。",
+      "upgrade": "使用新增接口前，先升级平台服务并授权模型别名。现有接入配置可继续使用。",
+      "requirements": {
+        "Go": ">=1.22"
+      },
+      "sha256": {
+        "reachai-go-sdk-1.1.0.zip": "44201077348dbc287be0995d623bdabfaad055d1f42838a358b7193feaa089f8"
+      }
+    },
+    {
+      "version": "1.0.0",
+      "protocol": 1,
+      "runtime": "Go 1.22+ · net/http",
+      "dependencies": "使用 Go 标准库，业务项目通过本地 replace 引用解压目录。",
+      "notes": "收录现有 Go 模块源码包，保留 net/http 接入方式。",
+      "upgrade": "保留旧目录，切换 go.mod 中的引用，执行 go test ./... 后再部署。",
+      "requirements": {
+        "Go": ">=1.22"
+      },
+      "sha256": {
+        "reachai-go-sdk-1.0.0.zip": "d4ae541fc40e0971ed6a1311f91c497d2cedf3784047f1076b68a7731f5d6ca7"
+      }
+    }
+  ],
+  "php": [
+    {
+      "version": "1.1.0",
+      "protocol": 1,
+      "runtime": "PHP 7.4–8.4",
+      "dependencies": "需要 curl、json 和 openssl 扩展。可用 Composer 或手动加载。",
+      "notes": "新增已授权模型查询、临时文件上传、OCR、语音合成与语音识别。保留已有直调接口。",
+      "upgrade": "使用新增接口前，先升级平台服务并授权模型别名。现有接入配置可继续使用。",
+      "requirements": {
+        "php": ">=7.4 <8.5",
+        "ext-curl": "*",
+        "ext-json": "*",
+        "ext-openssl": "*"
+      },
+      "sha256": {
+        "reachai-php-sdk-1.1.0.zip": "ab51f8973bec2ae5c770ee2cb894ad355d113439cd3eeeb499c33159646b29c4"
+      }
+    },
+    {
+      "version": "1.0.0",
+      "protocol": 1,
+      "runtime": "PHP 7.4–8.4",
+      "dependencies": "需要 curl、json 和 openssl 扩展。可用 Composer 或手动加载。",
+      "notes": "收录现有 PHP 源码包，保留原生和框架接入方式。",
+      "upgrade": "备份旧包和锁文件，更新本地包后验证自动加载和回调路由。",
+      "requirements": {
+        "php": ">=7.4 <8.5",
+        "ext-curl": "*",
+        "ext-json": "*",
+        "ext-openssl": "*"
+      },
+      "sha256": {
+        "reachai-php-sdk-1.0.0.zip": "260a25a195ad06c67baa5c50a5949f837dd5ddfefcd55cb954aa02ab34d10d77"
+      }
+    }
+  ]
+}

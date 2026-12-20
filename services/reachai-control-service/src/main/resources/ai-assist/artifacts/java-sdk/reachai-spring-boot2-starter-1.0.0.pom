@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>com.enterprise.ai</groupId>
+    <artifactId>reachai-spring-boot2-starter</artifactId>
+    <version>1.0.0</version>
+    <name>ReachAI Spring Boot Starter</name>
+    <description>Standalone consumer POM for the Java 8-bytecode-compatible ReachAI starter. Supports Spring Boot 2.7+ and Spring Boot 3; Boot 3 consumers must satisfy their Boot release's Java requirement.</description>
+    <!-- Host applications supply their own Spring Boot and MVC versions. -->
+    <dependencies>
+        <dependency>
+            <groupId>com.enterprise.ai</groupId>
+            <artifactId>reachai-capability-sdk</artifactId>
+            <version>1.0.0</version>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+            <version>1.7.36</version>
+        </dependency>
+    </dependencies>
+</project>

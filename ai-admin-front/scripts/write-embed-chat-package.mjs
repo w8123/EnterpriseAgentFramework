@@ -9,7 +9,7 @@ const outDir = resolve(root, 'dist-sdk', 'embed-chat')
 const sharedAssetsDir = resolve(root, 'src', 'conversation', 'assets')
 const quickReferenceSource = resolve(
   repoRoot,
-  'reachai-control-service',
+  'services/reachai-control-service',
   'src',
   'main',
   'resources',

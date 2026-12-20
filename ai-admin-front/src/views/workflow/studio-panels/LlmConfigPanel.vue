@@ -1,7 +1,27 @@
 <template>
   <div class="node-specific-panel llm-panel">
     <ConfigSection title="模型">
-      <el-form-item label="模型实例">
+      <el-form-item label="调用方式">
+        <el-select :model-value="config.modelOperation || ''" @change="setOperation">
+          <el-option value="" label="对话与图片理解"/>
+          <el-option value="OCR" label="文字识别 OCR"/>
+          <el-option value="TTS" label="语音合成 TTS"/>
+          <el-option value="ASR" label="语音识别 ASR"/>
+        </el-select>
+      </el-form-item>
+      <template v-if="config.modelOperation">
+        <el-form-item label="模型实例">
+          <el-select v-model="config.modelInstanceId" filterable placeholder="选择对应类型的模型">
+            <el-option v-for="item in mediaOptions" :key="item.id" :value="item.id" :label="item.name" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="config.modelOperation==='TTS' ? '文本变量' : '工作流文件引用变量'">
+          <el-input v-model="config.mediaInput" placeholder="例如 params.file" />
+        </el-form-item>
+        <el-form-item v-if="config.modelOperation==='TTS'" label="音色 ID"><el-input v-model="config.voice" placeholder="使用模型默认音色" /></el-form-item>
+        <p class="panel-hint">{{ config.modelOperation==='TTS' ? '输出包含 data 和 mimeType。' : '请使用本工作流上传的文件，输出包含 text。' }}</p>
+      </template>
+      <el-form-item v-else label="模型实例">
         <el-select
           v-model="config.modelInstanceId"
           filterable
@@ -29,6 +49,7 @@
       </el-form-item>
     </ConfigSection>
 
+    <template v-if="!config.modelOperation">
     <ConfigSection title="提示词" description="按消息顺序发送给模型">
       <div class="prompt-toolbar">
         <el-segmented
@@ -482,6 +503,7 @@
       </ConfigSection>
     </ConfigSection>
 
+    </template>
     <PromptReferencePicker
       v-model="promptPickerVisible"
       :project-code="props.projectCode"
@@ -500,6 +522,8 @@ import StudioVariableEditor from './StudioVariableEditor.vue'
 import LlmSchemaFieldTree from './LlmSchemaFieldTree.vue'
 import { Bottom, Coin, Delete, Plus, Reading, Top, View } from '@element-plus/icons-vue'
 import type { CanvasNodeData, LlmNodeConfig, LlmPromptMessage, StudioVariableOption } from '@/types/studio'
+import { getModelInstances } from '@/api/model'
+import { normalizeActiveModelInstances } from '@/utils/modelSelection'
 import type { ModelInstance } from '@/types/model'
 import ModelSelectEmptyState from '@/components/model/ModelSelectEmptyState.vue'
 import PromptReferencePicker, { type PromptReferenceSelection } from '@/components/prompt/PromptReferencePicker.vue'
@@ -961,6 +985,22 @@ function commitExtraParams() {
   })
   config.value.modelParams = next
 }
+const mediaOptions=ref<ModelInstance[]>([])
+function setOperation(value: LlmNodeConfig['modelOperation']) {
+  config.value.modelOperation=value
+  config.value.modelInstanceId=''
+  config.value.mediaInput=value==='TTS'?'input':'params.file'
+}
+watch(() => config.value.modelOperation, async (type,_,cleanup) => {
+  let active=true
+  cleanup(()=>{active=false})
+  mediaOptions.value=[]
+  if (!type) return
+  try {
+    const {data}=await getModelInstances({modelType:type})
+    if(active) mediaOptions.value=normalizeActiveModelInstances(data,type).filter(i=>!i.projectCode || i.projectCode===props.projectCode)
+  } catch { if(active) mediaOptions.value=[] }
+},{immediate:true})
 </script>
 
 <style scoped lang="scss" src="./llm-panel.scss"></style>

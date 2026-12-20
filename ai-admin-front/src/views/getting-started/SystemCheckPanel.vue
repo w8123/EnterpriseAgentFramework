@@ -53,7 +53,21 @@
               <strong>{{ item.title }}</strong>
               <span class="system-check__status">{{ STATUS_LABELS[item.status] }}</span>
             </div>
-            <p v-if="item.status !== 'OK' || item.fix" class="system-check__detail">{{ item.detail }}</p>
+            <p v-if="item.database || item.status !== 'OK' || item.fix" class="system-check__detail">{{ item.detail }}</p>
+            <div v-if="item.database" class="system-check__versions">
+              <p>结构版本 <b>{{ item.database.currentVersion ?? '未登记' }}</b></p>
+              <p v-if="item.database.currentVersion !== item.database.targetVersion">程序要求 {{ item.database.targetVersion }}</p>
+              <p v-if="item.database.pending.length">待处理 {{ item.database.pending.join('、') }}</p>
+              <details v-if="item.database.history.length">
+                <summary>版本记录（{{ item.database.history.length }}）</summary>
+                <ol>
+                  <li v-for="entry in [...item.database.history].reverse()" :key="entry.version">
+                    <b>{{ entry.version }}</b> {{ CHANGE_LABELS[entry.kind] }}
+                    <time>{{ entry.appliedAt }}</time>
+                  </li>
+                </ol>
+              </details>
+            </div>
             <p v-if="item.fix" class="system-check__fix">{{ item.fix }}</p>
             <LiquidGlassButton v-if="item.link" link class="system-check__link" @click="router.push(item.link)">
               去处理 →
@@ -77,6 +91,8 @@ import {
   type SystemCheckReport,
   type SystemCheckStatus,
 } from './gettingStarted'
+
+const CHANGE_LABELS = { BASELINE: '新库安装', ADOPT: '旧库登记', UPGRADE: '版本升级' }
 
 const STATUS_LABELS: Record<SystemCheckStatus, string> = {
   OK: '正常',
@@ -368,6 +384,20 @@ onMounted(load)
   font-size: 12px;
   line-height: 1.7;
   overflow-wrap: anywhere;
+}
+
+.system-check__versions {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+
+  p, ol { margin: 0; }
+  b { font-weight: 600; color: var(--text-primary); }
+  summary { cursor: pointer; color: var(--text-primary); width: fit-content; padding: 3px 0; }
+  ol { padding-left: 16px; max-height: 160px; overflow: auto; }
+  time { display: block; color: var(--text-muted); }
 }
 
 .system-check__link {

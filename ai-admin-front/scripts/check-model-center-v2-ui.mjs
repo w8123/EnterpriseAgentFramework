@@ -64,7 +64,7 @@ const providerIcon = read('src/views/model/components/ModelProviderIcon.vue')
 mustNotInclude(types, 'EndpointType', 'types/model.ts must not define EndpointType')
 mustNotInclude(types, "'ERROR'", 'types/model.ts must not keep ERROR status')
 mustNotInclude(types, "'STT'", 'types/model.ts must not keep STT model type')
-mustNotInclude(types, "'TTS'", 'types/model.ts must not keep TTS model type')
+mustInclude(types, "'OCR' | 'TTS' | 'ASR'", 'Media adapters must have matching model types')
 mustNotInclude(types, "'IMAGE'", 'types/model.ts must not keep IMAGE model type')
 mustNotInclude(types, 'VIDEO', 'types/model.ts must not keep VIDEO model type')
 mustInclude(types, "export type ModelType = 'LLM' | 'EMBEDDING' | 'RERANKER'", 'types/model.ts must define V2 ModelType')
@@ -184,7 +184,7 @@ mustNotInclude(dashboard, '/ai/actuator/health', 'Dashboard must not directly ca
 mustNotInclude(dashboard, 'checkHttpService', 'Dashboard must not keep direct HTTP health probes')
 
 const modelController = fs.readFileSync(
-  path.join(root, '..', 'reachai-model-service/src/main/java/com/enterprise/ai/model/controller/ModelController.java'),
+  path.join(root, '..', 'services/reachai-model-service/src/main/java/com/enterprise/ai/model/controller/ModelController.java'),
   'utf8',
 )
 mustInclude(modelController, '/chat/stream/events', 'ModelController must keep structured stream endpoint')
@@ -194,7 +194,7 @@ if (modelController.includes('public Flux<String> chatStream')) {
 }
 
 const healthController = fs.readFileSync(
-  path.join(root, '..', 'reachai-control-service/src/main/java/com/enterprise/ai/control/internal/InternalServicesHealthController.java'),
+  path.join(root, '..', 'services/reachai-control-service/src/main/java/com/enterprise/ai/control/internal/InternalServicesHealthController.java'),
   'utf8',
 )
 mustInclude(healthController, 'ModelHealthClient', 'health aggregation must include model')

@@ -1,5 +1,12 @@
-FROM eclipse-temurin:17-jre-alpine@sha256:2b4113ae80e31f103b284dd3bc3e008add670cf8555417b5b289fa1128f2f0a3
+FROM eclipse-temurin:17-jre@sha256:d5ba8a33c5ed157816c148ec3010926438430d197cd435324c9ef17fd86df75f
 WORKDIR /app
-COPY reachai-document-service/target/reachai-document-service-*.jar app.jar
+COPY services/reachai-document-service/requirements-pdf.txt /opt/reachai-pdf/requirements.txt
+RUN apt-get update && apt-get install -y --no-install-recommends curl python3-venv poppler-utils fonts-wqy-zenhei \
+ && python3 -m venv /opt/reachai-pdf/venv \
+ && /opt/reachai-pdf/venv/bin/pip install --no-cache-dir --only-binary=:all: -r /opt/reachai-pdf/requirements.txt \
+ && /opt/reachai-pdf/venv/bin/python -I -c "import pdfluent, pypdfium2, PIL, fontTools, pikepdf" \
+ && rm -rf /var/lib/apt/lists/*
+ENV REACHAI_PDF_PYTHON=/opt/reachai-pdf/venv/bin/python
+COPY services/reachai-document-service/target/reachai-document-service-*.jar app.jar
 EXPOSE 18609
 ENTRYPOINT ["java", "-jar", "app.jar"]

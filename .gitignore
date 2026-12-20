@@ -10,8 +10,8 @@
 *.nar
 *.ear
 *.zip
-!reachai-control-service/src/main/resources/ai-assist/artifacts/go-sdk/reachai-go-sdk-1.0.0.zip
-!reachai-control-service/src/main/resources/ai-assist/artifacts/php-sdk/reachai-php-sdk-1.0.0.zip
+!services/reachai-control-service/src/main/resources/ai-assist/artifacts/go-sdk/reachai-go-sdk-*.zip
+!services/reachai-control-service/src/main/resources/ai-assist/artifacts/php-sdk/reachai-php-sdk-*.zip
 *.tar.gz
 *.rar
 *.pid
@@ -21,7 +21,7 @@ tmp/
 logs/
 
 # ---- Python cache ----
-/reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/*.whl
+/services/reachai-control-service/src/main/resources/ai-assist/artifacts/python-sdk/*.whl
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -102,7 +102,7 @@ OtherOutstandingProjects/
 
 # ---- Local runtime data (knowledge artifacts etc.) ----
 /data/
-reachai-knowledge-service/data/
+services/reachai-knowledge-service/data/
 eval-reports/
 
 # Open-source export exclusions (managed by sync-open-source.mjs).

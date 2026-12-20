@@ -3,6 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { Lock, Search, Upload } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import AppDialog from '@/components/common/AppDialog.vue'
+import PluginPicker from '@/views/plugins/PluginPicker.vue'
 import {
   LiquidGlassButton,
   LiquidGlassInput,
@@ -230,6 +231,8 @@ function formatBytes(value?: number | null) {
       <el-tab-pane label="上传 ZIP 包（支持多 Skill 发现）" name="zip">
         <el-form label-position="top">
           <el-form-item label="ZIP 包" required>
+            <PluginPicker v-if="visible && mode === 'zip' && !importing" :scope="importForm.projectCode"
+              :kinds="['skill']" @select="selectImportFile" />
             <label class="file-picker">
               <input type="file" accept=".zip,application/zip" @change="handleFileChange" />
               <el-icon><Upload /></el-icon>

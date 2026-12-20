@@ -347,6 +347,8 @@
             placeholder="搜索节点名称、功能或场景（例如：大模型、接口、条件、审批）..."
             class="node-picker-search-input"
           />
+          <PluginPicker v-if="nodeSearchOpen && !canvasReadOnly" insert-node
+            :scope="workflowId" :kinds="['tool']" @node="addNodeFromSearch('code', $event)" />
         </div>
 
         <!-- 主体：左侧分类导航 + 右侧内容面板 -->
@@ -658,6 +660,7 @@ import type {
   CanvasEdge,
   CanvasNode,
   CanvasNodeKind,
+  CodeNodeConfig,
   CanvasNote,
   InteractionCallNodeRequest,
   StudioVariableOption,
@@ -688,6 +691,7 @@ import {
 import StudioInspector from '@/views/workflow/studio-canvas/StudioInspector.vue'
 import StudioHeader from '@/views/workflow/studio-canvas/StudioHeader.vue'
 import StudioPalette from '@/views/workflow/studio-canvas/StudioPalette.vue'
+import PluginPicker from '@/views/plugins/PluginPicker.vue'
 import StudioCanvasToolbar from '@/views/workflow/studio-canvas/StudioCanvasToolbar.vue'
 import StudioPropertyPanel from '@/views/workflow/studio-canvas/StudioPropertyPanel.vue'
 import {
@@ -703,6 +707,7 @@ import {
 import type { StudioFieldSchema } from '@/types/studio'
 import {
   WORKFLOW_LAYOUT_DEFAULT_HANDLE_KEY,
+  availableWorkflowPosition,
   type WorkflowNodeMeasurement,
 } from '@/utils/workflowAutoLayout'
 import NodeConfigPanel from '@/views/workflow/studio-panels/NodeConfigPanel.vue'
@@ -2550,7 +2555,12 @@ function toggleRelHighlight(nodeId: string) {
   highlightedRelNodeId.value = highlightedRelNodeId.value === nodeId ? null : nodeId
 }
 
-function createAllowedCanvasNode(type: string, position: { x: number; y: number }): CanvasNode | null {
+type PluginNodePreset = { title: string; codeConfig: CodeNodeConfig }
+function placePluginNode(node: CanvasNode) {
+  return availableWorkflowPosition(node, nodes.value, getWorkflowNodeMeasurement)
+}
+
+function createAllowedCanvasNode(type: string, position: CanvasNode['position'] | null, preset?: PluginNodePreset): CanvasNode | null {
   if (!studio.value) {
     ElMessage.warning('请先加载 Workflow')
     return null
@@ -2565,14 +2575,20 @@ function createAllowedCanvasNode(type: string, position: { x: number; y: number 
     ElMessage.warning('一个 Workflow 只能包含一个用户输入节点')
     return null
   }
-  return createWorkflowCanvasNode(kind, position, studio.value)
+  const node = createWorkflowCanvasNode(kind, position ?? { x: 240, y: 200 }, studio.value, nodes.value)
+  if (node && kind === 'code' && preset) {
+    node.data.label = preset.title
+    node.data.codeConfig = preset.codeConfig
+    if (position) node.position = placePluginNode(node)
+  }
+  return node
 }
 
-function insertNodeTemplate(type: string) {
+function insertNodeTemplate(type: string, preset?: PluginNodePreset) {
   const node = createAllowedCanvasNode(type, {
     x: 180 + nodes.value.length * 32,
     y: 160 + nodes.value.length * 18,
-  })
+  }, preset)
   if (!node) return
   nodes.value.push(decorateWorkflowNode(node))
   selectedNodeId.value = node.id
@@ -2585,13 +2601,8 @@ function insertNodeTemplate(type: string) {
   nextTick(() => fitView({ padding: 0.2, duration: 240 }))
 }
 
-function handleAddNode(kind: CanvasNodeKind) {
-  if (studioReadOnly.value) return
-  insertNodeTemplate(kind)
-}
-
-function addNodeFromSearch(kind: CanvasNodeKind) {
-  if (studioReadOnly.value) {
+function addNodeFromSearch(kind: CanvasNodeKind, preset?: PluginNodePreset) {
+  if (canvasReadOnly.value) {
     nodeSearchOpen.value = false
     return
   }
@@ -2599,13 +2610,13 @@ function addNodeFromSearch(kind: CanvasNodeKind) {
   pendingInsertContext.value = null
   nodeSearchOpen.value = false
   if (!ctx) {
-    handleAddNode(kind)
+    insertNodeTemplate(kind, preset)
     return
   }
   if (ctx.mode === 'insert-on-edge') {
-    const node = createAllowedCanvasNode(kind, { x: 240, y: 200 })
+    const node = createAllowedCanvasNode(kind, null, preset)
     if (!node) return
-    if (insertNodeBetweenEdge(ctx.edgeId, node)) {
+    if (insertNodeBetweenEdge(ctx.edgeId, node, preset ? placePluginNode : undefined)) {
       propertyPanelCollapsed.value = false
       activeTab.value = 'visual'
     }
@@ -2623,7 +2634,7 @@ function addNodeFromSearch(kind: CanvasNodeKind) {
           ),
         }
       : { x: 240, y: 200 }
-    const node = createAllowedCanvasNode(kind, basePos)
+    const node = createAllowedCanvasNode(kind, basePos, preset)
     if (!node) return
     nodes.value.push(decorateWorkflowNode(node))
     connectAppendedNode(ctx.sourceNodeId, node.id, ctx.sourceHandle)
@@ -2639,7 +2650,7 @@ function addNodeFromSearch(kind: CanvasNodeKind) {
   if (ctx.mode === 'loop-body') {
     const loopNode = nodes.value.find((item) => item.id === ctx.loopNodeId && item.data.kind === 'loop')
     if (!loopNode) {
-      handleAddNode(kind)
+      insertNodeTemplate(kind, preset)
       return
     }
     if (['start', 'end', 'userInput', 'loop'].includes(kind)) {
@@ -2653,7 +2664,7 @@ function addNodeFromSearch(kind: CanvasNodeKind) {
     const basePos = lastBodyNode
       ? { x: Math.round(lastBodyNode.position.x + 290), y: Math.round(lastBodyNode.position.y) }
       : { x: Math.round(loopNode.position.x + 290), y: Math.round(loopNode.position.y) }
-    const node = createAllowedCanvasNode(kind, basePos)
+    const node = createAllowedCanvasNode(kind, basePos, preset)
     if (!node) return
     nodes.value.push(decorateWorkflowNode(node))
     const prevExit = loopNode.data.loopConfig?.bodyExit || existingBodyIds[existingBodyIds.length - 1]
@@ -3588,6 +3599,9 @@ function parseOptionalObject(value: string, label: string) {
 }
 
 .node-picker-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   flex: 0 0 auto;
   padding: 14px 20px;
   background: transparent;

@@ -87,8 +87,8 @@ export interface ModelStreamState {
 
 export const MODEL_STREAM_INTERRUPTED = 'MODEL_STREAM_INTERRUPTED'
 
-export type ModelType = 'LLM' | 'EMBEDDING' | 'RERANKER'
-export type ModelProtocol = 'OPENAI_COMPATIBLE'
+export type ModelType = 'LLM' | 'EMBEDDING' | 'RERANKER' | 'OCR' | 'TTS' | 'ASR'
+export type ModelProtocol = 'OPENAI_COMPATIBLE' | 'MEDIA_JSON'
 export type ModelInstanceStatus = 'ACTIVE' | 'DISABLED' | 'ARCHIVED'
 export type ModelTestStatus = 'UNKNOWN' | 'SUCCESS' | 'FAILED'
 export type ModelLifecycleStatus = 'UNKNOWN' | 'PREVIEW' | 'ACTIVE' | 'DEPRECATED' | 'RETIRED'
@@ -99,6 +99,7 @@ export interface ModelConnectionConfig {
   chatPath?: string
   embeddingPath?: string
   rerankPath?: string
+  mediaPath?: string
   apiKey?: string
   authHeader?: string
   authPrefix?: string
@@ -112,6 +113,8 @@ export interface ModelCredentialSchemaField {
 }
 
 export interface ModelInstance {
+  capabilities?: string[]
+  capabilityTests?: Record<string, string>
   id: string
   name: string
   provider: string
@@ -334,7 +337,7 @@ export interface ProviderModelsResult {
 }
 
 export interface ProviderAccountInstancesRequest {
-  models: Array<{ modelName: string; modelType: ModelType; name?: string }>
+  models: Array<{ modelName: string; modelType: ModelType; name?: string; protocol?: ModelProtocol }>
 }
 
 export interface ProviderAccountInstancesResult {

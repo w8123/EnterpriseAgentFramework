@@ -48,7 +48,7 @@
           <header class="grants-section__head">
             <div>
               <h3>模型别名授权</h3>
-              <p>别名须小写字母开头（仅限字母、数字、<code>-</code>、<code>_</code>），绑定到启用的本项目或全局对话模型实例。</p>
+              <p>别名须小写字母开头（仅限字母、数字、<code>-</code>、<code>_</code>），绑定到启用的本项目或可见全局模型。代码 Agent 主模型需选择对话模型。</p>
             </div>
             <LiquidGlassButton v-if="canWrite" size="small" @click="addModelRow()">添加模型别名</LiquidGlassButton>
           </header>
@@ -76,7 +76,7 @@
                   v-for="item in selectableModels"
                   :key="item.id"
                   :value="item.id"
-                  :label="`${item.name} (${item.modelName || item.id})`"
+                  :label="`${item.name} · ${item.modelType} (${item.modelName || item.id})`"
                 />
               </LiquidGlassSelect>
               <LiquidGlassButton
@@ -284,7 +284,7 @@ let rowKey = 1
 let loadSeq = 0
 
 const selectableModels = computed(() => modelCatalog.value.filter((item) => {
-  if (item.modelType && item.modelType !== 'LLM') return false
+  if (!item.modelType) return false
   if (item.status && item.status !== 'ACTIVE') return false
   const owner = (item.projectCode || '').trim()
   return !owner || owner === props.projectCode
@@ -317,7 +317,7 @@ async function loadAll() {
   try {
     const [grantsRes, modelsRes, kbRes] = await Promise.allSettled([
       getProjectResourceGrants(props.projectCode),
-      getModelInstances({ modelType: 'LLM', projectCode: props.projectCode }),
+      getModelInstances(),
       getKnowledgeList(),
     ])
     if (seq !== loadSeq) return

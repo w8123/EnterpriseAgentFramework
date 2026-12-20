@@ -40,6 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main
 | `--url https://reachai.example.com` | 直接指定访问地址，不再提问 |
 | `--port 8080` | 访问端口 |
 | `--with-milvus` | 同时装 Milvus，知识库才能做向量检索（多占约 1.5G 内存） |
+| `--dm` | 使用外部达梦 DM8，先准备[独立应用模式](#使用达梦-dm8) |
 | `--external-db` | 用你自己的 MySQL（库要提前建好，空库即可） |
 | `--version v0.1.0` | 固定镜像版本，默认 `dev` 跟随最新开发版 |
 | `--registry <地址>` | 换镜像仓库（国内加速） |
@@ -81,7 +82,7 @@ mkdir reachai && cd reachai
 base=https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy
 curl -fsSLO $base/docker-compose.yml -fsSLO $base/milvus-embedEtcd.yaml
 curl -fsSL $base/reachai.env.example -o reachai.env
-vi reachai.env          # 填管理员密码和两个数据库密码
+vi reachai.env          # 填管理员密码和选用的数据库配置
 docker compose --env-file reachai.env up -d --wait
 ```
 
@@ -102,6 +103,23 @@ sudo bash deploy/install.sh --server --no-pull
 
 也可以在源码目录里现场构建镜像：`bash deploy/install.sh --build`（第一次约 10 分钟或更久）。
 
+## 使用达梦 DM8
+
+新安装在 Linux 安装脚本加 `--dm`，按提示填写容器可达的数据库地址、端口、应用用户名、模式和密码。请使用含此功能的脚本和对应镜像。脚本不会安装达梦，也不会替已有部署切换数据库。手动使用 Compose 时，从 `COMPOSE_PROFILES` 删除 `mysql`，在安装目录的 `reachai.env` 中设置以下项目。
+
+```dotenv
+REACHAI_DB_TYPE=dm
+REACHAI_DB_HOST=dm.internal.example
+REACHAI_DB_PORT=5236
+REACHAI_DB_USER=REACHAI
+REACHAI_DB_SCHEMA=REACHAI
+REACHAI_DB_PASSWORD=
+```
+
+请用实际内网地址，并通过受保护配置补齐密码。也可以用 `REACHAI_DB_URL` 指定 JDBC 地址，用户名、密码单独配置。不要混用不同目标的 `SPRING_DATASOURCE_*`、`REACHAI_DB_*` 或旧连接地址。六个服务应指向同一应用模式。已有 MySQL 部署继续使用原配置即可。
+
+安装前按[数据库准备要求](../../sql/README.md#新环境)核对模式、编码、权限和安装方式。新库由首个服务初始化。需要 DBA 预建、版本检查或登记旧库时，见[版本检查与升级](../../sql/README.md#版本检查与升级)。将已有 MySQL 部署切到空达梦会得到一套空系统，业务数据和原有密钥须单独迁移与验证。
+
 ## 装好后目录里有什么
 
 ```text
@@ -120,8 +138,23 @@ reachai/                 （root 安装在 /opt/reachai，其他用户在 ~/reac
 
 1. 已有库先备份，按 [SQL 清单](../../sql/README.md) 应用文档增量。新建空库沿用自动初始化。
 2. 在部署目录的 `reachai.env` 中给 `COMPOSE_PROFILES` 追加 `document`，保留原有各项。例如原值为 `mysql` 时改成 `mysql,document`。同时设置 `REACHAI_DOCUMENT_ENABLED=true`。使用包含文档模块的新镜像，按原方式更新服务。
-3. 独立 JAR 环境启动 `reachai-document-service`，默认端口 18609。给 Control 设置上述开关和内网 `REACHAI_DOCUMENT_SERVICE_URL`。两端沿用相同的内部密钥与 MySQL 配置，勿向浏览器开放服务端口。反向代理须允许完整请求体，文档命令上限 13 MiB。
+3. 独立 JAR 环境启动 `reachai-document-service`，默认端口 18609。给 Control 设置上述开关和内网 `REACHAI_DOCUMENT_SERVICE_URL`。两端沿用相同的内部密钥与数据库配置，勿向浏览器开放服务端口。反向代理须允许完整请求体，文档命令上限 13 MiB。
 4. 确认文档服务的 `/actuator/health` 可用，登录后打开「我的 → 文档工作台」，新建、保存并重新打开一份测试稿。业务系统接入另见[嵌入文档工作台](../developer/embed-documents.md)。
+
+### 配置 PDF 编辑环境
+
+已启用文档服务的实例沿用原文档表，无需为 PDF 新增表。先更新 Document 和 Control，再更新管理端和业务系统使用的文档 SDK。源码中的服务端镜像构建步骤会安装 PDFluent、PDFium、Poppler 和文泉驿字体。沿用旧镜像时需重新构建或换用包含这些依赖的版本。
+
+独立 JAR 只需在 Document 主机准备运行环境。更新服务时同步安装新版依赖。PDFluent 改写后若超过 8 MiB，会先用 pikepdf 无损压缩对象流，再执行回读和版面核验。压缩后仍超限则保留原版本。安装 Python 3.11 或更高版本和 Poppler，让服务账号可从 PATH 执行 `pdftotext` 与 `pdftoppm`。在源码根目录创建专用环境，以下为 Windows 示例。
+
+```powershell
+python -m venv .reachai/pdf-runtime
+.\.reachai\pdf-runtime\Scripts\python.exe -m pip install --only-binary=:all: -r services/reachai-document-service/requirements-pdf.txt
+```
+
+Linux 可使用 `python3 -m venv .reachai/pdf-runtime` 和 `.reachai/pdf-runtime/bin/python` 执行相同的 pip 安装命令。服务从当前目录向上两级查找上述虚拟环境。部署路径不同时把 `REACHAI_PDF_PYTHON` 指向解释器的绝对路径。服务账号需要独立的可写临时目录，建议以低权限运行并限制容器内存与网络访问。
+
+当原件字库缺字时，Windows 会尝试匹配本机字体，Linux 默认使用文泉驿正黑。可通过 `REACHAI_PDF_FONT` 指定本地 TTF 或 TTC 文件。请使用允许嵌入文件的字体，并在目标环境检查字形。服务健康检查不包含原生编辑依赖，升级后应导入可选字的中文测试 PDF，逐处验证替换预览、保存、下载及重开。操作见[原页改字](../business/documents.md#在-pdf-原页修改文字)。
 
 ## 确认安装成功
 
@@ -169,7 +202,7 @@ server {
 
 1. 以你指定的目标、范围和现网结构为准。本页的安装脚本与 `reachai` 命令适用于它管理的容器环境；已有宝塔托管、systemd 等部署方式时，按现有方式维护，不要求先迁移。
 2. 改配置前先读当前文件，核对实际生效方式，保留和任务无关的修改。
-3. 改数据库前先备份；容器安装用 `reachai backup`。**不要在已有库上重跑 `sql/initV2.sql`**。
+3. 改数据库前先备份；自带 MySQL 用 `reachai backup`，外部库由 DBA 另行备份。**不要在已有库上重跑初始化脚本**。
 4. 没有你的明确同意，不删除 `data/`、`mysql/` 等数据目录；不把 `reachai.env`、`secrets.properties` 的内容贴到聊天或提交到 Git。
 5. 在你已经授权的部署、重启或排障范围内持续推进，不因为某个操作没写在本页就反复确认；超出范围的新操作再问你。
 6. 按现网方式看状态和日志：容器环境用 `reachai doctor`、`reachai logs <服务>`；systemd 环境用 `systemctl`、`journalctl` 和应用日志。

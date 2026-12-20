@@ -24,16 +24,16 @@
 
 | 技术栈 | 接入要点 |
 | --- | --- |
-| Java / Spring | 启动模块引入 [Starter](../reachai-spring-boot2-starter/README.md)，业务模块使用 [Capability SDK](../reachai-capability-sdk/README.md)。在 Spring Bean 的公开方法上声明能力 |
-| [C# / ASP.NET Core](../reachai-dotnet/README.md) | 用 Attribute 声明业务方法及返回结构，注册登录用户解析器与身份桥。HTTP API 可走 OpenAPI |
-| [Python / FastAPI](../reachai-python/README.md) | 用装饰器声明方法，接入真实登录态解析和身份桥，多进程需协调注册及凭据 |
-| [Node.js / Express](../reachai-node/README.md) | 显式注册方法和输入输出，核对签名回调防重放和允许嵌入的来源 |
-| [PHP](../reachai-php/README.md) | 原生 PHP、Laravel 或 ThinkPHP 通过 Composer 集成。PHP-FPM 的首次注册和心跳由命令行定时或常驻执行，多实例共享 nonce 存储 |
-| [Go](../reachai-go/README.md) | 在 `net/http` 挂载端点，实现身份桥，多实例核对防重放和会话撤销 |
+| Java / Spring | 启动模块引入 [Starter](../sdks/java/reachai-spring-boot2-starter/README.md)，业务模块使用 [Capability SDK](../sdks/java/reachai-capability-sdk/README.md)。在 Spring Bean 的公开方法上声明能力 |
+| [C# / ASP.NET Core](../sdks/dotnet/README.md) | 用 Attribute 声明业务方法及返回结构，注册登录用户解析器与身份桥。HTTP API 可走 OpenAPI |
+| [Python / FastAPI](../sdks/python/README.md) | 用装饰器声明方法，接入真实登录态解析和身份桥，多进程需协调注册及凭据 |
+| [Node.js / Express](../sdks/node/README.md) | 显式注册方法和输入输出，核对签名回调防重放和允许嵌入的来源 |
+| [PHP](../sdks/php/README.md) | 原生 PHP、Laravel 或 ThinkPHP 通过 Composer 集成。PHP-FPM 的首次注册和心跳由命令行定时或常驻执行，多实例共享 nonce 存储 |
+| [Go](../sdks/go/README.md) | 在 `net/http` 挂载端点，实现身份桥，多实例核对防重放和会话撤销 |
 
 ### Java 系统
 
-[Starter 配置](../reachai-spring-boot2-starter/src/main/java/com/enterprise/ai/reach/spring/ReachAiRegistryProperties.java)中，能力扫描默认 `ALL_CONTROLLERS`。没有显式设置 `syncOnStartup` 时，只有 `ANNOTATED_ONLY` 默认在启动时同步能力。扫描范围和可执行范围分开判断。
+[Starter 配置](../sdks/java/reachai-spring-boot2-starter/src/main/java/com/enterprise/ai/reach/spring/ReachAiRegistryProperties.java)中，能力扫描默认 `ALL_CONTROLLERS`。没有显式设置 `syncOnStartup` 时，只有 `ANNOTATED_ONLY` 默认在启动时同步能力。扫描范围和可执行范围分开判断。
 
 同一业务进程中的 `@ReachCapability` 名称必须唯一，包括省略 `name` 时使用的方法名。发现重名时 SDK 会拒绝同步与调用，修正声明后再重新同步，避免将一个名称绑定到错误的实现。
 

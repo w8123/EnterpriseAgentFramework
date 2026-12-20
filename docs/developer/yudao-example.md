@@ -111,7 +111,7 @@ public CommonResult<PageResult<ErpStockRespVO>> getStockPage(@Valid ErpStockPage
 在隔离的一键体验环境中，可用脚本执行这四项业务检查，将结果、证据编号和摘要导出为 JSON。脚本会在演示库创建一条客户记录。
 
 ```powershell
-python scripts/verify-yudao-launch-acceptance.py --confirm-disposable-demo --out yudao-launch-acceptance.json
+python scripts/dev/verify-yudao-launch-acceptance.py --confirm-disposable-demo --out yudao-launch-acceptance.json
 ```
 
 可在运行中心或 MCP 开放页按编号回查 Trace、审批单和调用日志，并在芋道核对真实业务结果。

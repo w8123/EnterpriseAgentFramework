@@ -23,8 +23,10 @@ for key, value in {'registry': 'http://127.0.0.1:18603', 'projectCode': 'snippet
     snippet = snippet.replace(marker, json.dumps(value, ensure_ascii=False))
 if '${' in snippet:
     raise AssertionError('unexpected template interpolation')
-subprocess.run([sys.executable, str(root / 'scripts/pack-go-sdk-artifacts.py'), '--check'], check=True)
-archive_path = root / 'reachai-control-service/src/main/resources/ai-assist/artifacts/go-sdk/reachai-go-sdk-1.0.0.zip'
+subprocess.run([sys.executable, str(root / 'scripts/sdk/pack-go-sdk-artifacts.py'), '--check'], check=True)
+resources = root / 'services/reachai-control-service/src/main/resources/ai-assist'
+version = json.loads((resources / 'sdk-releases.json').read_text(encoding='utf-8'))['go'][0]['version']
+archive_path = resources / f'artifacts/go-sdk/reachai-go-sdk-{version}.zip'
 with tempfile.TemporaryDirectory(prefix='reachai-go-snippet-') as directory:
     target = Path(directory)
     module = target / 'third_party/reachai-go'
@@ -38,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix='reachai-go-snippet-') as directory:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(archive.read(entry))
     (target / 'go.mod').write_text(
-        'module example.com/go-snippet\n\ngo 1.22\n\nrequire github.com/w8123/EnterpriseAgentFramework/reachai-go v1.0.0\n'
+        f'module example.com/go-snippet\n\ngo 1.22\n\nrequire github.com/w8123/EnterpriseAgentFramework/reachai-go v{version}\n'
         'replace github.com/w8123/EnterpriseAgentFramework/reachai-go => ./third_party/reachai-go\n', encoding='utf-8')
     (target / 'main.go').write_text(snippet, encoding='utf-8')
     env = dict(os.environ, GOCACHE=str(target / 'cache'), GOPATH=str(target / 'gopath'), GOWORK='off', GOPROXY='off', GOTOOLCHAIN='local')

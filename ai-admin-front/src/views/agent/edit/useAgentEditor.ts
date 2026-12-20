@@ -90,7 +90,7 @@ import {
 /* Agent 编辑页的全部状态和操作。AgentEdit.vue 创建并 provide，各配置分区组件 inject 使用。 */
 
 export type AgentPageSection = 'overview' | 'config' | 'versions' | 'embed'
-const validConfigSections = ['basic', 'decision', 'business', 'workflows', 'skills', 'knowledge', 'remote', 'sandbox', 'executor', 'memory', 'middleware', 'suggestions'] as const
+const validConfigSections = ['basic', 'decision', 'business', 'workflows', 'skills', 'knowledge', 'plugins', 'remote', 'sandbox', 'executor', 'memory', 'middleware', 'suggestions'] as const
 export type AgentConfigSection = typeof validConfigSections[number]
 export interface SkillPickerRow {
   rowKey: string
@@ -336,6 +336,7 @@ export function useAgentEditor() {
     environmentId: '',
     python: false,
     javascript: false,
+    visionEnabled: false,
     readFiles: false,
     writeFiles: false,
     reuseFiles: false,
@@ -1311,6 +1312,7 @@ export function useAgentEditor() {
         environmentId: String(sandboxConfig.environmentId ?? '').trim(),
         python: Boolean(sandboxConfig.enabled && sandboxConfig.python),
         javascript: Boolean(sandboxConfig.enabled && sandboxConfig.javascript),
+        visionEnabled: Boolean(sandboxConfig.enabled && sandboxConfig.readFiles && sandboxConfig.visionEnabled),
         readFiles: Boolean(sandboxConfig.enabled && sandboxConfig.readFiles),
         writeFiles: Boolean(sandboxConfig.enabled && sandboxConfig.writeFiles),
         reuseFiles: Boolean(sandboxConfig.enabled && sandboxConfig.reuseFiles),

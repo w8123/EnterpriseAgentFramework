@@ -20,12 +20,12 @@ const loadErrorStateSource = readFileSync(
   join(process.cwd(), 'src/views/registry/components/ProjectWorkbenchLoadErrorState.vue'),
   'utf8',
 )
-const skillRoot = join(process.cwd(), '..', 'reachai-control-service/src/main/resources/ai-assist/skills/reachai-onboarding')
+const skillRoot = join(process.cwd(), '..', 'services/reachai-control-service/src/main/resources/ai-assist/skills/reachai-onboarding')
 const onboardingSkillSource = readFileSync(join(skillRoot, 'SKILL.md'), 'utf8')
 const onboardingTemplateSource = readFileSync(join(skillRoot, 'templates/application-reachai.yml'), 'utf8')
 const javaSdkAccessSource = readFileSync(join(skillRoot, 'references/java-sdk-access.md'), 'utf8')
 const platformApisSource = readFileSync(join(skillRoot, 'references/platform-apis.md'), 'utf8')
-const starterRoot = join(process.cwd(), '..', 'reachai-spring-boot2-starter/src/main/java/com/enterprise/ai/reach/spring')
+const starterRoot = join(process.cwd(), '..', 'sdks/java/reachai-spring-boot2-starter/src/main/java/com/enterprise/ai/reach/spring')
 const starterPropertiesSource = readFileSync(join(starterRoot, 'ReachAiRegistryProperties.java'), 'utf8')
 const registrationSource = readFileSync(join(starterRoot, 'ReachAiDefinitionRegistration.java'), 'utf8')
 const capabilityPropertiesSource = starterPropertiesSource.match(/public static class Capability \{([\s\S]*?)\n    }\n\n    public static class Embed/)?.[1] || ''

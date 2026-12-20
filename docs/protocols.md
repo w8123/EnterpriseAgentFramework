@@ -11,7 +11,7 @@ Publication 发布产生不可变修订。应用与员工连接列出业务工�
 | 应用 / 第三方客户端 | 使用绑定单个服务的客户端凭证，受工具 scope、有效期和发布状态约束 |
 | 企业员工 | 在业务系统 AI 面板或员工个人页选择系统、生成个人连接，将配置粘贴到自己的 Claude Code / Codex / WorkBuddy 等工具 |
 
-公共协议采用 JSON-RPC 2.0 与 Streamable HTTP，实际版本协商、路径和开启状态以 [MCP 实现](../reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/)及[公共路由](contracts/public-routes.md)为准。业务方法从 owner 派生协议定义；HTTP API 通过固定 API owner 的已发布单步或多步 Workflow 暴露，不复制为第二套通用 Tool 资产。
+公共协议采用 JSON-RPC 2.0 与 Streamable HTTP，实际版本协商、路径和开启状态以 [MCP 实现](../services/reachai-control-service/src/main/java/com/enterprise/ai/control/mcp)及[公共路由](contracts/public-routes.md)为准。业务方法从 owner 派生协议定义；HTTP API 通过固定 API owner 的已发布单步或多步 Workflow 暴露，不复制为第二套通用 Tool 资产。
 
 ### 风险下限与类型化调用
 
@@ -42,7 +42,7 @@ Java SDK 的类型化 Workflow 调用使用扩展方法 `reachai/workflows/call`
 
 ### 统一安全与执行协议
 
-`/mcp/platform` 的 `tools/list` 只返回下表中的 8 个网关。`tools/call` 的 `params.name` 仅接受这些网关名。服务端按连接权限提供操作目录和参数契约。执行目录操作时，用 `executor` 作为网关名，操作的 `name` 填入 `params.arguments.tool`，操作参数填入 `params.arguments.arguments`。接入代码见 [McpPlatformGatewayTools](../reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/application/platform/McpPlatformGatewayTools.java)。
+`/mcp/platform` 的 `tools/list` 只返回下表中的 8 个网关。`tools/call` 的 `params.name` 仅接受这些网关名。服务端按连接权限提供操作目录和参数契约。执行目录操作时，用 `executor` 作为网关名，操作的 `name` 填入 `params.arguments.tool`，操作参数填入 `params.arguments.arguments`。接入代码见 [McpPlatformGatewayTools](../services/reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/application/platform/McpPlatformGatewayTools.java)。
 
 | 目的 | 调用方式 |
 | --- | --- |
@@ -93,7 +93,7 @@ Java SDK 的类型化 Workflow 调用使用扩展方法 `reachai/workflows/call`
 - **高影响操作**申请时冻结前后快照、归属和修订，使用独立密钥加密，有效期 30 分钟。本人在「待办与审核」批准后，原连接才能调用对应的执行工具一次。执行前重新比对，发生变化则拒绝。
 - **敏感参数**读取时脱敏。`******` 表示沿用原密钥。需要新密钥的审批单只保存加盐指纹，执行时原连接须提供相同值通过校验。
 - **结果不明**时按原 `invocationId`、`trialId` 或业务编码查询实际状态，不能换号重发。写入派发前须持久化审计意图。审计记录连接、账号、操作和结果，避免存储参数与响应正文。
-- **上传大文件**使用原连接向 `POST /mcp/platform/uploads?fileName=…` 上传原始文件。单个最多 20 MiB，每连接最多 5 个待用 `uploadId`，1 小时过期，按导入流程单次消费。[上传存储](../reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/application/platform/McpPlatformUploadStore.java)优先使用数据库，缺少映射或表时回退到本机临时目录。多实例部署见[当前边界](status.md#平台-ai-连接与-ai-coding)。
+- **上传大文件**使用原连接向 `POST /mcp/platform/uploads?fileName=…` 上传原始文件。单个最多 20 MiB，每连接最多 5 个待用 `uploadId`，1 小时过期，按导入流程单次消费。[上传存储](../services/reachai-control-service/src/main/java/com/enterprise/ai/control/mcp/application/platform/McpPlatformUploadStore.java)优先使用数据库，缺少映射或表时回退到本机临时目录。多实例部署见[当前边界](status.md#平台-ai-连接与-ai-coding)。
 
 ### 怎么判断一项操作能不能交给 AI
 

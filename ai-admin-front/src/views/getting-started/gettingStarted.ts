@@ -177,6 +177,12 @@ export type SystemCheckStatus = 'OK' | 'WARN' | 'ERROR' | 'OFF'
 
 export interface SystemCheckItem {
   key: string
+  database?: {
+    currentVersion: string | null
+    targetVersion: string
+    pending: string[]
+    history: { version: string; kind: 'BASELINE' | 'ADOPT' | 'UPGRADE'; appliedAt: string }[]
+  }
   group: 'services' | 'security' | 'optional' | string
   title: string
   status: SystemCheckStatus

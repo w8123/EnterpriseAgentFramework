@@ -53,6 +53,7 @@
       <div v-if="sourceMode === 'file'" class="batch-row">
         <input ref="fileInput" type="file" class="batch-file-input" :accept="ACCEPT" aria-label="选择接口文档" @change="pickFile" />
         <el-button @click="fileInput?.click()">选择文件</el-button>
+        <PluginPicker v-if="canWrite && !parsing" :scope="targetId" :kinds="['openapi']" @select="loadFile" />
         <span class="batch-hint">{{ fileName || '.json / .yaml / .har，最大 5MB' }}</span>
       </div>
       <div v-else-if="sourceMode === 'url'" class="batch-url">
@@ -209,6 +210,7 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import PluginPicker from '@/views/plugins/PluginPicker.vue'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 import { previewHttpApiDocument, previewWorkflowPlatform, type HttpApiImportPreview } from '@/api/httpApi'
 import { MAX_OPENAPI_DOCUMENT_CHARS } from '@/utils/openapiDocument'
@@ -298,8 +300,19 @@ async function pickFile(event: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
+  await loadFile(file)
+}
+
+let fileRequest = 0
+async function loadFile(file: File) {
+  const key = ++fileRequest
+  const target = targetId.value
+  content.value = ''
+  fileName.value = ''
   if (file.size > MAX_OPENAPI_DOCUMENT_CHARS) { error.value = '文档不能超过 5MB'; return }
-  content.value = await file.text()
+  const text = await file.text()
+  if (key !== fileRequest || target !== targetId.value || sourceMode.value !== 'file') return
+  content.value = text
   fileName.value = file.name
   error.value = ''
 }

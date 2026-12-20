@@ -1,0 +1,69 @@
+{
+  "sources": {
+    "tax": {
+      "title": "上海税务 · 复印纸采购合同",
+      "source": "https://shanghai.chinatax.gov.cn/dyjcj/xxgk/zfxxgk/zfxxgkml/ztfl/zsjs/202111/P020211126329536027843.pdf",
+      "sha256": "de19e15c0c3535d6406fd8205db99ce553f243d009f48f43fdee2df6393b2f68"
+    },
+    "office": {
+      "title": "安徽青阳 · 网上超市采购合同",
+      "source": "https://www.ahqy.gov.cn/file_cz/5/202406/20240605463ea05086d647dc8e894942dee989b6.pdf",
+      "sha256": "8e4081979df26d5dd43c10f404ac0b87d93fffc83d572e9442046ffbe0d1ff99"
+    },
+    "college": {
+      "title": "盐城师范学院 · 光伏教学设备维修",
+      "source": "https://old.yctu.edu.cn/_upload/article/files/82/68/2c46201749e4971af15d049f5766/1c50a1ba-fe6a-4295-b405-8241b2c0bdc7.pdf",
+      "sha256": "11ec4413c9b91db0cdc67c8e902d8b5a19299349f4d24ef601347b09321203b8"
+    },
+    "reserve": {
+      "title": "河南董寨 · 巡护系统工程",
+      "source": "https://xinyang.zfcg.henan.gov.cn/cmsweb81e27e/nas/webfile2024/luoshan/rootfiles/2025/12/17/782eea3bcc7c460f9ebf177c409c4130.pdf",
+      "sha256": "1d2838b02b93dea0fe9af75c628c229f15c24c6eaf7d22cc8f9e2ca7fc36e315"
+    },
+    "uni": {
+      "title": "湖北工业大学 · 公寓家具采购",
+      "source": "https://tend.hbut.edu.cn/cms/contentwh/download.htm?attachmentid=67be45af27df415c8072d4f29980b48b",
+      "sha256": "6ccd734b6336bd6ff9669634f8cd10c45c85a864c6a7832ba45aa773fb07adef"
+    }
+  },
+  "longSources": {
+    "inov": {
+      "title": "汇川技术 · 2024 年年度报告",
+      "source": "https://static.cninfo.com.cn/finalpage/2025-04-29/1223371383.PDF",
+      "sha256": "271b6fa60c77754161e3087d043b117cf301303fa2e745e96c9c88bf569d6ef5"
+    },
+    "lux": {
+      "title": "立讯精密 · 2024 年年度报告",
+      "source": "https://static.cninfo.com.cn/finalpage/2025-04-26/1223326862.PDF",
+      "sha256": "e436b5ab1775cfa05aacb4a16dd8e5c6b89e926ed18a7a55a86728bab6fcb1da"
+    }
+  },
+  "longCases": [
+    ["uni",37,"整体尺寸","外形尺寸",0,"通过"],
+    ["inov",19,"技术研究","技术研发",1,"通过"],
+    ["lux",276,"境外机构","海外机构",0,"拦截框外变化"],
+    ["lux",276,"应注明该境外机构的名称","应注明该海外机构的名称",0,"通过"]
+  ],
+  "cases": [
+    ["reserve",31,"综合实力","综合能力",0,"通过"],
+    ["tax",1,"采购数量","供货数量",0,"通过"],
+    ["tax",1,"21.15","21.35",0,"通过"],
+    ["tax",1,"电子发票","增值税票",0,"通过"],
+    ["office",1,"188.00","189.00",0,"通过"],
+    ["office",1,"采购计划文号","采购计划编号",0,"通过"],
+    ["office",2,"货款结算","款项结算",0,"框外"],
+    ["college",28,"报价部分","报价得分",0,"通过"],
+    ["college",3,"9.8","9.6",1,"通过"],
+    ["college",28,"综合评分法","综合评审法",0,"通过"],
+    ["college",28,"报价部分","投标报价评分及价格评审细则",0,"越界"],
+    ["reserve",31,"企业业绩","企业经验",0,"通过"],
+    ["reserve",31,"2.5","2.0",0,"通过"],
+    ["reserve",31,"综合实力","供应商综合履约与服务能力",0,"越界"],
+    ["uni",65,"售后维修人员安排","售后维护人员安排",0,"通过"],
+    ["uni",65,"维修人员","技术服务人员",0,"重叠"],
+    ["uni",1,"公寓家具","宿舍家具",0,"通过"],
+    ["college",1,"教学设备维修","教学设备维护",0,"通过"],
+    ["reserve",31,"综合实力","协作韧性",0,"通过"],
+    ["tax",1,"全部支付","一次支付",0,"通过"]
+  ]
+}
