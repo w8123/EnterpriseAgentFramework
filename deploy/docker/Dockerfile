@@ -5,7 +5,7 @@
 # GitHub Actions（.github/workflows/images.yml）用它发布 ghcr.io/w8123/reachai-server-public 和 reachai-web-public。
 
 # C# SDK 作为业务系统的 NuGet 下载制品随 Control 发布。
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0.403@sha256:212fe4cb74627d5adf9817a4088906ae3edff1bd853bb27565d4b46731efe61e AS dotnet-sdk
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0.405@sha256:75e4e163eab3277548a21815b44d3ac4aef3ecfd86150ab7543ba9074555dc2e AS dotnet-sdk
 WORKDIR /src/sdks/dotnet
 COPY sdks/dotnet/global.json ./global.json
 COPY sdks/dotnet/ReachAI.AspNetCore ReachAI.AspNetCore
