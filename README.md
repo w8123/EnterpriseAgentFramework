@@ -317,7 +317,7 @@ flowchart LR
 | **新手入门** | [ReachAI 是什么](docs/start/what-is-reachai.md) · [一句话怎么变成一次 ERP 操作](docs/start/how-it-works.md) · [本机体验](docs/start/try-in-10-minutes.md) |
 | **开发者接入** | [从业务目标选路径](docs/developer/overview.md) · [让 AI 协助接入](docs/developer/ai-tool-handoff.md) · [Java Starter](docs/developer/java-starter.md) · [代码定义 Agent/Workflow](docs/developer/java-definitions.md) · [嵌入页面助手](docs/developer/embed-chat.md) · [六语言 SDK](sdks/README.md) · [芋道实战](docs/developer/yudao-example.md) |
 | **业务与管理** | [在原系统用助手](docs/business/use-assistant.md) · [连接个人 AI 工具](docs/business/own-ai-tool.md) · [管理人员工作台](docs/manager/workspace.md) · [流程进化](docs/manager/evolution.md) · [调用权限](docs/manager/permissions.md) · [审批操作](docs/manager/approvals.md) · [使用情况](docs/manager/usage.md) |
-| **部署与架构** | [安装部署](docs/admin/install.md) · [日常运维](docs/admin/operations.md) · [产品概念](docs/product.md) · [服务架构](docs/architecture.md) · [身份与安全](docs/security.md) · [当前边界](docs/status.md) |
+| **部署与架构** | [安装部署](docs/admin/install.md) · [日常运维](docs/admin/operations.md) · [源码验签](docs/release-source.md) · [产品概念](docs/product.md) · [服务架构](docs/architecture.md) · [身份与安全](docs/security.md) · [当前边界](docs/status.md) |
 
 > **交流与贡献**：欢迎扫码加入顶部学习交流群，或在 [Issues](https://github.com/w8123/EnterpriseAgentFramework/issues) 分享你的业务系统接入场景；参与开发请看 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [AGENTS.md](AGENTS.md)，安全问题请走 [SECURITY.md](SECURITY.md)。
 

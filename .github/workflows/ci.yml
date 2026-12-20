@@ -252,12 +252,16 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-      - name: 检查 SDK 版本、兼容范围和历史记录
+      - name: 检查源码格式、SDK 版本、兼容范围和历史记录
         env:
           SDK_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD' }}
         run: |
+          git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,tab-in-indent,cr-at-eol \
+            diff --check "$SDK_BASE" HEAD -- '*.java' '*.ts' '*.tsx' '*.vue' '*.js' '*.mjs' '*.py' '*.cs' '*.php'
           python scripts/sdk_release.py check --base "$SDK_BASE"
           python -m unittest discover -s scripts -p 'test_sdk_release.py'
+      - name: 验证发布源码、签名与来源证明的检查逻辑
+        run: python -m unittest discover -s scripts -p 'test_release_source.py'
       - name: 开源文件与提交历史检查
         if: github.repository == 'w8123/EnterpriseAgentFramework'
         run: node scripts/check-open-source.mjs

@@ -319,7 +319,7 @@ flowchart LR
 | **Getting Started** | [What is ReachAI](docs/start/what-is-reachai.md) · [How One Prompt Becomes an ERP Action](docs/start/how-it-works.md) · [Local Demo](docs/start/try-in-10-minutes.md) |
 | **Developers** | [Choose by Goal](docs/developer/overview.md) · [AI Coding Handoff](docs/developer/ai-tool-handoff.md) · [Java Starter](docs/developer/java-starter.md) · [Java Definitions](docs/developer/java-definitions.md) · [Embed Chat](docs/developer/embed-chat.md) · [All 6 SDKs](sdks/README.md) · [Yudao Example](docs/developer/yudao-example.md) |
 | **Business & Managers** | [Use Assistant](docs/business/use-assistant.md) · [Own AI Tools](docs/business/own-ai-tool.md) · [Manager Workspace](docs/manager/workspace.md) · [Workflow Evolution](docs/manager/evolution.md) · [Permissions](docs/manager/permissions.md) · [Approvals](docs/manager/approvals.md) · [Usage](docs/manager/usage.md) |
-| **Ops & Architecture** | [Install](docs/admin/install.md) · [Operations](docs/admin/operations.md) · [Product](docs/product.md) · [Architecture](docs/architecture.md) · [Security](docs/security.md) · [Current Scope](docs/status.md) |
+| **Ops & Architecture** | [Install](docs/admin/install.md) · [Operations](docs/admin/operations.md) · [Verify source releases](docs/release-source.md) · [Product](docs/product.md) · [Architecture](docs/architecture.md) · [Security](docs/security.md) · [Current Scope](docs/status.md) |
 
 > **Community & Contributions:** Join the community group above or open an [Issue](https://github.com/w8123/EnterpriseAgentFramework/issues) to share your integration use case. See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and [SECURITY.md](SECURITY.md).
 

@@ -1,0 +1,6 @@
+root = true
+
+[*.{java,ts,tsx,vue,js,mjs,py,cs,php}]
+charset = utf-8
+indent_style = space
+trim_trailing_whitespace = true
