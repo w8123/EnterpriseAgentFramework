@@ -103,6 +103,18 @@ sudo bash deploy/install.sh --server --no-pull
 
 也可以在源码目录里现场构建镜像：`bash deploy/install.sh --build`（第一次约 10 分钟或更久）。
 
+## 为 Linux 或 macOS 打包安装文件
+
+要先检查文件或制作系统安装包，可在源码目录运行以下命令。请使用自己控制的临时目录，`--dir` 指定目标机器上的绝对安装路径。
+
+```bash
+stage="$(mktemp -d)"
+DESTDIR="$stage" bash deploy/install.sh --dir /opt/reachai
+ls "$stage/opt/reachai"
+```
+
+脚本把 Compose 文件、Milvus 配置、`reachai` 命令和 `reachai.env.example` 写入暂存目录。它会拒绝已有的目标目录和暂存树内的符号链接。此模式不调用 Docker、不创建密码或系统命令链接，也不执行卸载。将目录放到目标机器后，进入安装目录，复制模板为 `reachai.env`，限制文件权限为 `600`，按上面的手动部署步骤填入配置并启动。正常安装时请取消设置 `DESTDIR`。
+
 ## 使用达梦 DM8
 
 新安装在 Linux 安装脚本加 `--dm`，按提示填写容器可达的数据库地址、端口、应用用户名、模式和密码。请使用含此功能的脚本和对应镜像。脚本不会安装达梦，也不会替已有部署切换数据库。手动使用 Compose 时，从 `COMPOSE_PROFILES` 删除 `mysql`，在安装目录的 `reachai.env` 中设置以下项目。

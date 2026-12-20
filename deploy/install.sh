@@ -10,6 +10,7 @@
 #
 # 其他选项：
 #   --dir <目录>          安装目录（默认：root 用户 /opt/reachai，其他用户 ~/reachai）
+#   DESTDIR=/tmp/pkg bash deploy/install.sh --dir /opt/reachai  仅暂存打包文件
 #   --port <端口>         访问端口（默认 8080）
 #   --url <地址>          浏览器访问 ReachAI 的地址，配了域名就写域名（默认 http://<本机>:<端口>）
 #   --with-milvus         同时安装 Milvus（知识库向量检索，多占约 1.5G 内存）
@@ -70,6 +71,12 @@ parse_args() {
   MODE=local; INSTALL_DIR=""; PORT=8080; PUBLIC_URL=""; WITH_MILVUS=0; EXTERNAL_DB=0
   VERSION="${REACHAI_VERSION:-dev}"; REGISTRY="${REACHAI_IMAGE_REGISTRY:-ghcr.io/w8123}"; BUILD=0; NO_PULL=0; ASSUME_YES=0
   while [ $# -gt 0 ]; do
+    if [ -n "${DESTDIR:-}" ]; then
+      case "$1" in
+        --dir|--yes|-y|-h|--help) ;;
+        *) fail "DESTDIR 仅用于暂存文件，不支持安装或运行选项 $1" ;;
+      esac
+    fi
     case "$1" in
       --local) MODE=local ;;
       --server) MODE=server ;;
@@ -84,7 +91,7 @@ parse_args() {
       --build) BUILD=1 ;;
       --no-pull) NO_PULL=1 ;;
       --yes|-y) ASSUME_YES=1 ;;
-      -h|--help) sed -n '2,25p' "$0" 2>/dev/null || say "用法见 deploy/install.sh 开头的说明"; exit 0 ;;
+      -h|--help) sed -n '2,26p' "$0" 2>/dev/null || say "用法见 deploy/install.sh 开头的说明"; exit 0 ;;
       *) fail "不认识的参数：$1（--help 查看用法）" ;;
     esac
     shift
@@ -146,13 +153,40 @@ fetch() {
   mv "$target.download" "$target"
 }
 
+install_tools() {
+  fetch docker-compose.yml "$1/docker-compose.yml"
+  fetch milvus-embedEtcd.yaml "$1/milvus-embedEtcd.yaml"
+  fetch reachai-ctl.sh "$1/reachai"
+  chmod +x "$1/reachai"
+}
+
+# 在打包者控制的暂存根下检查每层目录，不跟随包内链接，不写入实例配置或密钥。
+stage_files() {
+  local dest="${DESTDIR%/}" part
+  local -a parts
+  [[ "$DESTDIR" = /* && "$INSTALL_DIR" = /* && "$INSTALL_DIR" != / ]] || fail "DESTDIR 和 --dir 必须是绝对目录"
+  [[ "$INSTALL_DIR" != *$'\n'* && "$INSTALL_DIR" != *'\'* ]] || fail "无效的安装目录"
+  IFS=/ read -r -a parts <<< "${INSTALL_DIR#/}"
+  for part in "${parts[@]}"; do
+    case "$part" in ''|.|..) fail "安装目录不允许空段、. 或 .." ;; esac
+  done
+  mkdir -p "$DESTDIR"
+  [[ ! "$DESTDIR" -ef / ]] || fail "不能用根目录暂存"
+  for part in "${parts[@]}"; do
+    dest="$dest/$part"
+    [ ! -L "$dest" ] || fail "暂存路径中不能有符号链接"
+  done
+  mkdir -p "${dest%/*}"
+  mkdir "$dest" || fail "请使用新的暂存目录，不覆盖现有文件"
+  install_tools "$dest"
+  fetch reachai.env.example "$dest/reachai.env.example"
+  say "部署文件已暂存到 $dest，未启动服务"
+}
+
 prepare_files() {
   step "准备安装目录 $INSTALL_DIR"
   mkdir -p "$INSTALL_DIR/data" "$INSTALL_DIR/backups"
-  fetch docker-compose.yml "$INSTALL_DIR/docker-compose.yml"
-  fetch milvus-embedEtcd.yaml "$INSTALL_DIR/milvus-embedEtcd.yaml"
-  fetch reachai-ctl.sh "$INSTALL_DIR/reachai"
-  chmod +x "$INSTALL_DIR/reachai"
+  install_tools "$INSTALL_DIR"
   if [ -f "$INSTALL_DIR/reachai.env" ]; then
     FIRST_INSTALL=0
     say "已经装过，保留现有配置 reachai.env 和数据"
@@ -371,13 +405,16 @@ uninstall() {
 }
 
 main() {
-  for arg in "$@"; do [ "$arg" = --uninstall ] && uninstall "$@"; done
+  if [ -z "${DESTDIR:-}" ]; then
+    for arg in "$@"; do [ "$arg" = --uninstall ] && uninstall "$@"; done
+  fi
   case "${BASH_SOURCE[0]:-}" in
     */*) [ -f "${BASH_SOURCE[0]}" ] && SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" ;;
     install.sh) SCRIPT_DIR="$(pwd)" ;;
   esac
   for arg in "$@"; do [ "$arg" = --version ] && VERSION_FROM_ARGS=1; done
   parse_args "$@"
+  if [ -n "${DESTDIR:-}" ]; then stage_files; return; fi
   say "ReachAI 安装（$([ "$MODE" = server ] && echo 服务器模式 || echo 本机试用模式)）"
   check_docker
   prepare_files
