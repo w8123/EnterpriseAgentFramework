@@ -64,9 +64,9 @@
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.2.1",
     "@vue/test-utils": "2.4.11",
-    "fast-check": "4.11.0",
+    "fast-check": "4.11.1",
     "happy-dom": "^21.0.4",
-    "sass": "^1.108.2",
+    "sass": "^1.109.0",
     "typescript": "~5.9.3",
     "vite": "^6.4.6",
     "vitest": "^4.1.12",
