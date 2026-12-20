@@ -91,6 +91,10 @@ python scripts/sdk_release.py verify output/sdk-releases/reachai-node-1.0.0.zip
 
 在 GitHub 手动运行 CI，选择 `sdk_bundle` 可以将指定语言或全部 SDK 的离线包保存为本次运行的构建产物。默认不导出。发布前还要核对整次运行的仓库、语言矩阵和应用测试结果。该操作不创建 GitHub Release，也不推送到公共包仓库。
 
+## 源码发布
+
+版本标签的源码包、签名与 SLSA 来源证明见[源码发布与验签](release-source.md)。
+
 ## 开源同步
 
 开发库保留官网源码与版本历史；开源库排除 `reachai-website/`。排除目录统一维护在 [open-source-policy.json](../scripts/open-source-policy.json)，开源库的 `.gitignore` 作为防误添加措施。开发库不忽略官网。
@@ -119,6 +123,12 @@ node --test scripts/open-source-sync.test.mjs
 [推送钩子](../.githooks/pre-push)检查本次推送的每个分支和标签的完整历史，拦截曾包含排除目录的提交。开源仓库 CI 同样检查文件树与历史；浅克隆须先补齐历史。同步规则不替代提交或推送授权。
 
 ## 验证
+
+[贡献要求](../CONTRIBUTING.md)中的源码格式检查可在本地执行。下例检查相对当前提交的改动，新文件先加入暂存区。检查整个分支时将 `HEAD` 换为分支基准提交。
+
+```sh
+git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,tab-in-indent,cr-at-eol diff --check HEAD -- '*.java' '*.ts' '*.tsx' '*.vue' '*.js' '*.mjs' '*.py' '*.cs' '*.php'
+```
 
 | 改动 | 最小验证 |
 | --- | --- |

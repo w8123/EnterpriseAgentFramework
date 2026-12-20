@@ -1,5 +1,20 @@
 # 身份与安全
 
+## 威胁模型与安全保证
+
+平台保护企业身份、凭据、项目数据、业务写入和运行制品。浏览器、模型输出、导入文件、外部服务和待执行代码可能携带恶意内容。信任基础包括受控的宿主后端、正确配置的身份源、独立保管的密钥及部署方管理的主机。下表说明每次跨越信任边界时由谁作决定，以及如何验证拒绝路径。
+
+| 威胁与边界 | 控制措施及其作用 | 可复查的证据 |
+| --- | --- | --- |
+| 浏览器冒用另一站点或员工的嵌入令牌 | 由业务后端建立员工身份，平台同时匹配令牌与来源，单独放行跨域请求不能替代身份验证 | [来源绑定测试](../services/reachai-control-service/src/test/java/com/enterprise/ai/control/platform/PlatformEmbedTokenOriginFilterTest.java) |
+| 外部调用方伪造、修改或重放内部请求 | 接收服务验证调用身份、请求内容和时效，持久化 nonce 使同一请求不能重复获得授权 | [签名与重放测试](../services/reachai-runtime-service/src/test/java/com/enterprise/ai/runtime/internalauth/InternalServiceAuthFilterTest.java) |
+| 有效项目凭据越权修改另一项目的索引 | 服务以已验证的项目身份限制目标作用域，拒绝路径中额外指定的其他项目 | [项目隔离测试](../services/reachai-knowledge-service/src/test/java/com/enterprise/ai/bizindex/service/BizIndexProjectScopeTest.java) |
+| 模型建议触发越权写入或替换执行内容 | 在服务端核对写入权限与审批，受管任务使用运营方固定的来源、修订和命令，拒绝未知执行策略 | [写入授权测试](../services/reachai-knowledge-service/src/test/java/com/enterprise/ai/workflowwrite/KnowledgeWorkflowWriteAuthorizationTest.java)及[执行策略测试](../services/reachai-runtime-service/src/test/java/com/enterprise/ai/runtime/managed/ManagedSandboxPolicyRegistryTest.java) |
+| 恶意市场地址将下载请求转到内部网络 | 对解析地址进行准入检查，实际连接绑定已核对的地址，减少重新解析带来的目标变化 | [市场传输测试](../services/reachai-control-service/src/test/java/com/enterprise/ai/control/skillmarket/SkillMarketHttpTransportTest.java) |
+| 下载时替换源码或混入其他标签的文件 | 使用者需核对发布者工作流身份、摘要、标签与提交号，异常时应停止安装 | [源码验签](release-source.md)及[拒绝路径测试](../scripts/test_release_source.py) |
+
+这些边界在自动化测试中通过夹具核对。生产部署仍需配置 HTTPS、密钥轮换、网络隔离、备份和审计。平台不能补偿已经被控制的宿主后端、失窃的管理员权限或业务系统缺失的对象级授权。模型输出可能出错，审批不能证明业务判断正确。独立进程也不能代替容器隔离。对外开放前按[部署准入](operations.md)验证真实环境的拒绝条件。
+
 ## 凭证域
 
 | 主体 | 身份证明 | 边界 |

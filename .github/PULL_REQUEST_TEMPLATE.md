@@ -10,6 +10,7 @@
 
 <!-- 列出已运行的构建、测试、检查脚本或真机验证结果，并说明未验证的环境/业务条件。 -->
 
+- [ ] 重要新功能已加入自动化测试，缺陷修复已提供回归测试或说明验证限制
 - [ ] 后端对应 Maven 模块测试或编译通过（如涉及）
 - [ ] 前端测试与 `npm run build` 通过（如涉及）
 - [ ] 仓库架构 / 文档 / SQL 检查通过（`node scripts/verify-architecture.mjs`、`node scripts/docs/check-documentation.mjs`、`git diff --check`）
