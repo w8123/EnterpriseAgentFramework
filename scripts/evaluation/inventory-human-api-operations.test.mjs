@@ -161,3 +161,22 @@ test('only the embedded document adapter belongs to the SDK surface', () => {
   assert.deepEqual(sites.map(site => site.surface), ['embedded-sdk', 'admin-frontend'])
   assert.equal(sites[0].pathResolved, false)
 })
+
+test('resolves encoded ID and version segments only under a known API prefix', () => {
+  const sites = collectRequestSites('src/release.ts', [
+    "import { controlRequest } from './request'",
+    "function release(item) { return '/api/releases/' + encodeURIComponent(item.id) + '/' + encodeURIComponent(item.version) }",
+    "function scan() {",
+    "  const id = props.instance.id",
+    "  controlRequest.get('/api/refs/' + encodeURIComponent(id))",
+    "  controlRequest.post(release(row) + '/review', {})",
+    "  controlRequest.get(encodeURIComponent(id) + '/api/refs')",
+    "  controlRequest.get('/api/refs/prefix-' + encodeURIComponent(id))",
+    "  controlRequest.get('/api/refs/' + encodeURIComponent(item.path))",
+    "  controlRequest.get('/api/refs/' + item.version)",
+    "}",
+  ].join('\n'))
+  assert.deepEqual(sites.map(site => site.pathResolved), [true, true, false, false, false, false])
+  assert.equal(sites[0].path, '/api/refs/{id}')
+  assert.equal(sites[1].path, '/api/releases/{id}/{version}/review')
+})

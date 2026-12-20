@@ -59,11 +59,9 @@ for (const artifact of artifacts) {
   const outputPom = resolve(outputDir, pomFileName)
 
   const jar = await assertJar(artifact.sourceJar)
-  const sourceBytes = version === '1.0.0'
-    ? execFileSync(process.platform === 'win32' ? 'python' : 'python3', [
-        resolve(scriptDir, 'canonicalize-java-sdk.py'), artifact.artifactId, version,
-      ], { input: jar, windowsHide: true })
-    : jar
+  const sourceBytes = execFileSync(process.platform === 'win32' ? 'python' : 'python3', [
+    resolve(scriptDir, 'canonicalize-java-sdk.py'), artifact.artifactId, version,
+  ], { input: jar, maxBuffer: Math.max(jar.length * 2, 1024 * 1024), windowsHide: true })
   const pomBytes = await readFile(outputPom)
   if (checkOnly || version === '1.0.0') {
     // JARs are generated at build time. A clean checkout contains only their digests.

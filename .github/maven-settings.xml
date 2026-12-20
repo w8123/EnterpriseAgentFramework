@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0">
+  <!-- Prefer the public Google Cloud mirror on shared runners. Maven Central remains the fallback. -->
+  <profiles>
+    <profile>
+      <id>ci-central</id>
+      <repositories>
+        <repository>
+          <id>google-central</id>
+          <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+          <releases><checksumPolicy>fail</checksumPolicy></releases>
+          <snapshots><enabled>false</enabled></snapshots>
+        </repository>
+      </repositories>
+      <pluginRepositories>
+        <pluginRepository>
+          <id>google-central</id>
+          <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+          <releases><checksumPolicy>fail</checksumPolicy></releases>
+          <snapshots><enabled>false</enabled></snapshots>
+        </pluginRepository>
+      </pluginRepositories>
+    </profile>
+  </profiles>
+  <activeProfiles>
+    <activeProfile>ci-central</activeProfile>
+  </activeProfiles>
+</settings>

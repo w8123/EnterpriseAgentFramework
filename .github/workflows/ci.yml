@@ -104,6 +104,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: 配置 CI 的 Maven 仓库
+        # Maven 3.9+ also applies MAVEN_ARGS to the isolated Boot 2 and Boot 3 consumer builds.
+        run: echo "MAVEN_ARGS=-ntp --settings $GITHUB_WORKSPACE/.github/maven-settings.xml" >> "$GITHUB_ENV"
       - name: 打包 Java SDK 下载产物
         # Control 对外提供 SDK/starter 下载，jar 不入库，测试前先构建并放进 classpath 资源目录
         run: |
@@ -226,7 +229,8 @@ jobs:
           for suite in conversation sdk ai-coding workflow api-market skill model auth liquid-glass \
             knowledge dashboard runops mcp capability bmapi-retirement; do
             echo "::group::test:$suite"
-            npm run -s "test:$suite"
+            # Real Element Plus dialogs share runner CPU. Keep all assertions and bound each case.
+            npm run -s "test:$suite" -- --maxWorkers=2 --testTimeout=15000
             echo "::endgroup::"
           done
       - name: 构建（类型检查 + 打包 + 嵌入 SDK）

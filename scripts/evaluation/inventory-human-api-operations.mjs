@@ -121,7 +121,10 @@ function renderExpression(node, bindings, parameters, values = new Map(), seen =
   }
   if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
     if (node.expression.text === 'encodeURIComponent' && node.arguments.length === 1) {
-      return renderExpression(node.arguments[0], bindings, parameters, values, seen)
+      const part = renderExpression(node.arguments[0], bindings, parameters, values, seen)
+      // Resolve these fields only when they occupy a complete segment below a known API root.
+      const field = part.unresolved && part.value.match(/^\{\?(?:\w+\.)*(id|version)\}$/)
+      return field ? { value: '{?encoded:' + field[1] + '}', unresolved: true } : part
     }
     const helperName = node.expression.text
     const helper = bindings.helpers.get(helperName)
@@ -242,9 +245,11 @@ export function collectRequestSites(file, text, sources) {
         const paths = new Set()
         for (const branch of pathBranches(node.arguments[0])) {
           const rendered = renderExpression(branch, bindings, parameters)
-          // A property called id can stand for a whole path segment, never for the route prefix.
+          // Keep unknown prefixes, partial segments and arbitrary expressions unresolved.
           if (rendered.unresolved && rendered.value.startsWith('/api/')) {
-            rendered.value = rendered.value.replace(/\/\{\?\w+(?:\??\.\w+)*\??\.id\}(?=\/|$)/g, '/{id}')
+            rendered.value = rendered.value
+              .replace(/\/\{\?\w+(?:\??\.\w+)*\??\.id\}(?=\/|$)/g, '/{id}')
+              .replace(/\/\{\?encoded:(id|version)\}(?=\/|$)/g, '/{$1}')
             rendered.unresolved = rendered.value.includes('{?')
           }
           if (paths.has(rendered.value)) continue

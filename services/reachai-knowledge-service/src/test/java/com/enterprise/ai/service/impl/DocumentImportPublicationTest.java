@@ -69,7 +69,8 @@ class DocumentImportPublicationTest {
                                 "UPDATE knowledge_document_import_job SET status='FAILED', lease_owner=NULL WHERE job_id='job'"));
                         var failure = assertThrows(java.util.concurrent.ExecutionException.class,
                                 () -> competingUpdate.get(5, java.util.concurrent.TimeUnit.SECONDS));
-                        var timeout = assertInstanceOf(org.springframework.dao.QueryTimeoutException.class, failure.getCause());
+                        // Spring's JDBC and vendor translators wrap the same H2 row-lock timeout differently.
+                        var timeout = assertInstanceOf(org.springframework.dao.TransientDataAccessException.class, failure.getCause());
                         assertEquals(50200, assertInstanceOf(java.sql.SQLException.class, timeout.getCause()).getErrorCode());
                     });
                     assertTrue(context.isImportPublished());
