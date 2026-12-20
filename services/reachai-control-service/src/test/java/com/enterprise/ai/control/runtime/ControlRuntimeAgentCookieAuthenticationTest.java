@@ -1,6 +1,7 @@
 package com.enterprise.ai.control.runtime;
 
 import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
+import com.enterprise.ai.control.market.AgentPluginCatalog;
 import com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver;
 import com.enterprise.ai.control.identity.PlatformAuthProperties;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
@@ -228,6 +229,7 @@ class ControlRuntimeAgentCookieAuthenticationTest {
         @Bean RuntimeAgentStreamProxy stream() { return mock(RuntimeAgentStreamProxy.class); }
         @Bean RuntimeTrustedAgentExecutionGateway gateway() { return mock(RuntimeTrustedAgentExecutionGateway.class); }
         @Bean PersonalMemoryIdentityResolver identities() { return mock(PersonalMemoryIdentityResolver.class); }
+        @Bean AgentPluginCatalog plugins() { return mock(AgentPluginCatalog.class); }
         @Bean ControlRuntimePublicController controller() {
             return new ControlRuntimePublicController(proxy(), null, stream(), gateway(), bearerAuth(), identities());
         }

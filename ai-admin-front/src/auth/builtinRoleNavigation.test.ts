@@ -111,7 +111,7 @@ describe('role workspaces', () => {
 
   it('shows each role only its own work and platform admins the full menu', () => {
     expect(workspaceLabels('developer', roles.DEVELOPER)).toEqual([
-      '概览', 'AI 工具接入', '待办与审核', '项目管理', '业务能力', 'Agent', 'Workflow', '提示词库', 'Skill', '知识库', 'API 市场', 'MCP 开放', 'A2A 互联中心', '模型中心',
+      '概览', 'AI 工具接入', '待办与审核', '项目管理', '业务能力', 'Agent', 'Workflow', '提示词库', 'Skill', '知识库', 'API 市场', '插件中心', 'MCP 开放', 'A2A 互联中心', '模型中心',
     ])
     expect(workspaceLabels('manager', roles.MANAGER)).toEqual([
       '概览', 'AI 工具接入', '待办与审核', '流程进化', 'AI 使用情况', '员工连接与审批', '运行中心', '自动化中心', 'Agent', 'Workflow', '提示词库', 'Skill', '知识库', '业务身份关联', '调用权限',

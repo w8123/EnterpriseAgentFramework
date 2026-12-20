@@ -115,6 +115,8 @@ describe('AppSidebar real Element Plus vertical keyboard navigation', () => {
     expect(parent.getAttribute('aria-expanded')).toBe('true')
     expect(focus()).toBe(leaf('/api-market'))
     await key(focus(), 'ArrowDown')
+    expect(focus()).toBe(leaf('/plugins'))
+    await key(focus(), 'ArrowDown')
     expect(focus()).toBe(leaf('/mcp-hub'))
     await key(focus(), 'ArrowLeft')
     expect(focus()).toBe(parent)
