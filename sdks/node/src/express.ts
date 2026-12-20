@@ -1,4 +1,5 @@
 import express, { type Router, type RequestHandler } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import { ReachAI } from './core';
 
 /** Mount only on the trusted business service. The business login/CSRF middleware remains the host's responsibility. */
@@ -7,7 +8,11 @@ export function createReachRouter(reach: ReachAI): Router {
   const router = express.Router();
   const safe = (handler: RequestHandler): RequestHandler => (req,res,next) => { Promise.resolve(handler(req,res,next)).catch(next); };
   router.use(express.json({ limit: '1mb', strict: true }));
-  router.post('/reachai/registry/capabilities/sync', safe(async (req,res) => {
+  const callbackLimit = rateLimit({
+    windowMs: 60_000, limit: 60, standardHeaders: 'draft-7', legacyHeaders: false,
+    message: { error: 'CALLBACK_RATE_LIMITED' },
+  });
+  router.post('/reachai/registry/capabilities/sync', callbackLimit, safe(async (req,res) => {
     if (!await reach.verifyCallback(req.get('X-ReachAI-App-Key') || '',req.get('X-ReachAI-Timestamp') || '',req.get('X-ReachAI-Nonce') || '',req.get('X-ReachAI-Signature') || '')) return res.status(401).json({error:'UNAUTHORIZED'});
     try {
       const result = await reach.sync('SDK_CALLBACK');

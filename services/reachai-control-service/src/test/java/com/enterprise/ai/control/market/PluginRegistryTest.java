@@ -31,6 +31,17 @@ class PluginRegistryTest {
         return new PluginRegistry(root.toString(), audit, new AgentSkillPackageInspector(2000000, 2000000, 2000000, 100));
     }
 
+    @Test void restrictsDiskNamesToValidatedPluginIdsAndVersions() {
+        var registry = registry();
+        for (String id : List.of("sales", "local.sales/extra", "local.sales\\extra", "local..sales", "local.sales.")) {
+            assertThrows(ResponseStatusException.class, () -> registry.dir(id));
+        }
+        for (String version : List.of("1.0", "1.0.0/extra", "1.0.0\\extra", "1.0.0.json", "123456789.0.0")) {
+            assertThrows(ResponseStatusException.class, () -> registry.packageFile("local.sales", version));
+        }
+        assertEquals(root.resolve("p-local.sales/v-1.0.0.json"), registry.packageFile("local.sales", "1.0.0"));
+    }
+
     @Test void checksPackageWithoutLoadingCode() throws Exception {
         var info = registry().preview(PACKAGE.getBytes(UTF_8)).manifest();
         assertEquals("销售助手", info.name());

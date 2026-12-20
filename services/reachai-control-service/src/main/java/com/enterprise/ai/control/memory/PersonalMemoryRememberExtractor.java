@@ -20,7 +20,7 @@ public class PersonalMemoryRememberExtractor {
     private static final Pattern EXPLICIT_REMEMBER = Pattern.compile(
             "(?is)^(?:请)?(?:帮我)?记住(?:一下)?[\\s，,：:]*([^\\s].*)$");
     private static final Pattern EXPLICIT_FUTURE = Pattern.compile(
-            "(?is)^(?:以后|今后|从现在开始|from now on)\\s*[,，:]?\\s*(?:请)?\\s*([^\\s].*)$");
+            "(?is)^(?:以后|今后|从现在开始|from now on)\\s*+(?:[,，:]\\s*+)?(?:请\\s*+)?([^\\s].*)$");
     private static final List<Classifier> CLASSIFIERS = List.of(
             classifier("FACT", "姓名", "profile:name", "我(?:的名字)?叫\\s*(.+)", "我的名字是\\s*(.+)"),
             classifier("FACT", "常住地", "profile:location", "我(?:现在)?(?:住在|居住在|常住)\\s*(.+)", "i (?:currently )?live in\\s+(.+)"),
@@ -148,7 +148,10 @@ public class PersonalMemoryRememberExtractor {
     }
 
     private static String stripTerminalPunctuation(String value) {
-        return value == null ? null : value.replaceFirst("[。.!！;；]+$", "").trim();
+        if (value == null) return null;
+        int end = value.length();
+        while (end > 0 && "。.!！;；".indexOf(value.charAt(end - 1)) >= 0) end--;
+        return value.substring(0, end).trim();
     }
 
     private static String normalize(String value) {

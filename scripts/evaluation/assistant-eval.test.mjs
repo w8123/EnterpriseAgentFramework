@@ -27,3 +27,9 @@ test('report and bundled suite are well formed', () => {
   assert.equal(new Set(suite.tasks.map((task) => task.id)).size, suite.tasks.length)
   for (const task of suite.tasks) assert.ok(task.id && task.page.startsWith('/') && task.question)
 })
+
+test('评测中的表格内容保持在同一个单元格内', () => {
+  const markdown = renderMarkdown({ suite: 's', startedAt: 't', baseUrl: 'u', total: 1, passed: 0, slow: 0, avgSeconds: 3,
+    results: [{ id: 'a|b', seconds: 3, pass: false, error: 'a\\|b\r\n<b>&' }] })
+  assert.equal(markdown.trimEnd().split('\n').at(-1), '| a\\|b | 失败 | 3 | a\\\\\\|b &lt;b&gt;&amp; |')
+})

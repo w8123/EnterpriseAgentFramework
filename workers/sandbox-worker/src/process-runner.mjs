@@ -705,7 +705,9 @@ function spawnIsolatedProcess({ command, argv, cwd, env, stdinBuffer, timeoutMs,
     const isPosix = process.platform !== 'win32';
     let child;
     try {
+      if (!path.isAbsolute(command)) throw new Error('Sandbox runtime must have an absolute path');
       child = spawn(command, argv, {
+        shell: false,
         cwd,
         env,
         detached: isPosix,
@@ -857,7 +859,15 @@ function detectShell(configured) {
     : process.platform === 'win32'
       ? ['C:\\Program Files\\Git\\bin\\bash.exe', 'bash']
       : ['/bin/bash', '/bin/sh'];
-  for (const candidate of candidates) {
+  // Resolve names once in the worker's startup environment. Never look up a shell in a job's cwd.
+  const searchDirs = (process.env.PATH || process.env.Path || '').split(path.delimiter).filter(path.isAbsolute);
+  const executables = candidates.flatMap((candidate) => {
+    if (path.isAbsolute(candidate)) return [candidate];
+    if (path.basename(candidate) !== candidate) return [];
+    const name = process.platform === 'win32' && !path.extname(candidate) ? candidate + '.exe' : candidate;
+    return searchDirs.map((dir) => path.join(dir, name));
+  });
+  for (const candidate of executables) {
     try {
       const res = spawnSync(candidate, ['-c', 'exit 0'], {
         timeout: 2_000,

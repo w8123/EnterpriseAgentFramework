@@ -354,7 +354,7 @@ function constantPathArgument(text, constants) {
 }
 
 function pathArguments(text, constants = new Map()) {
-  const positionalArray = text.match(/\(\s*\{\s*((?:"[^"]*"\s*,?\s*)+)\}/)
+  const positionalArray = text.match(/\(\s*\{\s*("[^"]*"(?:\s*,\s*"[^"]*")*)\s*(?:,\s*)?\}/)
   if (positionalArray) {
     return stringArguments(positionalArray[1])
   }
@@ -362,7 +362,7 @@ function pathArguments(text, constants = new Map()) {
   if (positionalSingle) {
     return [positionalSingle[1]]
   }
-  const namedArray = text.match(/(?:value|path)\s*=\s*\{\s*((?:"[^"]*"\s*,?\s*)+)\}/)
+  const namedArray = text.match(/(?:value|path)\s*=\s*\{\s*("[^"]*"(?:\s*,\s*"[^"]*")*)\s*(?:,\s*)?\}/)
   if (namedArray) {
     return stringArguments(namedArray[1])
   }

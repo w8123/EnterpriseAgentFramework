@@ -12,7 +12,7 @@
     </parent>
 
     <artifactId>reachai-spring-boot2-starter</artifactId>
-    <version>1.1.0</version>
+    <version>1.1.1</version>
     <name>ReachAI Spring Boot Starter</name>
     <description>Java 8-bytecode-compatible ReachAI starter for Spring Boot 2.7+ and Spring Boot 3; Boot 3 consumers retain their framework Java requirement</description>
 

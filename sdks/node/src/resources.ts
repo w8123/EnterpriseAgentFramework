@@ -1,3 +1,4 @@
+import { withoutTrailingSlashes } from './url';
 import { createHash, randomUUID } from 'node:crypto';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
@@ -27,7 +28,6 @@ function normalizeStoreNamespace(namespace: string[] | string | undefined, allow
     typeof namespace === 'string'
       ? namespace
           .trim()
-          .replace(/^\/+|\/+$/g, '')
           .split('/')
           .filter((p) => p.length > 0)
       : Array.isArray(namespace)
@@ -381,7 +381,7 @@ export class ReachAiResources {
     if (!options.appKey || !options.appSecret) {
       throw new Error('appKey and appSecret are required');
     }
-    this.registryUrl = options.registryUrl.replace(/\/+$/, '');
+    this.registryUrl = withoutTrailingSlashes(options.registryUrl);
     this.projectCode = options.projectCode;
     this.appKey = options.appKey;
     this.appSecret = options.appSecret;

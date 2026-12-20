@@ -28,7 +28,7 @@ import java.util.regex.Pattern;
 public class TemplateEngine {
 
     /** 匹配 {fieldName} 或 {fieldName|defaultValue} */
-    private static final Pattern PLACEHOLDER_PATTERN = Pattern.compile("\\{(\\w+)(?:\\|([^}]*))?}");
+    private static final Pattern PLACEHOLDER_START = Pattern.compile("\\{(\\w+)([|}])");
 
     /**
      * 根据模板和字段值渲染最终索引文本
@@ -45,21 +45,22 @@ public class TemplateEngine {
             throw new IllegalArgumentException("字段不能为空");
         }
 
-        Matcher matcher = PLACEHOLDER_PATTERN.matcher(template);
+        Matcher matcher = PLACEHOLDER_START.matcher(template);
         StringBuilder sb = new StringBuilder();
-
-        while (matcher.find()) {
-            String fieldName = matcher.group(1);
-            String defaultValue = matcher.group(2);
-
-            String value = fields.get(fieldName);
-            if (value == null || value.isBlank()) {
-                value = (defaultValue != null) ? defaultValue : "";
+        int cursor = 0;
+        while (matcher.find(cursor)) {
+            int end = matcher.end() - 1;
+            String fallback = "";
+            if (template.charAt(end) == '|') {
+                end = template.indexOf('}', matcher.end());
+                if (end < 0) break; // No later placeholder can close either.
+                fallback = template.substring(matcher.end(), end);
             }
-            matcher.appendReplacement(sb, Matcher.quoteReplacement(value));
+            String value = fields.get(matcher.group(1));
+            sb.append(template, cursor, matcher.start()).append(value == null || value.isBlank() ? fallback : value);
+            cursor = end + 1;
         }
-        matcher.appendTail(sb);
-
+        sb.append(template, cursor, template.length());
         return sb.toString().trim();
     }
 
@@ -70,6 +71,7 @@ public class TemplateEngine {
         if (template == null || template.isBlank()) {
             return false;
         }
-        return PLACEHOLDER_PATTERN.matcher(template).find();
+        Matcher start = PLACEHOLDER_START.matcher(template);
+        return start.find() && template.indexOf('}', start.end() - 1) >= 0;
     }
 }

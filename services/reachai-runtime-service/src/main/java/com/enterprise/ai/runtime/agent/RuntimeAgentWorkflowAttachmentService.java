@@ -195,7 +195,10 @@ public class RuntimeAgentWorkflowAttachmentService {
         String normalized = UNSAFE_KEY_CHARS.matcher(value.trim().replace('.', '_')).replaceAll("-");
         normalized = normalized.replaceAll("[-_]{2,}", "-");
         normalized = normalized.replaceAll("^[^A-Za-z0-9]+", "");
-        normalized = normalized.replaceAll("[^A-Za-z0-9]+$", "");
+        // Separators were collapsed above. Only a single trailing dash or underscore can remain.
+        if (normalized.endsWith("-") || normalized.endsWith("_")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
         if (normalized.length() < 2) {
             normalized = "agent-" + normalized;
         }

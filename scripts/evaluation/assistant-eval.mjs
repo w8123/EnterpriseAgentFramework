@@ -51,6 +51,11 @@ export function answerAfter(panelText, question) {
   return tail.replace(/Ctrl\s*\+\s*Enter\s*发送\s*发送\s*$/u, '').trim()
 }
 
+function markdownCell(value) {
+  return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('\\', '\\\\').replaceAll('|', '\\|').replace(/[\r\n]+/g, ' ')
+}
+
 export function renderMarkdown(report) {
   const lines = [`# 助手评测报告：${report.suite}`, '',
     `- 时间：${report.startedAt}`, `- 地址：${report.baseUrl}`,
@@ -59,7 +64,7 @@ export function renderMarkdown(report) {
     '| 任务 | 结果 | 耗时（秒） | 说明 |', '|---|---|---|---|']
   for (const row of report.results) {
     const note = row.error || row.reasons.join('；') || (row.slow ? `超过预期的 ${row.maxSeconds} 秒` : '')
-    lines.push(`| ${row.id} | ${row.pass ? '通过' : '失败'}${row.slow && row.pass ? '（慢）' : ''} | ${row.seconds} | ${note.replace(/\|/g, '\\|')} |`)
+    lines.push(`| ${markdownCell(row.id)} | ${row.pass ? '通过' : '失败'}${row.slow && row.pass ? '（慢）' : ''} | ${row.seconds} | ${markdownCell(note)} |`)
   }
   return lines.join('\n') + '\n'
 }

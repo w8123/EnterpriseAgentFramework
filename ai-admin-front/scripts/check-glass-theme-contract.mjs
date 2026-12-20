@@ -545,7 +545,7 @@ function decodeCssEscapes(value) {
 }
 
 function parseAttributeSelector(attribute) {
-  const match = /^([a-zA-Z_-][a-zA-Z0-9_-]*)\s*(~=|\|=|\^=|\$=|\*=|=)\s*(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)'|([^\s]+))\s*([is])?\s*$/i.exec(
+  const match = /^([a-zA-Z_-][a-zA-Z0-9_-]*)\s*(~=|\|=|\^=|\$=|\*=|=)\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s]+))\s*([is])?$/i.exec(
     attribute.trim(),
   )
   if (match === null) return null

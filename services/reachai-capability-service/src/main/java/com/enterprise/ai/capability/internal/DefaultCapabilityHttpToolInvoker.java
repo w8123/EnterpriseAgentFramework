@@ -2,6 +2,10 @@ package com.enterprise.ai.capability.internal;
 
 import lombok.RequiredArgsConstructor;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.hc.client5.http.impl.routing.DefaultRoutePlanner;
+import org.apache.hc.client5.http.impl.DefaultSchemePortResolver;
+import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
+import org.springframework.boot.http.client.ClientHttpRequestFactorySettings.Redirects;
 import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -11,6 +15,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
+import java.net.URI;
 import java.time.Duration;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -35,7 +40,15 @@ public class DefaultCapabilityHttpToolInvoker implements CapabilityHttpToolInvok
     @Override
     public Map<String, Object> invoke(CapabilityHttpToolInvocation invocation) {
         transportPolicy.requireAllowed(invocation.url());
-        RestTemplateBuilder requestBuilder = restTemplateBuilder;
+        URI endpoint = URI.create(invocation.url());
+        var factory = ClientHttpRequestFactoryBuilder.httpComponents()
+                .withConnectionManagerCustomizer(manager ->
+                        manager.setDnsResolver(CapabilityOutboundTransportPolicy.endpointDns(endpoint)))
+                .withHttpClientCustomizer(client -> client.disableAutomaticRetries().disableRedirectHandling()
+                        .disableCookieManagement().setConnectionReuseStrategy((request, response, context) -> false)
+                        .setRoutePlanner(new DefaultRoutePlanner(DefaultSchemePortResolver.INSTANCE)));
+        RestTemplateBuilder requestBuilder = restTemplateBuilder.requestFactoryBuilder(factory)
+                .redirects(Redirects.DONT_FOLLOW);
         Long remainingMs = remainingMillis(invocation.metadata(), System.currentTimeMillis());
         if (remainingMs != null) {
             Duration timeout = Duration.ofMillis(remainingMs);
@@ -50,7 +63,12 @@ public class DefaultCapabilityHttpToolInvoker implements CapabilityHttpToolInvok
         Object configuredHeaders = invocation.metadata() == null ? null : invocation.metadata().get("headers");
         if (configuredHeaders instanceof Map<?, ?> headerMap) {
             headerMap.forEach((key, value) -> {
-                if (key != null && value != null) headers.set(String.valueOf(key), String.valueOf(value));
+                if (key == null || value == null) return;
+                String name = String.valueOf(key);
+                if (!HttpHeaders.HOST.equalsIgnoreCase(name) && !HttpHeaders.CONTENT_LENGTH.equalsIgnoreCase(name)
+                        && !HttpHeaders.TRANSFER_ENCODING.equalsIgnoreCase(name)) {
+                    headers.set(name, String.valueOf(value));
+                }
             });
         }
         String idempotencyKey = safeText(
@@ -73,7 +91,7 @@ public class DefaultCapabilityHttpToolInvoker implements CapabilityHttpToolInvok
         // message converter, that value can arrive as unquoted text despite an application/json
         // content type. Read bytes first so a scalar response remains callable instead of being
         // rejected before Capability can apply its normal result classification.
-        ResponseEntity<byte[]> response = restTemplate.exchange(invocation.url(), method, entity, byte[].class);
+        ResponseEntity<byte[]> response = restTemplate.exchange(endpoint, method, entity, byte[].class);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("statusCode", response.getStatusCode().value());
         body.put("body", decodeResponse(response.getBody(), response.getHeaders().getContentType()));

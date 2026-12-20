@@ -237,3 +237,23 @@ test('successful one-time registration persists credentials and subsequent start
     assert.equal(calls[1]['X-ReachAI-App-Key'],key); assert.equal(calls[1]['X-ReachAI-Registry-Enrollment-Token'],undefined)
   } finally { await rm(dir,{recursive:true,force:true}) }
 })
+
+test('registry callback throttle is independent of other routes', async () => {
+  const {reach}=fixtures()
+  const {server,base}=await serve(reach)
+  try {
+    const route='/reachai/registry/capabilities/sync'
+    for(let i=0;i<60;i++) assert.equal((await post(base,route,{})).status,401)
+    assert.deepEqual(await post(base,route,{}),{status:429,body:{error:'CALLBACK_RATE_LIMITED'}})
+    assert.equal((await post(base,'/reachai/capabilities/order.query/invoke',{})).status,401)
+  } finally { server.close() }
+})
+
+test('text extraction omits hidden elements and registry URLs lose only trailing separators', () => {
+  const {extractHtmlText}=require('../dist/html-text')
+  const {withoutTrailingSlashes}=require('../dist/url')
+  assert.equal(extractHtmlText('<div>A<br>B</div><SCRIPT hidden>x</SCRIPT ><style>y</style>C'), 'A\nB\nC')
+  assert.equal(extractHtmlText('ok<style>'+'a'.repeat(50000)), 'ok')
+  assert.equal(withoutTrailingSlashes('https://host/path'+'/'.repeat(50000)), 'https://host/path')
+  assert.equal(withoutTrailingSlashes('https://host//path'), 'https://host//path')
+})

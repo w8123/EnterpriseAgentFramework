@@ -2,6 +2,12 @@ package com.enterprise.ai.capability.internal;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import java.net.URI;
+import java.net.InetSocketAddress;
+import java.util.concurrent.atomic.AtomicInteger;
+import com.sun.net.httpserver.HttpServer;
+import org.springframework.mock.env.MockEnvironment;
+import static org.mockito.Mockito.RETURNS_SELF;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.http.HttpEntity;
@@ -29,14 +35,42 @@ import static org.mockito.Mockito.when;
 class DefaultCapabilityHttpToolInvokerTest {
 
     @Test
+    void neverFollowsRedirectsFromRegisteredSdkEndpoints() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicInteger forwarded = new AtomicInteger();
+        server.createContext("/sdk", exchange -> {
+            exchange.getResponseHeaders().set("Location", "/other");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/other", exchange -> {
+            forwarded.incrementAndGet();
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var policy = new CapabilityOutboundTransportPolicy("DEVELOPMENT_PLAINTEXT",
+                    "http://runtime:18604", "http://model:18601", new MockEnvironment());
+            var invoker = new DefaultCapabilityHttpToolInvoker(new RestTemplateBuilder(), policy, new ObjectMapper());
+            var result = invoker.invoke(new CapabilityHttpToolInvocation("GET",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/sdk", Map.of(), Map.of()));
+            assertEquals(302, result.get("statusCode"));
+            assertEquals(0, forwarded.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void appliesDeadlineAndPropagatesIdempotencyAndTraceContext() {
-        RestTemplateBuilder builder = mock(RestTemplateBuilder.class);
+        RestTemplateBuilder builder = mock(RestTemplateBuilder.class, RETURNS_SELF);
         RestTemplate restTemplate = mock(RestTemplate.class);
         CapabilityOutboundTransportPolicy policy = mock(CapabilityOutboundTransportPolicy.class);
         when(builder.connectTimeout(any(Duration.class))).thenReturn(builder);
         when(builder.readTimeout(any(Duration.class))).thenReturn(builder);
         when(builder.build()).thenReturn(restTemplate);
-        when(restTemplate.exchange(eq("https://orders.example/query"), eq(HttpMethod.POST),
+        when(restTemplate.exchange(eq(URI.create("https://orders.example/query")), eq(HttpMethod.POST),
                 any(HttpEntity.class), eq(byte[].class)))
                 .thenReturn(json("{\"ok\":true}"));
         long deadline = System.currentTimeMillis() + 30_000L;
@@ -61,7 +95,7 @@ class DefaultCapabilityHttpToolInvokerTest {
         verify(builder).readTimeout(any(Duration.class));
         @SuppressWarnings("rawtypes")
         ArgumentCaptor<HttpEntity> entity = ArgumentCaptor.forClass(HttpEntity.class);
-        verify(restTemplate).exchange(eq("https://orders.example/query"), eq(HttpMethod.POST),
+        verify(restTemplate).exchange(eq(URI.create("https://orders.example/query")), eq(HttpMethod.POST),
                 entity.capture(), eq(byte[].class));
         assertEquals("wf:inv-7", entity.getValue().getHeaders().getFirst("Idempotency-Key"));
         assertEquals("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
@@ -70,11 +104,11 @@ class DefaultCapabilityHttpToolInvokerTest {
 
     @Test
     void preservesAnSdkScalarWhenMvcLabelsAnUnquotedBodyAsJson() {
-        RestTemplateBuilder builder = mock(RestTemplateBuilder.class);
+        RestTemplateBuilder builder = mock(RestTemplateBuilder.class, RETURNS_SELF);
         RestTemplate restTemplate = mock(RestTemplate.class);
         CapabilityOutboundTransportPolicy policy = mock(CapabilityOutboundTransportPolicy.class);
         when(builder.build()).thenReturn(restTemplate);
-        when(restTemplate.exchange(eq("http://127.0.0.1/sdk"), eq(HttpMethod.POST),
+        when(restTemplate.exchange(eq(URI.create("http://127.0.0.1/sdk")), eq(HttpMethod.POST),
                 any(HttpEntity.class), eq(byte[].class)))
                 .thenReturn(json("N-A-1024"));
 
@@ -87,11 +121,11 @@ class DefaultCapabilityHttpToolInvokerTest {
 
     @Test
     void decodesJsonObjectsAndScalarsOnlyWhenTheResponseIsJson() {
-        RestTemplateBuilder builder = mock(RestTemplateBuilder.class);
+        RestTemplateBuilder builder = mock(RestTemplateBuilder.class, RETURNS_SELF);
         RestTemplate restTemplate = mock(RestTemplate.class);
         CapabilityOutboundTransportPolicy policy = mock(CapabilityOutboundTransportPolicy.class);
         when(builder.build()).thenReturn(restTemplate);
-        when(restTemplate.exchange(eq("http://127.0.0.1/sdk"), eq(HttpMethod.POST),
+        when(restTemplate.exchange(eq(URI.create("http://127.0.0.1/sdk")), eq(HttpMethod.POST),
                 any(HttpEntity.class), eq(byte[].class)))
                 .thenReturn(json("{\"ok\":true}"), json("\"quoted\""), json("123"), json("true"),
                         response("{\"type\":\"problem\"}", MediaType.valueOf("application/problem+json")));
@@ -105,11 +139,11 @@ class DefaultCapabilityHttpToolInvokerTest {
 
     @Test
     void textResponsesRemainStringsEvenWhenTheyLookLikeJsonScalarsOrObjects() {
-        RestTemplateBuilder builder = mock(RestTemplateBuilder.class);
+        RestTemplateBuilder builder = mock(RestTemplateBuilder.class, RETURNS_SELF);
         RestTemplate restTemplate = mock(RestTemplate.class);
         CapabilityOutboundTransportPolicy policy = mock(CapabilityOutboundTransportPolicy.class);
         when(builder.build()).thenReturn(restTemplate);
-        when(restTemplate.exchange(eq("http://127.0.0.1/sdk"), eq(HttpMethod.POST),
+        when(restTemplate.exchange(eq(URI.create("http://127.0.0.1/sdk")), eq(HttpMethod.POST),
                 any(HttpEntity.class), eq(byte[].class)))
                 .thenReturn(text("123", StandardCharsets.UTF_8), text("true", StandardCharsets.UTF_8),
                         text("{\"ok\":true}", StandardCharsets.UTF_8),
@@ -123,12 +157,12 @@ class DefaultCapabilityHttpToolInvokerTest {
 
     @Test
     void preservesNonTextNonJsonResponsesAsBytesAndTreatsEmptyResponsesAsNull() {
-        RestTemplateBuilder builder = mock(RestTemplateBuilder.class);
+        RestTemplateBuilder builder = mock(RestTemplateBuilder.class, RETURNS_SELF);
         RestTemplate restTemplate = mock(RestTemplate.class);
         CapabilityOutboundTransportPolicy policy = mock(CapabilityOutboundTransportPolicy.class);
         when(builder.build()).thenReturn(restTemplate);
         byte[] binary = new byte[]{0, 1, 2, (byte) 0xff};
-        when(restTemplate.exchange(eq("http://127.0.0.1/sdk"), eq(HttpMethod.POST),
+        when(restTemplate.exchange(eq(URI.create("http://127.0.0.1/sdk")), eq(HttpMethod.POST),
                 any(HttpEntity.class), eq(byte[].class)))
                 .thenReturn(ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM).body(binary),
                         ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM).body(new byte[0]));

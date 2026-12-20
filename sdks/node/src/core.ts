@@ -1,3 +1,4 @@
+import { withoutTrailingSlashes } from './url';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
@@ -153,7 +154,7 @@ export class ReachAI {
       Object.assign(headers, {'X-ReachAI-App-Key':c.appKey,'X-ReachAI-Timestamp':ts,'X-ReachAI-Nonce':nonce,'X-ReachAI-Signature':registrySignature(this.options.projectCode,ts,nonce,c.appSecret)});
       if (bodySigned) { headers['X-ReachAI-Body-SHA256'] = createHash('sha256').update(bytes).digest('hex'); headers[projectOnly ? 'X-ReachAI-Signature' : 'X-ReachAI-Body-Signature'] = bodySignature('POST',path,this.options.projectCode,c.appKey,ts,nonce,bytes,c.appSecret); }
     }
-    const response = await this.fetcher(this.options.registryUrl.replace(/\/+$/,'')+path,{method:'POST',headers,body:bytes,redirect:'manual',signal:AbortSignal.timeout(30000)});
+    const response = await this.fetcher(withoutTrailingSlashes(this.options.registryUrl)+path,{method:'POST',headers,body:bytes,redirect:'manual',signal:AbortSignal.timeout(30000)});
     if (!response.ok) throw new Error(`ReachAI HTTP ${response.status}`);
     const reader = response.body?.getReader(); const chunks: Uint8Array[] = []; let size=0;
     if (reader) { while (true) { const part=await reader.read(); if(part.done) break; size+=part.value.length; if(size>8*1024*1024) { await reader.cancel(); throw new Error('ReachAI response too large'); } chunks.push(part.value); } }
@@ -185,7 +186,7 @@ export class ReachAI {
   async heartbeat(): Promise<void> {
     if (this.#heartbeatInFlight) return this.#heartbeatInFlight;
     const work=(async()=> {
-      const result=await this.post(this.projectPath('instances/heartbeat'),{instanceId:this.instanceId,baseUrl:this.options.baseUrl,host:hostname(),sdkVersion:'1.1.0',metadata:{runtimePlacement:'CAPABILITY_HOST',runtimeTypes:['EXPRESS_CAPABILITY_HOST'],supportsTools:true,sdkLanguage:'node'}});
+      const result=await this.post(this.projectPath('instances/heartbeat'),{instanceId:this.instanceId,baseUrl:this.options.baseUrl,host:hostname(),sdkVersion:'1.1.1',metadata:{runtimePlacement:'CAPABILITY_HOST',runtimeTypes:['EXPRESS_CAPABILITY_HOST'],supportsTools:true,sdkLanguage:'node'}});
       const payload=object(result.data)?result.data:result;
       if (!object(payload.instance) || payload.instance.instanceId !== this.instanceId) throw new Error('Incomplete heartbeat response');
     })();

@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.http.client.ClientHttpRequestFactorySettings.Redirects;
 import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -70,7 +71,7 @@ public class CapabilityCompatibilityProxyController {
     public CapabilityCompatibilityProxyController(RestTemplateBuilder restTemplateBuilder,
                                                   @Value("${services.capability-service.url:http://localhost:18605}")
                                                   String capabilityServiceUrl) {
-        this(restTemplateBuilder.build(), capabilityServiceUrl);
+        this(restTemplateBuilder.redirects(Redirects.DONT_FOLLOW).build(), capabilityServiceUrl);
     }
 
     CapabilityCompatibilityProxyController(RestTemplate restTemplate, String capabilityServiceUrl) {
@@ -286,7 +287,7 @@ public class CapabilityCompatibilityProxyController {
     }
 
     private ResponseEntity<byte[]> proxyRequest(RequestEntity<byte[]> requestEntity, HttpServletRequest request) {
-        URI targetUri = targetUri(request);
+        URI targetUri = ConsoleProxyTarget.from(capabilityServiceUrl, request);
         HttpEntity<byte[]> entity = new HttpEntity<>(requestEntity.getBody(), forwardHeaders(requestEntity.getHeaders()));
         try {
             return restTemplate.exchange(targetUri, requestEntity.getMethod(), entity, byte[].class);
@@ -297,15 +298,6 @@ public class CapabilityCompatibilityProxyController {
         } catch (ResourceAccessException ex) {
             return unavailable();
         }
-    }
-
-    private URI targetUri(HttpServletRequest request) {
-        UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(capabilityServiceUrl)
-                .path(request.getRequestURI());
-        if (StringUtils.hasText(request.getQueryString())) {
-            builder.query(request.getQueryString());
-        }
-        return builder.build(true).toUri();
     }
 
     private HttpHeaders forwardHeaders(HttpHeaders source) {

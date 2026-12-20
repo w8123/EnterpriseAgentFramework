@@ -9,7 +9,7 @@
         <relativePath>../../../pom.xml</relativePath>
     </parent>
     <artifactId>reachai-workflow-jvm</artifactId>
-    <version>1.1.0</version>
+    <version>1.1.1</version>
     <name>ReachAI Embedded Workflow Runner</name>
     <description>In-process execution of Java-defined business workflows on JDK 17.</description>
     <properties>

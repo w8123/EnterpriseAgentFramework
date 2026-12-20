@@ -1,10 +1,10 @@
+import { extractHtmlText } from './html-text';
 import { randomUUID } from 'node:crypto';
 import vm from 'node:vm';
 import { ReachGraph } from './workflow';
 
 const MAX_STEPS = 256;
 const WHILE_HARD_MAX_ITERATIONS = 50;
-const PLACEHOLDER_RE = /\{\{\s*([^}]+?)\s*}}/g;
 const ARITHMETIC_RE = /^\s*([A-Za-z0-9_.[\]-]+)\s*([+\-*/])\s*([A-Za-z0-9_.[\]-]+)\s*$/;
 const INDEX_RE = /\[(\d+)]/g;
 
@@ -1570,12 +1570,22 @@ function resolvePath(expr: string | undefined, context: Record<string, unknown>)
 
 function render(template: string | undefined, context: Record<string, unknown>): string {
   if (!template) return '';
-  return template.replace(PLACEHOLDER_RE, (_, group: string) => {
-    const pathPart = group.split('|')[0].trim();
-    const val = resolvePath(pathPart, context);
-    if (val === undefined || val === null) return '';
-    return typeof val === 'object' ? JSON.stringify(val) : String(val);
-  });
+  const parts: string[] = [];
+  let cursor = 0;
+  let search = 0;
+  for (;;) {
+    const start = template.indexOf('{{', search);
+    if (start < 0) break;
+    const end = template.indexOf('}', start + 2);
+    if (end < 0) break;
+    search = end + 1;
+    if (end === start + 2 || template[end + 1] !== '}') continue;
+    const path = template.slice(start + 2, end).split('|', 1)[0].trim();
+    const val = resolvePath(path, context);
+    parts.push(template.slice(cursor, start), val == null ? '' : typeof val === 'object' ? JSON.stringify(val) : String(val));
+    cursor = search = end + 2;
+  }
+  return parts.join('') + template.slice(cursor);
 }
 
 function resolveAssignedValue(raw: unknown, context: Record<string, unknown>): unknown {
@@ -2033,12 +2043,7 @@ function execDocumentExtract(cfg: Record<string, unknown>, raw: unknown): Record
     return out;
   }
 
-  let cleaned = rawText
-    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, '')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .trim();
+  let cleaned = extractHtmlText(rawText);
   if (maxChars !== undefined) cleaned = cleaned.slice(0, maxChars);
   const out: Record<string, unknown> = { text: cleaned, charCount: cleaned.length };
   if (Array.isArray(cfg.fields)) {

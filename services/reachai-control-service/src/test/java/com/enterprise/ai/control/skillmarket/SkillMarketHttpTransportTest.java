@@ -3,6 +3,13 @@ package com.enterprise.ai.control.skillmarket;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
+import java.net.URI;
+import java.net.UnknownHostException;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -54,6 +61,27 @@ class SkillMarketHttpTransportTest {
                 InetAddress.getByName("fdfe:dcba:9877::1")));
         assertFalse(SkillMarketHttpTransport.isSyntheticProxyAddress(
                 InetAddress.getByName("fd00::1")));
+    }
+
+    @Test
+    void connectsOnlyToTheValidatedAddressesOfTheCurrentHost() throws Exception {
+        InetAddress expected = InetAddress.getByName("1.1.1.1");
+        InetAddress[] snapshot = {expected};
+        var resolver = SkillMarketHttpTransport.pinnedDns("example.org", snapshot);
+        snapshot[0] = InetAddress.getLoopbackAddress();
+        resolver.resolve("example.org")[0] = InetAddress.getLoopbackAddress();
+        assertEquals(expected, resolver.resolve("EXAMPLE.ORG")[0]);
+        assertThrows(UnknownHostException.class, () -> resolver.resolve("other.example.org"));
+    }
+
+    @Test
+    void blocksInvalidTargetsBeforeOpeningAConnection() {
+        var client = new SkillMarketHttpTransport(new SkillMarketProperties());
+        for (String url : new String[]{"http://example.org", "https://other.example.org", "https://127.0.0.1",
+                "https://example.org:8443", "https://user@example.org"}) {
+            assertThrows(com.enterprise.ai.control.agentskill.AgentSkillException.class,
+                    () -> client.get(URI.create(url), Map.of(), Set.of("example.org", "127.0.0.1"), 100));
+        }
     }
 
     private boolean nonPublic(String address) throws Exception {

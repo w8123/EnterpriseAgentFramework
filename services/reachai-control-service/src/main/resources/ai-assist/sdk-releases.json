@@ -1,6 +1,28 @@
 {
   "java": [
     {
+      "version": "1.1.1",
+      "protocol": 1,
+      "runtime": "SDK 和 Starter 使用 Java 8+，Workflow JVM 使用 Java 17+",
+      "dependencies": "沿用 1.1.0 的 Spring、Jackson 和 SLF4J 依赖",
+      "notes": "优化活动采集的邮箱脱敏匹配，避免长文本重复扫描。",
+      "upgrade": "按所用模块将版本统一升级至 1.1.1。协议不变。",
+      "requirements": {
+        "SDK / Starter": "Java 8+",
+        "jackson-databind": "2.21.10",
+        "slf4j-api": "1.7.36",
+        "Workflow JVM": "Java 17+"
+      },
+      "sha256": {
+        "reachai-capability-sdk-1.1.1.jar": "f868dc2cfd0659a588c2e2a818ee01a1bf26516c5e94e020bb71967285290297",
+        "reachai-capability-sdk-1.1.1.pom": "d818c3dce6c5631b7bf52053d650c228f9da8b8276df26c1369659cb3b518ee5",
+        "reachai-spring-boot2-starter-1.1.1.jar": "edc683065ddcbc52e4e412b3c2a5964431b9b9c7d4099e14f3b2f8d0835fb09f",
+        "reachai-spring-boot2-starter-1.1.1.pom": "62277f16451e3235879083fa084e06bd46be2d8097a12d39278f762f70a6aa58",
+        "reachai-workflow-jvm-1.1.1.jar": "23689f60ee25b20170ef2368f62658bf861bd85f1847a8e4ad97dd34ea4296a0",
+        "reachai-workflow-jvm-1.1.1.pom": "bfd5e97a8133d9c0f5def285efd611ffc3f274a0b3e8deb0389a58180fff6524"
+      }
+    },
+    {
       "version": "1.1.0",
       "protocol": 1,
       "runtime": "Java 8+ · Spring Boot 2.7 / 3.x",
@@ -138,6 +160,26 @@
     }
   ],
   "node": [
+    {
+      "version": "1.1.1",
+      "protocol": 1,
+      "runtime": "Node.js 20+，Express 4.18–5.x",
+      "dependencies": "同步路由使用 express-rate-limit，文本提取使用 htmlparser2。",
+      "notes": "增加注册回调限速，改进 URL、模板和 HTML 提取处理。",
+      "upgrade": "同步更新依赖锁文件。按可信代理配置来源 IP，遇到 429 按 Retry-After 重试。",
+      "requirements": {
+        "node": ">=20",
+        "@types/express": ">=4.17.21 <6",
+        "express": ">=4.18 <6",
+        "ajv": "^8.17.1",
+        "ajv-formats": "^3.0.1",
+        "express-rate-limit": "8.7.6",
+        "htmlparser2": "10.1.0"
+      },
+      "sha256": {
+        "reachai-node-sdk-1.1.1.tgz": "ba47a8da67c23cab1a5c0ed15ba918bdec186eebb5329968d98d0aa04a5f40e0"
+      }
+    },
     {
       "version": "1.1.0",
       "protocol": 1,

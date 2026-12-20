@@ -11,6 +11,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.http.client.ClientHttpRequestFactorySettings.Redirects;
 import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -27,7 +28,6 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
-import org.springframework.web.util.UriComponentsBuilder;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -97,7 +97,7 @@ public class KnowledgeModelConsoleProxyController {
     public KnowledgeModelConsoleProxyController(
             RestTemplateBuilder restTemplateBuilder,
             @Value("${services.model-service.url:http://localhost:18601}") String modelServiceUrl) {
-        this(restTemplateBuilder.setReadTimeout(Duration.ofMinutes(10)).build(),
+        this(restTemplateBuilder.redirects(Redirects.DONT_FOLLOW).readTimeout(Duration.ofMinutes(10)).build(),
                 HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build(),
                 modelServiceUrl);
     }
@@ -409,11 +409,7 @@ public class KnowledgeModelConsoleProxyController {
 
     private ResponseEntity<byte[]> forward(String baseUrl, RequestEntity<byte[]> requestEntity,
                                            HttpServletRequest request, String unavailableCode) {
-        URI target = UriComponentsBuilder.fromUriString(baseUrl)
-                .path(request.getRequestURI())
-                .query(StringUtils.hasText(request.getQueryString()) ? request.getQueryString() : null)
-                .build(true)
-                .toUri();
+        URI target = ConsoleProxyTarget.from(baseUrl, request);
         HttpHeaders headers = forwardHeaders(requestEntity.getHeaders());
         signModelHeaders(headers, requestEntity.getMethod().name(), target.toString(), requestEntity.getBody());
         HttpEntity<byte[]> entity = new HttpEntity<>(requestEntity.getBody(), headers);

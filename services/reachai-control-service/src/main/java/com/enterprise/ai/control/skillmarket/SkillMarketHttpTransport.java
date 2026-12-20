@@ -2,7 +2,14 @@ package com.enterprise.ai.control.skillmarket;
 
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
-import org.springframework.beans.factory.annotation.Autowired;
+import com.enterprise.ai.common.net.EgressIpPolicy;
+import org.apache.hc.client5.http.DnsResolver;
+import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.apache.hc.client5.http.config.ConnectionConfig;
+import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.core5.util.Timeout;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -12,11 +19,10 @@ import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -28,19 +34,9 @@ public class SkillMarketHttpTransport {
     private static final String USER_AGENT = "ReachAI-Skill-Market/1.0";
 
     private final SkillMarketProperties properties;
-    private final HttpClient httpClient;
 
-    @Autowired
     public SkillMarketHttpTransport(SkillMarketProperties properties) {
-        this(properties, HttpClient.newBuilder()
-                .connectTimeout(nonZero(properties.getConnectTimeout(), Duration.ofSeconds(5)))
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build());
-    }
-
-    SkillMarketHttpTransport(SkillMarketProperties properties, HttpClient httpClient) {
         this.properties = properties;
-        this.httpClient = httpClient;
     }
 
     public HttpPayload get(URI uri,
@@ -53,51 +49,78 @@ public class SkillMarketHttpTransport {
         URI current = uri;
         Map<String, String> currentHeaders = new LinkedHashMap<>(headers == null ? Map.of() : headers);
         for (int redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
-            validatePublicHttps(current, allowedHosts);
-            HttpRequest.Builder request = HttpRequest.newBuilder(current)
-                    .GET()
-                    .timeout(nonZero(properties.getReadTimeout(), Duration.ofSeconds(30)))
-                    .header("User-Agent", USER_AGENT);
-            currentHeaders.forEach((name, value) -> {
-                if (StringUtils.hasText(name) && StringUtils.hasText(value)) {
-                    request.header(name, value);
-                }
-            });
-            HttpResponse<InputStream> response;
-            try {
-                response = httpClient.send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw SkillMarketErrors.upstream("Skill source request was interrupted", interrupted);
-            } catch (IOException failure) {
-                throw SkillMarketErrors.upstream("Skill source request failed", failure);
+            InetAddress[] addresses = validatePublicHttps(current, allowedHosts);
+            HttpPayload response = fetch(current, addresses, currentHeaders, maxBytes);
+            if (!isRedirect(response.status())) return response;
+            if (redirects == MAX_REDIRECTS) {
+                throw SkillMarketErrors.upstream("Skill source redirected too many times");
             }
-            int status = response.statusCode();
-            if (isRedirect(status)) {
-                closeQuietly(response.body());
-                if (redirects == MAX_REDIRECTS) {
-                    throw SkillMarketErrors.upstream("Skill source redirected too many times");
-                }
-                String location = response.headers().firstValue("Location")
-                        .orElseThrow(() -> SkillMarketErrors.upstream(
-                                "Skill source returned a redirect without Location"));
-                URI next = current.resolve(location);
-                if (!sameHost(current, next)) {
-                    currentHeaders.keySet().removeIf("authorization"::equalsIgnoreCase);
-                }
-                current = next;
-                continue;
+            List<String> locations = response.headers().get("location");
+            if (locations == null || locations.size() != 1 || !StringUtils.hasText(locations.get(0))) {
+                throw SkillMarketErrors.upstream("Skill source returned an invalid redirect");
             }
-            long declaredLength = response.headers().firstValueAsLong("Content-Length").orElse(-1L);
-            if (declaredLength > maxBytes) {
-                closeQuietly(response.body());
-                throw SkillMarketErrors.tooLarge(
-                        "Remote Skill source exceeds the configured download limit");
+            URI next = current.resolve(locations.get(0));
+            if (!sameHost(current, next)) {
+                currentHeaders.keySet().removeIf(name -> !"Accept".equalsIgnoreCase(name));
             }
-            byte[] body = readLimited(response.body(), maxBytes);
-            return new HttpPayload(status, current, response.headers().map(), body);
+            current = next;
         }
         throw SkillMarketErrors.upstream("Skill source redirect handling failed");
+    }
+
+    private HttpPayload fetch(URI uri, InetAddress[] addresses, Map<String, String> headers, long maxBytes) {
+        Timeout connect = Timeout.ofMilliseconds(nonZero(properties.getConnectTimeout(), Duration.ofSeconds(5)).toMillis());
+        Timeout read = Timeout.ofMilliseconds(nonZero(properties.getReadTimeout(), Duration.ofSeconds(30)).toMillis());
+        var manager = PoolingHttpClientConnectionManagerBuilder.create()
+                .setDnsResolver(pinnedDns(uri.getHost(), addresses))
+                .setDefaultConnectionConfig(ConnectionConfig.custom()
+                        .setConnectTimeout(connect).setSocketTimeout(read).build())
+                .build();
+        HttpGet request = new HttpGet(uri);
+        request.setConfig(RequestConfig.custom().setConnectionRequestTimeout(connect).setResponseTimeout(read).build());
+        request.setHeader("User-Agent", USER_AGENT);
+        headers.forEach((name, value) -> {
+            if (StringUtils.hasText(name) && StringUtils.hasText(value) && !"Host".equalsIgnoreCase(name)) {
+                request.setHeader(name, value);
+            }
+        });
+        try (var client = HttpClients.custom().setConnectionManager(manager)
+                .disableCookieManagement().disableAutomaticRetries().disableRedirectHandling().build();
+             var response = client.executeOpen(null, request, null)) {
+            Map<String, List<String>> received = new LinkedHashMap<>();
+            for (var header : response.getHeaders()) {
+                received.computeIfAbsent(header.getName().toLowerCase(Locale.ROOT), key -> new ArrayList<>())
+                        .add(header.getValue());
+            }
+            var entity = response.getEntity();
+            if (isRedirect(response.getCode()) || entity == null) {
+                return new HttpPayload(response.getCode(), uri, received, new byte[0]);
+            }
+            if (entity.getContentLength() > maxBytes) {
+                throw SkillMarketErrors.tooLarge("Remote Skill source exceeds the configured download limit");
+            }
+            return new HttpPayload(response.getCode(), uri, received, readLimited(entity.getContent(), maxBytes));
+        } catch (IOException failure) {
+            throw SkillMarketErrors.upstream("Skill source request failed", failure);
+        }
+    }
+
+    // Keep the original hostname for TLS. Only connect to addresses validated for this hop.
+    static DnsResolver pinnedDns(String host, InetAddress[] addresses) {
+        InetAddress[] pinned = addresses.clone();
+        return new DnsResolver() {
+            @Override
+            public InetAddress[] resolve(String requested) throws UnknownHostException {
+                if (!host.equalsIgnoreCase(requested)) throw new UnknownHostException("Unexpected Skill source host");
+                return pinned.clone();
+            }
+
+            @Override
+            public String resolveCanonicalHostname(String requested) throws UnknownHostException {
+                if (!host.equalsIgnoreCase(requested)) throw new UnknownHostException("Unexpected Skill source host");
+                return host;
+            }
+        };
     }
 
     private byte[] readLimited(InputStream input, long maxBytes) {
@@ -123,7 +146,7 @@ public class SkillMarketHttpTransport {
         }
     }
 
-    private void validatePublicHttps(URI uri, Set<String> allowedHosts) {
+    private InetAddress[] validatePublicHttps(URI uri, Set<String> allowedHosts) {
         if (uri == null || !"https".equalsIgnoreCase(uri.getScheme()) || !StringUtils.hasText(uri.getHost())) {
             throw SkillMarketErrors.unsupportedSource("Remote Skill sources must use an HTTPS URL");
         }
@@ -147,11 +170,13 @@ public class SkillMarketHttpTransport {
             for (InetAddress address : addresses) {
                 boolean allowedSyntheticProxy = properties.isAllowSyntheticProxyDns()
                         && isSyntheticProxyAddress(address);
-                if (isNonPublic(address) && !allowedSyntheticProxy) {
+                if (EgressIpPolicy.isAlwaysDeniedAddress(address)
+                        || ((isNonPublic(address) || EgressIpPolicy.isPrivateOrLoopback(address)) && !allowedSyntheticProxy)) {
                     throw SkillMarketErrors.unsupportedSource(
                             "Remote Skill source resolved to a non-public address");
                 }
             }
+            return addresses;
         } catch (UnknownHostException failure) {
             throw SkillMarketErrors.upstream("Remote Skill source host could not be resolved", failure);
         }
@@ -221,15 +246,6 @@ public class SkillMarketHttpTransport {
                 && first.getHost().equalsIgnoreCase(second.getHost());
     }
 
-    private static void closeQuietly(InputStream input) {
-        if (input == null) return;
-        try {
-            input.close();
-        } catch (IOException ignored) {
-            // Nothing else can be recovered from a redirect/oversized response.
-        }
-    }
-
     private static Duration nonZero(Duration configured, Duration fallback) {
         return configured == null || configured.isZero() || configured.isNegative() ? fallback : configured;
     }
@@ -237,7 +253,7 @@ public class SkillMarketHttpTransport {
     public record HttpPayload(
             int status,
             URI finalUri,
-            Map<String, java.util.List<String>> headers,
+            Map<String, List<String>> headers,
             byte[] body) {
 
         public HttpPayload {

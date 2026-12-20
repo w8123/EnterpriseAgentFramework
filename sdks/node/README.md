@@ -56,3 +56,7 @@ process.on('SIGTERM', () => { void reach.stop().finally(() => server.close()) })
 - **进程内单测运行器（`LocalGraphRunner`）**：默认对平台治理节点 fail-closed；原生支持受控循环、状态归约、`DYNAMIC_MAP`、动态断点与 `forkAndReplay` 本地时间旅行，单测可显式启用 `enableInteractiveTesting`（测试 `REVIEW_EDIT` / `HUMAN_APPROVAL` 挂起与 `resume`）、`allowJavaScriptCode`、`toolAwareLlmBridge` 及 `mockHttp` / `mockMcp` / `subWorkflows`。
 
 开发时在此目录执行 `npm ci`、`npm test`、`npm run build`。共享签名向量和隔离测试不能代替真实业务系统与目标部署环境验收。
+
+### 注册回调频率
+
+自 1.1.1 起，Express 路由对每个来源 IP 的能力同步回调每分钟允许 60 次，超过后返回 HTTP 429 和 Retry-After。它不限制业务方法调用。反向代理部署应按实际可信代理配置 Express 的 trust proxy。多实例仍需由网关统一限流。

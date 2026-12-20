@@ -121,7 +121,7 @@ WORKDIR /app
 COPY services/reachai-document-service/requirements-pdf.txt /opt/reachai-pdf/requirements.txt
 RUN apt-get update && apt-get install -y --no-install-recommends curl python3-venv poppler-utils fonts-wqy-zenhei \
  && python3 -m venv /opt/reachai-pdf/venv \
- && /opt/reachai-pdf/venv/bin/pip install --no-cache-dir --only-binary=:all: -r /opt/reachai-pdf/requirements.txt \
+ && /opt/reachai-pdf/venv/bin/pip install --require-hashes --no-cache-dir --only-binary=:all: -r /opt/reachai-pdf/requirements.txt \
  && /opt/reachai-pdf/venv/bin/python -I -c "import pdfluent, pypdfium2, PIL, fontTools, pikepdf" \
  && rm -rf /var/lib/apt/lists/*
 ENV REACHAI_PDF_PYTHON=/opt/reachai-pdf/venv/bin/python

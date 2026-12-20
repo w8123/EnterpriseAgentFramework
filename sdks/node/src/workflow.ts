@@ -1,3 +1,4 @@
+import { withoutTrailingSlashes } from './url';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { bodySignature, secureEqual } from './protocol';
 
@@ -144,7 +145,7 @@ export class ReachWorkflowClient {
     if (!options.appKey || !options.appSecret) {
       throw new Error('appKey and appSecret are required');
     }
-    this.registryUrl = options.registryUrl.replace(/\/+$/, '');
+    this.registryUrl = withoutTrailingSlashes(options.registryUrl);
     this.projectCode = options.projectCode;
     this.appKey = options.appKey;
     this.appSecret = options.appSecret;

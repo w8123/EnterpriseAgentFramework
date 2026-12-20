@@ -6,8 +6,9 @@ import path from 'node:path'
 const scriptPath = path.resolve('scripts/dev/check-physical-service-smoke.mjs')
 
 function startServer(routes) {
+  const handlers = new Map(Object.entries(routes))
   const server = http.createServer((req, res) => {
-    const route = routes[req.url]
+    const route = handlers.get(req.url)
     if (!route) {
       res.writeHead(404, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ status: 'NOT_FOUND', path: req.url }))
