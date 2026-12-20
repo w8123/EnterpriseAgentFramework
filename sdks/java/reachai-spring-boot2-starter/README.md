@@ -6,7 +6,7 @@ Java 8 兼容的业务系统自动装配接入模块，同时包含 Spring Boot 
 <dependency>
   <groupId>com.enterprise.ai</groupId>
   <artifactId>reachai-spring-boot2-starter</artifactId>
-  <version>1.0.0-SNAPSHOT</version>
+  <version>1.1.1</version>
 </dependency>
 ```
 

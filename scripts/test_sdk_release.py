@@ -13,6 +13,22 @@ from zipfile import ZipFile
 import sdk_release as sdk
 
 
+class JavaExampleTests(unittest.TestCase):
+    def test_examples_use_the_java_sdk_version(self):
+        version = sdk.native_version("java")
+        example = sdk.ROOT / "docs/guides/yudao/yudao-reachai-integration.patch"
+        additions = "\n".join(line[1:].strip() for line in example.read_text(encoding="utf-8").splitlines()
+                              if line.startswith("+") and not line.startswith("+++"))
+        for module in sdk.JAVA:
+            with self.subTest(module=module):
+                dependency = f"<artifactId>{module}</artifactId>\n<version>{version}</version>"
+                if module in ("reachai-capability-sdk", "reachai-spring-boot2-starter"):
+                    self.assertTrue(dependency in additions, f"Update {module} in {example.name} to {version}")
+                readme = sdk.ROOT / "sdks/java" / module / "README.md"
+                snippet = "\n".join(line.strip() for line in readme.read_text(encoding="utf-8").splitlines())
+                self.assertIn(dependency, snippet)
+
+
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
         self.index = sdk.load(sdk.ROOT / sdk.INDEX)

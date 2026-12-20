@@ -6,7 +6,7 @@
 <dependency>
   <groupId>com.enterprise.ai</groupId>
   <artifactId>reachai-workflow-jvm</artifactId>
-  <version>1.0.0-SNAPSHOT</version>
+  <version>1.1.1</version>
 </dependency>
 ```
 

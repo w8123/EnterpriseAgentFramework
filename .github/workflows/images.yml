@@ -18,7 +18,7 @@ on:
       - 'sql/initV2.sql'
       - 'deploy/quickstart/**'
       - 'docs/guides/yudao/*.patch'
-      - 'scripts/verify-yudao-launch-acceptance.py'
+      - 'scripts/dev/verify-yudao-launch-acceptance.py'
 
 permissions:
   contents: read
@@ -155,6 +155,7 @@ jobs:
           persist-credentials: false
       - name: Prepare the disposable ERP demo without a model key
         run: |
+          python3 ../../scripts/dev/verify-yudao-launch-acceptance.py --help >/dev/null
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             docker compose build reachai-model reachai-web
           else
@@ -171,7 +172,7 @@ jobs:
         run: |
           docker compose up --no-build -d
           timeout 22m docker compose wait reachai-init
-          python3 ../../scripts/verify-yudao-launch-acceptance.py --confirm-disposable-demo
+          python3 ../../scripts/dev/verify-yudao-launch-acceptance.py --confirm-disposable-demo
       - name: Diagnose ERP demo startup
         if: failure()
         run: |
