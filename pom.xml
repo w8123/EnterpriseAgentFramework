@@ -41,7 +41,7 @@
         <!-- Keep the Boot 3.5 platform on patched, compatible component lines. -->
         <jackson-bom.version>2.21.10</jackson-bom.version>
         <log4j2.version>2.25.6</log4j2.version>
-        <tomcat.version>10.1.63</tomcat.version>
+        <tomcat.version>11.0.30</tomcat.version>
 
         <httpcore5.version>5.4.4</httpcore5.version>
 
